@@ -871,9 +871,10 @@ func leakRouteParams(f *lkFixture) map[string][]lkRequest {
 		"/api/elevation/profile": {
 			{path: "/api/elevation/profile?pts=" + url.QueryEscape(fz("repeater")+","+fz("relay")), want: `"legs"`, skip: ownPoints},
 		},
-		// Ducting is off in the fixture (it would call the weather API), so
-		// this is the 404; its node read is TestDuctingNodeCoordsFuzzed.
-		"/api/ducting": {{path: "/api/ducting", status: http.StatusNotFound, want: `"error"`}},
+		// Answers with data (over a fake Open-Meteo). Its cells sit on a
+		// whole-step grid, so the body cannot show which positions laid
+		// them out: that node read is TestDuctingNodeCoordsFuzzed.
+		"/api/ducting": {{path: "/api/ducting", want: `"cells":[{`}},
 		"/api/planner/profile": {
 			{path: "/api/planner/profile?pts=" + pt(lkProbeA) + "," + pt(lkProbeB), want: `"elev_m"`, skip: ownPoints,
 				probes: []geoPoint{lkProbeA, lkProbeB}},

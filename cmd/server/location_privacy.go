@@ -469,7 +469,7 @@ func avoidNullIsland(lat, lon float64) (float64, float64) {
 // (the next config file or the defaults) would serve exact positions. It
 // must when the secret environment variable is set, or when the raw file
 // may turn location privacy on (rawLocationPrivacyMayEnable). A file whose
-// every locationPrivacy block reads as off, such as the stock disabled block
+// every locationPrivacy block says "enabled": false, such as the stock block
 // in config.example.json (copied by the Docker entrypoint), does not stop
 // it; nor does a missing or unreadable file without the env secret, or no
 // parse error. The error never contains the secret or the file contents.
@@ -499,10 +499,13 @@ func locationPrivacyFailClosed(loadErr error, cfgPath string, getenv func(string
 //     matched case-insensitively as encoding/json does, has its value decoded
 //     on its own through LocationPrivacyConfig.UnmarshalJSON, so duplicate
 //     keys, escapes and a quoted "true" read exactly as a clean load would
-//     read them. The block must be off and well-formed where it sits: a
-//     value that does not decode, decodes as enabled, or is not followed by
-//     ',' or '}' (a block closed too early leaves its fields outside it) may
-//     enable. Any other key holding the name (a misspelt block) may enable.
+//     read them. The block must say "enabled": false and be well-formed
+//     where it sits: a value that does not decode, does not say enabled
+//     false (null, {}, or a block closed before its "enabled": true, which
+//     then lands outside it), or is not followed by ',' or '}' may enable.
+//     A "_comment..." key whose value is a whole string value (followed by
+//     ',' or '}') is a comment. Any other key holding the name (a misspelt
+//     block) may enable.
 //   - A token not followed by ':' that holds the name must be a string
 //     value: the byte before it is ':' or '[' and the byte after it is ',',
 //     '}' or ']' (JSON whitespace skipped). Anything else, such as a key
@@ -538,7 +541,7 @@ func rawLocationPrivacyMayEnable(raw []byte) bool {
 			if json.Unmarshal([]byte(tok), &key) == nil && strings.EqualFold(key, "locationPrivacy") {
 				var c LocationPrivacyConfig
 				dec := json.NewDecoder(strings.NewReader(data[next+1:]))
-				if err := dec.Decode(&c); err != nil || c.Enabled {
+				if err := dec.Decode(&c); err != nil || !c.explicitlyDisabled() {
 					return true
 				}
 				after := skipJSONSpace(data, next+1+int(dec.InputOffset()))
@@ -546,7 +549,9 @@ func rawLocationPrivacyMayEnable(raw []byte) bool {
 					return true
 				}
 			} else if mentions > 0 {
-				return true
+				if !strings.HasPrefix(strings.ToLower(key), "_comment") || !jsonStringValueAt(data, skipJSONSpace(data, next+1)) {
+					return true
+				}
 			}
 		} else if mentions > 0 {
 			prev := i - 1
@@ -631,6 +636,20 @@ func jsonHex4(s string, i int) (rune, bool) {
 	}
 	n, err := strconv.ParseUint(s[i:i+4], 16, 16)
 	return rune(n), err == nil
+}
+
+// jsonStringValueAt reports whether data[i] opens a closed string that is
+// followed by ',' or '}' (JSON whitespace skipped): a whole member value.
+func jsonStringValueAt(data string, i int) bool {
+	if i >= len(data) || data[i] != '"' {
+		return false
+	}
+	end := jsonStringEnd(data, i)
+	if end < 0 {
+		return false
+	}
+	after := skipJSONSpace(data, end+1)
+	return after < len(data) && (data[after] == ',' || data[after] == '}')
 }
 
 // jsonStringEnd returns the index of the quote closing the JSON string that

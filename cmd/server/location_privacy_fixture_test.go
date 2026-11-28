@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -434,6 +435,21 @@ func newLKFixture(t *testing.T) *lkFixture {
 	planner.global = newRateLimiter(1_000_000, time.Minute)
 	t.Cleanup(planner.Close)
 	srv.planner = planner
+
+	// Ducting over a fake Open-Meteo, its cells laid around the nodes by the
+	// server's own source (srv.ductingNodes), so /api/ducting answers 200 with
+	// data. Its clock is the fake's first hour, or the forecast reads as expired.
+	om := httptest.NewServer(&fakeOpenMeteo{t: t, hours: 1, fill: ductingInversion})
+	t.Cleanup(om.Close)
+	cfg.Ducting = &DuctingConfig{Enabled: true, ForecastHours: 1, BaseURL: om.URL}
+	duct := newDuctingService(cfg.Ducting, srv.ductingNodes)
+	duct.source.sleep = func(ctx context.Context, d time.Duration) error { return ctx.Err() }
+	duct.now = func() time.Time { return time.Unix(1795046400, 0) }
+	duct.source.now = duct.now
+	if err := duct.refreshOnce(context.Background()); err != nil {
+		t.Fatalf("ducting refresh: %v", err)
+	}
+	srv.ducting = duct
 
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)

@@ -1242,6 +1242,17 @@ func TestLocationPrivacyFailClosed(t *testing.T) {
 	// Escapes that do not spell the name change nothing.
 	escOther := write("escother.json", `{"_c": "C:\\u006cogs \u00e9 \ud83d\ude00 \ud800 \q", "locationPrivacy": {"enabled": false}, "port": 3000,}`)
 	escValue := write("escvalue.json", `{"_c": "see location\u0050rivacy", "port": 3000,}`)
+	// #2458 review: a block closed before its "enabled": true decodes as one
+	// that does not say enabled, so only "enabled": false passes.
+	commentClosedEarly := write("commentclosed.json", `{"locationPrivacy": {"_comment": "Fuzzy location."}, "enabled": true, "secret": "`+testLocSecret+`"}, "port": 3000,}`)
+	emptyClosedEarly := write("emptyclosed.json", `{"locationPrivacy": {}, "enabled": true}, "port": 3000,}`)
+	nullThenBlock := write("nullblock.json", `{"locationPrivacy": null, {"enabled": true}}`)
+	misspeltEnable := write("misspeltenable.json", `{"locationPrivacy": {"enable": true, "secret": "`+testLocSecret+`"}, "port": 3000,}`)
+	// A _comment key naming the feature is a comment when its value is a string.
+	commentKey := write("commentkey.json", `{"_comment_locationPrivacy": "see docs/location-privacy.md", "locationPrivacy": {"enabled": false}, "port": 3000,}`)
+	commentKeyOnly := write("commentkeyonly.json", `{"_Comment_LocationPrivacy": "off for now", "port": 3000,}`)
+	commentKeyObject := write("commentkeyobject.json", `{"_comment_locationPrivacy": {"enabled": true}, "port": 3000,}`)
+	commentKeyBroken := write("commentkeybroken.json", `{"_comment_locationPrivacy": "x" {"enabled": true}}`)
 	missing := filepath.Join(dir, "missing.json")
 	parseErr := json.Unmarshal([]byte(`{"port": 3000,`), &Config{})
 	cases := []struct {
@@ -1255,7 +1266,7 @@ func TestLocationPrivacyFailClosed(t *testing.T) {
 		{"parse error, enabled true, any key case", parseErr, enabledTrueCase, false, true},
 		{"parse error, enabled true across lines", parseErr, enabledTrueSpaced, false, true},
 		{"parse error, enabled false", parseErr, enabledFalse, false, false},
-		{"parse error, block without enabled", parseErr, noEnabled, false, false},
+		{"parse error, block without enabled", parseErr, noEnabled, false, true},
 		{"parse error, no block", parseErr, without, false, false},
 		{"parse error, file missing", parseErr, missing, false, false},
 		{"parse error, enabled quoted \"true\"", parseErr, quotedTrue, false, true},
@@ -1293,6 +1304,14 @@ func TestLocationPrivacyFailClosed(t *testing.T) {
 		{"parse error, enabled false, block ends the file", parseErr, blockAtEnd, false, true},
 		{"parse error, enabled false, other escapes in a string", parseErr, escOther, false, false},
 		{"parse error, escaped name only mentioned in a string", parseErr, escValue, false, false},
+		{"parse error, comment-only block closed before enabled true", parseErr, commentClosedEarly, false, true},
+		{"parse error, empty block closed before enabled true", parseErr, emptyClosedEarly, false, true},
+		{"parse error, null block then an object", parseErr, nullThenBlock, false, true},
+		{"parse error, misspelt enable", parseErr, misspeltEnable, false, true},
+		{"parse error, _comment key naming the block, enabled false", parseErr, commentKey, false, false},
+		{"parse error, _comment key naming the block, no block", parseErr, commentKeyOnly, false, false},
+		{"parse error, _comment key with an object value", parseErr, commentKeyObject, false, true},
+		{"parse error, _comment key, value then a brace", parseErr, commentKeyBroken, false, true},
 		{"parse error, env set, enabled false", parseErr, enabledFalse, true, true},
 		{"parse error, env set, no block", parseErr, without, true, true},
 		{"parse error, env set, file missing", parseErr, missing, true, true},
@@ -1339,6 +1358,27 @@ func TestLocationPrivacyStockExampleWithSyntaxErrorStarts(t *testing.T) {
 	if _, failures = loadConfigReport(dir); len(failures) == 1 {
 		checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), false)
 	}
+	// A _comment key naming the block does not stop it either.
+	i = strings.Index(broken, `"locationPrivacy": {`)
+	withComment := broken[:i] + `"_comment_locationPrivacy": "see docs/location-privacy.md",` + "\n  " + broken[i:]
+	os.WriteFile(p, []byte(withComment), 0600)
+	if _, failures = loadConfigReport(dir); len(failures) != 1 {
+		t.Fatalf("broken stock config with comment key not reported: %+v", failures)
+	}
+	checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), false)
+	// #2458 review: an operator's enabled copy with one stray '}' after the
+	// block's _comment leaves "enabled": true outside the block. It must not
+	// start with exact positions.
+	enabled := strings.Replace(string(stock), `"enabled": false,`, `"enabled": true,`, 1)
+	enabled = strings.Replace(enabled, `"secret": ""`, `"secret": "`+testLocSecret+`"`, 1)
+	j := strings.Index(enabled, `"locationPrivacy": {`)
+	k := j + strings.Index(enabled[j:], `",`) + 1 // end of the block's _comment value
+	stray := enabled[:k] + "}" + enabled[k:]
+	os.WriteFile(p, []byte(stray), 0600)
+	if _, failures = loadConfigReport(dir); len(failures) != 1 {
+		t.Fatalf("stray brace not reported: %+v", failures)
+	}
+	checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), true)
 	// Its block says "enabled": false explicitly.
 	var only struct {
 		LocationPrivacy *LocationPrivacyConfig `json:"locationPrivacy"`
