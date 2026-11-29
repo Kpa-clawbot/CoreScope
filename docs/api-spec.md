@@ -18,6 +18,7 @@
 - [POST /api/perf/reset](#post-apiperfreset)
 - [GET /api/nodes](#get-apinodes)
 - [GET /api/nodes/search](#get-apinodessearch)
+- [GET /api/nodes/neighbor-rank](#get-apinodesneighbor-rank)
 - [GET /api/nodes/bulk-health](#get-apinodesbulk-health)
 - [GET /api/nodes/network-status](#get-apinodesnetwork-status)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
@@ -130,7 +131,7 @@ These routes are registered only when `userManagement.enabled` is true. When it 
 | `GET /api/account/settings` | session | -> `{revision, generation, doc, allowlist}`. `doc` is `{v: 1, keys: {<localStorage key>: <raw string>}}`, or `null` at revision 0. `generation` is a random id of the stored document (`""` at revision 0): revisions restart at 1 after a `DELETE`, the generation does not repeat. `allowlist` is `[{key, kind, id?}]`: `kind` is `set` (JSON array merged per item; `id` names the field that identifies an item, absent means the item itself) or `scalar` |
 | `PUT /api/account/settings` | session | `{baseRevision, baseGeneration, doc}` -> `{revision, generation}`. `409` `{revision, generation, doc}` when `baseRevision` is not the stored revision or, with a stored document, `baseGeneration` is not its generation; `baseRevision` 0 without a stored document starts a new generation; `400` for another shape, a key that is never synced (`corescope_channel_*`, `live-channel-colors`, `meshcore-api-key`) or a key not in the allowlist; `413` when `doc` is over 256 KiB (body cap 264 KiB); `429` above 60 PUT requests per hour per user |
 | `DELETE /api/account/settings` | session | -> `{ok}`. The next `PUT` with `baseRevision` 0 starts a new document in a new generation |
-| `GET /api/account/export` | session | -> attachment `corescope-account-<YYYY-MM-DD>.json`: `{formatVersion: 1, exportedAt, instance, profile, sessions, companions, settings, proposals, notifications, audit, mail}`. `profile` is `{id, email, displayName, role, status, createdAt, lastLoginAt, emailBouncing, activatedAt, activatedBy}` (`activatedBy` is the admin id, `null` for a link activation); `sessions` `[{kind, label?, createdAt, lastSeenAt, userAgent?}]` (`kind` is `web` or `device`, `label` the device name); `companions` `[{pubkey, name, linkedAt}]`; `settings` `{revision, updatedAt, doc}` or `null`; `proposals` `[{kind, subject, status, note, createdAt, decidedAt}]`; `notifications` `{prefs: {enabled, events} or null, watches: [{pubkey, createdAt}], pushDevices: [{analyzerId, installationId, expiresAt}]}` (`pushDevices` are mobile push device links); `audit` `[{at, action, actorUserId, targetUserId, detail}]` (other accounts by id only); `mail` `[{to, purpose, sentAt, status, statusAt, reason?, events}]`. No row caps. No password hash, no session, link or unsubscribe token and no companion link challenge. Writes a `user.export` audit row afterwards |
+| `GET /api/account/export` | session | -> attachment `corescope-account-<YYYY-MM-DD>.json`: `{formatVersion: 1, exportedAt, instance, profile, sessions, companions, settings, proposals, notifications, audit, mail}`. `profile` is `{id, email, displayName, role, status, createdAt, lastLoginAt, emailBouncing, activatedAt, activatedBy}` (`activatedBy` is the admin id, `null` for a link activation); `sessions` `[{kind, label?, createdAt, lastSeenAt, userAgent?}]` (`kind` is `web` or `device`, `label` the device name); `companions` `[{pubkey, name, linkedAt}]`; `settings` `{revision, updatedAt, doc}` or `null`; `proposals` `[{kind, subject, status, note, createdAt, decidedAt}]`; `notifications` `{prefs: {enabled, events} or null, watches: [{pubkey, createdAt}], pushDevices: [{analyzerId, installationId, expiresAt}], pushover: {keyHint, enabled, validatedAt} or null}` (`pushDevices` are mobile push device links); `audit` `[{at, action, actorUserId, targetUserId, detail}]` (other accounts by id only); `mail` `[{to, purpose, sentAt, status, statusAt, reason?, events}]`. No row caps. No password hash, no session, link or unsubscribe token, no companion link challenge and no full Pushover user key (`keyHint` is its last 4 characters). Writes a `user.export` audit row afterwards |
 | `DELETE /api/account` | session | `{currentPassword}` -> `{ok, message}`. `409` you are the last admin |
 | `GET /api/admin/users?status=&role=&q=&bouncing=` | admin | -> `[adminUser]`, at most 1000, newest first. `status` is `pending`, `active` or `disabled`; `role` is `user` or `admin`; `bouncing=1` keeps only addresses whose mail bounces (any other value is `400`) |
 | `GET /api/admin/users/{id}` | admin | -> `{user, sessions, mail, audit, mailDeliveryStatus}`. `mailDeliveryStatus` is `false` when the provider (`smtp`) cannot report delivery events: mail shows as sent and there is nothing to refresh |
@@ -410,6 +411,46 @@ Paginated node list with filtering.
 - `declared_regions` is what the map's region-scope filter reads (#1862), together with `transported_scopes`. It is the same list the Scope Audit shows as `declaredRegions`, split and normalised by the same function, so the audit's region search and the map list a repeater under the same names. Its presence follows `scope_config_state`: set whenever that field is one of the four declared states. An absent field or a region missing from the list is not evidence that the repeater lacks that region.
 - `declared_regions_truncated` is set only when the newest declared answer was flagged as cut off (`node_declared_regions.truncated`), and the map popup then marks the declared list as truncated, as the Scope Audit does. It is never `false`: the `nodes.configured_scope` source does not record whether its size cap fired, so an absent field does not mean the list is complete.
 - `scope_config_state` carries the same four declared states as [GET /api/scope-audit](#get-apiscope-audit) and is computed the same way, from the newest declared-regions answer merged across collectors. The audit lists only repeaters that have answered; this field also classifies the ones that have not, which is what the map colours by. `"none"` means the answer is missing, not that the node is misconfigured: firmware drops scoped floods for regions it holds no key for, so a repeater with no region config and one nobody sends scoped traffic past are indistinguishable here. The four declared states are computed from stored data and do not depend on a window; `"observed"` and `"none"` are separated by `transported_scopes`, which the in-memory packet store accumulates over its retention window, so a node can move between them after a restart. The field is absent entirely when this database carries no declared-regions source at all, since "nobody has answered" is then a claim the schema cannot support.
+
+---
+
+## GET /api/nodes/neighbor-rank
+
+Leaderboard of nodes ranked by neighbour count (#2100). The Reach page's Rank card (`importance.degree_rank`, `importance.nodes_with_edges`) uses the same rank, so the two always agree.
+
+### Query Parameters
+
+| Param    | Type    | Required | Description |
+|----------|---------|----------|-------------|
+| `q`      | string  | no       | Trimmed, max 64 chars. Case-insensitive name substring, or pubkey prefix. |
+| `role`   | string  | no       | One of `repeater`, `room`, `companion`, `sensor`. |
+| `offset` | integer | no       | 0 to 1,000,000. Default 0. |
+| `limit`  | integer | no       | 1 to 200. Default 50. |
+| `focus`  | string  | no       | 64-hex pubkey, case-insensitive; anything else is `400`. When that node is in the filtered list, `offset` is ignored and the `limit`-aligned page containing it is returned (`offset = index / limit * limit`). Otherwise `offset` applies. |
+
+A bad value returns `400`. `503` when the degree snapshot is unavailable.
+
+### Response `200`
+
+```jsonc
+{
+  "entries": [
+    { "rank": number, "pubkey": string (lowercase hex), "name": string,
+      "role": string, "neighbors": number }
+  ],                                     // never null
+  "total": number,                       // entries matching q/role, before paging
+  "offset": number,                      // offset of entries[0] in the filtered list (the focus page's when focus matched)
+  "ranked": number,                      // size of the visible ranked population
+  "snapshot_at": string (RFC3339 UTC)    // time of the degree snapshot
+}
+```
+
+**Rank rules:**
+- `neighbors` is the all-time count of distinct `neighbor_edges` rows touching the node. It is a historical neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
+- Population: nodes that have a row in the node cache and at least one edge and are visible by the same rule `/api/nodes` uses (blacklist, hidden name prefixes, geo_filter). A pubkey with no nodes row is never ranked (its name cannot be checked against the hidden prefixes). Only edges whose both ends are valid 64-hex pubkeys count toward `neighbors`; rows with an empty or short key are ignored. Hidden nodes are neither listed nor counted in `ranked`.
+- Order: neighbours descending, then pubkey ascending. Ties share a rank (competition ranking: 1, 1, 3).
+- `q` and `role` narrow the list but never renumber it: each entry keeps its rank in the whole population.
+- Degrees come from a snapshot refreshed at most every 60 seconds; the ranked view is rebuilt when the snapshot, the visibility rules or the node cache change (a rename into a hidden prefix applies after the next node-cache refresh, at most 30 s). Names and roles come from the node cache; a pubkey with no nodes row has empty `name` and `role`.
 
 ---
 
@@ -912,8 +953,8 @@ with missing or empty direction remain eligible.
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // all-time, from neighbor_edges
-    "degree_rank":        number,        // 1-based rank among nodes with edges
-    "nodes_with_edges":   number,
+    "degree_rank":        number,        // 1-based rank among visible nodes with edges (0 = not ranked); ties share a rank
+    "nodes_with_edges":   number,        // size of that visible population
     "relay_observations": number,        // windowed obs with this node anywhere in path
     "bidirectional_links":number,
     "direct_observers":   number
