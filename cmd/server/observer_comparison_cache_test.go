@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -316,16 +317,36 @@ func TestObserverComparisonColdQueueDeadlineAndRetry(t *testing.T) {
 
 func TestObserverComparisonScanDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var duration atomic.Int64
-		s := comparisonCacheFixture(t, func() int { time.Sleep(time.Duration(duration.Load())); return 1 })
+		s := comparisonCacheFixture(t, func() int { return 1 })
 		seedComparisonCache(t, s)
-		duration.Store(int64(35 * time.Second))
-		checkCachedComparison(t, getComparison(context.Background(), s, "pin", "AAA"), 1, "east")
-		duration.Store(int64(time.Minute))
-		if w := getComparison(context.Background(), s, "east", "BBB"); w.Code != http.StatusInternalServerError {
-			t.Errorf("scan exceeding the server write deadline: %d %s", w.Code, w.Body)
+		// Delay SQL on the real pool without sleeping inside a SQLite
+		// callback, which the driver cannot interrupt before it returns.
+		run := func(ref string, delay time.Duration) (*observerComparisonResponse, error) {
+			var readers []*sql.Conn
+			for range 4 {
+				c, err := s.db.conn.Conn(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				readers = append(readers, c)
+			}
+			released := make(chan struct{})
+			time.AfterFunc(delay, func() {
+				for _, c := range readers {
+					c.Close()
+				}
+				close(released)
+			})
+			result, err := s.cachedObserverComparison(context.Background(), ref)
+			<-released
+			return result, err
 		}
-		duration.Store(0)
+		if got, err := run("pin", 35*time.Second); err != nil || got == nil || got.ReferenceTotal != 1 {
+			t.Errorf("35-second cold scan: result %v, error %v", got, err)
+		}
+		if _, err := run("east", time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("scan exceeding the server write deadline: %v", err)
+		}
 		checkCachedComparison(t, getComparison(context.Background(), s, "east", "BBB"), 1, "west")
 	})
 }
