@@ -156,12 +156,14 @@ func TestInsertTransmission_TouchesOnlyFloodRelays(t *testing.T) {
 		routeType   int
 		payloadType int
 		rawHex      string
+		decodeError string
 		wantTouch   bool
 	}{
-		{"flood TXT_MSG", 1, 2, "09414b60", true},
-		{"transport flood TXT_MSG", 0, 2, "0811223344414b60", true},
-		{"direct TXT_MSG", 2, 2, "0a414b60", false},
-		{"direct TRACE", 2, 9, "260032", false},
+		{"flood TXT_MSG", 1, 2, "09414b60", "", true},
+		{"undecodable flood ADVERT", 1, 4, "11414b60", "too short for advert", false},
+		{"transport flood TXT_MSG", 0, 2, "0811223344414b60", "", true},
+		{"direct TXT_MSG", 2, 2, "0a414b60", "", false},
+		{"direct TRACE", 2, 9, "260032", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,6 +183,7 @@ func TestInsertTransmission_TouchesOnlyFloodRelays(t *testing.T) {
 			data := &PacketData{
 				Hash: "touch-" + tc.name, RouteType: tc.routeType, PayloadType: tc.payloadType,
 				RawHex: tc.rawHex, PathJSON: `["4b60"]`, ObserverID: "fixture-observer", Timestamp: rxTime,
+				DecodeError: tc.decodeError,
 			}
 			if _, err := store.InsertTransmission(data); err != nil {
 				t.Fatal(err)
@@ -247,5 +250,23 @@ func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T)
 	}
 	if got := store.Stats.RelayTouches.Load(); got != 1 {
 		t.Errorf("RelayTouches = %d, want 1 (the unique hop only)", got)
+	}
+}
+
+// The live frame behind the fix: a flood advert from SAO-VILASOFIA-CD6E whose
+// path byte read 0x36 (54 one-byte hops) instead of 0x06. BuildPacketData
+// must carry the decoder's verdict so its "hops" touch nobody.
+func TestBuildPacketData_CarriesDecodeError(t *testing.T) {
+	const raw = "11364549C95C19EFCD6E0CAC6E4DDC1B2DBCDAE199DB1AE41960D8A3F4E0FA18901BAB15C8EF86A3A631B56985D4F3F4F165982F20692F95A674130B20E628EA156C9488E2B1E2EA4E5A6B6F2EB7A401BCBD5671F43B40DD0BA3084F5F813D29A7DFDB7C3A232B26BC6C9D0D92ACFC96FED77C37FD53414F2D56494C41534F4649412D43443645"
+	decoded, err := DecodePacket(raw, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pd := BuildPacketData(&MQTTPacketMessage{Raw: raw}, decoded, "obs", "", nil)
+	if pd.DecodeError != "too short for advert" {
+		t.Fatalf("DecodeError = %q", pd.DecodeError)
+	}
+	if pathHopsTransmitted(pd) {
+		t.Error("a corrupted frame's path counted as transmitted hops")
 	}
 }
