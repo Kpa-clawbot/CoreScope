@@ -159,8 +159,9 @@ func TestResolveUserManagementAccountsDSN(t *testing.T) {
 		if set.dsn != c.want {
 			t.Errorf("%s: dsn = %q, want %q", c.name, set.dsn, c.want)
 		}
-		if set.dbPath != "/data/users.db" {
-			t.Errorf("%s: dbPath = %q", c.name, set.dbPath)
+		// filepath.Join builds it, so it is \data\users.db on Windows.
+		if want := filepath.FromSlash("/data/users.db"); set.dbPath != want {
+			t.Errorf("%s: dbPath = %q, want %q", c.name, set.dbPath, want)
 		}
 	}
 }
