@@ -2,7 +2,9 @@ package users
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 )
 
 func TestTryExclusiveSQLiteAlwaysOK(t *testing.T) {
@@ -63,7 +65,7 @@ func TestPostgresTryExclusive(t *testing.T) {
 
 	// Released connections go back to the pool without the lock: every
 	// pooled connection of a can take it again.
-	for i := 0; i < pgMaxOpenConns+1; i++ {
+	for i := 0; i < pgLockMaxOpenConns+1; i++ {
 		r, ok, err := a.TryExclusive(ctx, name)
 		if err != nil || !ok {
 			t.Fatalf("round %d = %v, %v; want ok", i, ok, err)
@@ -83,12 +85,12 @@ func TestPostgresTryExclusiveRefusalFreesConnection(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	defer release()
-	for i := 0; i < pgMaxOpenConns*2; i++ {
+	for i := 0; i < pgLockMaxOpenConns*2; i++ {
 		if _, ok, err := b.TryExclusive(ctx, name); err != nil || ok {
 			t.Fatalf("attempt %d = %v, %v", i, ok, err)
 		}
 	}
-	if n := b.db.Stats().InUse; n != 0 {
+	if n := b.lockDB.Stats().InUse; n != 0 {
 		t.Fatalf("connections in use after refusals = %d, want 0", n)
 	}
 }
@@ -103,4 +105,64 @@ func TestExclusiveLockKeyStable(t *testing.T) {
 	if exclusiveLockKey("a") == pgMigrateLockKey {
 		t.Fatal("collides with the migration lock")
 	}
+}
+
+// Held locks live in their own pool: more of them than the query pool has
+// connections leave queries working, and a full lock pool fails within
+// the caller's deadline instead of hanging.
+func TestPostgresExclusiveLocksDoNotStarveQueries(t *testing.T) {
+	st, _ := newPostgresTestStore(t)
+	u := activeUser(t, st, "a@example.org", "A")
+	prefix := "test-" + newPostgresTestSchema(t) + "-"
+	var releases []func()
+	t.Cleanup(func() {
+		for _, r := range releases {
+			r()
+		}
+	})
+	for i := range pgLockMaxOpenConns {
+		r, ok, err := st.TryExclusive(context.Background(), fmt.Sprint(prefix, i))
+		if err != nil || !ok {
+			t.Fatalf("lock %d: %v, %v", i, ok, err)
+		}
+		releases = append(releases, r)
+	}
+	if pgLockMaxOpenConns <= pgMaxOpenConns {
+		t.Fatalf("test needs more locks (%d) than query connections (%d)", pgLockMaxOpenConns, pgMaxOpenConns)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		if _, err := st.RelayState(); err != nil {
+			done <- err
+			return
+		}
+		_, err := st.GetByID(u.ID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("queries hung while locks were held")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, ok, err := st.TryExclusive(ctx, prefix+"one-too-many"); err == nil || ok {
+		t.Fatalf("full lock pool: %v, %v; want an error", ok, err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("full lock pool took %v to fail", took)
+	}
+	// A freed slot is usable again.
+	releases[0]()
+	r, ok, err := st.TryExclusive(context.Background(), prefix+"after-release")
+	if err != nil || !ok {
+		t.Fatalf("after a release: %v, %v", ok, err)
+	}
+	r()
 }

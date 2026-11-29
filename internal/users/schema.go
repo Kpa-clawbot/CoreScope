@@ -202,7 +202,106 @@ var migrations = [][]string{
 		`ALTER TABLE repeater_info ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`,
 		`UPDATE repeater_info SET revision = 1`,
 	},
-	// v11: rate-limit counters shared by server replicas (RateLimitHit), one
+	// v11: push relay bindings, pending link intents, and durable outbox.
+	{
+		`CREATE TABLE notification_push_bindings (
+			analyzer_id TEXT NOT NULL,
+			installation_id TEXT NOT NULL,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			binding_id TEXT NOT NULL,
+			proof_hash TEXT NOT NULL,
+			subscription_id TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			PRIMARY KEY (analyzer_id, installation_id),
+			UNIQUE (analyzer_id, subscription_id)
+		)`,
+		`CREATE INDEX notification_push_bindings_user ON notification_push_bindings(user_id, analyzer_id)`,
+		`CREATE INDEX notification_push_bindings_expiry ON notification_push_bindings(expires_at)`,
+		`CREATE TABLE notification_push_intents (
+			analyzer_id TEXT NOT NULL,
+			installation_id TEXT NOT NULL,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			binding_id TEXT NOT NULL,
+			proof_hash TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			PRIMARY KEY (analyzer_id, installation_id, user_id)
+		)`,
+		`CREATE INDEX notification_push_intents_user ON notification_push_intents(user_id, analyzer_id)`,
+		`CREATE INDEX notification_push_intents_expiry ON notification_push_intents(expires_at)`,
+		`CREATE TABLE notification_push_jobs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			analyzer_id TEXT NOT NULL,
+			operation TEXT NOT NULL CHECK (operation IN ('deliver','revoke')),
+			subscription_id TEXT NOT NULL,
+			user_id INTEGER NOT NULL DEFAULT 0,
+			event_id TEXT NOT NULL DEFAULT '',
+			event TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT '',
+			node_pubkey TEXT NOT NULL DEFAULT '',
+			occurred_at INTEGER NOT NULL DEFAULT 0,
+			expires_at INTEGER NOT NULL,
+			next_at INTEGER NOT NULL DEFAULT 0,
+			attempts INTEGER NOT NULL DEFAULT 0,
+			node_name TEXT NOT NULL DEFAULT '',
+			UNIQUE (analyzer_id, subscription_id, event_id)
+		)`,
+		`CREATE INDEX notification_push_jobs_due ON notification_push_jobs(analyzer_id, next_at, id)`,
+		`CREATE INDEX notification_push_jobs_expiry ON notification_push_jobs(expires_at)`,
+		`CREATE INDEX notification_push_jobs_watch ON notification_push_jobs(user_id, node_pubkey, event)`,
+		`CREATE TRIGGER notification_push_bindings_revoke AFTER DELETE ON notification_push_bindings BEGIN
+			DELETE FROM notification_push_jobs
+				WHERE analyzer_id = OLD.analyzer_id AND subscription_id = OLD.subscription_id AND operation = 'deliver';
+			INSERT OR IGNORE INTO notification_push_jobs (analyzer_id, operation, subscription_id, expires_at)
+				VALUES (OLD.analyzer_id, 'revoke', OLD.subscription_id, OLD.expires_at);
+		END`,
+		`CREATE TRIGGER notification_push_watch_removed AFTER DELETE ON notification_watches BEGIN
+			DELETE FROM notification_push_jobs WHERE user_id = OLD.user_id AND node_pubkey = OLD.pubkey;
+		END`,
+		`CREATE TRIGGER notification_push_events_changed AFTER UPDATE OF events ON notification_prefs BEGIN
+			DELETE FROM notification_push_jobs WHERE user_id = OLD.user_id
+				AND instr(',' || NEW.events || ',', ',' || event || ',') = 0;
+		END`,
+	},
+	// v12: Pushover, a per-user destination: the user's key, a queue of
+	// rendered messages, and a log of sends for the monthly cap and the
+	// per-user daily limit. A deleted user's sends still count toward the cap.
+	{
+		`CREATE TABLE notification_pushover (
+			user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			user_key TEXT NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			validated_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE notification_pushover_jobs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			title TEXT NOT NULL,
+			message TEXT NOT NULL,
+			url TEXT NOT NULL DEFAULT '',
+			url_title TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL,
+			next_at INTEGER NOT NULL DEFAULT 0,
+			attempts INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX notification_pushover_jobs_due ON notification_pushover_jobs(next_at, id)`,
+		`CREATE INDEX notification_pushover_jobs_user ON notification_pushover_jobs(user_id)`,
+		`CREATE TABLE notification_pushover_sent (
+			user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+			sent_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX notification_pushover_sent_at ON notification_pushover_sent(sent_at)`,
+		`CREATE INDEX notification_pushover_sent_user ON notification_pushover_sent(user_id, sent_at)`,
+		`CREATE TRIGGER notification_pushover_changed AFTER UPDATE OF enabled, user_key ON notification_pushover
+			WHEN NEW.enabled = 0 OR NEW.user_key != OLD.user_key BEGIN
+			DELETE FROM notification_pushover_jobs WHERE user_id = OLD.user_id;
+		END`,
+		`CREATE TRIGGER notification_pushover_removed AFTER DELETE ON notification_pushover BEGIN
+			DELETE FROM notification_pushover_jobs WHERE user_id = OLD.user_id;
+		END`,
+	},
+	// v13: rate-limit counters shared by server replicas (RateLimitHit), one
 	// row per key and fixed window (window_start in Unix seconds).
 	{
 		`CREATE TABLE rate_limits (
@@ -211,6 +310,38 @@ var migrations = [][]string{
 			hits INTEGER NOT NULL,
 			PRIMARY KEY (key, window_start)
 		)`,
+	},
+	// v14: push relay state shared by every server replica (relay_state.go),
+	// replacing the <users.db>.push-relay*.json files, and the one-time
+	// tokens of "Connect Pushover" round trips. Credentials and the proof
+	// seed hold sealed text (SecretBox) or, on SQLite without a key,
+	// "plain:" + the value.
+	{
+		`CREATE TABLE push_relay_state (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			public_origin TEXT NOT NULL DEFAULT '',
+			relay_origin TEXT NOT NULL DEFAULT '',
+			analyzer_id TEXT NOT NULL DEFAULT '',
+			sender_credential TEXT NOT NULL DEFAULT '',
+			platforms TEXT NOT NULL DEFAULT '',
+			phase INTEGER NOT NULL DEFAULT 0 CHECK (phase BETWEEN 0 AND 3),
+			revision INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE push_relay_pending (
+			relay_origin TEXT PRIMARY KEY,
+			public_origin TEXT NOT NULL,
+			sender_credential TEXT NOT NULL,
+			proof_seed TEXT NOT NULL DEFAULT '',
+			proof_until INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE notification_pushover_subscriptions (
+			token_hash TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			expires_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX notification_pushover_subscriptions_user ON notification_pushover_subscriptions(user_id)`,
 	},
 }
 

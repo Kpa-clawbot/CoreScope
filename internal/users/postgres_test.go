@@ -380,9 +380,10 @@ func TestSnapshotUnsupportedOnPostgres(t *testing.T) {
 	}
 }
 
-// The Postgres baseline has SQLite v8's tables, columns (in order, with the
-// same NOT NULL), defaults and indexes; mail_events.rowid is the one
-// addition (SQLite's implicit rowid).
+// The Postgres schema has SQLite's tables, columns (in order, with the
+// same NOT NULL), defaults, indexes and trigger names; the rowid of
+// mail_events and notification_pushover_sent is the one addition (SQLite's
+// implicit rowid).
 func TestPostgresSchemaMatchesSQLite(t *testing.T) {
 	lite, _ := newSQLiteTestStore(t)
 	pg, _ := newPostgresTestStore(t)
@@ -394,9 +395,11 @@ func TestPostgresSchemaMatchesSQLite(t *testing.T) {
 	}
 	liteCols := map[string][]col{}
 	// A primary-key column counts as NOT NULL: Postgres makes it so, and
-	// the store never writes NULL into one on SQLite either.
+	// the store never writes NULL into one on SQLite either. SQLite's own
+	// tables (sqlite_sequence, for AUTOINCREMENT) have no counterpart.
 	rows, err := lite.db.Query(`SELECT m.name, p.name, p."notnull" OR p.pk > 0, COALESCE(p.dflt_value, '')
-		FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table' ORDER BY m.name, p.cid`)
+		FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite\_%' ESCAPE '\'
+		ORDER BY m.name, p.cid`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +424,7 @@ func TestPostgresSchemaMatchesSQLite(t *testing.T) {
 		if err := rows.Scan(&table, &c.name, &c.notNull, &c.dflt); err != nil {
 			t.Fatal(err)
 		}
-		if table == "mail_events" && c.name == "rowid" {
+		if (table == "mail_events" || table == "notification_pushover_sent") && c.name == "rowid" {
 			continue
 		}
 		// Postgres prints text defaults with a cast: 'user'::text.
@@ -457,6 +460,14 @@ func TestPostgresSchemaMatchesSQLite(t *testing.T) {
 		AND indexname NOT LIKE '%\_pkey' AND indexname NOT LIKE '%\_key'`)
 	if fmt.Sprint(liteIdx) != fmt.Sprint(pgIdx) {
 		t.Fatalf("indexes differ:\nsqlite   %v\npostgres %v", liteIdx, pgIdx)
+	}
+	// Each SQLite trigger has a Postgres trigger of its name (their effect:
+	// notify_triggers_test.go).
+	liteTrg := names(lite, `SELECT name FROM sqlite_master WHERE type = 'trigger'`)
+	pgTrg := names(pg, `SELECT t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND NOT t.tgisinternal`)
+	if len(liteTrg) == 0 || fmt.Sprint(liteTrg) != fmt.Sprint(pgTrg) {
+		t.Fatalf("triggers differ:\nsqlite   %v\npostgres %v", liteTrg, pgTrg)
 	}
 }
 

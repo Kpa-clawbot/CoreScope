@@ -58,6 +58,12 @@ const (
 	// pgMaxOpenConns bounds the pool. Account traffic is small; more than
 	// one connection keeps a slow request from queueing all others.
 	pgMaxOpenConns = 8
+	// pgLockMaxOpenConns bounds the advisory-lock pool (Store.lockDB):
+	// each held TryExclusive lock pins one of its connections, so it is
+	// kept apart from the pool that serves queries, which the lock
+	// holders need too. Beyond it TryExclusive fails when its ctx ends.
+	pgLockMaxOpenConns = 16
+	pgLockMaxIdleConns = 2
 )
 
 // OpenPostgres opens the account store in schema corescope_users of the
@@ -107,7 +113,16 @@ func openPostgres(dsn, schema string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(pgMaxOpenConns)
 	db.SetMaxIdleConns(pgMaxOpenConns)
-	s := &Store{db: db, now: time.Now, pg: true, closeHook: func() { stdlib.UnregisterConnConfig(name) }}
+	// Same connection config (and so search_path); opens lazily.
+	lockDB, err := sql.Open(dbx.PostgresDriverName, name)
+	if err != nil {
+		db.Close()
+		stdlib.UnregisterConnConfig(name)
+		return nil, fmt.Errorf("users: open postgres: %w", err)
+	}
+	lockDB.SetMaxOpenConns(pgLockMaxOpenConns)
+	lockDB.SetMaxIdleConns(pgLockMaxIdleConns)
+	s := &Store{db: db, lockDB: lockDB, now: time.Now, pg: true, closeHook: func() { stdlib.UnregisterConnConfig(name) }}
 	ctx := context.Background()
 	if err := dbx.PingWithRetry(ctx, db, dbx.ConnectWait); err != nil {
 		s.Close()

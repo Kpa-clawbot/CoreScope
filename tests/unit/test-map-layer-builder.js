@@ -7,7 +7,9 @@
  *   - MC_buildTileLayer: raster options, refUrl grouping, vector fallback
  *   - layer-control labels are plain text (S2)
  *   - MC_attachAutoTiles: build, in-place update, rebuild, theme flip, no-op,
- *     destroy, several maps on one page
+ *     destroy, several maps on one page; no Auto tiles on a picker map that
+ *     loads with a saved pick; another tab's pick (maps with / without a
+ *     picker)
  *
  * Runs via: node tests/unit/test-map-layer-builder.js
  */
@@ -638,6 +640,246 @@ test('picker: an explicit pick survives the fromConfig rebuild (light entry in d
   assert.ok(!map.hasLayer(c5.baseMaps['carto-light']));
 });
 
+// A map that, like Leaflet, starts a tile layer's tiles when it joins the map
+// (directly, or inside a group that is on the map) and fires the layer's
+// 'add' event. `requested` lists the tile URLs started, in order.
+function makeTrackingMap() {
+  const m = makeMap();
+  m.requested = [];
+  function start(l) {
+    if (!l) return;
+    if (l.kind === 'tile') { m.requested.push(l._url); return; }
+    if (l.kind !== 'group') return;
+    l._layers.forEach(start);
+    if (l._mcTracked) return;
+    l._mcTracked = true;
+    const groupAdd = l.addLayer;
+    l.addLayer = (x) => { const on = m._layers.includes(l) && !l._layers.includes(x); groupAdd(x); if (on) start(x); return l; };
+  }
+  const mapAdd = m.addLayer;
+  m.addLayer = (l) => {
+    if (m._layers.includes(l)) return m;
+    mapAdd(l);
+    start(l);
+    if (l._events && typeof l._events.add === 'function') l._events.add();
+    return m;
+  };
+  return m;
+}
+const CARTO = /basemaps\.cartocdn\.com/;
+const OSMFR = /openstreetmap\.fr\/hot/;
+const count = (list, re) => list.filter(u => re.test(u)).length;
+
+// A picker map loading with a saved pick shows the pick: the Auto group's
+// theme map is never started only to be replaced (#2444).
+test('pinned picker load: no Auto tiles started; picking Auto then shows the theme map', () => {
+  const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { osmfr: { enabled: true } } } } });
+  s.w.localStorage.setItem('mc-tile-pinned', 'osmfr-hot');
+  const map = makeTrackingMap();
+  const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
+  const c = s.stats.controls[s.stats.controls.length - 1];
+  assert.ok(map.hasLayer(c.baseMaps['osmfr-hot']), 'the pick is shown');
+  assert.ok(!map._layers.includes(h.group), 'Auto group not on the map');
+  assert.strictEqual(count(map.requested, CARTO), 0, 'Auto tiles started: ' + map.requested.join(' '));
+  assert.ok(count(map.requested, OSMFR) > 0, 'pinned tiles started');
+  assert.strictEqual(h.group.getLayers().length, 0, 'Auto group empty after attach');
+  // A theme flip while the pick is shown starts nothing for Auto either.
+  s.setTheme('dark');
+  assert.strictEqual(h.group.getLayers().length, 0, 'Auto group empty after a theme flip');
+  s.setTheme('light');
+  assert.strictEqual(count(map.requested, CARTO), 0, 'theme flip started Auto tiles');
+  // Nor does a pick saved in another tab.
+  pinFromOtherTab(s, 'osmfr-cyclosm');
+  assert.strictEqual(h.group.getLayers().length, 0, 'Auto group empty after a cross-tab pin');
+  assert.ok(!map._layers.includes(h.group), 'Auto group still off the map');
+  // The user picks Auto: Leaflet swaps the layers, then fires baselayerchange.
+  // The Auto layer is built as the group joins the map, before that event.
+  map.removeLayer(c.baseMaps['osmfr-hot']);
+  map.addLayer(h.group);
+  assert.strictEqual(h.group.getLayers().length, 1, 'Auto layer built when the group joins the map');
+  assert.strictEqual(count(map.requested, CARTO), 1, 'and its tiles started');
+  map._handlers.baselayerchange({ name: '__auto__', layer: h.group });
+  assert.strictEqual(s.w.MC_getPinnedTileProvider(), null, 'Auto clears the pin');
+  assert.strictEqual(h.group._layers.length, 1, 'one Auto layer');
+  assert.ok(/light_all/.test(tilesOf(h.group._layers[0])[0]._url), 'Auto shows the theme map');
+  assert.strictEqual(count(map.requested, CARTO), 1, 'the theme map is started once');
+  // From here Auto follows the theme as before.
+  s.setTheme('dark');
+  assert.ok(/dark_all/.test(tilesOf(h.group._layers[0])[0]._url), 'dark after a flip');
+  h.destroy();
+  assert.ok(!map._layers.includes(h.group), 'destroy removes the group');
+});
+
+// The theme's map being a vector entry changes nothing: MapLibre is not
+// loaded for a hidden Auto group.
+test('pinned picker load: a vector theme default is not built (no MapLibre) while the pin stands', () => {
+  const s = makeSandbox({ theme: 'light', mapCfg: { tiles: {
+    providers: { osmfr: { enabled: true } },
+    custom: [{ id: 'vec', url: 'https://v.example/style.json', format: 'vector', type: 'light' }],
+    lightDefault: 'custom-vec',
+  } } });
+  const built = [];
+  s.w.MC_buildVectorLayer = (desc, o) => { built.push(desc.url); return o.fallback(); };
+  assert.strictEqual(s.w.MC_resolveTile(false, { ignorePin: true }).format, 'vector', 'the theme default is the vector entry');
+  s.w.localStorage.setItem('mc-tile-pinned', 'osmfr-hot');
+  const map = makeTrackingMap();
+  const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
+  const c = s.stats.controls[s.stats.controls.length - 1];
+  assert.ok(map.hasLayer(c.baseMaps['osmfr-hot']), 'the pick is shown');
+  assert.strictEqual(built.length, 0, 'vector builder called on attach');
+  s.setTheme('dark');
+  s.setTheme('light');
+  assert.strictEqual(built.length, 0, 'vector builder called on a theme flip');
+  pinFromOtherTab(s, 'osmfr-cyclosm');
+  assert.strictEqual(built.length, 0, 'vector builder called on a cross-tab pin');
+  assert.strictEqual(h.group.getLayers().length, 0, 'Auto group empty');
+  // Auto picked: now, and only now, the vector layer is built, once.
+  map.removeLayer(c.baseMaps['osmfr-hot']);
+  map.addLayer(h.group);
+  map._handlers.baselayerchange({ name: '__auto__', layer: h.group });
+  assert.deepStrictEqual(built, ['https://v.example/style.json'], 'built once when Auto is shown');
+  assert.strictEqual(h.group.getLayers().length, 1);
+  h.destroy();
+});
+
+test('pinned picker load: a config that turns the pin off shows Auto; turning it back on restores the pick', () => {
+  const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { osmfr: { enabled: true } } } } });
+  s.w.localStorage.setItem('mc-tile-pinned', 'osmfr-hot');
+  const map = makeTrackingMap();
+  const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
+  assert.strictEqual(count(map.requested, CARTO), 0);
+  s.w.MC_MAP_CFG = { tiles: { providers: {} } };
+  s.w.MC_initTileRegistry(true);
+  assert.ok(map._layers.includes(h.group), 'pin off: Auto shown');
+  assert.strictEqual(h.group._layers.length, 1);
+  assert.ok(/light_all/.test(tilesOf(h.group._layers[0])[0]._url), 'the theme map');
+  assert.strictEqual(count(map.requested, CARTO), 1, 'started once');
+  s.w.MC_MAP_CFG = { tiles: { providers: { osmfr: { enabled: true } } } };
+  s.w.MC_initTileRegistry(true);
+  const c = s.stats.controls[s.stats.controls.length - 1];
+  assert.ok(map.hasLayer(c.baseMaps['osmfr-hot']), 'the pick is back');
+  assert.ok(!map._layers.includes(h.group), 'Auto off again');
+  h.destroy();
+});
+
+test('loads without a pin, and maps without a picker, build and show Auto at once as before', () => {
+  const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { osmfr: { enabled: true } } } } });
+  const picker = makeTrackingMap();
+  const hp = s.w.MC_attachAutoTiles(picker, { controlPosition: 'topleft' });
+  assert.ok(picker._layers.includes(hp.group) && hp.group._layers.length === 1, 'no pin: Auto on the map');
+  assert.strictEqual(count(picker.requested, CARTO), 1, 'no pin: the theme map is started');
+  s.w.localStorage.setItem('mc-tile-pinned', 'osmfr-hot');
+  const plain = makeTrackingMap();
+  const hn = s.w.MC_attachAutoTiles(plain, {});
+  assert.ok(plain._layers.includes(hn.group), 'no picker: group on the map');
+  assert.strictEqual(count(plain.requested, OSMFR), 1, 'no picker: follows the pin');
+  assert.strictEqual(count(plain.requested, CARTO), 0);
+  hp.destroy(); hn.destroy();
+});
+
+// Another tab saves a pick: storage already holds it, then 'storage' arrives.
+function pinFromOtherTab(s, value) {
+  if (value === null) s.ctx.localStorage.removeItem('mc-tile-pinned');
+  else s.ctx.localStorage.setItem('mc-tile-pinned', value);
+  s.w.dispatchEvent({ type: 'storage', key: 'mc-tile-pinned', newValue: value, oldValue: null });
+}
+const urlsOf = (g) => g._layers.map(l => tilesOf(l)[0]._url).join(' ');
+
+test('cross-tab pin: a map without a picker follows it and returns to the theme map on Auto', () => {
+  const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { osmfr: { enabled: true } } } } });
+  const plain = makeMap();
+  const h = s.w.MC_attachAutoTiles(plain, {});
+  assert.ok(CARTO.test(urlsOf(h.group)));
+  pinFromOtherTab(s, 'osmfr-hot');
+  assert.ok(OSMFR.test(urlsOf(h.group)), 'follows the pin: ' + urlsOf(h.group));
+  pinFromOtherTab(s, null);
+  assert.ok(/light_all/.test(urlsOf(h.group)), 'Auto: the theme map again: ' + urlsOf(h.group));
+  pinFromOtherTab(s, 'carto-dark'); // a dark pin in light: not followed
+  assert.ok(/light_all/.test(urlsOf(h.group)), 'non-fitting pin ignored');
+  h.destroy();
+});
+
+test('cross-tab pin: a picker map keeps its layer, radio and hidden Auto group; nothing is written', () => {
+  const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { osmfr: { enabled: true } } } } });
+  const auto = makeMap();
+  const ha = s.w.MC_attachAutoTiles(auto, { controlPosition: 'topleft' });
+  const explicit = makeMap();
+  const he = s.w.MC_attachAutoTiles(explicit, { controlPosition: 'topleft' });
+  const ce = s.stats.controls[s.stats.controls.length - 1];
+  explicit.addLayer(ce.baseMaps['carto-voyager']);
+  ce.baseMaps['carto-voyager']._events.add();
+  explicit._handlers.baselayerchange({ name: 'carto-voyager', layer: ce.baseMaps['carto-voyager'] });
+  explicit.removeLayer(he.group);
+  const controls = s.stats.controls.length;
+  const before = [auto._layers.slice(), explicit._layers.slice(), ha.group._layers[0], he.group._layers[0]];
+  let writes = 0;
+  const ls = s.ctx.localStorage, set = ls.setItem, rm = ls.removeItem;
+  for (const v of ['osmfr-hot', 'eox-s2-2025', null, 'osmfr-cyclosm']) {
+    if (v === null) rm.call(ls, 'mc-tile-pinned'); else set.call(ls, 'mc-tile-pinned', v);
+    ls.setItem = (k, x) => { writes++; return set.call(ls, k, x); };
+    ls.removeItem = (k) => { writes++; return rm.call(ls, k); };
+    s.w.dispatchEvent({ type: 'storage', key: 'mc-tile-pinned', newValue: v, oldValue: null });
+    ls.setItem = set; ls.removeItem = rm;
+  }
+  assert.strictEqual(writes, 0, 'no write-back');
+  assert.strictEqual(s.stats.controls.length, controls, 'no picker rebuilt');
+  assert.deepStrictEqual(auto._layers, before[0], 'Auto map: same layers');
+  assert.deepStrictEqual(explicit._layers, before[1], 'explicit map: same layers');
+  assert.ok(explicit.hasLayer(ce.baseMaps['carto-voyager']) && !explicit._layers.includes(he.group), 'explicit pick stays');
+  assert.strictEqual(ha.group._layers[0], before[2]);
+  assert.ok(/light_all/.test(urlsOf(ha.group)) && /light_all/.test(urlsOf(he.group)), 'Auto groups stay the theme map');
+  assert.strictEqual(explicit.tilePane.getAttribute('data-explicit-layer'), 'true');
+  ha.destroy(); he.destroy();
+});
+
+// Storage cleared in another tab (key null) drops the ticked overlays here,
+// as it drops the pin; another storage area's events are not this module's.
+test('cross-tab overlays: localStorage cleared (key null) re-syncs them; sessionStorage events do not', () => {
+  for (const withArea of [true, false]) {
+    const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { eox: { enabled: true } } } } });
+    const map = makeMap();
+    const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
+    const labelsOn = () => map._layers.filter(l => l.kind === 'tile' && l._url === s.w.MC_TILE_OVERLAYS['eox-labels'].url).length;
+    assert.ok(s.w.MC_setTileOverlay('eox-labels', true));
+    assert.strictEqual(labelsOn(), 1, 'ticked overlay on the map');
+    const ls = s.w.localStorage, session = makeStorage();
+    ls.removeItem('mc-tile-overlays');
+    s.w.dispatchEvent({ type: 'storage', key: null, newValue: null, oldValue: null, storageArea: session });
+    s.w.dispatchEvent({ type: 'storage', key: 'mc-tile-overlays', newValue: null, oldValue: null, storageArea: session });
+    assert.strictEqual(labelsOn(), 1, 'a sessionStorage event re-synced the overlays');
+    const ev = { type: 'storage', key: null, newValue: null, oldValue: null };
+    if (withArea) ev.storageArea = ls;
+    s.w.dispatchEvent(ev);
+    assert.strictEqual(labelsOn(), 0, 'storageArea ' + (withArea ? 'localStorage' : 'absent') + ': overlay still on the map');
+    h.destroy();
+  }
+});
+
+// An overlay tick whose save failed (quota) is this tab's newest copy, but a
+// newer value from another tab, or storage cleared there, supersedes it, as
+// for the pin.
+test('cross-tab overlays: a newer value or a clear from another tab supersedes an unsaved tick', () => {
+  for (const other of ['cleared', 'newer']) {
+    const s = makeSandbox({ theme: 'light', mapCfg: { tiles: { providers: { eox: { enabled: true } } } } });
+    const map = makeMap();
+    const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
+    const labelsOn = () => map._layers.filter(l => l.kind === 'tile' && l._url === s.w.MC_TILE_OVERLAYS['eox-labels'].url).length;
+    const ls = s.w.localStorage, set = ls.setItem;
+    ls.setItem = (k, v) => { if (k === 'mc-tile-overlays') throw new Error('QuotaExceededError'); return set.call(ls, k, v); };
+    assert.ok(s.w.MC_setTileOverlay('eox-labels', true));
+    ls.setItem = set;
+    assert.strictEqual(labelsOn(), 1, 'unsaved tick still drawn here');
+    if (other === 'cleared') {
+      s.w.dispatchEvent({ type: 'storage', key: null, newValue: null, oldValue: null, storageArea: ls });
+    } else {
+      set.call(ls, 'mc-tile-overlays', '[]');
+      s.w.dispatchEvent({ type: 'storage', key: 'mc-tile-overlays', newValue: '[]', oldValue: null, storageArea: ls });
+    }
+    assert.strictEqual(labelsOn(), 0, other + ' in another tab: the unsaved tick still wins');
+    h.destroy();
+  }
+});
+
 // Static/secondary maps pass { raster: true }: a vector desc builds its
 // raster fallback directly and MapLibre is never touched.
 test('MC_buildTileLayer({ raster: true }): vector -> raster fallback without MapLibre; raster unchanged', () => {
@@ -683,6 +925,173 @@ test('attach: two maps on one page are independent', () => {
   assert.strictEqual(h1.group._layers.length, 1);
   assert.strictEqual(h1.group._layers[0].kind, 'tile', 'map 1 left alone');
   assert.ok(m2._layers.includes(h2.group));
+});
+
+// The expanded list fits the visible map (above bottomInset) and scrolls;
+// Leaflet alone measured the whole map, under the Live replay bar.
+test('picker: the expanded list fits above the bottom inset and scrolls', () => {
+  const s = makeSandbox();
+  const cls = (el) => el._cls || (el._cls = new Set());
+  s.ctx.L.DomUtil = {
+    hasClass: (el, c) => cls(el).has(c),
+    addClass: (el, c) => { cls(el).add(c); },
+    removeClass: (el, c) => { cls(el).delete(c); },
+  };
+  const layers = s.ctx.L.control.layers;
+  s.ctx.L.control.layers = function () {
+    const c = layers.apply(this, arguments);
+    c._container = {};
+    c._section = { style: { height: '' }, scrollHeight: 800, getBoundingClientRect: () => ({ top: 176 }) };
+    c.expand = function () { cls(c._container).add('leaflet-control-layers-expanded'); return c; };
+    return c;
+  };
+  let bottom = 900;
+  s.w.innerHeight = 900;
+  const map = makeMap();
+  map.getContainer = () => ({ getBoundingClientRect: () => ({ bottom }) });
+  const boxes = [];
+  const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topright', bottomInset: (box) => { boxes.push(box); return 80; } });
+  const c = s.stats.controls[0];
+  const sec = c._section;
+  map._handlers.resize();
+  assert.strictEqual(sec.style.height, '', 'collapsed: untouched');
+  c.expand();
+  assert.strictEqual(sec.style.height, (900 - 80 - 176 - 12) + 'px');
+  assert.ok(cls(sec).has('leaflet-control-layers-scrollbar'), 'scrolls');
+  assert.strictEqual(boxes[0].top, 176, 'bottomInset gets the list box');
+  s.w.innerHeight = 1300; bottom = 1300;
+  map._handlers.resize();
+  assert.strictEqual(sec.style.height, '', 'fits a taller window');
+  assert.ok(!cls(sec).has('leaflet-control-layers-scrollbar'));
+  bottom = 700; // the map ends above the viewport's bottom
+  map._handlers.resize();
+  assert.strictEqual(sec.style.height, (700 - 176 - 12) + 'px');
+  h.destroy();
+  assert.ok(!map._handlers.resize, 'resize handler removed');
+});
+
+// One picker fixture for the fit tests: an expandable control with a
+// measurable list, an _update Leaflet calls on re-render, and a map whose
+// resize handlers are counted.
+function fitFixture(opts) {
+  opts = opts || {};
+  const s = makeSandbox();
+  const cls = (el) => el._cls || (el._cls = new Set());
+  s.ctx.L.DomUtil = {
+    hasClass: (el, c) => cls(el).has(c),
+    addClass: (el, c) => { cls(el).add(c); },
+    removeClass: (el, c) => { cls(el).delete(c); },
+  };
+  const layers = s.ctx.L.control.layers;
+  const list = { top: 100, left: 600, right: 800 };
+  s.ctx.L.control.layers = function () {
+    const c = layers.apply(this, arguments);
+    c._container = {};
+    // Like a browser, clearing the height (list no longer scrolls) resets scrollTop.
+    let height = '';
+    const sec = {
+      scrollHeight: 800, scrollTop: 0,
+      getBoundingClientRect: () => ({ top: list.top, left: list.left, right: list.right, height: 1, width: 200 }),
+    };
+    sec.style = {
+      get height() { return height; },
+      set height(v) { height = v; if (!v) sec.scrollTop = 0; },
+    };
+    c._section = sec;
+    c.expand = function () { cls(c._container).add('leaflet-control-layers-expanded'); return c; };
+    c._update = function () { c.updates = (c.updates || 0) + 1; };
+    return c;
+  };
+  s.w.innerHeight = opts.vh || 900;
+  const map = makeMap();
+  const resize = [];
+  map.on = (e, fn) => { if (e === 'resize') resize.push(fn); else map._handlers[e] = fn; };
+  map.off = (e, fn) => { if (e === 'resize') { const i = resize.indexOf(fn); if (i >= 0) resize.splice(i, 1); } else if (map._handlers[e] === fn) delete map._handlers[e]; };
+  let bottom = opts.mapBottom || s.w.innerHeight;
+  map.getContainer = () => ({ getBoundingClientRect: () => ({ bottom }) });
+  if (opts.corners) map._controlCorners = opts.corners;
+  const h = s.w.MC_attachAutoTiles(map, { controlPosition: 'topright', bottomInset: opts.bottomInset });
+  const ctl = () => s.stats.controls[s.stats.controls.length - 1];
+  return { s, map, h, ctl, cls, resize, list, setBottom: (b) => { bottom = b; } };
+}
+
+test('MC_coveredBelow: only rects below the list top and in its columns count', () => {
+  const s = makeSandbox();
+  const list = { top: 100, left: 600, right: 800 };
+  const r = (top, left, right, height) => ({ top, left, right, height: height == null ? 40 : height, width: right - left });
+  assert.strictEqual(s.w.MC_coveredBelow(list, [], 900), 0, 'nothing below');
+  assert.strictEqual(s.w.MC_coveredBelow(list, [r(820, 0, 1000)], 900), 80, 'full-width bar');
+  assert.strictEqual(s.w.MC_coveredBelow(list, [r(820, 0, 1000), r(600, 700, 1000)], 900), 300, 'the highest one wins');
+  assert.strictEqual(s.w.MC_coveredBelow(list, [r(600, 0, 600)], 900), 0, 'left of the list');
+  assert.strictEqual(s.w.MC_coveredBelow(list, [r(600, 800, 1000)], 900), 0, 'right of the list');
+  assert.strictEqual(s.w.MC_coveredBelow(list, [r(50, 600, 800)], 900), 0, 'starts above the list (beside it, not below)');
+  assert.strictEqual(s.w.MC_coveredBelow(list, [r(600, 600, 800, 0)], 900), 0, 'zero-size box');
+});
+
+test('MC_layerListInset skips hidden, invisible and faded-out elements', () => {
+  const s = makeSandbox();
+  const list = { top: 100, left: 600, right: 800 };
+  const el = (top, style) => ({ _style: style || {}, getBoundingClientRect: () => ({ top, left: 0, right: 1000, height: 40, width: 1000 }) });
+  s.w.getComputedStyle = (e) => Object.assign({ display: 'block', visibility: 'visible', opacity: '1' }, e._style);
+  assert.strictEqual(s.w.MC_layerListInset(list, [el(700)], 900), 200);
+  assert.strictEqual(s.w.MC_layerListInset(list, [el(500, { visibility: 'hidden' }), el(700)], 900), 200, 'visibility:hidden');
+  assert.strictEqual(s.w.MC_layerListInset(list, [el(500, { opacity: '0' }), el(700)], 900), 200, 'faded out (.live-legend.hidden)');
+  assert.strictEqual(s.w.MC_layerListInset(list, [el(500, { display: 'none' })], 900), 0, 'display:none');
+  s.w.innerHeight = 1000;
+  assert.strictEqual(s.w.MC_layerListInset(list, [el(700)]), 300, 'defaults to window.innerHeight');
+});
+
+test('picker: the list keeps clear of the map\'s bottom-corner controls in its columns', () => {
+  const box = (top, left, right) => ({ getBoundingClientRect: () => ({ top, left, right, height: 900 - top, width: right - left }) });
+  const f = fitFixture({ corners: { bottomleft: { children: [box(500, 0, 300)] }, bottomright: { children: [box(840, 400, 1000)] } } });
+  f.ctl().expand();
+  assert.strictEqual(f.ctl()._section.style.height, (840 - 100 - 12) + 'px', 'stops above the attribution; the left control is not in its columns');
+});
+
+test('picker: the viewport caps the list when the map runs below it', () => {
+  const f = fitFixture({ vh: 700, mapBottom: 1200 });
+  f.ctl().expand();
+  assert.strictEqual(f.ctl()._section.style.height, (700 - 100 - 12) + 'px');
+});
+
+test('picker: a re-render while open re-fits and keeps the scroll position', () => {
+  let inset = 80;
+  const f = fitFixture({ bottomInset: () => inset });
+  const c = f.ctl();
+  c.expand();
+  const sec = c._section;
+  assert.strictEqual(sec.style.height, (900 - 80 - 100 - 12) + 'px');
+  sec.scrollTop = 250;
+  inset = 300;
+  c._update();
+  assert.strictEqual(c.updates, 1, 'Leaflet\'s _update still runs');
+  assert.strictEqual(sec.style.height, (900 - 300 - 100 - 12) + 'px', 're-fit on _update');
+  assert.strictEqual(sec.scrollTop, 250, 'scroll position kept');
+  f.resize.forEach(fn => fn());
+  assert.strictEqual(sec.scrollTop, 250, 'kept across a resize too');
+});
+
+test('picker: a very short viewport still gets a small scrolling list', () => {
+  const f = fitFixture({ vh: 180, bottomInset: () => 120 });
+  const c = f.ctl();
+  c.expand();
+  assert.strictEqual(c._section.style.height, '60px');
+  assert.ok(f.cls(c._section).has('leaflet-control-layers-scrollbar'));
+});
+
+test('picker: a fromConfig rebuild leaves one resize handler; destroy removes it', () => {
+  const f = fitFixture();
+  assert.strictEqual(f.resize.length, 1);
+  f.s.w.MC_MAP_CFG = { tiles: { providers: { carto: { key: 'k1' } } } };
+  f.s.w.MC_initTileRegistry(true);
+  f.s.w.MC_initTileRegistry(true);
+  assert.ok(f.s.stats.controls.length >= 3, 'picker rebuilt');
+  assert.strictEqual(f.resize.length, 1, 'one handler after rebuilds');
+  f.ctl().expand();
+  f.resize[0]();
+  assert.strictEqual(f.ctl()._section.style.height, (900 - 100 - 12) + 'px', 'the handler fits the new control');
+  f.h.destroy();
+  assert.strictEqual(f.resize.length, 0);
 });
 
 console.log('');

@@ -35,8 +35,10 @@ func exclusiveLockKey(name string) int64 {
 // releases the pinned connection.
 //
 // When ok is false or err is non-nil, release is a no-op (never nil). The
-// held lock occupies one of the store's pooled connections; if that
-// connection is lost, Postgres frees the lock and another replica may take
+// held lock occupies a connection of the store's lock pool (lockDB, at most
+// pgLockMaxOpenConns), never one that serves queries; when all are held,
+// TryExclusive waits for one until ctx ends and then fails. If a held
+// lock's connection is lost, Postgres frees the lock and another replica may take
 // it while this one still runs the job, so jobs must stay safe to overlap
 // (the same as on SQLite across a restart).
 func (s *Store) TryExclusive(ctx context.Context, name string) (release func(), ok bool, err error) {
@@ -48,7 +50,7 @@ func (s *Store) TryExclusive(ctx context.Context, name string) (release func(), 
 		return noop, true, nil
 	}
 	key := exclusiveLockKey(name)
-	conn, err := s.db.Conn(ctx)
+	conn, err := s.lockDB.Conn(ctx)
 	if err != nil {
 		return noop, false, fmt.Errorf("users: exclusive lock %s: connection: %w", name, err)
 	}

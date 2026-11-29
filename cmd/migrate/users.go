@@ -64,27 +64,38 @@ func usersRef(ref dbRef) (dbRef, error) {
 	return ref, nil
 }
 
-// fixupUsersSchema papers over the one table the two account schemas model
-// differently. SQLite's mail_events has no primary key and keeps insertion
-// order in its implicit rowid; Postgres has an explicit identity column of
-// that name. Both sides get the same view: primary key (mail_id, event, at)
-// (the UNIQUE constraint) and a rowid column that is copied and compared, so
-// the order eventsFor reads (at, rowid) survives the move.
+// fixupUsersSchema papers over the tables the two account schemas model
+// differently. SQLite's mail_events and notification_pushover_sent have no
+// primary key and keep insertion order in their implicit rowid; Postgres
+// has an explicit identity column of that name. Both sides get the same
+// view: a rowid column that is copied and compared, and a primary key:
+// (mail_id, event, at) for mail_events (its UNIQUE constraint), so the
+// order eventsFor reads (at, rowid) survives the move, and rowid itself for
+// notification_pushover_sent, which has no natural key.
 func fixupUsersSchema(s *schema, kind backend) {
-	t := s.tables["mail_events"]
-	if t == nil {
-		return
-	}
-	if kind == sqliteBackend && t.colIndex("rowid") < 0 {
-		t.cols = append(t.cols, column{name: "rowid", class: clsInt, notNull: true})
-	}
-	if len(t.pk) == 0 {
-		for _, n := range []string{"mail_id", "event", "at"} {
-			if i := t.colIndex(n); i >= 0 {
-				t.pk = append(t.pk, i)
+	for name, pk := range usersRowidTables {
+		t := s.tables[name]
+		if t == nil {
+			continue
+		}
+		if kind == sqliteBackend && t.colIndex("rowid") < 0 {
+			t.cols = append(t.cols, column{name: "rowid", class: clsInt, notNull: true})
+		}
+		if len(t.pk) == 0 {
+			for _, n := range pk {
+				if i := t.colIndex(n); i >= 0 {
+					t.pk = append(t.pk, i)
+				}
 			}
 		}
 	}
+}
+
+// usersRowidTables are the account tables without a primary key, with the
+// columns that stand in for one.
+var usersRowidTables = map[string][]string{
+	"mail_events":                {"mail_id", "event", "at"},
+	"notification_pushover_sent": {"rowid"},
 }
 
 // usersBinaryVersion is the account schema version this binary's users

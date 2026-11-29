@@ -201,6 +201,7 @@ node tests/unit/test-nav-stats-throttle.js
 node tests/unit/test-node-hop-analytics.js
 node tests/unit/test-node-reach-coverage-debounce.js
 node tests/unit/test-node-reach-coverage.js
+node tests/unit/test-neighbor-rank.js
 node tests/unit/test-nodes-export-wiring.js
 node tests/unit/test-nav-drawer-version-footer.js
 node tests/unit/test-nodes-export.js
@@ -227,6 +228,7 @@ node tests/unit/test-payload-labels-surfaces.js
 node tests/unit/test-perf-anomaly.js
 node tests/unit/test-perf-db-engine.js
 node tests/unit/test-dockerfile-modules.js
+node tests/unit/test-server-exec-env.js
 node tests/unit/test-entrypoint-accounts-dsn.js
 node tests/unit/test-perf-disk-io-1120.js
 node tests/unit/test-perf-go-runtime.js
@@ -264,5 +266,8 @@ node tests/unit/test-map-hillshade.js
 node tests/unit/test-map-vector.js
 node tests/unit/test-map-overlays-vector.js
 node tests/unit/test-map-tile-pin.js
+node tests/unit/test-map-ducting.js
+node tests/unit/test-issue-2444-secondary-map-tile-sync.js
+node tests/unit/test-issue-2461-stale-detail-load.js
 
 echo "All standalone frontend suites passed"

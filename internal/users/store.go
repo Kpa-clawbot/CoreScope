@@ -16,6 +16,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +57,12 @@ type Store struct {
 	db  *sql.DB
 	now func() time.Time
 	pg  bool
+	// box seals the push relay credentials (relay_state.go); nil when no
+	// encryption key is configured.
+	box *SecretBox
+	// lockDB is the Postgres pool for advisory locks (TryExclusive), apart
+	// from db; nil on SQLite.
+	lockDB *sql.DB
 	// closeHook runs after the database is closed (the Postgres store
 	// unregisters its connection config).
 	closeHook func()
@@ -80,6 +88,11 @@ func Open(path string, forbidden ...string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return nil, fmt.Errorf("users: create dir for %s: %w", path, err)
 	}
+	// A new file is created owner-only (SQLite gives -wal and -shm the main
+	// file's mode); restrictDBFiles fixes an existing one after opening.
+	if f, err := os.OpenFile(abs, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		f.Close()
+	}
 	db, err := sql.Open("sqlite", abs+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("users: open %s: %w", path, err)
@@ -92,7 +105,27 @@ func Open(path string, forbidden ...string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// A file this process can write but not chmod (a volume owned by
+	// another user) keeps working as it did; the operator is told.
+	if err := restrictDBFiles(abs); err != nil {
+		log.Printf("[users] %v; set it to 0600 (it holds password hashes and push relay credentials)", err)
+	}
 	return s, nil
+}
+
+// restrictDBFiles makes users.db and its -wal and -shm readable by the
+// owner only: they hold password hashes and the push relay credentials.
+// The main file must take the mode; a missing -wal or -shm is fine.
+func restrictDBFiles(abs string) error {
+	if err := os.Chmod(abs, 0o600); err != nil {
+		return fmt.Errorf("users: restrict mode of %s: %w", abs, err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Chmod(abs+suffix, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("users: restrict mode of %s: %w", abs+suffix, err)
+		}
+	}
+	return nil
 }
 
 func samePath(abs, other string) bool {
@@ -111,6 +144,12 @@ func samePath(abs, other string) bool {
 // Close closes the database.
 func (s *Store) Close() error {
 	err := s.db.Close()
+	if s.lockDB != nil {
+		// Ends the lock sessions, which frees any lock still held.
+		if lerr := s.lockDB.Close(); err == nil {
+			err = lerr
+		}
+	}
 	if s.closeHook != nil {
 		s.closeHook()
 		s.closeHook = nil
@@ -129,6 +168,38 @@ func (s *Store) forUpdate() string {
 		return ` FOR UPDATE`
 	}
 	return ``
+}
+
+// forShare is forUpdate for a row the transaction only reads but needs to
+// stay unchanged until commit (a writer's FOR UPDATE waits for it).
+func (s *Store) forShare() string {
+	if s.pg {
+		return ` FOR SHARE`
+	}
+	return ``
+}
+
+// forUpdateSkipLocked is appended to a SELECT that claims queue rows: on
+// Postgres it locks them and skips rows another transaction is claiming,
+// so two callers never get the same row. With tables, only those (aliases)
+// are locked, not the rows joined to them. SQLite: serial, nothing to skip.
+func (s *Store) forUpdateSkipLocked(tables ...string) string {
+	if !s.pg {
+		return ``
+	}
+	if len(tables) > 0 {
+		return ` FOR UPDATE OF ` + strings.Join(tables, `, `) + ` SKIP LOCKED`
+	}
+	return ` FOR UPDATE SKIP LOCKED`
+}
+
+// sqlInstr is SQLite's instr(haystack, needle) (the 1-based position of
+// needle, 0 if absent): strpos on Postgres, which has no instr.
+func (s *Store) sqlInstr(haystack, needle string) string {
+	if s.pg {
+		return `strpos(` + haystack + `, ` + needle + `)`
+	}
+	return `instr(` + haystack + `, ` + needle + `)`
 }
 
 // lockTable serializes the writers of table for the rest of tx on Postgres

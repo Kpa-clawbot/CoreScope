@@ -161,6 +161,8 @@ type Server struct {
 	elevation *elevationService
 	// planner serves /api/planner/*; nil unless planner.enabled.
 	planner *plannerService
+	// ducting serves /api/ducting; nil unless ducting.enabled.
+	ducting *ductingService
 
 	// Optional user management (docs/specs/2026-10-06-user-management-design.md).
 	// Nil unless userManagement.enabled; see initUserManagement.
@@ -337,6 +339,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 
 	// Node endpoints — fixed routes BEFORE parameterized
 	r.HandleFunc("/api/nodes/search", s.handleNodeSearch).Methods("GET")
+	r.HandleFunc("/api/nodes/neighbor-rank", s.handleNeighborRank).Methods("GET")
 	r.HandleFunc("/api/nodes/bulk-health", s.handleBulkHealth).Methods("GET")
 	r.HandleFunc("/api/nodes/network-status", s.handleNetworkStatus).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/health", s.handleNodeHealth).Methods("GET")
@@ -393,6 +396,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/planner/relay", s.handlePlannerRelay).Methods("GET")
 	r.HandleFunc("/api/planner/viewshed", s.handlePlannerViewshed).Methods("GET")
 	r.HandleFunc("/api/planner/coverage", s.handlePlannerCoverage).Methods("GET")
+	r.HandleFunc("/api/ducting", s.handleDucting).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/analytics", s.handleObserverAnalytics).Methods("GET")
@@ -575,6 +579,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		UserManagement:                 s.clientUserManagement(),
 		LOS:                            s.cfg.LOS.clientConfig(),
 		Planner:                        s.cfg.Planner.clientConfig(s.cfg.LOS),
+		Ducting:                        s.cfg.Ducting.clientConfig(),
 	})
 }
 

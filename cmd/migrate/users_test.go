@@ -170,12 +170,45 @@ func seedUsers(t testing.TB) (path string, adminPW string) {
 	must(st.CreateMQTTLogin(users.MQTTLogin{UserID: bob.ID, Username: "u_bob", PasswordHash: "h", PasswordEnc: "e", CreatedAt: time.Now()}))
 	_, _, err = st.BindObserver(strings.Repeat("ee55", 16), bob.ID, "admin")
 	must(err)
+	// The push relay, Pushover and rate-limit tables (schema v11-v14), in
+	// raw SQL: the store would need a relay round trip for most of them.
+	// notification_pushover_sent gets two identical rows, as it can hold:
+	// it has no key, so the copy must keep both.
+	raw, err := sql.Open("sqlite3", path)
+	must(err)
+	defer raw.Close()
+	far := time.Now().Add(24 * time.Hour).Unix()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO notification_pushover (user_id, user_key, enabled, validated_at, updated_at) VALUES (?, 'ukey', 1, 1, 1)`, []any{bob.ID}},
+		{`INSERT INTO notification_pushover_jobs (user_id, title, message, created_at, expires_at) VALUES (?, 't', 'm', 1, ?)`, []any{bob.ID, far}},
+		{`INSERT INTO notification_pushover_sent (user_id, sent_at) VALUES (?, 5), (?, 5), (NULL, 6)`, []any{bob.ID, bob.ID}},
+		{`INSERT INTO notification_pushover_subscriptions (token_hash, user_id, expires_at) VALUES ('th', ?, ?)`, []any{bob.ID, far}},
+		{`INSERT INTO notification_push_bindings (analyzer_id, installation_id, user_id, binding_id, proof_hash, subscription_id, expires_at)
+			VALUES ('an', 'inst', ?, 'bind', 'ph', 'sub', ?)`, []any{bob.ID, far}},
+		{`INSERT INTO notification_push_intents (analyzer_id, installation_id, user_id, binding_id, proof_hash, expires_at)
+			VALUES ('an', 'inst2', ?, 'bind2', 'ph2', ?)`, []any{bob.ID, far}},
+		{`INSERT INTO notification_push_jobs (analyzer_id, operation, subscription_id, expires_at) VALUES ('an', 'revoke', 'sub', ?)`, []any{far}},
+		{`INSERT INTO push_relay_state (id, public_origin, relay_origin, analyzer_id, sender_credential, platforms, phase, revision, updated_at)
+			VALUES (1, 'https://a.example.org', 'https://r.example.org', 'an', 'plain:cred', '', 1, 3, 1)`, nil},
+		{`INSERT INTO push_relay_pending (relay_origin, public_origin, sender_credential, created_at)
+			VALUES ('https://r.example.org', 'https://a.example.org', 'plain:cred2', 1)`, nil},
+		{`INSERT INTO rate_limits (key, window_start, hits) VALUES ('k', 1, 2)`, nil},
+	} {
+		_, err := raw.Exec(q.sql, q.args...)
+		must(err)
+	}
 	return path, adminPW
 }
 
 var usersSeededTables = []string{"users", "sessions", "tokens", "audit_log", "mail_log", "mail_events",
 	"user_settings", "proposals", "notification_prefs", "notification_watches", "notification_state",
-	"companion_links", "link_challenges", "mqtt_logins", "observer_bindings"}
+	"companion_links", "link_challenges", "mqtt_logins", "observer_bindings",
+	"notification_pushover", "notification_pushover_jobs", "notification_pushover_sent",
+	"notification_pushover_subscriptions", "notification_push_bindings", "notification_push_intents",
+	"notification_push_jobs", "push_relay_state", "push_relay_pending", "rate_limits"}
 
 func TestCopyUsersToPostgres(t *testing.T) {
 	pgURL := usersPGTarget(t)
@@ -448,6 +481,8 @@ func TestVerifyUsersRedactsSecrets(t *testing.T) {
 		newHash  = "LEAK-password-hash-value"
 		newUnsub = "LEAK-unsub-token-value"
 		newMail  = "leak-email@example.net"
+		newCred  = "plain:LEAK-relay-credential"
+		newSeed  = "LEAK-relay-proof-seed"
 	)
 	db, err := sql.Open("sqlite3", dbschemaWriterDSN(b))
 	if err != nil {
@@ -457,6 +492,8 @@ func TestVerifyUsersRedactsSecrets(t *testing.T) {
 	for _, q := range []string{
 		`UPDATE users SET password_hash = '` + newHash + `' WHERE email = 'bob@example.org'`,
 		`UPDATE notification_prefs SET unsub_token = '` + newUnsub + `'`,
+		`UPDATE push_relay_state SET sender_credential = '` + newCred + `'`,
+		`UPDATE push_relay_pending SET proof_seed = '` + newSeed + `'`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -464,7 +501,7 @@ func TestVerifyUsersRedactsSecrets(t *testing.T) {
 	}
 	code, out := run(t, "verify-users", "-a", "sqlite:"+a, "-b", "sqlite:"+b)
 	wantFail(t, code, out, "MISMATCH", "password_hash", "<redacted, ")
-	for _, leak := range []string{newHash, newUnsub, "bob@example.org"} {
+	for _, leak := range []string{newHash, newUnsub, "bob@example.org", newCred, newSeed, "plain:cred"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("output leaks %q:\n%s", leak, out)
 		}

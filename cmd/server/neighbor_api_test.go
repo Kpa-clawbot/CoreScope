@@ -413,23 +413,91 @@ func TestNeighborAPI_DistanceKm_NoGPS(t *testing.T) {
 }
 
 func TestNeighborGraphAPI_RegionFilter(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	if _, err := db.conn.Exec(`INSERT INTO observers (id, name, iata) VALUES
+		('Obs1', 'Receiver', 'SJC'), ('Obs2', 'Second receiver', 'PDX')`); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPacketStore(db, nil)
 	now := time.Now()
-	// Edge with observer "obs-sjc" — would match region SJC if we had region resolution.
-	// Without a store, region filtering returns nothing (no observers match).
-	e1 := newEdge("aaaa", "bbbb", "bb", 100, now)
-	srv := makeTestServer(makeTestGraph(e1))
-	// No store → region filter has no observers → filters everything out.
+	pdxEdge := newEdge("bbbb", "obs2", "bb", 100, now)
+	pdxEdge.Observers = map[string]bool{"obs2": true}
+	graph := makeTestGraph(newEdge("aaaa", "obs1", "aa", 100, now), pdxEdge)
+	graph.RejectedEdgesGeoFar = 3
+	global := GraphStats{TotalNodes: 4, TotalEdges: 2, AvgClusterSize: 1, RejectedEdgesGeoFar: 3}
+	sjc := GraphStats{TotalNodes: 2, TotalEdges: 1, AvgClusterSize: 1, RejectedEdgesGeoFar: 3}
+	empty := GraphStats{RejectedEdgesGeoFar: 3}
+	for _, tc := range []struct {
+		name, query string
+		store       *PacketStore
+		want        GraphStats
+	}{
+		{"global", "", store, global},
+		{"empty value", "&region=", store, global},
+		{"blank value", "&region=%20", store, global},
+		{"comma only", "&region=,", store, global},
+		{"All", "&region=All", store, global},
+		{"lowercase all", "&region=all", store, global},
+		{"All without store", "&region=All", nil, global},
+		{"matching observer", "&region=sjc&role=observer", store, sjc},
+		{"All and matching region", "&region=All,sjc", store, sjc},
+		{"empty and matching regions", "&region=YKF,sjc", store, sjc},
+		{"All and empty region", "&region=All,YKF", store, empty},
+		{"empty region", "&region=YKF", store, empty},
+		{"without store", "&region=SJC", nil, empty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := makeTestServer(graph)
+			srv.db, srv.store = db, tc.store
+			rr := serveRequest(srv, "GET", "/api/analytics/neighbor-graph?min_count=1&min_score=0"+tc.query)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d", rr.Code)
+			}
+			var got NeighborGraphResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Nodes == nil || got.Edges == nil {
+				t.Fatal("nodes and edges must be JSON arrays")
+			}
+			if len(got.Nodes) != tc.want.TotalNodes || len(got.Edges) != tc.want.TotalEdges {
+				t.Fatalf("got nodes=%d edges=%d, want nodes=%d edges=%d",
+					len(got.Nodes), len(got.Edges), tc.want.TotalNodes, tc.want.TotalEdges)
+			}
+			if tc.want == sjc && (got.Edges[0].Source != "aaaa" || got.Edges[0].Target != "obs1") {
+				t.Errorf("expected the SJC edge, got %+v", got.Edges[0])
+			}
+			if got.Stats != tc.want {
+				t.Errorf("stats = %+v, want %+v", got.Stats, tc.want)
+			}
+		})
+	}
+}
+
+// observers.id is upper case in the DB but the graph keys observers in lower
+// case; the region filter must still match them.
+func TestNeighborGraphAPI_RegionFilterMatchesObserverCase(t *testing.T) {
+	now := time.Now()
+	sjc := newEdge("aaaa", "bbbb", "bb", 100, now)
+	sjc.Observers = map[string]bool{"0a1b2c3d": true}
+	lax := newEdge("cccc", "dddd", "dd", 100, now)
+	lax.Observers = map[string]bool{"9f8e7d6c": true}
+	srv := makeTestServer(makeTestGraph(sjc, lax))
+	db := setupTestDB(t)
+	defer db.Close()
+	srv.store = &PacketStore{
+		db:                 db,
+		regionObsCache:     map[string]map[string]bool{"SJC": {"0A1B2C3D": true}},
+		regionObsCacheTime: now,
+	}
 	rr := serveRequest(srv, "GET", "/api/analytics/neighbor-graph?region=SJC&min_count=1&min_score=0")
 	var resp NeighborGraphResponse
-	json.Unmarshal(rr.Body.Bytes(), &resp)
-
-	// With no store, regionObs is nil so filter is skipped → all edges returned.
-	// Actually: region="" when store is nil → regionObs stays nil → no filtering.
-	// Wait, we set region=SJC and store is nil → resolveRegionObservers won't be called
-	// because s.store is nil. So regionObs is nil → filter not applied.
-	// Let's just check it doesn't crash.
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rr.Code)
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Edges) != 1 || resp.Edges[0].Source != "aaaa" {
+		t.Fatalf("region SJC should keep only the aaaa-bbbb edge, got %+v", resp.Edges)
 	}
 }
 

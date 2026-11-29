@@ -262,7 +262,8 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 // secretColumn reports whether a users-store column holds a credential, a
 // token or its hash, or an email address: never printed by verify-users.
 func secretColumn(name string) bool {
-	for _, w := range []string{"token", "hash", "secret", "password", "email", "challenge", "_enc", "key", "detail"} {
+	for _, w := range []string{"token", "hash", "secret", "password", "email", "challenge", "_enc", "key", "detail",
+		"credential", "seed"} {
 		if strings.Contains(name, w) {
 			return true
 		}

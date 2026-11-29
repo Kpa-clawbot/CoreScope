@@ -46,7 +46,7 @@
  *
  * Overlay entry (new; window.MC_TILE_OVERLAYS[id]), stacked above any base:
  *   provider, label, attribution, maxZoom, maxNativeZoom, subdomains, optIn
- *   kind     'raster' | 'hillshade'
+ *   kind     'raster' | 'hillshade' | 'ducting'
  *   url      raster: XYZ template; hillshade: Terrarium-encoded elevation PNG
  *            template (elevation m = R*256 + G + B/256 - 32768)
  *   opacity  number 0-1 (default 1; hillshade default 0.35)
@@ -514,11 +514,27 @@
     return _hillshade;
   }
 
+  // The tropospheric-ducting overlay: only when the server enabled it
+  // (window.MC_DUCTING_CFG, set from /api/config/client). It has no url; the
+  // data layer (map-ducting.js) fetches /api/ducting itself. Same attribution
+  // -> same entry object, so maps keep their layer across registry rebuilds.
+  var _ducting = null;
+  function _ductingEntry() {
+    var c = window.MC_DUCTING_CFG;
+    var attr = (c && typeof c.attribution === 'string') ? c.attribution : '';
+    if (_ducting && _ducting.attribution === attr) return _ducting;
+    _ducting = { provider: 'ducting', kind: 'ducting', label: 'Tropospheric ducting',
+      attribution: attr, maxZoom: _DEFAULT_MAX_ZOOM, opacity: 1, zIndex: OVERLAY_Z + 10 };
+    return _ducting;
+  }
+
   // Rebuilds window.MC_TILE_OVERLAYS: hillshade (only while map-hillshade.js
-  // has defined MC_createHillshadeLayer), the EOX labels, then custom ones.
+  // has defined MC_createHillshadeLayer), ducting (only when the server
+  // config enables it), the EOX labels, then custom ones.
   function _buildOverlays() {
     var o = {};
     if (typeof window.MC_createHillshadeLayer === 'function' && _groupOn('hillshade')) o.hillshade = _hillshadeEntry();
+    if (window.MC_DUCTING_CFG) o.ducting = _ductingEntry();
     for (var k in OVERLAY_STYLES) {
       if (_groupOn(OVERLAY_STYLES[k].provider)) o[k] = OVERLAY_STYLES[k];
     }
@@ -997,6 +1013,13 @@
    */
   window.MC_buildOverlayLayer = function (overlay, opts) {
     opts = opts || {};
+    // Ducting draws its own field from /api/ducting: no url and no tile
+    // overlay pane (it makes its own panes; clicks reach it through one map
+    // click handler).
+    if (overlay && overlay.kind === 'ducting') {
+      if (typeof window.MC_createDuctingLayer !== 'function') return null;
+      try { return window.MC_createDuctingLayer(overlay) || null; } catch (_) { return null; }
+    }
     if (!overlay || typeof overlay.url !== 'string') return null;
     var o = {
       attribution: overlay.attribution || '',
@@ -1174,10 +1197,78 @@
     return lc ? lc.control() : null;
   };
 
+  // Px covered at the bottom of a viewport vh tall by the rects that start
+  // below the list's top and overlap its columns (0 when none do). Pure, so
+  // the map's own bottom corners and a page's bottomInset share one rule.
+  function _coveredBelow(listRect, rects, vh) {
+    var top = vh;
+    (rects || []).forEach(function (r) {
+      if (!r || !r.height || !r.width) return;
+      if (r.top <= listRect.top || r.right <= listRect.left || r.left >= listRect.right) return;
+      top = Math.min(top, r.top);
+    });
+    return Math.max(0, vh - top);
+  }
+
+  // Rects of the elements that are on screen: skips display:none,
+  // visibility:hidden and faded-out (opacity 0) panels, whose boxes keep a
+  // size while hidden.
+  function _shownRects(els) {
+    var out = [];
+    Array.prototype.forEach.call(els || [], function (el) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return;
+      try {
+        var cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0)) return;
+      } catch (_) {}
+      out.push(el.getBoundingClientRect());
+    });
+    return out;
+  }
+
+  // Shortest list height kept when the visible room is smaller still, so a
+  // very short viewport gets a small scrolling list rather than none.
+  var LAYER_LIST_MIN_HEIGHT = 60;
+
+  // Leaflet sizes the expanded list from the whole map's height, but the
+  // Live map runs under the nav, the replay bar and the legend, so on a
+  // short screen the end of the list was off screen or hidden, with no
+  // scrollbar. Fit it to what is visible: the viewport, the map's bottom
+  // edge, the map's own bottom-corner controls (attribution, scale) in the
+  // list's columns, and bottomInset(listRect) (px covered at the bottom of
+  // the viewport, from the page). Keeps the scroll position across a re-fit.
+  function _fitLayerList(control, map, bottomInset) {
+    var section = control && control._section;
+    var container = control && control._container;
+    if (!section || !container || !L.DomUtil.hasClass(container, 'leaflet-control-layers-expanded')) return;
+    var scrollTop = section.scrollTop || 0;
+    section.style.height = '';
+    L.DomUtil.removeClass(section, 'leaflet-control-layers-scrollbar');
+    var vh = window.innerHeight;
+    var listRect = section.getBoundingClientRect();
+    var limit = vh;
+    try { limit = Math.min(limit, map.getContainer().getBoundingClientRect().bottom); } catch (_) {}
+    var corners = map._controlCorners || {};
+    var cornerEls = [];
+    ['bottomleft', 'bottomright'].forEach(function (k) {
+      if (corners[k] && corners[k].children) Array.prototype.push.apply(cornerEls, corners[k].children);
+    });
+    limit = Math.min(limit, vh - _coveredBelow(listRect, _shownRects(cornerEls), vh));
+    var inset = 0;
+    if (typeof bottomInset === 'function') { try { inset = +bottomInset(listRect) || 0; } catch (_) {} }
+    limit = Math.min(limit, vh - inset);
+    var room = Math.max(LAYER_LIST_MIN_HEIGHT, Math.floor(limit - listRect.top - 12));
+    if (section.scrollHeight > room) {
+      L.DomUtil.addClass(section, 'leaflet-control-layers-scrollbar');
+      section.style.height = room + 'px';
+      section.scrollTop = scrollTop;
+    }
+  }
+
   // Implementation of MC_createLayerControl. Returns { control(), detach() } so
   // MC_attachAutoTiles can tear the control down with its map; the public
   // function keeps returning just the L.control.layers instance.
-  function _createLayerControl(map, autoLayerGroup, position, overlaySet) {
+  function _createLayerControl(map, autoLayerGroup, position, overlaySet, bottomInset) {
     if (typeof L === 'undefined') return null;
     
     // Set a default position just in case it isn't provided
@@ -1289,9 +1380,21 @@
         _control._update = function () {
           var r = leafletUpdate.apply(this, arguments);
           _decorateControl(this);
+          _fitLayerList(this, map, bottomInset);
           return r;
         };
       }
+      if (typeof _control.expand === 'function') {
+        var leafletExpand = _control.expand;
+        _control.expand = function () {
+          var r = leafletExpand.apply(this, arguments);
+          _fitLayerList(this, map, bottomInset);
+          return r;
+        };
+      }
+      _offFitHandler();
+      map._mcLayerFitHandler = function () { _fitLayerList(_control, map, bottomInset); };
+      map.on('resize', map._mcLayerFitHandler);
 
       // The pinned map, saved by a pick here or on another page, wins; a
       // pin that is gone (or none) means Auto.
@@ -1379,8 +1482,15 @@
       map._mcOverlayHandler = null;
     }
 
+    function _offFitHandler() {
+      if (!map._mcLayerFitHandler) return;
+      try { map.off('resize', map._mcLayerFitHandler); } catch (_) {}
+      map._mcLayerFitHandler = null;
+    }
+
     function _detach() {
       try { window.removeEventListener(EVENT_NAME, _onConfig); } catch (_) {}
+      _offFitHandler();
       if (map._mcBaselayerchangeHandler) {
         try { map.off('baselayerchange', map._mcBaselayerchangeHandler); } catch (_) {}
         map._mcBaselayerchangeHandler = null;
@@ -1553,7 +1663,17 @@
       busy = false;
     }
 
-    function onStorage(e) { if (e && e.key === OVERLAYS_KEY) sync(); }
+    // Another tab changed the ticked overlays, or cleared localStorage (key
+    // null). Another storage area's events are not this preference. Storage
+    // now holds the newest value, which supersedes this tab's copy of a
+    // write that failed, as for the pin.
+    function onStorage(e) {
+      if (!e || _otherStorageArea(e)) return;
+      if (e.key !== OVERLAYS_KEY && e.key !== null) return;
+      _overlaysMemo = (e.key === OVERLAYS_KEY && e.newValue) ? e.newValue : null;
+      _overlaysUnsaved = false;
+      sync();
+    }
 
     try {
       window.addEventListener(OVERLAYS_EVENT, sync);
@@ -1605,21 +1725,47 @@
   }
 
   /**
+   * Px covered at the bottom of the viewport by the shown elements that sit
+   * below the picker's list and overlap its columns. For a page's
+   * MC_attachAutoTiles bottomInset: MC_layerListInset(list, els).
+   * @param {DOMRect} listRect
+   * @param {ArrayLike<Element>} els
+   * @param {number} [vh] viewport height (default window.innerHeight)
+   * @returns {number}
+   */
+  window.MC_layerListInset = function (listRect, els, vh) {
+    return _coveredBelow(listRect, _shownRects(els), vh == null ? window.innerHeight : vh);
+  };
+  /** Pure form of MC_layerListInset, over rects already measured. */
+  window.MC_coveredBelow = _coveredBelow;
+
+  /**
    * The theme-synced "Auto" basemap for one Leaflet map. Owns an L.layerGroup
    * on the map holding the layer MC_buildTileLayer made from
    * MC_resolveTile(MC_isDarkTheme()), and re-syncs it on
    * 'mc-tile-provider-changed' and on documentElement data-theme changes.
    * Every call keeps its own state, so several maps on one page are
    * independent; the config arriving async re-syncs through the same event.
+   * On a picker map that loads with a saved pick the group stays off the map
+   * and empty until Auto is shown (#2444).
    *
    * @param {L.Map} map
-   * @param {{controlPosition?: string}} [opts] - controlPosition adds the
-   *   MC_createLayerControl provider picker at that corner.
+   * @param {{controlPosition?: string, bottomInset?: function(DOMRect): number}} [opts]
+   *   - controlPosition adds the MC_createLayerControl provider picker at that
+   *   corner; bottomInset(listRect) returns the px covered at the bottom of
+   *   the viewport in the list's columns (the Live replay bar and legend),
+   *   which the picker's list keeps clear of.
    * @returns {{group: L.LayerGroup, sync: function(), destroy: function()}}
    */
   window.MC_attachAutoTiles = function (map, opts) {
     opts = opts || {};
-    var group = L.layerGroup().addTo(map);
+    var group = L.layerGroup();
+    // A picker map loading with a saved pick shows that pick, not Auto: the
+    // control adds the group only when Auto is shown, and the Auto layer is
+    // built when the group first joins the map, so the theme's tiles are not
+    // started only to be cancelled (#2444).
+    var lazy = !!opts.controlPosition && !!getPinnedId();
+    if (!lazy) group.addTo(map);
     var cur = null;       // descriptor the current layer was built from
     var layer = null;     // the layer inside group
     var destroyed = false;
@@ -1644,6 +1790,7 @@
 
     function sync() {
       if (destroyed) return;
+      if (!layer && lazy && !map.hasLayer(group)) return; // built on the group's first add
       var r;
       // On a map with a picker the Auto group is always the theme's map: the
       // pin is shown as the explicit layer, never loaded into the hidden group.
@@ -1686,6 +1833,7 @@
     }
 
     sync();
+    if (lazy) group.on('add', function () { if (!layer) sync(); });
     try { window.addEventListener(EVENT_NAME, onProviderChanged); } catch (_) {}
     if (typeof MutationObserver === 'function') {
       try {
@@ -1694,7 +1842,7 @@
       } catch (_) { observer = null; }
     }
     if (overlays) overlays.sync(); // restore the ticked overlays
-    if (opts.controlPosition) lc = _createLayerControl(map, group, opts.controlPosition, overlays);
+    if (opts.controlPosition) lc = _createLayerControl(map, group, opts.controlPosition, overlays, opts.bottomInset);
 
     function destroy() {
       if (destroyed) return;
@@ -1715,9 +1863,31 @@
   // ── Cross-tab sync ──────────────────────────────────────────────────────
   // If another tab in the same browser changes the provider, mirror the
   // dispatch + filter-apply here so live map.js / live.js swap tiles too.
+  // A pick saved there (mc-tile-pinned), or storage cleared there (key
+  // null), re-syncs the maps here the same way: a map without a picker
+  // follows the pin (when it fits the theme); a map with a picker keeps its
+  // layer and radio, its Auto ignoring the pin, until its next load (#2444).
+  // Nothing is written back, so tabs never echo each other's picks.
+  // Only localStorage counts: sessionStorage events (a same-origin iframe
+  // clearing its own arrives with key null) must not drop an unsaved pick.
+  function _otherStorageArea(e) {
+    if (!e.storageArea) return false; // not reported: treat as localStorage
+    try { return e.storageArea !== window.localStorage; } catch (_) { return false; }
+  }
   try {
     window.addEventListener('storage', function (e) {
-      if (!e || (e.key !== STORAGE_KEY && e.key !== STORAGE_KEY_LIGHT)) return;
+      if (!e) return;
+      if (_otherStorageArea(e)) return;
+      if (e.key === PIN_KEY || e.key === null) {
+        // Storage now holds the newest pick, which supersedes this tab's
+        // copy of a write that failed. getPinnedId validates it as usual.
+        _pinMemo = (e.key === PIN_KEY && e.newValue) ? e.newValue : null;
+        _pinUnsaved = false;
+        _dispatch(EVENT_NAME, { pinned: getPinnedId(), crossTab: true });
+        applyTileFilter();
+        return;
+      }
+      if (e.key !== STORAGE_KEY && e.key !== STORAGE_KEY_LIGHT) return;
       if (!_hasId(e.newValue)) return;
       var detail = { id: e.newValue, provider: REGISTRY[e.newValue], crossTab: true };
       try {
