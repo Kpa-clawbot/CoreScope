@@ -698,6 +698,30 @@ func TestCatalogFetchHTTPAndSizeCap(t *testing.T) {
 	if st, _, _, _ := catalogRow(t, w.store, keyBackfillKindRegion, "#kept"); st != catalogStatusPromoted {
 		t.Fatalf("a failed fetch changed #kept to %q", st)
 	}
+	// A rejection still takes effect at the next refresh when the catalogue is
+	// unreachable (failed fetch) or unusable (failed parse).
+	for _, path := range []string{"/fail", "/exact"} {
+		if _, err := w.store.db.Exec(`UPDATE catalog_keys SET status='promoted' WHERE kind='region' AND name='#kept'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.apply(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !w.regions.snapshot().isCatalog("#kept") {
+			t.Fatalf("%s setup: #kept should be in force", path)
+		}
+		if _, err := w.store.db.Exec(`UPDATE catalog_keys SET status='rejected' WHERE kind='region' AND name='#kept'`); err != nil {
+			t.Fatal(err)
+		}
+		w.set.url = srv.URL + path
+		w.runOnce(context.Background())
+		if w.regions.snapshot().isCatalog("#kept") {
+			t.Fatalf("%s: a rejected key stayed in force after a refresh without a usable catalogue", path)
+		}
+		if st, _, _, _ := catalogRow(t, w.store, keyBackfillKindRegion, "#kept"); st != catalogStatusRejected {
+			t.Fatalf("%s: refresh changed rejected #kept to %q", path, st)
+		}
+	}
 }
 
 func TestCatalogAutoPromoteOffKeepsPromotedRegions(t *testing.T) {

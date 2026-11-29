@@ -61,7 +61,9 @@ import (
 // re-decides history with the same decode path ingest uses.
 //
 // An operator can set a row to "rejected": it is taken out of force at the
-// next refresh or restart and never proposed or promoted again. How to undo a
+// next refresh or restart, whether or not the catalogue is reachable then
+// (runOnce reloads the stored rows when the fetch fails), and never proposed or
+// promoted again. How to undo a
 // promotion, history included, is in docs/catalogue-keys.md.
 
 const (
@@ -343,15 +345,27 @@ func (w *catalogKeyWorker) runOnce(ctx context.Context) {
 	raw, err := w.fetch(ctx)
 	if err != nil {
 		log.Printf("[catalog] fetch from %s failed, keeping the promoted keys in force: %v", w.set.url, err)
+		w.applyStored(ctx)
 		return
 	}
 	cat, err := parseKeyCatalog(raw)
 	if err != nil {
 		log.Printf("[catalog] %s unusable, keeping the promoted keys in force: %v", w.set.url, err)
+		w.applyStored(ctx)
 		return
 	}
 	if err := w.refresh(ctx, cat); err != nil && ctx.Err() == nil {
 		log.Printf("[catalog] refresh failed, will retry next interval: %v", err)
+	}
+}
+
+// applyStored re-applies catalog_keys without a catalogue, so a row an
+// operator set to "rejected" leaves force at the next refresh even when the
+// catalogue cannot be fetched or parsed. It only reads what is already stored:
+// no gate runs and nothing new is promoted.
+func (w *catalogKeyWorker) applyStored(ctx context.Context) {
+	if err := w.apply(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("[catalog] reloading stored catalogue keys failed, will retry next interval: %v", err)
 	}
 }
 

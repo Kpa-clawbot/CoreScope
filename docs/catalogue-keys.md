@@ -25,8 +25,10 @@ This page covers what an operator needs to know when running it.
   regions that are already promoted**. Switching `channels` or `regions` to
   `false` takes that kind out of force but keeps the rows.
 - `rejected`: set only by an operator. The name is taken out of force at the
-  next refresh or restart. It is never proposed or promoted again, even when the
-  catalogue still lists it and traffic still matches.
+  next refresh or restart. A refresh does this even when the catalogue cannot
+  be fetched or parsed, because it then reloads the stored rows. It is never
+  proposed or promoted again, even when the catalogue still lists it and
+  traffic still matches.
 
 ## How likely is a wrong promotion?
 
@@ -72,9 +74,13 @@ Then start the container again:
   in force. The region backfill then runs one full pass and names the rows from
   step 2 with any other key that matches them uniquely. Rows that only `#wrong`
   matched stay unnamed, which is what they were before the promotion.
-- The same pass refills an empty `default_scope` from each node's scoped
-  adverts in history. A node whose adverts only `#wrong` matched keeps an empty
-  `default_scope` until an advert matches a key in force.
+- The same pass refills an empty `default_scope` only from the adverts it names
+  in that pass, that is, adverts that step 2 un-named and that another key in
+  force matches. The backfill reads only rows with `scope_name = ''`, so an
+  advert that already carried another region name is not read again. A node
+  whose `default_scope` step 2 cleared therefore stays empty until live ingest
+  sees its next advert matching a key in force, even when older adverts of it
+  are named.
 - `client_rx_observations` is not backfilled. Rows cleared in step 2 stay
   unnamed, as rows stored before any key existed do.
 - The server reloads the rewritten rows from the database at startup. Step 2
@@ -110,7 +116,7 @@ decides it from scratch.
 
 `UPDATE catalog_keys SET status = 'rejected' WHERE kind = 'channel' AND name =
 '#name'` takes a promoted catalogue channel out of force at the next refresh or
-restart and keeps it out. A rejected channel is matched on its name and on its
+restart, reachable catalogue or not, and keeps it out. A rejected channel is matched on its name and on its
 secret: the same secret listed under another name is skipped as well, and a row
 promoted earlier under another name with that secret is no longer loaded. Messages it already decrypted stay decrypted, because the
 backfill never turns a decrypted row back into `enc_XX`. Given the channel
