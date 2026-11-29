@@ -367,24 +367,45 @@ async function run() {
         'expected a busy status and a retry button, got: ' + await status.innerText());
     }
 
-    await step('Retry a busy comparison after the advertised wait with the same pin and region', async () => {
-      const before = requests.length;
-      await regional.goto(BASE + '/#/compare?ref=&region=BBB&theme=dark');
-      rejectNext = 429;
-      await reference.selectOption('ref');
-      await expectBusy();
-      const pinned = regional.url();
-      await regional.clock.fastForward(30000);
-      assert(await retry.isDisabled(), 'retry must stay disabled during the advertised 60-second wait');
-      await regional.clock.fastForward(31000);
-      assert(await retry.isEnabled() && requests.length === before + 1, 'retry must become available without polling');
-      await retry.press('Enter');
-      await table.waitFor();
-      const attempts = requests.slice(before);
-      assert(attempts.length === 2 && attempts.every(q => q.get('ref') === 'ref' && q.get('region') === 'BBB'),
-        'one retry must request the same reference and region: ' + attempts);
-      assert(await reference.inputValue() === 'ref' && regional.url() === pinned && bookmark(regional).get('theme') === 'dark' &&
-        (await status.innerText()).includes('Reference received 5') && await retry.isHidden(), 'retry must restore the pinned comparison');
+    await step('Retry a busy comparison against the fixture server with the same pin and region', async () => {
+      const real = await browser.newPage();
+      try {
+        const { observers } = await (await real.request.get(BASE + '/api/observers')).json();
+        const peer = observers.find(o => o.id !== idA && o.iata && o.iata.trim());
+        const region = peer ? peer.iata.trim().toUpperCase() : 'All';
+        const endpoint = '**/api/analytics/observer-comparison?**';
+        const attempts = [];
+        real.on('request', r => {
+          if (new URL(r.url()).pathname === '/api/analytics/observer-comparison') attempts.push(r.url());
+        });
+        await real.clock.install();
+        // Only the initial 429 is injected. The retry uses the real fixture roster and aggregate.
+        await real.route(endpoint, r => r.fulfill({ status: 429, headers: { 'Retry-After': '60' },
+          json: { error: 'analytics readers busy' } }), { times: 1 });
+        await real.goto(BASE + '/#/compare?ref=' + encodeURIComponent(idA) + '&region=' + encodeURIComponent(region) + '&theme=dark');
+        const button = real.getByRole('button', { name: /retry|try again/i });
+        await button.waitFor();
+        const pinned = real.url();
+        await real.clock.fastForward(30000);
+        assert(await button.isDisabled(), 'retry must stay disabled during the advertised wait');
+        await real.clock.fastForward(31000);
+        assert(await button.isEnabled() && attempts.length === 1, 'retry must become available without polling');
+        const [response] = await Promise.all([real.waitForResponse(endpoint), button.press('Enter')]);
+        assert(response.status() === 200, 'fixture retry returned HTTP ' + response.status());
+        const aggregate = await response.json();
+        const rows = real.getByRole('table', { name: 'Reference comparison' }).locator('tbody tr');
+        await rows.first().waitFor();
+        const query = new URL(response.url()).searchParams;
+        assert(attempts.length === 2 && attempts[0] === attempts[1] && query.get('ref') === idA &&
+          (query.get('region') || 'All') === region, 'retry changed the pin or region: ' + attempts);
+        assert(await rows.count() === aggregate.peers.length && await real.getByLabel('Reference observer', { exact: true }).inputValue() === idA &&
+          real.url() === pinned && bookmark(real).get('theme') === 'dark' && await button.isHidden(), 'retry did not restore the comparison');
+        const total = aggregate.referenceTotal.toLocaleString('en-US');
+        assert((await real.locator('#compareContent [role="status"]').innerText()).includes('received ' + total + ' distinct transmissions'),
+          'rendered reference total differs from the fixture response');
+      } finally {
+        await real.close();
+      }
     });
 
     for (const change of ['pin', 'region', 'mode', 'page']) {
