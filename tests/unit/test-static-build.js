@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const { brotliDecompressSync, gunzipSync } = require('zlib');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -19,10 +20,10 @@ function test(name, fn) {
 }
 
 let n = 0;
-function run(env) {
+function run(env, script = SCRIPT) {
   const out = path.join(TMP, 'out' + (n++));
   const base = { PATH: process.env.PATH, HOME: process.env.HOME, OUT: out };
-  const r = spawnSync('bash', [SCRIPT], { cwd: ROOT, env: Object.assign(base, env), encoding: 'utf8' });
+  const r = spawnSync('bash', [script], { cwd: ROOT, env: Object.assign(base, env), encoding: 'utf8' });
   return { status: r.status, stderr: r.stderr, stdout: r.stdout, out };
 }
 function descriptor(out) {
@@ -68,6 +69,40 @@ test('is public/ byte for byte plus _headers, apart from the top-level pages and
   }
   assert.strictEqual(fs.readFileSync(path.join(r.out, '_headers'), 'utf8'),
     fs.readFileSync(path.join(ROOT, 'deploy', 'static', '_headers'), 'utf8'));
+});
+
+test('precompression preserves the packaged bytes and skips unhelpful copies', () => {
+  // Exercise the actual packager on a small tree so the unit suite stays fast.
+  const fixture = path.join(TMP, 'fixture');
+  for (const dir of ['scripts/static', 'deploy/static']) {
+    fs.cpSync(path.join(ROOT, dir), path.join(fixture, dir), { recursive: true });
+  }
+  const source = path.join(fixture, 'public');
+  fs.mkdirSync(path.join(source, 'vendor'), { recursive: true });
+  for (const file of ['index.html', 'deployment.js', 'og-image.png']) {
+    fs.copyFileSync(path.join(ROOT, 'public', file), path.join(source, file));
+  }
+  fs.writeFileSync(path.join(source, 'vendor', 'fixture.js'), 'var sample = 1;\n'.repeat(100));
+  fs.writeFileSync(path.join(source, 'tiny.txt'), 'x');
+  const script = path.join(fixture, 'scripts', 'static', 'build.sh');
+  const plain = run(OK, script);
+  const packed = run({ ...OK, PRECOMPRESS: 'true' }, script);
+  assert.strictEqual(plain.status, 0, plain.stderr);
+  assert.strictEqual(packed.status, 0, packed.stderr);
+  for (const [suffix, decode] of [['.br', brotliDecompressSync], ['.gz', gunzipSync]]) {
+    for (const file of ['index.html', 'deployment.js', 'vendor/fixture.js']) {
+      const original = fs.readFileSync(path.join(plain.out, file));
+      const canonical = path.join(packed.out, file);
+      assert.ok(fs.existsSync(canonical + suffix), 'missing packaged ' + file + suffix);
+      const encoded = fs.readFileSync(canonical + suffix);
+      assert.ok(encoded.length < original.length, file + suffix);
+      assert.deepStrictEqual(decode(encoded), original);
+      assert.deepStrictEqual(fs.readFileSync(canonical), original);
+    }
+    for (const file of ['tiny.txt', 'og-image.png']) {
+      assert.ok(!fs.existsSync(path.join(packed.out, file + suffix)), file + suffix);
+    }
+  }
 });
 
 // Every top-level page, not just index.html, loads its own scripts with the
