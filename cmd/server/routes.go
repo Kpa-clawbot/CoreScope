@@ -150,6 +150,9 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
+	// Reach and reference comparisons scan the same four-reader SQLite pool.
+	coldScans coldScanLimiter
+
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache

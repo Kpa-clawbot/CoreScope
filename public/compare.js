@@ -372,7 +372,7 @@ if (typeof window !== 'undefined') {
         status.textContent = 'Error loading receiver comparison: ' + e.message;
         return;
       }
-      status.innerHTML = 'Other receiver comparisons are running. <button type="button" class="btn-secondary">Retry comparison</button>';
+      status.innerHTML = 'The server is busy computing other reports. <button type="button" class="btn-secondary">Retry comparison</button>';
       var retry = status.querySelector('button');
       retry.onclick = function () { if (ticket === requestID) runFleetComparison(); };
       var seconds = Number(e.retryAfter);

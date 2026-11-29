@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,13 +29,12 @@ type observerComparisonResponse struct {
 }
 
 const (
-	comparisonTTL          = 30 * time.Second
-	comparisonCacheSize    = 16
-	comparisonScanLimit    = 2 // Leave half of the four-reader pool available.
-	comparisonQueryTimeout = 30 * time.Second
+	comparisonTTL       = 30 * time.Second
+	comparisonCacheSize = 16
+	// A cold scan can take 19s. Start its deadline after queueing, leaving
+	// room to write the response within the server's 60s WriteTimeout.
+	comparisonQueryTimeout = 45 * time.Second
 )
-
-var errComparisonBusy = errors.New("other reference comparisons are running")
 
 type comparisonLoad struct {
 	done    chan struct{}
@@ -71,8 +73,8 @@ func (s *Server) handleObserverComparison(w http.ResponseWriter, r *http.Request
 		return
 	case errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, "Observer not found")
-	case errors.Is(err, errComparisonBusy):
-		w.Header().Set("Retry-After", "2")
+	case errors.Is(err, errColdScanBusy):
+		w.Header().Set("Retry-After", strconv.Itoa(coldScanRetryAfterSeconds))
 		writeError(w, http.StatusTooManyRequests, err.Error())
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -114,27 +116,13 @@ func (s *Server) cachedObserverComparison(ctx context.Context, ref string) (*obs
 	}
 	load := c.loading[ref]
 	if load == nil {
-		if len(c.loading) >= comparisonScanLimit {
+		if !s.coldScans.reserve() {
 			c.mu.Unlock()
-			return nil, errComparisonBusy
+			return nil, errColdScanBusy
 		}
 		load = &comparisonLoad{done: make(chan struct{})}
 		c.loading[ref] = load
-		go func() {
-			// A region switch can disconnect the first caller. The shared
-			// scan still fills the cache and has its own bounded SQL lifetime.
-			scanCtx, cancel := context.WithTimeout(context.Background(), comparisonQueryTimeout)
-			defer cancel()
-			load.result, load.err = s.queryObserverComparison(scanCtx, ref)
-			c.mu.Lock()
-			if load.err == nil {
-				load.expires = time.Now().Add(comparisonTTL)
-				c.entries.Put(ref, load)
-			}
-			delete(c.loading, ref)
-			close(load.done)
-			c.mu.Unlock()
-		}()
+		go s.loadObserverComparison(ref, load)
 	}
 	c.mu.Unlock()
 	select {
@@ -143,6 +131,35 @@ func (s *Server) cachedObserverComparison(ctx context.Context, ref string) (*obs
 	case <-load.done:
 		return load.result, load.err
 	}
+}
+
+func (s *Server) loadObserverComparison(ref string, load *comparisonLoad) {
+	hasSlot := false
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("[observer-comparison] scan panic: %v\n%s", p, debug.Stack())
+			load.err = errors.New("observer comparison failed")
+		}
+		c := &s.comparisons
+		c.mu.Lock()
+		if load.err == nil {
+			load.expires = time.Now().Add(comparisonTTL)
+			c.entries.Put(ref, load)
+		}
+		delete(c.loading, ref)
+		s.coldScans.finish(hasSlot)
+		close(load.done)
+		c.mu.Unlock()
+	}()
+	// A region switch can disconnect the first caller. Other readers still
+	// share its admission, SQL deadline and completed snapshot.
+	if load.err = s.coldScans.waitForSlot(context.Background()); load.err != nil {
+		return
+	}
+	hasSlot = true
+	scanCtx, cancel := context.WithTimeout(context.Background(), comparisonQueryTimeout)
+	defer cancel()
+	load.result, load.err = s.queryObserverComparison(scanCtx, ref)
 }
 
 func (s *Server) queryObserverComparison(ctx context.Context, ref string) (*observerComparisonResponse, error) {

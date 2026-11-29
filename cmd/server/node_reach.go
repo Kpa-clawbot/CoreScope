@@ -343,12 +343,6 @@ type reachCacheEntry struct {
 type reachState struct {
 	cacheMu sync.RWMutex
 	cache   map[string]reachCacheEntry
-	// cold bounds how many cold-cache reach scans run at the same time.
-	// singleflight only collapses identical keys; distinct (pubkey, days)
-	// keys each start a scan, and the endpoint is unauthenticated, so
-	// without a cap a handful of requests can hold every SQLite reader.
-	// Zero value is ready to use (see node_reach_cold_limit.go).
-	cold reachColdLimiter
 	// beforeFlight is a test hook run between the cache check and the
 	// singleflight call; nil in production.
 	beforeFlight func()
@@ -518,10 +512,10 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 		}
 		// Taken only here, after the cache recheck: a warm hit never waits
 		// for a slot, and a coalesced herd on one key takes one slot.
-		if aErr := s.reach.cold.acquire(r.Context()); aErr != nil {
+		if aErr := s.coldScans.acquire(r.Context()); aErr != nil {
 			return nil, aErr
 		}
-		defer s.reach.cold.release()
+		defer s.coldScans.release()
 		resp, ok, cErr := s.computeNodeReach(r.Context(), pubkey, days)
 		if cErr != nil {
 			// Real backend failure (e.g. DB scan exploded) — propagate so the
@@ -540,7 +534,7 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 		s.reachCachePut(cacheKey, raw)
 		return raw, nil
 	})
-	if errors.Is(err, errReachColdBusy) {
+	if errors.Is(err, errColdScanBusy) {
 		writeReachColdBusy429(w)
 		return
 	}
