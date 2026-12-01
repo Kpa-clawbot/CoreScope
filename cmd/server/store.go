@@ -3028,7 +3028,7 @@ type wsPacketMaps []map[string]interface{}
 // IngestNewFromDB loads new transmissions from SQLite into memory and returns
 // broadcast-ready maps plus the new max transmission ID.
 func (s *PacketStore) IngestNewFromDB(sinceID, limit int) (wsPacketMaps, int) {
-	out, newMax, err := s.ingestNewFromDB(sinceID, limit)
+	out, newMax, err := s.ingestNewFromDB(sinceID, limit, nil)
 	if err != nil {
 		log.Printf("[store] %v", err)
 	}
@@ -3037,8 +3037,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) (wsPacketMaps, int) {
 
 // ingestNewFromDB is IngestNewFromDB reporting a failed read. On error the
 // returned max is sinceID, so the caller's cursor stays put and the poll is
-// retried.
-func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, error) {
+// retried. Each nonempty read samples its own audience before merging. A nil
+// clientCount means the caller wants the maps directly.
+func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int) (wsPacketMaps, int, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -3171,6 +3172,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 		return nil, sinceID, nil
 	}
 	rows.Close()
+	prepareFrames := clientCount == nil || clientCount() > 0
 	s.advertEvidenceMu.Lock()
 	defer s.advertEvidenceMu.Unlock()
 	ids := make([]int, 0, txCount)
@@ -3201,8 +3203,9 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 	// carmack #1) — one Load per ingest call, not one per row.
 	cachedGraph := s.graph.Load()
 
-	// Decode-window tracking: resolved paths per-obs for broadcast/persist.
-	var broadcastRP map[int][]*string // obsID → resolved path (for broadcast/persist)
+	// Keep resolved paths until the broadcast maps for this batch are built.
+	// The ingestor owns persistence of resolved paths and neighbor_edges (#1287).
+	var broadcastRP map[int][]*string // obsID → resolved path
 
 	hopsSeen := make(map[string]bool) // reused across observations; cleared per use
 
@@ -3244,7 +3247,9 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 
 			if _, exists := broadcastTxs[r.txID]; !exists {
 				broadcastTxs[r.txID] = tx
-				broadcastOrder = append(broadcastOrder, r.txID)
+				if prepareFrames {
+					broadcastOrder = append(broadcastOrder, r.txID)
+				}
 			}
 		}
 
@@ -3285,8 +3290,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 				// Single point of truth — see indexResolvedPathHops doc + #1558.
 				s.indexResolvedPathHops(tx, resolvedPubkeys, hopsSeen, cachedPM, obs)
 			}
-			// Stash rpForBroadcast for later broadcast/persist (keyed by obs ID)
-			if rpForBroadcast != nil {
+			// The relay indexes above also need the path when the feed is idle.
+			if prepareFrames && rpForBroadcast != nil {
 				if broadcastRP == nil {
 					broadcastRP = make(map[int][]*string)
 				}
@@ -3411,11 +3416,11 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 		}
 	}
 
-	// Targeted cache invalidation: only clear caches affected by the ingested
-	// data instead of wiping everything on every cycle (fixes #375).
-	if len(result) > 0 {
+	// Invalidate analytics for newly observed transmissions even if no client
+	// wanted their live frames.
+	if len(broadcastTxs) > 0 {
 		inv := cacheInvalidation{
-			hasNewTransmissions: len(broadcastTxs) > 0,
+			hasNewTransmissions: true,
 			hasNewNodes:         hasNewNodes,
 		}
 		for _, tx := range broadcastTxs {
@@ -3432,16 +3437,10 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 				break // all flags set, no need to continue
 			}
 		}
-		s.invalidateCachesFor(inv)
+		if inv.hasNewObservations {
+			s.invalidateCachesFor(inv)
+		}
 	}
-
-	// Per #1287 (Option 4): the server NEVER writes to the DB and
-	// NEVER mutates the in-memory neighbor graph incrementally. The
-	// ingestor owns neighbor_edges; recompNeighborGraph re-reads the
-	// snapshot every 60s and atomic-swaps it into s.graph. We also no
-	// longer persist resolved_path here — the ingestor (which already
-	// sees every observation) owns that write too.
-	_ = broadcastRP // resolved path is still computed in-memory (above) for live broadcast; no SQL write.
 
 	if evidenceChanged {
 		s.invalidateAdvertEvidence()
@@ -3453,7 +3452,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int) (wsPacketMaps, int, er
 // store. This catches observations that arrive after IngestNewFromDB has already
 // advanced past the transmission's ID (fixes #174).
 func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) wsPacketMaps {
-	out, err := s.ingestNewObservations(sinceObsID, limit)
+	out, err := s.ingestNewObservations(sinceObsID, limit, nil)
 	if err != nil {
 		log.Printf("[store] %v", err)
 	}
@@ -3462,8 +3461,9 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) wsPacketMaps 
 
 // ingestNewObservations is IngestNewObservations reporting a failed read, so
 // the poller can keep its cursor and retry instead of passing rows it never
-// saw. A row that fails to scan is still skipped.
-func (s *PacketStore) ingestNewObservations(sinceObsID, limit int) (wsPacketMaps, error) {
+// saw. Sample demand after this read too, so a client that joined after the
+// transmission read can receive late observations from this batch.
+func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount func() int) (wsPacketMaps, error) {
 	// Must run even when observation IDs/timestamps have not changed.
 	s.refreshAdvertEvidence()
 	s.refreshTxRewrites() // #2107: rewrites never move IDs, so poll them here too
@@ -3561,15 +3561,15 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int) (wsPacketMaps
 		return nil, nil
 	}
 
+	prepareFrames := clientCount == nil || clientCount() > 0
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	updatedTxs := make(map[int]*StoreTx)
-	broadcastMaps := make([]map[string]interface{}, 0, len(obsRows))
-	// Track newly created observations for persistence — only these should be
-	// persisted, not all observations of each updated tx (fixes edge count inflation).
-	var newObs []*StoreObs
-	var obsRPMap map[int][]*string // obsID → resolved path (decode-window)
+	var broadcastMaps wsPacketMaps
+	if prepareFrames {
+		broadcastMaps = make(wsPacketMaps, 0, len(obsRows))
+	}
 
 	// Hoist getCachedNodesAndPM() before the loop — same pattern as IngestNewFromDB (review fix #1).
 	_, pm := s.getCachedNodesAndPM()
@@ -3621,16 +3621,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int) (wsPacketMaps
 				s.indexResolvedPathHops(tx, pks, hopsSeen, pm, obs)
 			}
 		}
-		// Stash for broadcast/persist
-		if obsResolvedPath != nil {
-			if obsRPMap == nil {
-				obsRPMap = make(map[int][]*string)
-			}
-			obsRPMap[r.obsID] = obsResolvedPath
-		}
-
 		tx.addObservation(obs)
-		newObs = append(newObs, obs)
 		if obs.Timestamp > tx.LatestSeen {
 			tx.LatestSeen = obs.Timestamp
 		}
@@ -3644,6 +3635,9 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int) (wsPacketMaps
 		s.totalObs++
 		s.trackedBytes += estimateStoreObsBytes(obs)
 		updatedTxs[r.txID] = tx
+		if !prepareFrames {
+			continue
+		}
 
 		decoded := map[string]interface{}{
 			"header": map[string]interface{}{
@@ -3683,10 +3677,8 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int) (wsPacketMaps
 			"radio":             strOrNil(observationRadio(obs.ID, obs.ObserverID, obs.Timestamp)),
 		}
 		// Use decode-window resolved path for broadcast
-		if obsRPMap != nil {
-			if rp, ok := obsRPMap[obs.ID]; ok && rp != nil {
-				pkt["resolved_path"] = rp
-			}
+		if obsResolvedPath != nil {
+			pkt["resolved_path"] = obsResolvedPath
 		}
 		broadcastMap := make(map[string]interface{}, len(pkt)+2)
 		for k, v := range pkt {
@@ -3753,15 +3745,6 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int) (wsPacketMaps
 			hasNewPaths:        hasPathChanges,
 		})
 	}
-
-	// Per #1287 (Option 4): server never writes to the DB and never
-	// mutates the in-memory neighbor graph incrementally — the
-	// ingestor owns both. recompNeighborGraph re-reads the snapshot
-	// every 60s and atomic-swaps into s.graph.
-	_ = obsRPMap // resolved path stays in-memory for broadcast; no SQL write.
-	_ = newObs
-	_ = pm
-	_ = graphRef
 
 	return broadcastMaps, nil
 }
