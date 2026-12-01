@@ -1352,11 +1352,11 @@ func TestLocationPrivacyStockExampleWithSyntaxErrorStarts(t *testing.T) {
 		t.Fatalf("broken stock config not reported: %+v", failures)
 	}
 	checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), false)
-	// The stock file as shipped does not decode into Config either (its
-	// areas._comment string), so it takes the same path and must start too.
+	// The stock file as shipped decodes into Config (its areas._comment
+	// string is skipped, TestConfigExampleParses).
 	os.WriteFile(p, stock, 0600)
-	if _, failures = loadConfigReport(dir); len(failures) == 1 {
-		checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), false)
+	if _, failures = loadConfigReport(dir); len(failures) != 0 {
+		t.Fatalf("stock config does not parse: %+v", failures)
 	}
 	// A _comment key naming the block does not stop it either.
 	i = strings.Index(broken, `"locationPrivacy": {`)
@@ -1369,8 +1369,8 @@ func TestLocationPrivacyStockExampleWithSyntaxErrorStarts(t *testing.T) {
 	// #2458 review: an operator's enabled copy with one stray '}' after the
 	// block's _comment leaves "enabled": true outside the block. It must not
 	// start with exact positions.
-	enabled := strings.Replace(string(stock), `"enabled": false,`, `"enabled": true,`, 1)
-	enabled = strings.Replace(enabled, `"secret": ""`, `"secret": "`+testLocSecret+`"`, 1)
+	enabled := editStockBlock(t, string(stock), `"enabled": false,`, `"enabled": true,`)
+	enabled = editStockBlock(t, enabled, `"secret": ""`, `"secret": "`+testLocSecret+`"`)
 	j := strings.Index(enabled, `"locationPrivacy": {`)
 	k := j + strings.Index(enabled[j:], `",`) + 1 // end of the block's _comment value
 	stray := enabled[:k] + "}" + enabled[k:]
@@ -1386,6 +1386,18 @@ func TestLocationPrivacyStockExampleWithSyntaxErrorStarts(t *testing.T) {
 	if err := json.Unmarshal(stock, &only); err != nil || !only.LocationPrivacy.explicitlyDisabled() {
 		t.Fatalf("stock block: %+v err=%v", only.LocationPrivacy, err)
 	}
+}
+
+// editStockBlock replaces the first old after config.example.json's
+// "locationPrivacy" key (other blocks say "enabled": false too).
+func editStockBlock(t *testing.T, stock, old, new string) string {
+	t.Helper()
+	j := strings.Index(stock, `"locationPrivacy": {`)
+	k := strings.Index(stock[max(j, 0):], old)
+	if j < 0 || k < 0 {
+		t.Fatalf("config.example.json changed: no %s in the locationPrivacy block", old)
+	}
+	return stock[:j+k] + new + stock[j+k+len(old):]
 }
 
 // Rule a: with the env secret set, a config that loaded must turn the
@@ -1531,5 +1543,37 @@ func TestLocationPrivacyLoadConfigReportsParseFailures(t *testing.T) {
 	// A clean directory reports nothing.
 	if _, f := loadConfigReport(t.TempDir()); len(f) != 0 {
 		t.Fatalf("failures for no config: %+v", f)
+	}
+}
+
+// #2458 review: the Quick start in docs/location-privacy.md copies
+// config.example.json and turns the block on. That config must load, with
+// location privacy on, and pass every startup check.
+func TestLocationPrivacyStockExampleEnabledStarts(t *testing.T) {
+	stock, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := editStockBlock(t, string(stock), `"enabled": false,`, `"enabled": true,`)
+	enabled = editStockBlock(t, enabled, `"secret": ""`, `"secret": "`+testLocSecret+`"`)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(enabled), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, failures := loadConfigReport(dir)
+	for _, f := range failures {
+		if err := locationPrivacyFailClosed(f.Err, f.Path, locTestEnv(false)); err != nil {
+			t.Fatalf("enabled stock config refused: %v", err)
+		}
+	}
+	if len(failures) != 0 {
+		t.Fatalf("enabled stock config does not parse: %+v", failures)
+	}
+	f, err := newLocationFuzzer(cfg.LocationPrivacy)
+	if err != nil || !f.Enabled() {
+		t.Fatalf("location privacy not on: fuzzer=%v err=%v", f, err)
+	}
+	if err := locationPrivacyStartupCheck(cfg.LocationPrivacy, f, locTestEnv(false)); err != nil {
+		t.Fatal(err)
 	}
 }

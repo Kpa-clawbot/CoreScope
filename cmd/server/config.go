@@ -27,6 +27,50 @@ type AreaEntry struct {
 	LonMax  *float64     `json:"lonMax,omitempty"`
 }
 
+// AreaMap is config.areas: area key -> AreaEntry. A key that starts with
+// "_" and holds anything but an object is a comment and is skipped, so the
+// "_comment" string in config.example.json does not fail the whole config
+// load (#2458 review). Every other key, "_"-prefixed objects included, must
+// decode as an AreaEntry.
+type AreaMap map[string]AreaEntry
+
+// UnmarshalJSON decodes areas, skipping comment keys (see AreaMap).
+func (m *AreaMap) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil { // "areas": null
+		*m = nil
+		return nil
+	}
+	out := make(AreaMap, len(raw))
+	for k, v := range raw {
+		if strings.HasPrefix(k, "_") && !jsonIsObject(v) {
+			continue
+		}
+		var e AreaEntry
+		if err := json.Unmarshal(v, &e); err != nil {
+			return fmt.Errorf("areas.%s: %w", k, err)
+		}
+		out[k] = e
+	}
+	*m = out
+	return nil
+}
+
+// jsonIsObject reports whether a JSON value is an object.
+func jsonIsObject(v json.RawMessage) bool {
+	for _, c := range v {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			continue
+		}
+		return c == '{'
+	}
+	return false
+}
+
 // ListLimitsConfig defines maximum row limits for list endpoints to prevent DoS.
 type ListLimitsConfig struct {
 	PacketsMax         int `json:"packetsMax"`
@@ -153,7 +197,7 @@ type Config struct {
 	Runtime   *RuntimeConfig   `json:"runtime,omitempty"`
 	GeoFilter *GeoFilterConfig `json:"geo_filter,omitempty"`
 
-	Areas map[string]AreaEntry `json:"areas,omitempty"`
+	Areas AreaMap `json:"areas,omitempty"`
 
 	Timestamps *TimestampConfig `json:"timestamps,omitempty"`
 
