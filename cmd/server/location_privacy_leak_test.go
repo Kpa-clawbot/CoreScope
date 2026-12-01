@@ -867,6 +867,9 @@ func leakRouteParams(f *lkFixture) map[string][]lkRequest {
 		"/api/observers/{id}/metrics":    get("/api/observers/" + obs + "/metrics"),
 		"/api/observers/{id}/analytics":  want("Leak", "/api/observers/"+obs+"/analytics?days=7", "/api/observers/"+rel+"/analytics?days=7"),
 		"/api/observers/metrics/summary": get("/api/observers/metrics/summary", "/api/observers/metrics/summary?window=24h"),
+		// Observer IDs, names and reception counts against a reference: no position.
+		"/api/analytics/observer-comparison": want(`"referenceTotal"`,
+			"/api/analytics/observer-comparison?ref="+obs, "/api/analytics/observer-comparison?ref="+obs+"&region=SJC"),
 
 		// Terrain. A client sends the positions it was served (the fuzzed
 		// ones) or free points, never an exact one.

@@ -128,6 +128,7 @@ type Server struct {
 	// to prevent thundering-herd SQL stampedes. Issue #1481 P0-3 +
 	// #1483 follow-up (singleflight + monotonic time).
 	observersCacheV2 observersCacheField
+	comparisons      observerComparisonCache
 
 	// Cached default-shape /api/analytics/neighbor-graph response,
 	// recomputed every 5 min in a background goroutine. Issue #1481 P0-1.
@@ -148,6 +149,9 @@ type Server struct {
 	// package globals) so multiple instances don't share observable
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
+
+	// Reach and reference comparisons scan the same four-reader SQLite pool.
+	coldScans coldScanLimiter
 
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
@@ -375,6 +379,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes", s.handleNodes).Methods("GET")
 
 	// Analytics endpoints
+	r.HandleFunc("/api/analytics/observer-comparison", s.handleObserverComparison).Methods("GET")
 	r.HandleFunc("/api/analytics/roles", s.handleAnalyticsRoles).Methods("GET")
 	r.HandleFunc("/api/analytics/rf", s.handleAnalyticsRF).Methods("GET")
 	r.HandleFunc("/api/analytics/topology", s.handleAnalyticsTopology).Methods("GET")

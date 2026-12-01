@@ -170,7 +170,7 @@ test('ArcGIS /tile/{z}/{y}/{x} is reordered to z/x/y', () => {
   const c = C('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/4/6/3');
   assert.deepStrictEqual(c, { key: 'esri', kind: 'raster', z: 4, x: 3, y: 6 });
   assert.strictEqual(C('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/4/6/3').key, 'esri-ref');
-  assert.strictEqual(C('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/2/1/0').key, 'usgs-imagery');
+  assert.strictEqual(C('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/2/1/0').key, 'usgs-imagery');
   assert.strictEqual(C('https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/2/1/0').key, 'usgs-topo');
 });
 

@@ -280,7 +280,7 @@ func TestRedactTruncatedAdvertNeverServed(t *testing.T) {
 
 	// The live feed: a new copy arrives through the poll path.
 	insert("c0ffee0000000002", now)
-	maps, _, err := store.ingestNewFromDB(store.maxTxID, 100)
+	maps, _, err := store.ingestNewFromDB(store.maxTxID, 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,5 +297,37 @@ func TestRedactTruncatedAdvertNeverServed(t *testing.T) {
 	}
 	if !strings.Contains(feed, `"location_hidden":true`) || !strings.Contains(feed, `"frame_bytes":102`) {
 		t.Errorf("live feed does not mark the hidden advert: %s", b)
+	}
+}
+
+// TestRedactZeroHopLegacySingletonParity: a legacy report (no observation
+// frame) of a direct zero-hop advert is a zero-hop vote when it is the
+// transmission's only reception (#2497). That vote is read from the whole
+// frame's route evidence, which needs the payload length; a located advert
+// keeps it in hiddenFrame, so hiding it changes no node region.
+func TestRedactZeroHopLegacySingletonParity(t *testing.T) {
+	raw, dec := redactTestAdvert(t, RouteDirect, nil, 0x00, nil, 0x92, 48.137154, 11.576124, "Zh")
+	for _, on := range []bool{false, true} {
+		var f *locationFuzzer
+		if on {
+			f = redactTestFuzzer(t)
+		}
+		pt := PayloadADVERT
+		tx := &StoreTx{ID: 1, Hash: "zh1", PayloadType: &pt}
+		tx.RawHex, tx.DecodedJSON, tx.hidden = redactLocatedAdvert(f, &pt, raw, dec)
+		if tx.locationHidden() != on {
+			t.Fatalf("on=%v: hidden=%v", on, tx.locationHidden())
+		}
+		tx.Observations = []*StoreObs{{ID: 10, TransmissionID: 1, ObserverID: "o-aus", PathJSON: "[]"}}
+		ps := newRegionTestStore(t, map[string]string{"o-aus": "AUS"})
+		addToStore(ps, tx)
+		obsIATA := ps.observerIATAs()
+		ps.mu.RLock()
+		got := ps.nodeZeroHopRegionCounts(obsIATA)
+		ps.mu.RUnlock()
+		pk := advertPubkey(tx)
+		if pk == "" || got[pk]["AUS"] != 1 {
+			t.Errorf("on=%v: zero-hop counts %v, want %s heard once in AUS", on, got, pk)
+		}
 	}
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Located adverts (location privacy, B5). An ADVERT whose appdata carries a
@@ -56,11 +58,16 @@ type hiddenFrame struct {
 	head string
 	// bytes is the frame length in bytes (packet-size and airtime stats).
 	bytes int
+	// routeEvidence is packetpath.AdvertRouteEvidence of the whole frame,
+	// which needs the payload length and so cannot be read from head (the
+	// legacy zero-hop fallback in receivedDirectAdvert, #2497).
+	routeEvidence uint8
 }
 
 // hiddenFrameBaseBytes is the allocation of a hiddenFrame (string header +
-// int) plus the head's own string header, for estimateStoreTxBytes.
-const hiddenFrameBaseBytes = 24 + 16
+// int + evidence byte, padded to 32) plus the head's own string header, for
+// estimateStoreTxBytes.
+const hiddenFrameBaseBytes = 32 + 16
 
 // locationHidden reports whether tx is a located advert served redacted.
 func (tx *StoreTx) locationHidden() bool { return tx.hidden != nil }
@@ -73,6 +80,15 @@ func (tx *StoreTx) frameHead() string {
 		return tx.hidden.head
 	}
 	return tx.RawHex
+}
+
+// frameRouteEvidence is packetpath.AdvertRouteEvidence of the stored frame,
+// kept from the redaction for a located advert.
+func (tx *StoreTx) frameRouteEvidence() uint8 {
+	if tx.hidden != nil {
+		return tx.hidden.routeEvidence
+	}
+	return packetpath.AdvertRouteEvidence(tx.RawHex)
 }
 
 // frameBytes is the frame length in bytes, 0 when the store holds no frame.
@@ -130,7 +146,7 @@ func redactLocatedAdvert(f *locationFuzzer, payloadType *int, rawHex, decodedJSO
 		return rawHex, decodedJSON, nil
 	}
 
-	hidden = &hiddenFrame{head: head, bytes: len(rawHex) / 2}
+	hidden = &hiddenFrame{head: head, bytes: len(rawHex) / 2, routeEvidence: packetpath.AdvertRouteEvidence(rawHex)}
 	if members == nil {
 		return "", "", hidden
 	}
