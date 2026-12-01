@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 /**
- * E2E (#2508, #2509): Nodes page layout on a touch phone.
+ * E2E (#2508, #2509, #2510): Nodes and Home layout on a touch phone.
  *
- * Measures the real page in Chromium with touch emulation, so the
+ * Measures the real pages in Chromium with touch emulation, so the
  * `(pointer: coarse)` touch-target rules apply as they do on a phone:
  *  - #2508 Nodes filter row: the status buttons stay on one line and the
  *    selects stay inside the viewport.
  *  - #2509 Nodes count pills: the 44px touch pill keeps its text centred.
+ *  - #2510 Home health card: each stacked stat box is as tall as its
+ *    content, not the 140px flex-basis.
  * A tablet pass (768px, touch) checks the filters stay inside the narrow
  * list pane, and a desktop pass (1280px, mouse) checks the wide layout is
- * unchanged: filters on one row, short pills.
+ * unchanged: filters on one row, short pills, stats side by side.
  *
  * Run: BASE_URL=http://localhost:13581 node tests/e2e/test-phone-layout-e2e.js
  */
@@ -33,6 +35,10 @@ const PHONES = [
 
 async function newPage(browser, opts) {
   const ctx = await browser.newContext(opts);
+  // Skip the first-visit chooser on Home.
+  await ctx.addInitScript(() => {
+    try { localStorage.setItem('meshcore-user-level', 'experienced'); } catch (_) {}
+  });
   return { ctx, page: await ctx.newPage() };
 }
 
@@ -70,6 +76,37 @@ function measureNodes(page) {
       selects, pills,
     };
   });
+}
+
+async function loadHealthCard(page) {
+  const list = await page.request.get(BASE + '/api/nodes?limit=1');
+  assert(list.ok(), 'GET /api/nodes failed: ' + list.status());
+  const node = ((await list.json()).nodes || [])[0];
+  assert(node && node.name, 'fixture has no named node');
+  await page.goto(BASE + '/#/home');
+  await page.waitForSelector('#homeSearch', { timeout: 20000 });
+  const input = page.locator('#homeSearch'); // Home may re-render the input
+  // home.js binds the input listener after its first fetches settle, so
+  // retype until the suggestions open.
+  for (let i = 0; i < 10; i++) {
+    await input.fill('');
+    await input.fill(node.name);
+    try { await page.waitForSelector('.suggest-item', { timeout: 1500 }); break; } catch (_) {}
+  }
+  await page.click('.suggest-item .suggest-name');
+  await page.waitForSelector('#homeHealth .health-metric', { timeout: 15000 });
+}
+
+function measureHealth(page) {
+  return page.evaluate(() => [...document.querySelectorAll('#homeHealth .health-metric')].map(m => {
+    const cs = getComputedStyle(m);
+    const content = [...m.children].reduce((sum, c) => {
+      const s = getComputedStyle(c);
+      return sum + c.getBoundingClientRect().height + parseFloat(s.marginTop) + parseFloat(s.marginBottom);
+    }, 0) + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const b = m.getBoundingClientRect();
+    return { height: b.height, width: b.width, top: b.top, content };
+  }));
 }
 
 (async () => {
@@ -123,6 +160,21 @@ function measureNodes(page) {
       }
     });
 
+    await loadHealthCard(page);
+    const hm = await measureHealth(page);
+
+    await step('#2510 health stats are as tall as their content', async () => {
+      assert(hm.length === 5, 'expected 5 health metrics, got ' + hm.length);
+      for (const h of hm) {
+        assert(h.height <= h.content + TOL,
+          `box is ${h.height.toFixed(0)}px for ${h.content.toFixed(0)}px of content`);
+      }
+    });
+
+    await step('#2510 Home page has no horizontal scroll', async () => {
+      const sw = await page.evaluate(() => document.documentElement.scrollWidth);
+      assert(sw <= ph.width, `scrollWidth ${sw} > ${ph.width}`);
+    });
     await ctx.close();
   }
 
@@ -167,6 +219,15 @@ function measureNodes(page) {
         assert(p.height < 30, `"${p.text}" is ${p.height}px tall on desktop`);
         assert(Math.abs(p.offset) <= TOL, `"${p.text}" text is ${p.offset.toFixed(1)}px off centre`);
       }
+    });
+
+    await loadHealthCard(page);
+    const hm = await measureHealth(page);
+    await step('health stats sit side by side', async () => {
+      assert(hm.length === 5, 'expected 5 health metrics, got ' + hm.length);
+      const rows = new Set(hm.map(h => Math.round(h.top)));
+      assert(rows.size < hm.length, 'every stat is on its own row on desktop');
+      for (const h of hm) assert(h.width >= 120, `stat is ${h.width.toFixed(0)}px wide`);
     });
     await ctx.close();
   }
