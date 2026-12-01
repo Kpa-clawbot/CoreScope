@@ -2084,8 +2084,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 .nodes-counts { display: flex; gap: 8px; flex-shrink: 0; }
 .nodes-export-btn { flex-shrink: 0; white-space: nowrap; }
+/* inline-flex centres the text when the touch rule raises the pill to 44px (#2509). */
 .node-count-pill {
-  display: inline-block; padding: 3px 10px; border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 3px 10px; border-radius: 12px;
   font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap;
 }
 .nodes-tabs-bar {

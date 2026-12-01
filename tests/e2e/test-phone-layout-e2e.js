@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * E2E (#2508): Nodes page filter row on a touch phone.
+ * E2E (#2508, #2509): Nodes page layout on a touch phone.
  *
  * Measures the real page in Chromium with touch emulation, so the
  * `(pointer: coarse)` touch-target rules apply as they do on a phone:
  *  - #2508 Nodes filter row: the status buttons stay on one line and the
  *    selects stay inside the viewport.
+ *  - #2509 Nodes count pills: the 44px touch pill keeps its text centred.
  * A tablet pass (768px, touch) checks the filters stay inside the narrow
  * list pane, and a desktop pass (1280px, mouse) checks the wide layout is
- * unchanged: filters on one row.
+ * unchanged: filters on one row, short pills.
  *
  * Run: BASE_URL=http://localhost:13581 node tests/e2e/test-phone-layout-e2e.js
  */
@@ -38,6 +39,7 @@ async function newPage(browser, opts) {
 async function loadNodes(page) {
   await page.goto(BASE + '/#/nodes');
   await page.waitForSelector('#nodeStatusFilter .btn', { timeout: 20000 });
+  await page.waitForSelector('#nodeCounts .node-count-pill', { timeout: 20000 });
 }
 
 function measureNodes(page) {
@@ -48,6 +50,16 @@ function measureNodes(page) {
       .filter(s => !s.hidden)
       .map(s => ({ id: s.id, left: r(s).left, right: r(s).right, top: r(s).top }));
     const bar = document.querySelector('.nodes-tabs-bar');
+    const pills = [...document.querySelectorAll('#nodeCounts .node-count-pill')].map(p => {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const t = range.getBoundingClientRect();
+      const b = r(p);
+      return {
+        text: p.textContent, height: b.height,
+        offset: (t.top + t.height / 2) - (b.top + b.height / 2),
+      };
+    });
     return {
       coarse: matchMedia('(pointer: coarse)').matches,
       vw: document.documentElement.clientWidth,
@@ -55,7 +67,7 @@ function measureNodes(page) {
       btnTops: btns.map(b => b.top),
       btnWidths: btns.map(b => b.width),
       barRight: r(bar).right,
-      selects,
+      selects, pills,
     };
   });
 }
@@ -103,6 +115,14 @@ function measureNodes(page) {
       assert(tops[0] > Math.max(...m.btnTops), 'selects are not below the status buttons');
     });
 
+    await step('#2509 count pills keep the 44px target with centred text', async () => {
+      assert(m.pills.length === 4, 'expected 4 count pills, got ' + m.pills.length);
+      for (const p of m.pills) {
+        assert(p.height >= 44 - TOL, `"${p.text}" is ${p.height}px tall`);
+        assert(Math.abs(p.offset) <= TOL, `"${p.text}" text is ${p.offset.toFixed(1)}px off centre`);
+      }
+    });
+
     await ctx.close();
   }
 
@@ -140,6 +160,13 @@ function measureNodes(page) {
         .filter(e => !e.hidden).map(e => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; }));
       const spread = Math.max(...centreRow) - Math.min(...centreRow);
       assert(spread <= TOL, `filter children are not on one row (centres differ by ${spread.toFixed(1)}px)`);
+    });
+
+    await step('count pills stay compact with centred text', async () => {
+      for (const p of m.pills) {
+        assert(p.height < 30, `"${p.text}" is ${p.height}px tall on desktop`);
+        assert(Math.abs(p.offset) <= TOL, `"${p.text}" text is ${p.offset.toFixed(1)}px off centre`);
+      }
     });
     await ctx.close();
   }
