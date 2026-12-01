@@ -1566,7 +1566,7 @@
           const senderLat = decoded.lat != null ? decoded.lat : decoded.latitude;
           const senderLon = decoded.lon != null ? decoded.lon : decoded.longitude;
           const originPos = senderLat != null && senderLon != null ? { lat: senderLat, lon: senderLon } : null;
-          inferredHops = inferObservationPath(chosen, obsPos, originPos);
+          inferredHops = inferObservationPath(chosen, obsPos, originPos, pkt.payload_type);
         } catch (e) {
           console.warn('[deep-link] path inference failed', e);
         }

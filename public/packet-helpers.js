@@ -68,14 +68,17 @@ window.getParsedDecoded = function getParsedDecoded(p) {
  * @param {Object} obs - an observation (path_json, observer_id, resolved_path)
  * @param {{lat,lon}|null} observer - where its observer is, when known
  * @param {{lat,lon}|null} origin - where the sender is, when known
+ * @param {number} [payloadType] - the packet's payload_type; a TRACE (9) route
+ *   may come back through a node (#2520), no other path visits one twice
  * @returns {Array} one inferPath entry per hop
  */
-window.inferObservationPath = function inferObservationPath(obs, observer, origin) {
+window.inferObservationPath = function inferObservationPath(obs, observer, origin, payloadType) {
   return window.HopResolver.inferPath(window.getParsedPath(obs), {
     observer: observer,
     observerId: obs.observer_id,
     origin: origin,
     resolvedPath: window.getResolvedPath(obs),
+    allowRevisit: Number(payloadType) === 9,
   });
 };
 
