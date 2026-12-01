@@ -3679,6 +3679,14 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .na-heard-mobile { margin-top: 10px; font-size: 13px; }
 .na-heard-mobile summary { cursor: pointer; }
 .na-heard-mobile-row { padding: 6px 0; }
+.na-snr { margin-top: var(--space-sm); }
+.na-snr h5 { margin-bottom: 4px; font-size: 13px; }
+.na-snr table { width: 100%; max-width: 42rem; border-spacing: 0 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.na-snr th { text-align: left; }
+.na-snr th[scope="row"] { width: 9rem; font-weight: normal; }
+.na-snr th:last-child { text-align: right; }
+.na-snr-count { display: grid; grid-template-columns: minmax(0, 1fr) 3ch; align-items: center; gap: .5rem; text-align: right; }
+.na-snr-count span { height: .65em; background: var(--accent); }
 .analytics-peer-table tr:hover td { background: var(--card-bg); }
 @media (max-width: 768px) { .analytics-stats { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .analytics-stats { grid-template-columns: 1fr; } }
