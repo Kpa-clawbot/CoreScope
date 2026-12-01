@@ -505,7 +505,10 @@ func locationPrivacyFailClosed(loadErr error, cfgPath string, getenv func(string
 //     then lands outside it), or is not followed by ',' or '}' may enable.
 //     A "_comment..." key whose value is a whole string value (followed by
 //     ',' or '}') is a comment. Any other key holding the name (a misspelt
-//     block) may enable.
+//     block) may enable. So may a key of the block (enabled, radiusM,
+//     secret) among the scalar members right after it: a block closed early
+//     leaves its remaining members there, where the decoder ignores them
+//     (blockMemberFollows).
 //   - A token not followed by ':' that holds the name must be a string
 //     value: the byte before it is ':' or '[' and the byte after it is ',',
 //     '}' or ']' (JSON whitespace skipped). Anything else, such as a key
@@ -548,6 +551,9 @@ func rawLocationPrivacyMayEnable(raw []byte) bool {
 				if after >= len(data) || (data[after] != ',' && data[after] != '}') {
 					return true
 				}
+				if data[after] == ',' && blockMemberFollows(data, after+1) {
+					return true
+				}
 			} else if mentions > 0 {
 				if !strings.HasPrefix(strings.ToLower(key), "_comment") || !jsonStringValueAt(data, skipJSONSpace(data, next+1)) {
 					return true
@@ -567,6 +573,58 @@ func rawLocationPrivacyMayEnable(raw []byte) bool {
 		i = end
 	}
 	return accounted != total
+}
+
+// blockMemberFollows reports whether a LocationPrivacyConfig key (matched
+// as encoding/json matches it: escapes decoded, case folded) is among the
+// members that start at data[i] and hold scalar values. A block that says
+// "enabled": false and is closed before its other members leaves them, all
+// scalars, right after it in the enclosing object; there "enabled": true is
+// ignored by the decoder and the server would start with exact positions
+// (#2458 review). The walk stops at the first member whose value is an
+// object or array, or at anything that is not a member: what follows that is
+// some other setting.
+func blockMemberFollows(data string, i int) bool {
+	for {
+		i = skipJSONSpace(data, i)
+		if i >= len(data) || data[i] != '"' {
+			return false
+		}
+		end := jsonStringEnd(data, i)
+		if end < 0 {
+			return false
+		}
+		var key string
+		if json.Unmarshal([]byte(data[i:end+1]), &key) != nil {
+			return false
+		}
+		colon := skipJSONSpace(data, end+1)
+		if colon >= len(data) || data[colon] != ':' {
+			return false
+		}
+		for _, k := range []string{"enabled", "radiusM", "secret"} {
+			if strings.EqualFold(key, k) {
+				return true
+			}
+		}
+		v := skipJSONSpace(data, colon+1)
+		if v < len(data) && data[v] == '"' {
+			e := jsonStringEnd(data, v)
+			if e < 0 {
+				return false
+			}
+			v = e + 1
+		} else {
+			for v < len(data) && strings.IndexByte(",}]{[\"", data[v]) < 0 {
+				v++
+			}
+		}
+		v = skipJSONSpace(data, v)
+		if v >= len(data) || data[v] != ',' {
+			return false
+		}
+		i = v + 1
+	}
 }
 
 // jsonUnescapeLower returns s lower-cased with its JSON escapes replaced by

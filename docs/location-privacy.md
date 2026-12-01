@@ -16,7 +16,8 @@ before relying on it.
    openssl rand -base64 48
    ```
 
-2. Enable the feature in `config.json`:
+2. Enable the feature in `config.json` (a copy of `config.example.json` already has the block with
+   `"enabled": false`; set it to `true`):
 
    ```json
    "locationPrivacy": {
@@ -152,7 +153,8 @@ Does not protect against:
   `CORESCOPE_LOCATION_SECRET` is set, or when the raw file may turn location privacy on: a
   `locationPrivacy` block that does not say `"enabled": false` on its own (no `enabled` at all, a
   quoted `"true"`, a second `enabled` or a second block saying `true`, a block closed before its
-  fields so they land outside it, or a block that is itself broken), or one the server cannot find
+  fields so they land outside it, even one that says `"enabled": false` before the brace, or a
+  block that is itself broken), or one the server cannot find
   its way to because a broken string earlier in the file hides it. Any other mention of
   `locationPrivacy` refuses too, unless it is plain text inside a string value such as a comment
   (a `_comment…` key with a string value counts as one): a key that lost its colon or closing

@@ -1253,6 +1253,14 @@ func TestLocationPrivacyFailClosed(t *testing.T) {
 	commentKeyOnly := write("commentkeyonly.json", `{"_Comment_LocationPrivacy": "off for now", "port": 3000,}`)
 	commentKeyObject := write("commentkeyobject.json", `{"_comment_locationPrivacy": {"enabled": true}, "port": 3000,}`)
 	commentKeyBroken := write("commentkeybroken.json", `{"_comment_locationPrivacy": "x" {"enabled": true}}`)
+	// #2458 review: a block that says "enabled": false and is closed before
+	// its other members, "enabled": true among them.
+	falseClosedEarly := write("falseclosed.json", `{"locationPrivacy": {"_comment": "x", "enabled": false}, "enabled": true, "radiusM": 1000, "secret": "`+testLocSecret+`"}, "port": 3000}`)
+	falseClosedEarlyComment := write("falseclosedcomment.json", `{"locationPrivacy": {"enabled": false}, "_comment": "x", "radiusM": 500, "ENABLED": true}, "port": 3000}`)
+	falseClosedEarlyEscaped := write("falseclosedesc.json", `{"locationPrivacy": {"enabled": false}, "\u0065nabled": true}}`)
+	falseClosedEarlySecret := write("falseclosedsecret.json", `{"locationPrivacy": {"enabled": false},  "Secret" : "`+testLocSecret+`"}}`)
+	// Another block's "enabled" after an object value is not this block's.
+	falseThenOtherBlock := write("falseother.json", `{"locationPrivacy": {"enabled": false}, "_c": "x", "port": 3000, "compression": {"enabled": true}, "enabled": true,}`)
 	missing := filepath.Join(dir, "missing.json")
 	parseErr := json.Unmarshal([]byte(`{"port": 3000,`), &Config{})
 	cases := []struct {
@@ -1312,6 +1320,11 @@ func TestLocationPrivacyFailClosed(t *testing.T) {
 		{"parse error, _comment key naming the block, no block", parseErr, commentKeyOnly, false, false},
 		{"parse error, _comment key with an object value", parseErr, commentKeyObject, false, true},
 		{"parse error, _comment key, value then a brace", parseErr, commentKeyBroken, false, true},
+		{"parse error, enabled false, block closed early, enabled true after it", parseErr, falseClosedEarly, false, true},
+		{"parse error, enabled false, block closed before a comment and ENABLED true", parseErr, falseClosedEarlyComment, false, true},
+		{"parse error, enabled false, block closed before an escaped enabled", parseErr, falseClosedEarlyEscaped, false, true},
+		{"parse error, enabled false, block closed before its secret", parseErr, falseClosedEarlySecret, false, true},
+		{"parse error, enabled false, enabled only after another object", parseErr, falseThenOtherBlock, false, false},
 		{"parse error, env set, enabled false", parseErr, enabledFalse, true, true},
 		{"parse error, env set, no block", parseErr, without, true, true},
 		{"parse error, env set, file missing", parseErr, missing, true, true},
@@ -1377,6 +1390,16 @@ func TestLocationPrivacyStockExampleWithSyntaxErrorStarts(t *testing.T) {
 	os.WriteFile(p, []byte(stray), 0600)
 	if _, failures = loadConfigReport(dir); len(failures) != 1 {
 		t.Fatalf("stray brace not reported: %+v", failures)
+	}
+	checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), true)
+	// #2458 review: the same, but the operator kept "enabled": false in the
+	// block and wrote "enabled": true after the brace.
+	closed := editStockBlock(t, string(stock), `"enabled": false,`, `"enabled": false},`)
+	closed = editStockBlock(t, closed, `"radiusM": 1000,`, `"enabled": true, "radiusM": 1000,`)
+	closed = editStockBlock(t, closed, `"secret": ""`, `"secret": "`+testLocSecret+`"`)
+	os.WriteFile(p, []byte(closed), 0600)
+	if _, failures = loadConfigReport(dir); len(failures) != 1 {
+		t.Fatalf("early-closed block not reported: %+v", failures)
 	}
 	checkLocRefusal(t, locationPrivacyFailClosed(failures[0].Err, failures[0].Path, locTestEnv(false)), true)
 	// Its block says "enabled": false explicitly.
