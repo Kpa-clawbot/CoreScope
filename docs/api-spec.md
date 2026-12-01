@@ -44,6 +44,7 @@
 - [GET /api/planner/viewshed](#get-apiplannerviewshed)
 - [GET /api/planner/coverage](#get-apiplannercoverage)
 - [GET /api/analytics/rf](#get-apianalyticsrf)
+- [GET /api/analytics/observer-comparison](#get-apianalyticsobserver-comparison)
 - [GET /api/analytics/topology](#get-apianalyticstopology)
 - [GET /api/analytics/retransmissions](#get-apianalyticsretransmissions)
 - [GET /api/analytics/channels](#get-apianalyticschannels)
@@ -1004,7 +1005,7 @@ Returned when the node is unknown or blacklisted.
 
 ### Response `429`
 
-At most 2 uncached reports compute at once, with up to 8 distinct cold build
+Reach reports and observer comparisons share 2 scan slots, with up to 8 distinct cold build
 leaders waiting for a slot for up to 3 s. A further distinct cold leader gets
 429 immediately when the queue is full; an admitted leader gets 429 if no
 slot frees before its wait expires. Waiting holds no database connection.
@@ -1446,6 +1447,29 @@ Before the first successful fetch, including when fetching is disabled, the resp
 ```
 
 ---
+
+## GET /api/analytics/observer-comparison
+
+Compare one reference observer with the other visible observers over the last 24 hours.
+Pass its ID in the required `ref` parameter. Optional `region` takes comma-separated IATA
+codes for the peers. The reference can belong to any region. An absent `ref` returns
+400. An unknown, inactive or blacklisted reference returns 404. Region selections
+share the same reference snapshot for up to 30 seconds. Cold reference comparisons
+and Reach reports share 2 scan slots and room for 8 distinct requests to wait.
+Requests for the same reference share a single place. A full queue or a 3-second
+wait without a slot returns 429 with a `Retry-After` header in seconds.
+
+`referenceTotal` is the number of distinct transmissions received by the reference.
+`peers` lists each peer's `id`, `name`, distinct `total`, and number `shared` with the
+reference, in descending order of shared transmissions. Divide `shared` by
+`referenceTotal` or `total` for the respective overlap percentages. A zero
+denominator has no defined percentage.
+
+Only stored observations within the window count. Explicit TX observations are
+excluded. For each shared transmission, average the available SNR separately at
+each receiver. `snrDelta` is the mean of the peer minus reference differences in
+dB for the `snrPairs` transmissions with measurements at both receivers. With no
+pairs, `snrDelta` is `null`.
 
 ## GET /api/analytics/rf
 
