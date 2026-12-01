@@ -2084,8 +2084,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 .nodes-counts { display: flex; gap: 8px; flex-shrink: 0; }
 .nodes-export-btn { flex-shrink: 0; white-space: nowrap; }
+/* inline-flex centres the text when the touch rule raises the pill to 44px (#2509). */
 .node-count-pill {
-  display: inline-block; padding: 3px 10px; border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 3px 10px; border-radius: 12px;
   font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap;
 }
 .nodes-tabs-bar {
@@ -2100,7 +2102,9 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 .node-tab:hover { color: var(--text); }
 .node-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
-.nodes-filters { display: flex; gap: 8px; align-items: center; }
+/* Wraps when the row is wider than the list pane (#2508): the selects move
+   to the next line instead of running past the edge. */
+.nodes-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .nodes-filters select {
   padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
   font-size: 13px; background: var(--input-bg); color: var(--text); font-family: var(--font);
@@ -2636,6 +2640,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .nodes-tabs-bar { flex-direction: column; }
   .nodes-counts { flex-wrap: wrap; }
   .node-count-pill { font-size: 11px; padding: 2px 8px; }
+  /* Status buttons get their own line; the selects share the next (#2508).
+     flex-start: when the tabs above are wider than the pane, the column's
+     line is too, and centring would push the row past the right edge. */
+  .nodes-filters { width: 100%; min-width: 0; align-self: flex-start; }
+  .nodes-filters > .filter-group { flex: 1 1 100%; }
+  .nodes-filters > select { flex: 1 1 140px; min-width: 0; }
 
   /* Traces */
   .trace-summary { flex-direction: column; }
