@@ -103,6 +103,27 @@ test('precompression preserves the packaged bytes and skips unhelpful copies', (
       assert.ok(!fs.existsSync(path.join(packed.out, file + suffix)), file + suffix);
     }
   }
+  // Reproducible: a second packaging gives the same copies, and gzip carries
+  // no mtime (header bytes 4-7), so an image rebuild doesn't change them.
+  const again = run({ ...OK, PRECOMPRESS: 'true' }, script);
+  assert.strictEqual(again.status, 0, again.stderr);
+  for (const file of ['index.html.br', 'index.html.gz', 'vendor/fixture.js.br', 'vendor/fixture.js.gz']) {
+    assert.deepStrictEqual(fs.readFileSync(path.join(again.out, file)), fs.readFileSync(path.join(packed.out, file)), file);
+  }
+  assert.strictEqual(fs.readFileSync(path.join(packed.out, 'index.html.gz')).readUInt32LE(4), 0, 'gzip mtime');
+});
+
+// The repo is GPLv3; the packaging tools it ships are too.
+test('scripts/static carries no AGPL-licensed file', () => {
+  const found = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/AFFERO|AGPL-/.test(fs.readFileSync(p, 'utf8'))) found.push(path.relative(ROOT, p));
+    }
+  })(path.join(ROOT, 'scripts', 'static'));
+  assert.deepStrictEqual(found, []);
 });
 
 // Every top-level page, not just index.html, loads its own scripts with the

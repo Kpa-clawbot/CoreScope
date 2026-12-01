@@ -152,7 +152,7 @@ while IFS= read -r f; do
 done <<< "$actual"
 
 if [ "${PRECOMPRESS:-false}" = true ]; then
-  node scripts/static/beacon/compress-assets.mjs "$OUT"
+  node scripts/static/precompress.js "$OUT"
 fi
 
 echo "build: $OUT ($count original files) channel=$CHANNEL commit=$COMMIT apiBase=${API_BASE:-same-origin} auth=$AUTH siteUrl=${CORESCOPE_URL:-unset}"
