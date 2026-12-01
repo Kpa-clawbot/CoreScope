@@ -234,6 +234,13 @@ async function localKeyChecks() {
   assert(enc(out, bPub).group === 'encrypted',
     'the Public key saved locally: the undecrypted bucket on its byte stays Encrypted');
 
+  // Packets stored before the ingestor normalised the casing carry "public".
+  const lowerRows = rows.map(r => r.name === 'Public' ? Object.assign({}, r, { name: 'public' }) : r);
+  localStorage.setItem('corescope_channel_keys', JSON.stringify({ Public: PUBLIC_HEX }));
+  out = decorate(lowerRows, await build(lowerRows, CD), {});
+  assert(enc(out, bPub).group === 'encrypted',
+    'a server row named "public" (older packets) is matched to the Public key too');
+
   out = await run({ 'private-room': privHex }, {});
   assert(enc(out, bPriv).displayName === 'private-room' && enc(out, bPriv).group === 'mine',
     'a private key the server does not hold still names the bucket next to another decrypted channel');

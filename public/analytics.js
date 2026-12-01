@@ -1322,7 +1322,8 @@
       var cb = parseInt(c.hash, 10);
       if (c.encrypted || !bytes[cb]) continue;
       try {
-        if (n === 'Public') serverKeys[cb + '|' + PUBLIC_CHANNEL_KEY] = true;
+        // Older packets carry "public": the ingestor normalises the casing since.
+        if (n.toLowerCase() === 'public') serverKeys[cb + '|' + PUBLIC_CHANNEL_KEY] = true;
         else if (n.charAt(0) === '#') serverKeys[cb + '|' + cd.bytesToHex(await cd.deriveKey(n))] = true;
       } catch (e) { /* no key for this name */ }
     }
