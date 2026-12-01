@@ -104,6 +104,43 @@ func TestComputeAnalyticsChannels_UndecryptedNotCountedAsNamedChannel(t *testing
 	}
 }
 
+// TestComputeAnalyticsChannels_EmptyDecryptedKeepsUndecryptedBucket: a packet
+// the ingestor decrypted can carry no text and no sender, when the message was
+// empty or the 2-byte MAC matched by chance (decryptChannelMessage cuts at the
+// first NUL). It belongs to its own channel's bucket and is not encrypted; it
+// must not join, or rename, the bucket of the undecrypted packets on its byte.
+func TestComputeAnalyticsChannels_EmptyDecryptedKeepsUndecryptedBucket(t *testing.T) {
+	packets := []*StoreTx{
+		makeGrpTx(118, "", "", ""),
+		makeGrpTx(118, "", "", ""),
+		makeGrpTx(118, "", "", ""),
+		makeGrpTxWithStatus(118, "#coredrive", "", "", "decrypted"),
+	}
+
+	store := newChannelTestStore(packets)
+	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+
+	channels := result["channels"].([]map[string]interface{})
+	var enc, named map[string]interface{}
+	for _, ch := range channels {
+		switch ch["name"] {
+		case "ch118":
+			enc = ch
+		case "#coredrive":
+			named = ch
+		}
+	}
+	if enc == nil {
+		t.Fatalf("expected a ch118 bucket that keeps its placeholder name, got %+v", channels)
+	}
+	if enc["messages"] != 3 || enc["encrypted"] != true {
+		t.Errorf("ch118 bucket: want 3 messages, encrypted=true; got %+v", enc)
+	}
+	if named == nil || named["messages"] != 1 || named["encrypted"] != false {
+		t.Errorf("#coredrive bucket: want 1 message, encrypted=false; got %+v", named)
+	}
+}
+
 // TestComputeAnalyticsChannels_DecryptedChannelsSharingHashStaySeparate: two
 // channels the ingestor decrypted with different keys can share a hash byte.
 func TestComputeAnalyticsChannels_DecryptedChannelsSharingHashStaySeparate(t *testing.T) {
@@ -190,22 +227,6 @@ func TestChannelNameMatchesHash(t *testing.T) {
 	// Without leading # should also work
 	if !channelNameMatchesHash("wardriving", "129") {
 		t.Error("expected wardriving (without #) to match hash 129")
-	}
-}
-
-// TestIsPlaceholderName verifies placeholder detection.
-func TestIsPlaceholderName(t *testing.T) {
-	if !isPlaceholderName("ch129") {
-		t.Error("ch129 should be placeholder")
-	}
-	if !isPlaceholderName("ch0") {
-		t.Error("ch0 should be placeholder")
-	}
-	if isPlaceholderName("#wardriving") {
-		t.Error("#wardriving should NOT be placeholder")
-	}
-	if isPlaceholderName("Public") {
-		t.Error("Public should NOT be placeholder")
 	}
 }
 

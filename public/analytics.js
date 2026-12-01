@@ -1283,7 +1283,8 @@
     return out;
   }
 
-  // The Public channel's key is fixed (the ingestor carries the same value).
+  // The Public channel's key is fixed. Keep it equal to builtinChannelKeys()
+  // in cmd/ingestor/main.go.
   var PUBLIC_CHANNEL_KEY = '8b3387e9c5cdea6ac9e5edbaa115cd72';
 
   // Build the (hash byte → key name) map from ChannelDecrypt's stored keys.

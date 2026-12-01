@@ -6417,15 +6417,6 @@ func channelNameMatchesHash(name string, hashStr string) bool {
 	return int(h2[0]) == expected
 }
 
-// isPlaceholderName returns true if the name is a "chN" placeholder (not a real decrypted name).
-func isPlaceholderName(name string) bool {
-	if !strings.HasPrefix(name, "ch") {
-		return false
-	}
-	_, err := strconv.Atoi(name[2:])
-	return err == nil
-}
-
 func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
@@ -6522,7 +6513,6 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 		if name == "" {
 			name = "ch" + hash
 		}
-		encrypted := decoded.Text == "" && decoded.Sender == ""
 
 		// Bug #978 fix: validate channel name against hash to reject rainbow-table
 		// mismatches. If the claimed channel name doesn't hash to the observed
@@ -6534,16 +6524,20 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 		// SHA256(key)[0]=17, not the hashtag scheme's 186) from being wrongly
 		// discarded and rendered as "Encrypted (0x11)". See #1729.
 		ingestorDecrypted := decoded.DecryptionStatus == "decrypted"
+		// A decrypted message can be empty (its text stops at the first NUL), so
+		// empty text and sender alone do not mean nobody could read it.
+		encrypted := decoded.Text == "" && decoded.Sender == "" && !ingestorDecrypted
 		if name != "" && name != "ch"+hash && !ingestorDecrypted && !channelNameMatchesHash(name, hash) {
 			name = "ch" + hash
 			encrypted = true
 		}
 
 		// One hash byte is not one channel: 256 values, so private channels
-		// collide with named ones. Packets nobody could decrypt share one bucket
-		// per byte; a decrypted packet goes to the bucket of its own name.
+		// collide with named ones. Packets without a channel name share one
+		// bucket per byte, which keeps its placeholder name; a named packet goes
+		// to the bucket of its own name.
 		chKey := hash
-		if !encrypted {
+		if name != "ch"+hash {
 			chKey = hash + "\x00" + name
 		}
 
@@ -6551,11 +6545,6 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 		if ch == nil {
 			ch = &chanInfo{Hash: hash, Name: name, Senders: map[string]bool{}, LastActivity: tx.FirstSeen, Encrypted: encrypted}
 			channelMap[chKey] = ch
-		} else {
-			// Upgrade bucket name: if current is placeholder and we have a validated decrypted name
-			if isPlaceholderName(ch.Name) && !isPlaceholderName(name) {
-				ch.Name = name
-			}
 		}
 		ch.Messages++
 		ch.LastActivity = tx.FirstSeen
