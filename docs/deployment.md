@@ -111,6 +111,12 @@ It sends no cookies; logins and admin pages link to the classic UI on the
 server. Setup, previews, server settings and rollback:
 [deploy/static/README.md](../deploy/static/README.md).
 
+`make web` leaves precompression off by default. For a host that serves
+precompressed assets, set `PRECOMPRESS=true` and install Node.js in the
+packaging environment. The packager keeps the originals and writes Brotli
+(`.br`) and gzip (`.gz`) copies of text assets when smaller.
+`Dockerfile.web` enables this automatically for Caddy.
+
 ---
 
 ## Docker Deployment
