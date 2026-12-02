@@ -1132,6 +1132,8 @@
       if (hasLoc) {
         try {
           detailMap = L.map('nodeFullMap', { zoomControl: true, attributionControl: false }).setView([n.lat, n.lon], 13);
+          // The tile credit, before the tiles so the control sees them (#2441).
+          if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap);
           _applyTilesToNodeMap(detailMap);
           L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
           resizeDetailMapAfterLayout();
@@ -2225,6 +2227,9 @@
     if (hasLoc) {
       try {
         detailMap = L.map('nodeMap', { zoomControl: false, attributionControl: false }).setView([n.lat, n.lon], 13);
+        // Compact: the side pane's map is small (#2441). Bottom left: the
+        // QR overlay sits in the bottom right.
+        if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap, { compact: true, position: 'bottomleft' });
         _applyTilesToNodeMap(detailMap);
         L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
         resizeDetailMapAfterLayout();

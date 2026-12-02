@@ -2512,6 +2512,8 @@
     if (hasMap && typeof L !== 'undefined') {
       const map = L.map('subpathMap', { zoomControl: false, attributionControl: false });
       _subpathMap = map;
+      // The tile credit, compact on this small map, before the tiles (#2441).
+      if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(map, { compact: true });
       // The shared helper (nodes.js) builds the pick for the current theme,
       // with the provider's own maxZoom (OpenTopoMap 17, USGS 16) and filter,
       // and keeps following it: a pick here or in another tab, a theme flip.

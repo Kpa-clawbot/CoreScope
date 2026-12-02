@@ -861,6 +861,8 @@ jobs:
           # tile host is stubbed in the browser, so the fixture server is enough.
           suite 3 test-map-providers-e2e.js BASE_URL=$B
           suite 3 test-map-providers-harness-e2e.js BASE_URL=$B
+          # #2441: every map that draws tiles shows the credit of its layer.
+          suite 3 test-map-attribution-2441-e2e.js BASE_URL=$B
           suite 1 test-touch-targets.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-touch-filter-zoom-e2e.js BASE_URL=$B
           suite 3 test-live-dedup.js BASE_URL=$B

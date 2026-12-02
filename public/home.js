@@ -553,6 +553,8 @@
         const mapEl = document.getElementById('healthMap');
         if (mapEl) {
           miniMap = L.map(mapEl, { zoomControl: false, attributionControl: false }).setView([node.lat, node.lon], 12);
+          // The tile credit, before the tiles so the control sees them (#2441).
+          if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(miniMap, { compact: true });
           // The shared helper (nodes.js) builds the pick for the current theme
           // and keeps following it: a pick here or in another tab, a theme
           // flip. Plain OSM if nodes.js is absent.
