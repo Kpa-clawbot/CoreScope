@@ -27,6 +27,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -363,6 +364,28 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 		maxPackets = (int64(s.maxMemoryMB) * 1048576) / avgBytes
 		if maxPackets < 1000 {
 			maxPackets = 1000
+		}
+	}
+
+	// #2501: with a memory cap, keep the NEWEST maxPackets rows (what legacy
+	// Load() documents), not the oldest that fit: the walk below is id-ASC
+	// and stops at the cap, so without a lower bound it would end far below
+	// the id the poller resumes from. Find the id of the maxPackets-th
+	// newest matching row and start the walk there. Same filter as the walk;
+	// an id-DESC scan of the primary key stops after maxPackets matches.
+	// No such row (fewer than maxPackets match) means no lower bound.
+	if maxPackets > 0 {
+		startSQL := "SELECT t2.id FROM transmissions t2"
+		if len(loadConditions) > 0 {
+			startSQL += " WHERE " + strings.Join(loadConditions, " AND ")
+		}
+		startSQL += fmt.Sprintf(" ORDER BY t2.id DESC LIMIT 1 OFFSET %d", maxPackets-1)
+		var startID int64
+		switch err := s.db.conn.QueryRow(startSQL).Scan(&startID); {
+		case err == nil:
+			loadConditions = append(loadConditions, fmt.Sprintf("t2.id >= %d", startID))
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("start id for memory cap: %w", err)
 		}
 	}
 
