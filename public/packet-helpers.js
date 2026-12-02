@@ -60,6 +60,10 @@ window.getParsedDecoded = function getParsedDecoded(p) {
   return p._parsedDecoded;
 };
 
+// Firmware PAYLOAD_TYPE_TRACE; same value as PayloadLabels.enums.TRACE.enumId.
+// Not read from PayloadLabels: unit tests load this file without it.
+var TRACE_PAYLOAD_TYPE = 9;
+
 /**
  * One observation's hops, inferred as a whole path (HopResolver.inferPath).
  * Shared by the packet detail pane and the map route view so both show the
@@ -78,7 +82,7 @@ window.inferObservationPath = function inferObservationPath(obs, observer, origi
     observerId: obs.observer_id,
     origin: origin,
     resolvedPath: window.getResolvedPath(obs),
-    allowRevisit: Number(payloadType) === 9,
+    allowRevisit: Number(payloadType) === TRACE_PAYLOAD_TYPE,
   });
 };
 
