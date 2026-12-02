@@ -7712,6 +7712,32 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
     assertRoleCounts(h.el.innerHTML, {}, 0);
   });
 
+  test('past foreign advert count uses all filtered node pages and no extra requests', async () => {
+    const h = nodesHarness();
+    h.selection.nodes = nodesFor(Array(501).fill('repeater'));
+    Object.assign(h.selection.nodes[0], { foreign: true, lat: 51, lon: 5, advert_count: 17 });
+    h.selection.nodes[1].foreign = false;
+    h.selection.nodes[2].foreign = 'true';
+    h.selection.nodes[500].foreign = true; // No position or bulk-health entry.
+
+    async function checkCount(expected, requests) {
+      const before = h.calls.length;
+      await h.render();
+      const label = 'Nodes with a past foreign advert';
+      const cards = h.el.innerHTML.split(/<div class="analytics-stat-card"/);
+      const card = cards.find(part => part.includes(label));
+      assert.ok(card, 'the Nodes tab must show the historical foreign-advert count');
+      const value = card.match(/<div[^>]*>\s*(\d+)\s*<\/div>/);
+      assert.strictEqual(value?.[1], String(expected), 'display the number of flagged nodes');
+      assert.ok(card.includes('href="#/map?foreign=true"'), 'the count links to the existing filtered map');
+      assert.strictEqual(h.calls.length - before, requests, 'only the paged nodes and bulk health are fetched');
+    }
+
+    await checkCount(2, 3);
+    Object.assign(h.selection, { region: 'SFO', area: 'empty', nodes: [] });
+    await checkCount(0, 2);
+  });
+
   test('missing and unfamiliar roles are counted as unknown', async () => {
     const h = nodesHarness();
     h.selection.nodes = nodesFor(['unknown', undefined, null, '', 'future-role', '__proto__', 'constructor', 'toString']);

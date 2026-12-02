@@ -96,6 +96,7 @@ async function scenario(browser, width, theme) {
     requests.push(url.pathname);
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (url.pathname === '/api/nodes') return json({ nodes, total: nodes.length, has_more: false, counts: { repeaters: nodes.length } });
+    if (url.pathname === '/api/nodes/bulk-health') return json([]);
     // Let a WS advert exercise loadNodes immediately, without the normal list TTL.
     if (url.pathname === '/api/config/cache') return json({ nodeList: 0, observers: 0 });
     if (url.pathname === '/api/stats') return json({ totalPackets: 0, totalNodes: nodes.length, totalObservers: 1 });
@@ -109,6 +110,25 @@ async function scenario(browser, width, theme) {
     }] });
     if (url.pathname === '/api/config/map') return json({ center: [51, 5], zoom: 16 });
     return json({});
+  });
+  await page.goto(BASE + '/#/analytics?tab=nodes&theme=' + theme, { waitUntil: 'load' });
+  await page.waitForFunction(() => window.fixtureThemeReady);
+  await step(width + 'px ' + theme + ': analytics counts both flagged nodes and opens the positioned one on the map', async () => {
+    await page.getByRole('heading', { name: 'Network Status' }).waitFor();
+    const card = page.locator('.analytics-stat-card').filter({ hasText: 'Nodes with a past foreign advert' });
+    assert.equal(await card.count(), 1, 'the Nodes dashboard must show historical foreign adverts');
+    assert.equal(await card.getByText('2', { exact: true }).count(), 1, 'count flagged nodes, including one without GPS');
+    const link = card.getByRole('link', { name: /map/i });
+    assert.equal(await link.getAttribute('href'), '#/map?foreign=true');
+    if (process.env.SCREENSHOT_DIR) {
+      fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
+      await card.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, 'foreign-card-' + width + '-' + theme + '.png') });
+    }
+    await link.focus();
+    await link.press('Enter');
+    await page.waitForSelector('#leaflet-map[data-loaded="true"]');
+    assert.equal(await page.locator('#mcForeignOnly').isChecked(), true);
+    assert.equal(await page.getByRole('button', { name: /Foreign advert flag/ }).count(), 1, 'only one flagged node has a position');
   });
   await page.goto(BASE + '/' + sharedHash, { waitUntil: 'load' });
   await page.waitForSelector('#leaflet-map[data-loaded="true"]');
