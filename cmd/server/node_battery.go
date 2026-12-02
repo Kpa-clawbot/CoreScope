@@ -97,7 +97,7 @@ func (s *Server) handleNodeBattery(w http.ResponseWriter, r *http.Request) {
 	// 404 if node unknown — keeps URL space tidy and matches /health behavior.
 	node, err := s.db.GetNodeByPubkey(pubkey)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	if node == nil {
@@ -113,7 +113,7 @@ func (s *Server) handleNodeBattery(w http.ResponseWriter, r *http.Request) {
 
 	samples, err := s.db.GetNodeBatteryHistory(pubkey, since)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	if samples == nil {

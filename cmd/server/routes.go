@@ -1003,7 +1003,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return resp, nil
 	})
 	if sfErr != nil {
-		writeError(w, 500, sfErr.Error())
+		writeInternalError(w, r, sfErr)
 		return
 	}
 
@@ -1184,7 +1184,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		}
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		result.Limit = lim
@@ -1230,7 +1230,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			result, err = s.db.QueryGroupedPackets(q)
 		}
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		result.Limit = q.Limit
@@ -1247,7 +1247,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		result, err = s.db.QueryPackets(q)
 	}
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 
@@ -1533,7 +1533,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		return body, nil
 	})
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSONBytes(w, v.([]byte))
@@ -1786,7 +1786,7 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	// #2260: same last_heard as /api/nodes, not a copy of last_seen.
@@ -1836,7 +1836,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := s.db.GetNodeByPubkey(pubkey)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	// Issue #772: short-URL fallback. If exact pubkey lookup misses and the
@@ -1844,7 +1844,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	if node == nil && len(pubkey) >= 8 && len(pubkey) < 64 {
 		resolved, ambiguous, perr := s.db.GetNodeByPrefix(pubkey)
 		if perr != nil {
-			writeError(w, 500, perr.Error())
+			writeInternalError(w, r, perr)
 			return
 		}
 		if ambiguous {
@@ -2005,7 +2005,7 @@ func (s *Server) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 	ht := s.cfg.GetHealthThresholds()
 	result, err := s.db.GetNetworkStatus(ht)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, result)
@@ -2987,7 +2987,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 	if s.db != nil {
 		channels, err := s.db.GetChannels(region)
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		if includeEncrypted {
@@ -3021,7 +3021,7 @@ func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	if s.db != nil {
 		messages, total, err := s.db.GetChannelMessages(hash, limit, offset, region)
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		writeJSON(w, ChannelMessagesResponse{Messages: messages, Total: total})
@@ -3066,7 +3066,7 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			return entry, nil
 		})
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		entry := v.(*observersCacheEntry)
@@ -3078,7 +3078,7 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// Non-default queries bypass the cache entirely (filters not yet wired).
 	resp, err := s.buildObserversDefaultResponse()
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, resp)
@@ -3270,7 +3270,7 @@ func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	traces, err := s.db.GetTraces(hash)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, TraceResponse{Traces: traces})
@@ -3551,6 +3551,15 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// writeInternalError answers a 500 without leaking the cause. The error goes
+// to the server log with the method and route; the client gets a fixed
+// message, so driver text (table names, SQL fragments, paths) never leaves
+// the process (#2485).
+func writeInternalError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("[routes] internal error: %s %s: %v", r.Method, r.URL.Path, err)
+	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
 func queryInt(r *http.Request, key string, def int) int {
 	v := r.URL.Query().Get(key)
 	if v == "" {
@@ -3756,7 +3765,7 @@ func (s *Server) handleObserverMetrics(w http.ResponseWriter, r *http.Request) {
 
 	metrics, reboots, err := s.db.GetObserverMetrics(id, since, until, resolution, sampleInterval)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	if metrics == nil {
@@ -3799,7 +3808,7 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	since := now.Add(-dur).Format(time.RFC3339)
 	summary, err := s.db.GetMetricsSummary(since, now)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	if summary == nil {
@@ -4013,7 +4022,7 @@ func (s *Server) handleDroppedPackets(w http.ResponseWriter, r *http.Request) {
 
 	results, err := s.db.GetDroppedPackets(limit, observerID, nodePubkey)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, results)
@@ -4043,7 +4052,7 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.db.GetScopeStats(window)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 
