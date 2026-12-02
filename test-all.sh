@@ -61,6 +61,7 @@ node tests/unit/test-static-build.js
 node tests/unit/test-web-container.js
 node tests/unit/test-theme-url-param-2236.js
 node tests/unit/test-fetch-all-nodes-pagination.js
+node tests/unit/test-throttled-refresher.js
 node tests/unit/test-fluid-scaffolding.js
 node tests/unit/test-frontend-helpers.js
 node tests/unit/test-tools-landing-planner.js
