@@ -235,7 +235,7 @@ func TestResolvePathWithContext_TwoHopChainAnchoredOnFromNode(t *testing.T) {
 	g.AddEdge(A, B)
 	g.AddEdge(B, C)
 
-	got := resolvePathWithContext([]string{"5c", "5c"}, A, g, idx)
+	got := resolvePathWithContext([]string{"5c", "5c"}, A, g, idx, false)
 	if len(got) != 2 {
 		t.Fatalf("len(got)=%d, want 2 (raw=%v)", len(got), got)
 	}
@@ -274,7 +274,7 @@ func TestResolvePathWithContext_AdvertAnchoring(t *testing.T) {
 	g := NewNeighborGraph()
 	g.AddEdge(A, B) // only B is adjacent to A among the 5c candidates
 
-	got := resolvePathWithContext([]string{"5c"}, A, g, idx)
+	got := resolvePathWithContext([]string{"5c"}, A, g, idx, false)
 	if len(got) != 1 {
 		t.Fatalf("len(got)=%d, want 1", len(got))
 	}
@@ -289,7 +289,7 @@ func TestResolvePathWithContext_AdvertAnchoring(t *testing.T) {
 func TestResolvePathWithContext_RegressionMultiByteStillWorks(t *testing.T) {
 	idx, _, _, _, D, E := build5NodeAmbiguousIndex()
 	// dd and ee are unique 1-byte prefixes — naive path still works.
-	got := resolvePathWithContext([]string{"dd", "ee"}, "", nil, idx)
+	got := resolvePathWithContext([]string{"dd", "ee"}, "", nil, idx, false)
 	if len(got) != 2 {
 		t.Fatalf("len(got)=%d, want 2", len(got))
 	}
@@ -308,7 +308,7 @@ func TestResolvePathWithContext_RegressionMultiByteStillWorks(t *testing.T) {
 // → COALESCE preserves existing).
 func TestResolvePathWithContext_AllNilContractPreserved(t *testing.T) {
 	// Empty index → every hop nil.
-	got := resolvePathWithContext([]string{"5c", "dd"}, "", nil, prefixIndex{})
+	got := resolvePathWithContext([]string{"5c", "dd"}, "", nil, prefixIndex{}, false)
 	if len(got) != 2 {
 		t.Fatalf("len(got)=%d, want 2", len(got))
 	}

@@ -157,6 +157,35 @@
       '</details>';
   }
 
+  function snrDistributionHtml(trend) {
+    const min = -30, max = 30, step = 5;
+    // The two end bins hold readings outside the half-open range [min, max).
+    const bins = new Array((max - min) / step + 2).fill(0);
+    let total = 0;
+    for (const sample of Array.isArray(trend) ? trend : []) {
+      const raw = sample?.snr;
+      const snr = typeof raw === 'string' && /^[\d.e+-]+$/i.test(raw.trim()) ? Number(raw) : raw;
+      if (!Number.isFinite(snr)) continue;
+      const i = 1 + Math.floor(snr / step) - min / step;
+      bins[Math.max(0, Math.min(i, bins.length - 1))]++;
+      total++;
+    }
+
+    const peak = Math.max(...bins);
+    const rows = total ? bins.map((count, i) => {
+      const lower = min + (i - 1) * step;
+      let interval = lower + ' to under ' + (lower + step);
+      if (i === 0) interval = 'Below ' + min;
+      if (i === bins.length - 1) interval = max + ' and above';
+      return `<tr><th scope="row">${interval}</th><td><div class="na-snr-count"><span aria-hidden="true" style="width:${100 * count / peak}%"></span>${count}</div></td></tr>`;
+    }).join('') : '';
+    const summary = total ? total + (total === 1 ? ' sample' : ' samples') + ' in this window.' : 'No direct SNR samples in this window.';
+    return `<section class="na-snr" aria-labelledby="naSnrTitle"><h5 id="naSnrTitle">Direct SNR distribution</h5>
+      <p class="analytics-chart-desc">${summary} CoreScope keeps recent direct receptions per fixed observer. The chart shows up to the 500 newest retained SNR readings in the selected window.</p>
+      ${rows ? `<table tabindex="0" aria-labelledby="naSnrTitle"><thead><tr><th scope="col">SNR interval (dB)</th><th scope="col">Samples</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    </section>`;
+  }
+
   function heardByHtml(data, opts) {
     const pubkey = opts.pubkey;
     const rows = data.heardBy || [];
@@ -188,6 +217,7 @@
     }
     return body +
       '<div class="analytics-chart-desc">Same evidence as the node page’s ' + nodeLink + ' table.</div>' +
+      snrDistributionHtml(data.snrTrend) +
       mobileGroup(data.mobileReceptions, pubkey);
   }
 
@@ -332,6 +362,7 @@
     container.querySelectorAll('#timeRangeBtns button').forEach(btn => {
       btn.addEventListener('click', () => {
         const d = Number(btn.dataset.days);
+        if (window.URLState) history.replaceState(null, '', URLState.updateHashParams({ days: d === 7 ? null : d }, location.hash));
         loadAnalytics(container, pubkey, d);
       });
     });
@@ -511,7 +542,8 @@
       return;
     }
     const pubkey = routeParam.slice(0, -'/analytics'.length);
-    loadAnalytics(container, pubkey, 7);
+    const saved = window.URLState && URLState.parseHash(location.hash).params.days;
+    loadAnalytics(container, pubkey, ['1', '7', '30', '365'].includes(saved) ? Number(saved) : 7);
   }
 
   function destroy() {

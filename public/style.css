@@ -2084,8 +2084,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 .nodes-counts { display: flex; gap: 8px; flex-shrink: 0; }
 .nodes-export-btn { flex-shrink: 0; white-space: nowrap; }
+/* inline-flex centres the text when the touch rule raises the pill to 44px (#2509). */
 .node-count-pill {
-  display: inline-block; padding: 3px 10px; border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 3px 10px; border-radius: 12px;
   font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap;
 }
 .nodes-tabs-bar {
@@ -2100,7 +2102,9 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 .node-tab:hover { color: var(--text); }
 .node-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
-.nodes-filters { display: flex; gap: 8px; align-items: center; }
+/* Wraps when the row is wider than the list pane (#2508): the selects move
+   to the next line instead of running past the edge. */
+.nodes-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .nodes-filters select {
   padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
   font-size: 13px; background: var(--input-bg); color: var(--text); font-family: var(--font);
@@ -2636,6 +2640,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .nodes-tabs-bar { flex-direction: column; }
   .nodes-counts { flex-wrap: wrap; }
   .node-count-pill { font-size: 11px; padding: 2px 8px; }
+  /* Status buttons get their own line; the selects share the next (#2508).
+     flex-start: when the tabs above are wider than the pane, the column's
+     line is too, and centring would push the row past the right edge. */
+  .nodes-filters { width: 100%; min-width: 0; align-self: flex-start; }
+  .nodes-filters > .filter-group { flex: 1 1 100%; }
+  .nodes-filters > select { flex: 1 1 140px; min-width: 0; }
 
   /* Traces */
   .trace-summary { flex-direction: column; }
@@ -2969,6 +2979,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-activity-time { color: var(--text-muted); white-space: nowrap; min-width: 70px; font-size: 12px; }
 
 /* Analytics page */
+.ng-filters select { font-size: 12px; padding: 2px 4px; }
 .analytics-page { padding: 16px 24px; max-width: 1600px; margin: 0 auto; }
 .analytics-header { margin-bottom: 20px; }
 .analytics-header h2 { margin: 0 0 4px; }
@@ -3669,6 +3680,14 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .na-heard-mobile { margin-top: 10px; font-size: 13px; }
 .na-heard-mobile summary { cursor: pointer; }
 .na-heard-mobile-row { padding: 6px 0; }
+.na-snr { margin-top: var(--space-sm); }
+.na-snr h5 { margin-bottom: 4px; font-size: 13px; }
+.na-snr table { width: 100%; max-width: 42rem; border-spacing: 0 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.na-snr th { text-align: left; }
+.na-snr th[scope="row"] { width: 9rem; font-weight: normal; }
+.na-snr th:last-child { text-align: right; }
+.na-snr-count { display: grid; grid-template-columns: minmax(0, 1fr) 3ch; align-items: center; gap: .5rem; text-align: right; }
+.na-snr-count span { height: .65em; background: var(--accent); }
 .analytics-peer-table tr:hover td { background: var(--card-bg); }
 @media (max-width: 768px) { .analytics-stats { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .analytics-stats { grid-template-columns: 1fr; } }
@@ -4639,6 +4658,16 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 
 /* #630-1: Touch targets — minimum 44px on touch devices */
 @media (pointer: coarse) {
+  /* iPhone Safari zooms into small fields on focus. Keep the page's root
+     and inherited text sizes available when either is larger than 16px. */
+  #app :where(
+    select, textarea, input:not([type]), input[type="text"], input[type="search"],
+    input[type="email"], input[type="password"], input[type="tel"], input[type="url"],
+    input[type="number"], input[type="date"], input[type="time"],
+    input[type="datetime-local"], input[type="month"], input[type="week"]
+  ) {
+    font-size: max(16px, 1rem, 1em);
+  }
   .filter-bar .btn,
   .filter-group .btn,
   .tab-btn,
@@ -5313,18 +5342,6 @@ td[data-filter-field] { cursor: context-menu; }
  * coordination with #1062 (gesture handlers / swipe-affordance section).
  * --------------------------------------------------------------------- */
 
-/* `pan-y` lets vertical scroll work everywhere; the drawer claims
- * horizontal swipes inside our viewport. iOS browser back-swipe (system
- * left-edge gesture) still works — it's at the OS layer, above the page.
- *
- * Mesh-Op review (PR #1184): scope this to wide viewports only. At
- * ≤768px the drawer is `display:none` (Option A), so this rule does
- * nothing useful and would block horizontal panning gestures the future
- * gesture system (#1185) might want to claim. */
-@media (min-width: 769px) {
-  body { touch-action: pan-y; }
-}
-
 .nav-drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -5444,12 +5461,11 @@ td[data-filter-field] { cursor: context-menu; }
 /* === end #1064 ====================================================== */
 
 /* === #1062 Touch Gestures ============================================
- * Visual affordances for touch-gestures.js. CSS variables only — no
- * hardcoded colors. body owns vertical scroll natively (touch-action: pan-y);
- * the bottom-nav opts out so we manage horizontal swipes on it.
+ * The browser handles page pinch and vertical scrolling. Horizontal
+ * swipes belong to rows, the bottom navigation and the edge drawer.
  * ==================================================================== */
-body { touch-action: pan-y; }
-[data-bottom-nav] { touch-action: none; }
+body { touch-action: pan-y pinch-zoom; }
+[data-bottom-nav] { touch-action: pinch-zoom; }
 
 .row-swiping { transition: transform 180ms ease-out; }
 .row-action-overlay {

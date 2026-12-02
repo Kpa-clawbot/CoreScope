@@ -3690,7 +3690,7 @@
         const origin = senderLat != null && senderLon != null ? { lat: senderLat, lon: senderLon } : null;
         inferFor = o => {
           const [lat, lon] = observerPosition(o.observer_id);
-          return inferObservationPath(o, lat === null ? null : { lat, lon }, origin);
+          return inferObservationPath(o, lat === null ? null : { lat, lon }, origin, pkt.payload_type);
         };
         pathEntries = inferFor(currentObs || pkt);
         if (observations.length > 1) aggregateEntries = inferFor(pkt);

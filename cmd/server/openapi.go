@@ -134,10 +134,16 @@ func routeDescriptions() map[string]routeMeta {
 		"POST /api/mail/postal/webhook":                        {Summary: "Postal message-event webhook", Description: "Authenticated with HTTP Basic auth whose password is userManagement.mail.webhookSecret (put it in the webhook URL: https://postal:<secret>@host/api/mail/postal/webhook). Registered only when mail.provider is postal and the secret is set.", Tag: "users"},
 
 		// Node notifications (user management, part E)
-		"GET /api/account/notifications":                             {Summary: "Get own notification settings", Description: "Returns {enabled, events, availableEvents, externalLabel, watches: [{pubkey, name, known, createdAt}], limits: {maxWatches, perUserPerDay, mailsLast24h}}. node.external and externalLabel appear only when notifications.externalAlerts is configured. A configured push relay adds pushRelay: {relayOrigin, analyzerId, contractVersion, platforms}. enabled controls email delivery. Creates the default settings (on, node.offline and node.battery) on first use. known is false once the node left the analyzer database. Registered only when userManagement.notifications.enabled.", Tag: "users", Session: true},
+		"GET /api/account/notifications":                             {Summary: "Get own notification settings", Description: "Returns {enabled, events, availableEvents, externalLabel, watches: [{pubkey, name, known, createdAt}], limits: {maxWatches, perUserPerDay, mailsLast24h}}. node.external and externalLabel appear only when notifications.externalAlerts is configured. A configured push relay adds pushRelay: {relayOrigin, analyzerId, contractVersion, platforms}. A configured Pushover adds pushover: {subscribe?, configured, enabled, keyHint?, validatedAt?}; subscribe is true when Connect Pushover is offered. enabled controls email delivery. Creates the default settings (on, node.offline and node.battery) on first use. known is false once the node left the analyzer database. Registered only when userManagement.notifications.enabled.", Tag: "users", Session: true},
 		"PUT /api/account/notifications":                             {Summary: "Change own notification settings", Description: "Body {enabled, events}. events from node.offline, node.battery, node.external (when externalAlerts is configured) and, for admins, foreign.new and observer.offline; for everyone observer.offline.own (mails about the observers bound to the caller's own MQTT login, offered when userManagement.observerLogins is enabled). Answers the GET body. 400 unknown event type or node.external without externalAlerts, 403 an admin event chosen by a non-admin. Events left out lose their stored state, so choosing them again starts without a mail.", Tag: "users", Session: true},
 		"PUT /api/account/notifications/devices/{installationID}":    {Summary: "Link or renew a push device", Description: "Body {proof}, issued by the configured relay for this installation and analyzer. Requires an active account and CSRF. Returns 200 {subscription_id, status, expires_at}. Replay the same proof after an ambiguous failure. 409 for a binding conflict or device limit, 410 for an expired proof, 429 for relay throttling, and 503 for temporary unavailability. Registered when a push relay is configured.", Tag: "users", Session: true},
 		"DELETE /api/account/notifications/devices/{installationID}": {Summary: "Stop push on a device", Description: "Disables only the caller's binding for this installation and queues relay revocation. Requires an active account and CSRF. Returns 204, including when the caller has no binding. Registered when a push relay is configured.", Tag: "users", Session: true},
+		"PUT /api/account/notifications/pushover":                    {Summary: "Save a Pushover user key, or turn Pushover on or off", Description: "Body {userKey?, enabled?}. A new userKey is checked with Pushover, saved and turned on; 400 for a malformed or unknown key, 502 when Pushover is unreachable, 429 above 10 key checks and tests per hour. enabled alone turns a saved key on or off (409 without one). Returns the notification state. Requires an active account and CSRF. Registered only when notifications.pushover is configured.", Tag: "users", Session: true},
+		"DELETE /api/account/notifications/pushover":                 {Summary: "Remove the Pushover user key", Description: "Removes the key and queued messages. Returns the notification state. Requires CSRF. Registered only when notifications.pushover is configured.", Tag: "users", Session: true},
+		"POST /api/account/notifications/pushover/test":              {Summary: "Send a Pushover test message", Description: "Sends one message to the saved key now; 204 when Pushover accepted it, 409 without a key that is on, 400 when Pushover rejects the key (then turned off), 429 after notifications.perUserPerDay Pushover messages to the caller in 24 hours, 503 at the monthly cap. Counts toward the cap and the caller's daily limit. Requires CSRF. Registered only when notifications.pushover is configured.", Tag: "users", Session: true},
+		"POST /api/account/notifications/pushover/subscribe":         {Summary: "Start Connect Pushover", Description: "Returns {url}: the pushover.net subscription page, with return links carrying a one-time token for the caller, valid 15 minutes. Requires CSRF. Registered only when notifications.pushover.subscriptionCode is set.", Tag: "users", Session: true},
+		"GET /api/account/notifications/pushover/subscribed/{token}": {Summary: "Return from a Pushover subscription", Description: "pushover.net sends the browser here with pushover_user_key. Needs the session of the user who started, and that user's unused token; checks the key with Pushover, saves it, and redirects (303) to #/account?section=notifications&pushover=connected, or pushover=expired, busy or failed. Without a session it redirects to #/account/login?pushover=signin. busy (key checks rate-limited) leaves the token unused, so the same link works again within its 15 minutes. An empty key with pushover_unsubscribed=1 removes the saved key if it equals pushover_unsubscribed_user_key, then pushover=disconnected.", Tag: "users", QueryParams: []paramMeta{{Name: "pushover_user_key", Type: "string"}}},
+		"GET /api/account/notifications/pushover/subscribe-failed":   {Summary: "Return from a cancelled Pushover subscription", Description: "Redirects (303) to #/account?section=notifications&pushover=cancelled.", Tag: "users"},
 		"PUT /api/account/notifications/watches/{pubkey}":            {Summary: "Watch a node", Description: "Answers the GET body. 400 when pubkey is not 64 hex characters, 404 when the node is not in the analyzer database, 409 when userManagement.notifications.maxWatchesPerUser nodes are watched. Watching a watched node is 200.", Tag: "users", Session: true},
 		"DELETE /api/account/notifications/watches/{pubkey}":         {Summary: "Stop watching a node", Description: "Answers the GET body; removing a node that is not watched is 200. 400 when pubkey is not 64 hex characters.", Tag: "users", Session: true},
 		"POST /api/account/notifications/watch-my-nodes":             {Summary: "Watch the synced My nodes", Description: "Copies the pubkeys of the caller's synced meshcore-my-nodes setting into the watch list, up to the limit. Answers {added, already, skipped, account}; skipped counts malformed keys, nodes not in the analyzer database and nodes over the limit; account is the GET body.", Tag: "users", Session: true},
@@ -190,7 +196,16 @@ func routeDescriptions() map[string]routeMeta {
 			Description: "Battery voltage history from observer_metrics for the exact stored pubkey. The node lookup does not normalize case or validate hex; unknown keys return 404. Observer IDs are matched in lowercase or uppercase. Samples with non-null battery_mv in the lookback window are sorted oldest first. With no samples, samples is [], latest_mv and latest_ts are null, and status is unknown. Errors use application/json objects with an error string: 404 (node not found), or 500 for node/history database query failures.",
 			QueryParams: []paramMeta{{Name: "days", Type: "integer", Description: "Lookback in whole days, 1 through 365. Defaults to 7 when omitted, invalid, non-positive or above 365; values are not clamped."}},
 		},
-		"GET /api/nodes/search":             {Summary: "Search nodes", Description: "Search nodes by name or public key prefix.", Tag: "nodes", QueryParams: []paramMeta{{Name: "q", Description: "Search query", Type: "string", Required: true}}},
+		"GET /api/nodes/search": {Summary: "Search nodes", Description: "Search nodes by name or public key prefix.", Tag: "nodes", QueryParams: []paramMeta{{Name: "q", Description: "Search query", Type: "string", Required: true}}},
+		"GET /api/nodes/neighbor-rank": {Summary: "Neighbour-count leaderboard", Tag: "nodes", Response: schemaRef("NeighborRankResponse"),
+			Description: "Nodes ranked by all-time distinct neighbor_edges count, the same rank the Reach page's Rank card shows. Population: nodes with a nodes row and at least one edge that are visible (not blacklisted, name not hidden, inside geo_filter); only edges whose both ends are 64-hex pubkeys count. Ties share a rank (1, 1, 3). q and role narrow the list but never renumber it. This is a historical neighbour count, not radio quality. 503 when the degree snapshot is unavailable; 400 for a bad parameter.",
+			QueryParams: []paramMeta{
+				{Name: "q", Type: "string", Description: "Case-insensitive name substring or pubkey prefix, max 64 characters."},
+				{Name: "role", Type: "string", Description: "One of repeater, room, companion, sensor."},
+				{Name: "offset", Type: "integer", Description: "Entries to skip, 0 through 1000000. Default 0."},
+				{Name: "limit", Type: "integer", Description: "Page size, 1 through 200. Default 50."},
+				{Name: "focus", Type: "string", Description: "64-hex pubkey (case-insensitive); anything else is 400. When that node is in the filtered list, offset is ignored and the limit-aligned page containing it is returned. Otherwise offset applies."},
+			}},
 		"GET /api/nodes/reported":           {Summary: "Repeaters known only from their reported name", Description: "Repeaters that told a mobile companion their own name (client_node_names, ANON_REQ_TYPE_OWNER) have no row in nodes or inactive_nodes, and were heard directly at least once (a discover or advert reception). 404 when clientRxCoverage is disabled. Each carries its reception counts and, when companions heard it directly from at least `method.min_spots` spots at least `method.min_spread_m` apart, an `estimate`: a SNR-weighted centroid of those spots with `radius_m` (never below `method.min_radius_m`). The estimate is where companions stood, weighted, not a measured position. Cached for 5 minutes.", Tag: "nodes"},
 		"GET /api/nodes/bulk-health":        {Summary: "Bulk node health", Description: "Returns health status for all nodes in one call.", Tag: "nodes"},
 		"GET /api/nodes/network-status":     {Summary: "Network status summary", Description: "Returns counts of active, stale, and offline nodes.", Tag: "nodes"},
@@ -234,8 +249,14 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 
 		// Analytics
-		"GET /api/analytics/roles":           {Summary: "Node roles and clock-skew statistics", Description: "Groups this instance's cached node roster by role. Query parameters do not filter the result. Results may lag newly loaded data. An unavailable store or empty roster returns totalNodes: 0 and roles: []. Responses use Cache-Control: no-store.", Tag: "analytics", Response: schemaRef("RoleAnalyticsResponse")},
-		"GET /api/analytics/rf":              {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
+		"GET /api/analytics/roles": {Summary: "Node roles and clock-skew statistics", Description: "Groups this instance's cached node roster by role. Query parameters do not filter the result. Results may lag newly loaded data. An unavailable store or empty roster returns totalNodes: 0 and roles: []. Responses use Cache-Control: no-store.", Tag: "analytics", Response: schemaRef("RoleAnalyticsResponse")},
+		"GET /api/analytics/rf":    {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
+		"GET /api/analytics/observer-comparison": {
+			Summary: "Compare receivers with a reference observer", Tag: "analytics",
+			Description: "Distinct received transmissions during the last 24 hours. Regions share a reference snapshot for up to 30 seconds. Cold comparisons and Reach reports share two scan slots and eight queue places. A full queue or a three-second wait without a slot returns HTTP 429 with Retry-After. Shared counts include transmissions with missing SNR. snrDelta is the mean peer minus reference SNR in dB over snrPairs shared transmissions with both measurements, averaging each receiver's repeated receptions first. Returns an empty peers array when only the reference is visible.",
+			QueryParams: []paramMeta{{Name: "ref", Type: "string", Required: true, Description: "Reference observer ID."}, {Name: "region", Type: "string", Description: "Optional comma-separated IATA codes for peers. The reference is independent of this filter."}},
+			Response:    schemaRef("ObserverComparisonResponse"),
+		},
 		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis.", Tag: "analytics"},
 		"GET /api/analytics/channels":        {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
 		"GET /api/analytics/distance":        {Summary: "Distance analytics", Description: "Geographic distance calculations between nodes.", Tag: "analytics"},
@@ -329,6 +350,20 @@ func componentSchemas() map[string]interface{} {
 		return m
 	}
 	return map[string]interface{}{
+		"ObserverComparisonResponse": openAPISchema{
+			Type: "object", Required: []string{"referenceTotal", "peers"},
+			Properties: map[string]openAPISchema{
+				"referenceTotal": {Type: "integer"},
+				"peers": {Type: "array", Items: &openAPISchema{
+					Type: "object", Required: []string{"id", "name", "total", "shared", "snrPairs", "snrDelta"},
+					Properties: map[string]openAPISchema{
+						"id": {Type: "string"}, "name": {Type: "string"},
+						"total": {Type: "integer"}, "shared": {Type: "integer"},
+						"snrPairs": {Type: "integer"}, "snrDelta": {Type: "number", Nullable: true},
+					},
+				}},
+			},
+		},
 		"ConfigAreasResponse": openAPISchema{
 			Type: "array", Items: &openAPISchema{
 				Type: "object", Required: []string{"key", "label"},
@@ -336,6 +371,25 @@ func componentSchemas() map[string]interface{} {
 					"key":   {Type: "string", Description: "Area configuration map key, preserved verbatim."},
 					"label": {Type: "string", Description: "Non-empty configured display label, preserved verbatim."},
 				},
+			},
+		},
+		"NeighborRankResponse": openAPISchema{
+			Type: "object", Required: []string{"entries", "total", "offset", "ranked", "snapshot_at"},
+			Properties: map[string]openAPISchema{
+				"entries": {Type: "array", Description: "One page, never null.", Items: &openAPISchema{
+					Type: "object", Required: []string{"rank", "pubkey", "name", "role", "neighbors"},
+					Properties: map[string]openAPISchema{
+						"rank":      {Type: "integer", Description: "Placement in the whole visible population; ties share it (1, 1, 3)."},
+						"pubkey":    {Type: "string", Description: "Lowercase hex."},
+						"name":      {Type: "string", Description: "Empty when the node has no nodes row."},
+						"role":      {Type: "string", Description: "Empty when unknown."},
+						"neighbors": {Type: "integer", Description: "All-time distinct neighbours."},
+					},
+				}},
+				"total":       {Type: "integer", Description: "Entries matching q and role, before paging."},
+				"offset":      {Type: "integer", Description: "Offset of entries[0] in the filtered list: the requested offset, or the focus page's."},
+				"ranked":      {Type: "integer", Description: "Size of the visible ranked population."},
+				"snapshot_at": {Type: "string", Description: "RFC3339 UTC time of the degree snapshot (refreshed at most every 60 s)."},
 			},
 		},
 		"ConfigAreaPolygonsResponse": openAPISchema{

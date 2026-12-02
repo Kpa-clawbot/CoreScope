@@ -635,12 +635,14 @@
       if (opts.onCacheHit) opts.onCacheHit(cachedMsgs);
     }
 
-    // Fetch packets from API — get all payload_type=5 (GRP_TXT/CHAN)
+    // Fetch packets from API — get all payload_type=5 (GRP_TXT/CHAN). The
+    // parameter is `type`: /api/packets ignores any other name and returns
+    // every packet type (#2515).
     var rp = RegionFilter.getRegionParam();
     var qs = (rp ? '&region=' + encodeURIComponent(rp) : '');
     var data;
     try {
-      data = await api('/packets?limit=1000&payloadType=5' + qs, { ttl: 10000 });
+      data = await api('/packets?limit=1000&type=5' + qs, { ttl: 10000 });
     } catch (e) {
       return { messages: cachedMsgs, error: 'Failed to fetch packets: ' + e.message, fromCache: cachedMsgs.length > 0 };
     }
