@@ -331,7 +331,10 @@ window.HopResolver = (function() {
   // path as a whole instead, using two firmware facts (Mesh::routeRecvPacket,
   // wasSeen): a relayer appends its own hash, so the last hop is the one the
   // observer heard directly; and a node forwards a packet once, so it appears
-  // at most once in a path.
+  // at most once in a path. A TRACE is the exception (opts.allowRevisit):
+  // Packet::calculatePacketHash mixes path_len into its hash, so its route can
+  // come back through a node (A → B → A). Only the radio rule remains there: a
+  // node does not hear its own transmission, so it is never its own next hop.
   //
   // Each hop is either one of the located repeaters sharing its prefix, or
   // "unlisted": a node missing from the list or without GPS. With 1-byte
@@ -399,18 +402,20 @@ window.HopResolver = (function() {
   }
 
   // steps[p][g][j * |C[p+g]| + l] = cost from candidate j at hop p to
-  // candidate l at hop p+g. Infinity for the same node twice. Computed once,
+  // candidate l at hop p+g. Infinity for the same node twice, or with
+  // allowRevisit for the same node at the next hop only. Computed once,
   // shared by every solve and the confidence pass.
-  function buildSteps(C) {
+  function buildSteps(C, allowRevisit) {
     const L = C.length;
     const steps = [];
     for (let p = 0; p < L; p++) {
       steps.push([null]);
       for (let g = 1; g <= MAX_GAP && p + g < L; g++) {
         const A = C[p], Bq = C[p + g], row = new Float64Array(A.length * Bq.length);
+        const sameBanned = !allowRevisit || g === 1;
         for (let j = 0; j < A.length; j++) {
           for (let l = 0; l < Bq.length; l++) {
-            row[j * Bq.length + l] = A[j].pubkey === Bq[l].pubkey ? Infinity : spanCost(A[j], Bq[l], g);
+            row[j * Bq.length + l] = sameBanned && A[j].pubkey === Bq[l].pubkey ? Infinity : spanCost(A[j], Bq[l], g);
           }
         }
         steps[p].push(row);
@@ -544,6 +549,8 @@ window.HopResolver = (function() {
    * @param {{lat,lon}} [opts.origin] - the sender's position, when known
    * @param {Array<string|null>} [opts.resolvedPath] - server-resolved pubkeys
    *   aligned with hops; a non-null entry restricts that hop to that node
+   * @param {boolean} [opts.allowRevisit] - the path is a TRACE route, which
+   *   may list a node at more than one hop (never at two adjacent hops)
    * @returns {Array} one entry per hop: { hop, name, pubkey, lat, lon,
    *   located, unlisted, unreliable, ambiguous, confidence, candidates,
    *   conflicts } — candidates sorted by confidence, located first; one the
@@ -573,12 +580,14 @@ window.HopResolver = (function() {
     }
 
     // Keep each node to one position: when the best path uses a node twice,
-    // ban it from whichever of the two positions costs less to give up.
+    // ban it from whichever of the two positions costs less to give up. A
+    // TRACE route may revisit a node, so it skips this and the bans below.
+    const revisit = opts.allowRevisit === true;
     const bans = C.map(() => null);
     const banned = (i, pubkey) => bans.map((s, j) => j === i ? new Set([...(s || []), pubkey]) : s);
-    const steps = buildSteps(C);
+    const steps = buildSteps(C, revisit);
     let sol = solvePath(C, steps, start, end, bans);
-    for (let guard = 0; guard < L; guard++) {
+    for (let guard = 0; guard < L && !revisit; guard++) {
       const seenAt = new Map();
       let dup = null;
       for (let i = 0; i < L && !dup; i++) {
@@ -598,7 +607,7 @@ window.HopResolver = (function() {
     // For confidence, a node the path uses at one hop is no alternative at
     // another. The best path stays feasible, so the assignment is unchanged.
     const usedAt = new Map();
-    sol.assign.forEach((k, i) => { if (k >= 0) usedAt.set(C[i][k].pubkey, i); });
+    if (!revisit) sol.assign.forEach((k, i) => { if (k >= 0) usedAt.set(C[i][k].pubkey, i); });
     const confidenceBans = C.map((c, i) => {
       const s = new Set(bans[i] || []);
       for (const pt of c) {
