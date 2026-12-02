@@ -45,6 +45,29 @@ func TestCoreScopeBenchmarkSmallCorpus(t *testing.T) {
 	if invalid != 0 {
 		t.Fatalf("%d fractional scores would make the unchanged baseline silently discard corpus rows", invalid)
 	}
+	// The current schema must contain linked radio history, a tagged reception,
+	// and a real neighbor in its observer report. Empty extension tables would
+	// otherwise pass every before/after digest comparison.
+	var hasIdx bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name='idx' AND pk=1)`).Scan(&hasIdx); err != nil {
+		t.Fatal(err)
+	}
+	if hasIdx {
+		var matched bool
+		err := db.QueryRow(`SELECT EXISTS (
+			SELECT 1 FROM observation_radios tag
+			JOIN observations o ON o.id=tag.observation_id
+			JOIN observers obs ON obs.idx=o.observer_idx
+			JOIN observer_radios r ON r.observer_id=obs.id AND r.radio_id=tag.radio_id
+			JOIN observer_neighbor_reports rep ON rep.observer_id=obs.id
+			JOIN nodes neighbor ON neighbor.public_key=json_extract(rep.neighbors_json,'$[0].pubkey')
+			WHERE r.radio<>'' AND rep.neighbor_count=json_array_length(rep.neighbors_json)
+			AND rep.received_at IS NOT NULL AND rep.reported_at IS NOT NULL
+		)`).Scan(&matched)
+		if err != nil || !matched {
+			t.Fatalf("current fixture has no linked radio observation and neighbor report: matched=%t err=%v", matched, err)
+		}
+	}
 	assertBenchPathCoverage(t, c, db)
 	// The handler returns void, so prove its durable effects rather than
 	// treating delivery to the callback as a successful ingestion.

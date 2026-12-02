@@ -3,15 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-const read = name => {
-  const file = path.join(root, '.github/workflows', name);
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r/g, '') : '';
-};
-const deploy = read('deploy.yml');
-const workflow = read('sqlite-benchmark.yml');
+const workflow = fs.readFileSync(path.join(root, '.github/workflows/sqlite-benchmark.yml'), 'utf8').replace(/\r/g, '');
 function block(source, key, indent) {
   const lines = source.split('\n');
   const start = lines.findIndex(line => line.startsWith(' '.repeat(indent) + key + ':'));
@@ -26,37 +20,26 @@ function value(source, key, indent) {
   const first = lines[0].slice(indent + key.length + 1).trim();
   return ['|', '>'].includes(first) ? lines.slice(1).map(line => line.slice(indent + 2)).join('\n') : first;
 }
-const step = (name, source = workflow) => source.split(/(?=^      - name:)/m).find(part => value(part, '- name', 6) === name) || '';
-const evaluate = (expression, context) => vm.runInNewContext(expression.replace(/\$\{\{|\}\}/g, '').trim(), {
-  ...context, startsWith: (text, prefix) => text.startsWith(prefix), cancelled: () => false,
-});
-const needs = Object.fromEntries(['go-test', 'e2e-test', 'image-check', 'build-and-publish'].map(name => [name, { result: 'success' }]));
-needs.changes = { outputs: { code: 'true', ingestor: 'true' }, result: 'success' };
-for (const ref of ['refs/heads/master', 'refs/tags/v9.8.7']) {
-  const context = { github: { event_name: 'workflow_dispatch', ref }, inputs: { sqlite_benchmark: true, images_published: false }, needs, vars: { ENABLE_STAGING_DEPLOY: 'true' } };
-  for (const job of ['build-and-publish', 'release-artifacts', 'deploy', 'publish']) {
-    assert.equal(Boolean(evaluate(value(block(deploy, job, 2), 'if', 4), context)), false,
-      `benchmark-only dispatch must never enter ${job} on ${ref}`);
-  }
-}
-console.log('PASS benchmark-only dispatch cannot publish or deploy even when normal gates are green');
-assert(workflow, 'SQLite benchmark workflow is missing');
+const step = name => workflow.split(/(?=^      - name:)/m).find(part => value(part, '- name', 6) === name) || '';
 assert.equal(value(block(workflow, 'permissions', 0), 'contents', 2), 'read');
 assert(!/^\s*(secrets:|environment:|packages:|id-token:)/m.test(workflow), 'benchmark gains secrets or write permissions');
-assert(!block(deploy, 'pull_request', 2).includes('edited'), 'body edits must not overwrite ordinary required CI checks');
-const caller = block(deploy, 'sqlite-benchmark', 2);
-assert.equal(value(caller, 'uses', 4), './.github/workflows/sqlite-benchmark.yml');
-assert.equal(value(block(caller, 'permissions', 4), 'contents', 6), 'read');
-assert(!caller.includes('secrets:'), 'dispatcher must not inherit secrets');
-assert(!block(deploy, 'permissions', 0).includes('write'), 'benchmark dispatcher inherits write permissions');
-assert(block(deploy, 'concurrency', 0).includes('inputs.sqlite_benchmark'), 'benchmark-only dispatch can block normal CI');
+const dispatch = block(workflow, 'workflow_dispatch', 2);
+assert(dispatch, 'benchmark needs its own manual dispatch');
+const inputs = block(dispatch, 'inputs', 4);
+assert.equal(value(block(inputs, 'profile', 6), 'default', 8), 'smoke');
+for (const name of ['baseline_sha', 'candidate_sha', 'harness_sha']) {
+  assert.equal(value(block(inputs, name, 6), 'type', 8), 'string', 'missing manual input ' + name);
+}
+assert.deepEqual(block(workflow, 'paths', 4).trim().split('\n').slice(1).map(line => line.trim()), [
+  "- 'scripts/sqlite-benchmark/**'", "- '.github/workflows/sqlite-benchmark.yml'", "- 'tests/unit/test-sqlite-benchmark-ci.js'",
+]);
 
 const parser = value(step('Parse benchmark request'), 'run', 8).split("python3 - <<'PY'\n")[1]?.split('\nPY')[0];
 assert(parser, 'missing executable Python request parser');
 assert(parser.includes('GITHUB_EVENT_PATH'), 'PR body must be parsed from the raw event, not inserted into shell source');
 assert(!parser.includes('${{'), 'request parser must not interpolate untrusted expressions');
 const A = 'a'.repeat(40), B = 'b'.repeat(40), H = 'c'.repeat(40);
-const baseline = '7fa86fe1c1304b88e0f2a44052465dfb86abb8a6';
+const baseline = '2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d';
 const checked = '- [x] Run SQLite benchmark (primary)';
 const body = `${checked}\nsqlite-baseline-sha: ${A}\nsqlite-candidate-sha: ${B}\nsqlite-harness-sha: ${H}`;
 function request(text = '', { action = 'synchronize', previous, changes, event = 'pull_request', inputs = {} } = {}) {
@@ -105,8 +88,7 @@ for (const bad of [body.replace(B, 'master'), body.replace(B, '$(' + 'echo unsaf
 for (const profile of ['smoke', 'primary', 'diagnostic']) {
   const result = request('', { event: 'workflow_dispatch', inputs: { profile, baseline: A, candidate: B, harness: H } });
   assert.equal(result.status, 0, result.error);
-  assert.equal(result.values.profile, profile);
-  assert.equal(result.values.candidate_sha, B);
+  assert.deepEqual(result.values, { profile, baseline_sha: A, candidate_sha: B, harness_sha: H, repository: 'contributor/project' });
 }
 assert.notEqual(request('', { event: 'workflow_dispatch', inputs: { profile: 'primary;echo unsafe' } }).status, 0);
 console.log('PASS raw PR requests, edit gating, immutable independent refs, and explicit profiles');
@@ -135,25 +117,6 @@ assert.notEqual(sourceGuard({ checkout: A }).status, 0, 'wrong harness checkout 
 assert.notEqual(sourceGuard({ matches: false }).status, 0, 'mismatched workflow accepted');
 assert.notEqual(sourceGuard({ candidate: 'master' }).status, 0, 'mutable candidate accepted by execution guard');
 console.log('PASS actual shell guard rejects mismatched source and mutable refs');
-
-const bashPath = file => process.platform === 'win32' ? file.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive) => '/' + drive.toLowerCase()) : file;
-const scopeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-ci-scope-'));
-try {
-  const output = path.join(scopeDir, 'output');
-  const scope = value(step('Decide whether anything but documentation changed', deploy), 'run', 8);
-  const result = spawnSync(bash, ['--noprofile', '--norc'], {
-    input: 'git(){ echo "unexpected checkout operation" >&2; return 99; }\n' + scope.replace(/\$\{\{.*?\}\}/g, 'unused'),
-    encoding: 'utf8', env: { ...process.env, BENCHMARK_ONLY: 'true', GITHUB_OUTPUT: bashPath(output) },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.readFileSync(output, 'utf8').replace(/\r/g, ''), 'code=false\ningestor=false\n');
-  const context = { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/master' },
-    inputs: { sqlite_benchmark: true }, needs: { changes: { outputs: { code: 'false', ingestor: 'false' } } } };
-  for (const job of ['go-test', 'race-test', 'e2e-shard', 'e2e-test', 'image-check']) {
-    assert.equal(Boolean(evaluate(value(block(deploy, job, 2), 'if', 4), context)), false, `benchmark dispatch enters ${job}`);
-  }
-} finally { fs.rmSync(scopeDir, { recursive: true, force: true }); }
-console.log('PASS actual dispatch scope disables ordinary test and image jobs');
 
 const run = value(step('Run bounded smoke and selected profile'), 'run', 8);
 for (const flag of ['--baseline-sha "$BASELINE_SHA"', '--candidate-sha "$CANDIDATE_SHA"', '--harness-sha "$HARNESS_SHA"']) assert(run.includes(flag), 'missing independent ref ' + flag);

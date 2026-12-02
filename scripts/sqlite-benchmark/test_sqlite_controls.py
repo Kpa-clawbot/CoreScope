@@ -13,8 +13,9 @@ spec.loader.exec_module(bench)
 
 class SQLiteControls(unittest.TestCase):
     def test_legacy_and_current_table_inventories_remain_complete(self):
-        additions = ["tx_rewrite_feed", "key_backfill_state", "key_backfill_done", "client_node_names"]
-        for extra_count in (0, 3, 4):
+        additions = ["tx_rewrite_feed", "key_backfill_state", "key_backfill_done", "client_node_names",
+                     "observer_radios", "observation_radios", "observer_neighbor_reports"]
+        for extra_count in (0, 3, 4, 7):
             with self.subTest(extra_count=extra_count), tempfile.TemporaryDirectory() as directory:
                 source = Path(directory) / "corpus.sqlite"
                 names = bench.TABLES + additions[:extra_count]
@@ -26,6 +27,40 @@ class SQLiteControls(unittest.TestCase):
                 tables = bench.table_manifest(source)
                 self.assertEqual(len(tables), 18 + extra_count)
                 self.assertEqual(set(bench.validate(source, tables)), set(names))
+
+    def test_observer_identity_is_digested_once_and_relinking_is_detected(self):
+        for declaration, identity in (("", "rowid"), ("rowid INTEGER PRIMARY KEY,", "rowid"),
+                                      ("idx INTEGER PRIMARY KEY AUTOINCREMENT,", "idx")):
+            with self.subTest(identity=declaration), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / "corpus.sqlite"
+                with bench.sqlite3.connect(source) as db:
+                    db.execute(f"CREATE TABLE observers({declaration}id TEXT UNIQUE)")
+                    db.execute(f"INSERT INTO observers({identity},id) VALUES(42,'one'),(105,'two')")
+                db.close()
+                tables = bench.table_manifest(source, required=["observers"])
+                self.assertEqual(tables, [{"name": "observers", "columns": [identity, "id"]}])
+                before = bench.validate(source, tables)
+                with bench.sqlite3.connect(source) as db:
+                    db.execute(f"UPDATE observers SET {identity}=106 WHERE id='two'")
+                db.close()
+                self.assertNotEqual(bench.validate(source, tables), before)
+
+    def test_neighbor_receipt_is_freshened_but_reported_device_time_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "corpus.sqlite"
+            with bench.sqlite3.connect(source) as db:
+                db.execute("CREATE TABLE observer_neighbor_reports(received_at TEXT, reported_at TEXT)")
+                db.execute("INSERT INTO observer_neighbor_reports VALUES('2026-01-01T01:00:00Z','2026-01-01T00:59:55Z')")
+            db.close()
+            with mock.patch.object(bench, "TABLES", ["observer_neighbor_reports"]):
+                tables = bench.table_manifest(source)
+                before = bench.validate(source, tables)
+                bench.freshen(source, 90)
+                self.assertNotEqual(bench.validate(source, tables), before)
+            with bench.sqlite3.connect(source) as db:
+                self.assertEqual(db.execute("SELECT * FROM observer_neighbor_reports").fetchone(),
+                                 ("2026-01-01T01:01:30Z", "2026-01-01T00:59:55Z"))
+            db.close()
 
     def test_client_name_receipts_shift_without_changing_reported_clock(self):
         with tempfile.TemporaryDirectory() as directory:
