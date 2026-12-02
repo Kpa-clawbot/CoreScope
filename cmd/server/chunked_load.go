@@ -218,7 +218,9 @@ func (s *PacketStore) RunStartupLoad(chunkSize int) error {
 		// observable terminal signal and `failed` qualifies it (read
 		// done first, then check failed). See dij #1.
 		s.bgErrMu.Lock()
-		s.backgroundLoadErr = fmt.Sprintf("LoadChunked failed: %v", err)
+		// /api/perf serves this without a login: keep the driver's text
+		// out of it. main.go logs err itself.
+		s.backgroundLoadErr = "LoadChunked failed: database error during the initial packet load (see the server log)"
 		s.bgErrMu.Unlock()
 		s.backgroundLoadFailed.Store(true)
 		s.backgroundLoadDone.Store(true)
