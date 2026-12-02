@@ -73,6 +73,18 @@ func TestCoreScopeBenchmarkSmallCorpus(t *testing.T) {
 			t.Fatalf("current fixture: linked radio/neighbor=%t main radio retuned=%t err=%v", linked, retuned, err)
 		}
 	}
+	var catalog bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_keys')`).Scan(&catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog {
+		var first, updated int64
+		if err := db.QueryRow(`SELECT first_seen,updated_at FROM catalog_keys
+			WHERE kind='channel' AND name='#bench-00' AND status='proposed' AND key_hex=? AND hits>=threshold AND threshold>0`,
+			deriveHashtagChannelKey("#bench-00")).Scan(&first, &updated); err != nil || first >= updated {
+			t.Fatalf("missing synthetic catalog evidence and its two receipt times: first=%d updated=%d err=%v", first, updated, err)
+		}
+	}
 	assertBenchPathCoverage(t, c, db)
 	// The handler returns void, so prove its durable effects rather than
 	// treating delivery to the callback as a successful ingestion.

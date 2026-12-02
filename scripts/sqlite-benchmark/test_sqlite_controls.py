@@ -14,8 +14,8 @@ spec.loader.exec_module(bench)
 class SQLiteControls(unittest.TestCase):
     def test_legacy_and_current_table_inventories_remain_complete(self):
         additions = ["tx_rewrite_feed", "key_backfill_state", "key_backfill_done", "client_node_names",
-                     "observer_radios", "observation_radios", "observer_neighbor_reports"]
-        for extra_count in (0, 3, 4, 7):
+                     "observer_radios", "observation_radios", "observer_neighbor_reports", "catalog_keys"]
+        for extra_count in (0, 3, 4, 7, 8):
             with self.subTest(extra_count=extra_count), tempfile.TemporaryDirectory() as directory:
                 source = Path(directory) / "corpus.sqlite"
                 names = bench.TABLES + additions[:extra_count]
@@ -44,6 +44,26 @@ class SQLiteControls(unittest.TestCase):
                     db.execute(f"UPDATE observers SET {identity}=106 WHERE id='two'")
                 db.close()
                 self.assertNotEqual(bench.validate(source, tables), before)
+
+    def test_catalog_receipts_shift_together_and_preserve_key_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "corpus.sqlite"
+            with bench.sqlite3.connect(source) as db:
+                db.execute("CREATE TABLE catalog_keys(kind TEXT, name TEXT, key_hex TEXT, status TEXT, "
+                           "hits INTEGER, threshold INTEGER, window_n INTEGER, candidates INTEGER, "
+                           "first_seen INTEGER, updated_at INTEGER, PRIMARY KEY(kind,name)) WITHOUT ROWID")
+                evidence = ("channel", "#bench-00", "01" * 16, "proposed", 4, 3, 100, 1)
+                db.execute("INSERT INTO catalog_keys VALUES(?,?,?,?,?,?,?,?,?,?)", (*evidence, 100, 107))
+            db.close()
+            with mock.patch.object(bench, "TABLES", ["catalog_keys"]):
+                tables = bench.table_manifest(source)
+                before = bench.validate(source, tables)
+                bench.freshen(source, 90)
+                self.assertNotEqual(bench.validate(source, tables), before)
+            with bench.sqlite3.connect(source) as db:
+                row = db.execute("SELECT * FROM catalog_keys").fetchone()
+            db.close()
+            self.assertEqual(row, (*evidence, 190, 197))
 
     def test_neighbor_receipt_is_freshened_but_reported_device_time_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
