@@ -39,6 +39,14 @@ var sqliteOnlySQL = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bINSERT\s+OR\s+REPLACE\b`),
 	regexp.MustCompile(`(?i)\bREPLACE\s+INTO\b`),
 	regexp.MustCompile(`(?i)\bIS\s+NOT\s+'`),
+	// IS NOT with a number is SQLite-only too; IS DISTINCT FROM is portable.
+	regexp.MustCompile(`(?i)\bIS\s+NOT\s+[0-9]`),
+	// A numbered placeholder: dbx.Rebind numbers every ? in order, so ?1
+	// becomes $1 followed by a literal 1 ($11) on Postgres.
+	regexp.MustCompile(`\?[0-9]`),
+	// strftime is SQLite's; compute the time in Go or let a column default
+	// supply it (excluded.<col> in an upsert).
+	regexp.MustCompile(`(?i)\bstrftime\s*\(`),
 }
 
 // twoArgMaxMin finds max( or min( calls with a comma at their top level:
@@ -192,7 +200,9 @@ func TestPortableSQLGuardScanner(t *testing.T) {
 		"func c() { id, _ := res.LastInsertId(); _ = id }\n" +
 		"func d() { db.Exec(`INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING`); db.Exec(`SELECT x IS DISTINCT FROM 'tx'`) }\n" +
 		"func e() { db.Exec(`SELECT MAX(id), min(COALESCE(a, ','), 'x') FROM t`) }\n" +
-		"func f() { db.Exec(`SELECT MAX(id), MIN(ts), COALESCE(a, b) FROM t`); _ = \"MAX(MIN(COALESCE(\" + col }\n"
+		"func f() { db.Exec(`SELECT MAX(id), MIN(ts), COALESCE(a, b) FROM t`); _ = \"MAX(MIN(COALESCE(\" + col }\n" +
+		"func g() { db.Exec(`UPDATE t SET f = 1 WHERE f IS NOT 1 AND k = ?1`); db.Exec(`SELECT x IS NOT NULL`) }\n" +
+		"func h() { db.Exec(`UPDATE t SET at = CAST(strftime('%s','now') AS INTEGER)`) }\n"
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
 	if err != nil {
@@ -202,7 +212,8 @@ func TestPortableSQLGuardScanner(t *testing.T) {
 	for _, h := range scanSQLiteOnly(t, fset, file) {
 		got = append(got, h.fn+":"+h.what)
 	}
-	want := []string{":INSERT OR REPLACE", ":REPLACE INTO", "a:INSERT OR IGNORE", "b:IS NOT '", "b:REPLACE INTO", "c:.LastInsertId(", "e:two-arg MAX/MIN", "f:two-arg MAX/MIN"}
+	want := []string{":INSERT OR REPLACE", ":REPLACE INTO", "a:INSERT OR IGNORE", "b:IS NOT '", "b:REPLACE INTO", "c:.LastInsertId(", "e:two-arg MAX/MIN", "f:two-arg MAX/MIN",
+		"g:?1", "g:IS NOT 1", "h:STRFTIME("}
 	sort.Strings(got)
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("scanner hits\n got %v\nwant %v", got, want)
