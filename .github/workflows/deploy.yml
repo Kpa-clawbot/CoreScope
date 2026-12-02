@@ -1114,6 +1114,9 @@ jobs:
           echo "$page" | grep -q "app.js?v=$GIT_COMMIT" || { echo "::error::index.html is not busted with the commit"; exit 1; }
           if echo "$page" | grep -q __BUST__; then echo "::error::index.html still has __BUST__"; exit 1; fi
           grep -qi '^cache-control: no-cache' headers.txt || { echo "::error::index.html may be cached"; exit 1; }
+          curl -fsS --compressed -H 'Accept-Encoding: br' -D br-headers.txt -o decoded-app.js http://localhost:8080/app.js
+          grep -Eiq '^Content-Encoding:[[:blank:]]*br[[:space:]]*$' br-headers.txt || { echo "::error::app.js did not negotiate Brotli"; exit 1; }
+          cmp public/app.js decoded-app.js
           curl -fsS http://localhost:8080/deployment.js | grep -q "apiBase: ''" || { echo "::error::deployment.js is not same-origin"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/healthz)
           [ "$code" = 502 ] || { echo "::error::/api/healthz answered $code, not 502 from the closed BACKEND"; exit 1; }
