@@ -23,58 +23,29 @@ on:
         description: 'Release fast path already published the tag images'
         type: boolean
         default: false
-      sqlite_benchmark:
-        description: 'Run only the native SQLite benchmark (never deploy or publish)'
-        type: boolean
-        default: false
-      sqlite_profile:
-        description: 'Smoke only, five B pairs, or separate B profiling'
-        type: choice
-        options: [smoke, primary, diagnostic]
-        default: smoke
-      baseline_sha:
-        description: 'Exact baseline commit (empty uses the reviewed SQLite baseline)'
-        type: string
-      candidate_sha:
-        description: 'Exact application candidate commit (empty uses this workflow ref)'
-        type: string
-      harness_sha:
-        description: 'Exact harness commit (empty uses this workflow ref)'
-        type: string
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
-  group: ${{ inputs.sqlite_benchmark && format('sqlite-benchmark-dispatch-{0}', github.run_id) || format('ci-{0}', github.event.pull_request.number || github.ref) }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   STAGING_COMPOSE_FILE: docker-compose.staging.yml
-  STAGING_SERVICE: staging-go
-  STAGING_CONTAINER: corescope-staging-go
 
 # Pipeline. The test jobs and the image build run side by side; only the GHCR
 # push waits for all of them:
 #   changes ─┬─ go-test ─────────────────────────┐
 #            ├─ race-test (ingestor changes only) ─┤
-#            ├─ e2e-shard ×3 ── e2e-test (gate) ───┼─ build-and-publish → deploy, publish
+#            ├─ server-race-shard ×4 ── server-race (gate) ┤
+#            ├─ e2e-shard ×3 ── e2e-test (gate) ───┼─ build-and-publish → publish
 #            └─ image-check (two-arch build) ──────┘
-#   PRs stop after build-and-publish (no GHCR push). Master continues to deploy + badges.
+#   PRs stop after build-and-publish (no GHCR push). Master continues to badges.
 
 jobs:
-  sqlite-benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.sqlite_benchmark
-    permissions:
-      contents: read
-    uses: ./.github/workflows/sqlite-benchmark.yml
-    with:
-      profile: ${{ inputs.sqlite_profile }}
-      baseline_sha: ${{ inputs.baseline_sha }}
-      candidate_sha: ${{ inputs.candidate_sha }}
-      harness_sha: ${{ inputs.harness_sha }}
-
   # ───────────────────────────────────────────────────────────────
   # 0. Change scope — decides whether the expensive jobs below run.
   # ───────────────────────────────────────────────────────────────
@@ -86,24 +57,15 @@ jobs:
       ingestor: ${{ steps.scope.outputs.ingestor }}
     steps:
       - name: Checkout code
-        if: ${{ !inputs.sqlite_benchmark }}
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-          persist-credentials: false
 
       - name: Decide whether anything but documentation changed
         id: scope
-        env:
-          BENCHMARK_ONLY: ${{ inputs.sqlite_benchmark }}
         run: |
           set -euo pipefail
-          if [ "$BENCHMARK_ONLY" = "true" ]; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "ingestor=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Only pull requests are scoped. Pushes and other dispatches count as
+          # Only pull requests are scoped. Pushes and dispatches always count as
           # code, so master keeps producing an :edge image and tag builds are
           # never skipped.
           if [ "${{ github.event_name }}" != "pull_request" ]; then
@@ -149,8 +111,8 @@ jobs:
   # introduce a data race here, and paying for the check on every PR is what
   # gets a check switched off again.
   #
-  # The server has -race in its own step already; this closes the same gap for
-  # the ingestor, which carries an atomic.Pointer snapshot (the region key
+  # The server runs -race in the server-race-shard jobs; this closes the same
+  # gap for the ingestor, which carries an atomic.Pointer snapshot (the region key
   # set) whose safety is an argument until something checks it.
   race-test:
     name: "🏁 Race detector (ingestor)"
@@ -178,6 +140,70 @@ jobs:
           go test -timeout 30m -race ./...
 
   # ───────────────────────────────────────────────────────────────
+  # 1b. Race detector (server) — four shards and a gate
+  # ───────────────────────────────────────────────────────────────
+  # The server package has over 2,000 tests and none call t.Parallel(), so
+  # under -race on one runner they took about 18 minutes, the longest path of
+  # the pipeline. Each shard builds the race test binary once, lists the
+  # tests, and runs every fourth one. -race gates PR #1208's atomic.Pointer
+  # migration: the race detector is what makes path_inspect_atomic_race_test.go
+  # actually assert. Every test still runs under -race, in exactly one shard.
+  server-race-shard:
+    name: "🏁 Race detector (server) shard ${{ matrix.shard }}/4"
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && !(startsWith(github.ref, 'refs/tags/v') && inputs.images_published)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      SHARD: ${{ matrix.shard }}
+      RACE_SHARDS: 4
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+          cache-dependency-path: "**/go.sum"
+
+      - name: go test -race (one shard)
+        run: |
+          set -euo pipefail
+          cd cmd/server
+          bin="$RUNNER_TEMP/server.race.test"
+          go test -race -c -o "$bin" .
+          # Top-level tests, examples and fuzz seeds: everything `go test` runs
+          # by default. Benchmarks are not run by `go test` either.
+          "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$RUNNER_TEMP/all-tests"
+          awk -v n="$RACE_SHARDS" -v k="$SHARD" 'NR % n == k % n' "$RUNNER_TEMP/all-tests" > "$RUNNER_TEMP/shard-tests"
+          echo "shard $SHARD/$RACE_SHARDS: $(wc -l < "$RUNNER_TEMP/shard-tests") of $(wc -l < "$RUNNER_TEMP/all-tests") tests"
+          [ -s "$RUNNER_TEMP/shard-tests" ] || { echo "::error::shard $SHARD has no tests"; exit 1; }
+          "$bin" -test.count=1 -test.timeout 20m -test.paniconexit0 -test.run "^($(paste -sd'|' "$RUNNER_TEMP/shard-tests"))\$"
+
+  # The gate also runs on a tag whose images were already published, where
+  # the shards skip because that :edge commit passed them on master. It then
+  # passes, so release-artifacts can require it on every tag run.
+  server-race:
+    name: "🏁 Race detector (server)"
+    needs: [server-race-shard, changes]
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    steps:
+      - name: Require every shard to have passed
+        run: |
+          result="${{ needs['server-race-shard'].result }}"
+          published="${{ startsWith(github.ref, 'refs/tags/v') && inputs.images_published }}"
+          echo "server-race-shard: $result (tag with published images: $published)"
+          if [ "$result" = success ]; then exit 0; fi
+          if [ "$result" = skipped ] && [ "$published" = true ]; then exit 0; fi
+          echo "::error::server race shards did not all pass (result: $result)"
+          exit 1
+
+  # ───────────────────────────────────────────────────────────────
   # 1. Go Build & Test
   # ───────────────────────────────────────────────────────────────
   go-test:
@@ -203,12 +229,14 @@ jobs:
           # cache, so a key that misses on an unrelated module hurts.
           cache-dependency-path: "**/go.sum"
 
+      - name: Run JS unit tests
+        run: sh test-all.sh
+
       - name: Enforce gofmt + go vet (issue #1859)
         run: |
           set -e
-          # gofmt: every tracked *.go file except the misnamed Dockerfile.go,
-          # which is a Dockerfile (FROM ...) that gofmt cannot parse.
-          unformatted=$(gofmt -l $(git ls-files '*.go' | grep -vi 'Dockerfile.go'))
+          # gofmt: every tracked *.go file.
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$unformatted" ]; then
             echo "::error::gofmt required on these files:"
             echo "$unformatted"
@@ -226,9 +254,10 @@ jobs:
           set -e -o pipefail
           cd cmd/server
           go build .
-          # -race gates PR #1208's atomic.Pointer migration: the race-detector
-          # is what makes path_inspect_atomic_race_test.go actually assert.
-          go test -timeout 20m -race -coverprofile=server-coverage.out ./... 2>&1 | tee server-test.log
+          # No -race here: the race detector runs the same tests in the
+          # server-race-shard jobs, side by side. On one runner -race plus
+          # coverage took about 18 of the job's 24 minutes.
+          go test -timeout 20m -coverprofile=server-coverage.out ./... 2>&1 | tee server-test.log
           # The e2etest build (fake mailer + /__e2e/last-mail) has its own tests.
           go test -tags e2etest -count=1 -run 'E2E' .
           echo "--- Go Server Coverage ---"
@@ -290,9 +319,6 @@ jobs:
           set -e
           node scripts/check-css-vars.js
           node scripts/test-check-css-vars.js
-
-      - name: Run JS unit tests
-        run: sh test-all.sh
 
       - name: 🛡️ Preflight XSS gate — actual --diff check (PR only)
         # The fixture self-test above (test-preflight-xss-gate.js) only
@@ -384,7 +410,10 @@ jobs:
   e2e-shard:
     name: "🎭 Playwright E2E shard ${{ matrix.shard }}/3"
     needs: [changes]
-    runs-on: ubuntu-latest
+    # Pinned: on ubuntu-26.04 runners the Playwright browser was missing
+    # after the install step and every suite died at browserType.launch.
+    # Unpin once the Playwright version in package.json installs there.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         shard: [1, 2, 3]
@@ -441,8 +470,8 @@ jobs:
 
       - name: Install Playwright browser
         run: |
-          npx playwright install chromium 2>/dev/null || true
-          npx playwright install-deps chromium 2>/dev/null || true
+          npx playwright install chromium
+          npx playwright install-deps chromium
 
       - name: Instrument frontend JS for coverage
         run: sh scripts/instrument-frontend.sh
@@ -570,7 +599,13 @@ jobs:
               "publicBaseUrl": "http://localhost:13582",
               "mail": { "provider": "fake", "fromEmail": "noreply@e2e.test" },
               "channelProposals": { "enabled": true },
-              "notifications": { "enabled": true }
+              "notifications": { "enabled": true },
+              "observerLogins": {
+                "enabled": true,
+                "hookSecret": "e2e-hook-secret-0123",
+                "encryptionKey": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+                "broker": { "host": "mqtt.e2e.test" }
+              }
             }
           }
           JSON
@@ -580,6 +615,68 @@ jobs:
             if curl -sf http://localhost:13582/api/healthz > /dev/null 2>&1; then echo "UM server ready after ${i}s"; break; fi
             if [ "$i" -eq 30 ]; then echo "UM server failed to start within 30s"; exit 1; fi
             sleep 1
+          done
+
+      - name: Start split frontend (static build + API-only server)
+        # The anonymous static build on :8788 against a stock server on :13591
+        # that lists that origin in CORS_ALLOWED_ORIGINS, the way a static
+        # frontend (Cloudflare Pages) calls the containers. -public on a missing
+        # directory is API-only mode, so nothing is served same-origin.
+        if: matrix.shard == 1
+        run: |
+          CHANNEL=dev COMMIT=e2e API_BASE=http://localhost:13591 AUTH=false CLASSIC_URL=http://localhost:13591 bash scripts/static/build.sh
+          fuser -k 13591/tcp 8788/tcp 2>/dev/null || true
+          CORS_ALLOWED_ORIGINS=http://localhost:8788 ./corescope-server -port 13591 -db test-fixtures/e2e-fixture.db -public /nonexistent &
+          echo $! > .server-split.pid
+          node scripts/dev-static.mjs --root dist/web --port 8788 &
+          echo $! > .static-split.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:13591/api/healthz > /dev/null 2>&1 && curl -sf -o /dev/null http://localhost:8788/; then echo "split frontend ready after ${i}s"; break; fi
+            if [ "$i" -eq 30 ]; then echo "split frontend failed to start within 30s"; exit 1; fi
+            sleep 1
+          done
+
+      - name: Start ducting E2E server (fake Open-Meteo)
+        # test-map-ducting-e2e.js: a second server on :13596 whose ducting
+        # source is the fake Open-Meteo on :13597 (scenario mixed). The fake
+        # must listen before the server starts: the server's first refresh
+        # runs at startup and a failed one is retried only after 5 minutes. A
+        # loopback baseUrl counts as self-hosted, so that first fetch starts at
+        # once and is not paced: it takes well under a second.
+        if: matrix.shard == 1
+        run: |
+          fuser -k 13596/tcp 13597/tcp 2>/dev/null || true
+          rm -rf /tmp/cs-ducting
+          mkdir -p /tmp/cs-ducting
+          # Own copy of the (already migrated and seeded) fixture.
+          cp test-fixtures/e2e-fixture.db /tmp/cs-ducting/e2e-fixture.db
+          cat > /tmp/cs-ducting/config.json <<'JSON'
+          {
+            "port": 13596,
+            "planner": { "enabled": true, "defaultRangeKm": 30, "newAntennaM": 10,
+                         "existingAntennaM": 20, "maxAreaKm": 100, "nodeMarginKm": 20, "maxLegKm": 100 },
+            "ducting": { "enabled": true, "baseUrl": "http://127.0.0.1:13597",
+                         "gridStepDeg": 0.5, "forecastHours": 48 }
+          }
+          JSON
+          node tests/e2e/lib/fake-open-meteo.js --port 13597 --scenario mixed &
+          echo $! > .fake-ducting.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:13597/__state > /dev/null 2>&1; then echo "fake Open-Meteo ready after ${i}s"; break; fi
+            if [ "$i" -eq 30 ]; then echo "fake Open-Meteo failed to start within 30s"; exit 1; fi
+            sleep 1
+          done
+          ./corescope-server -config-dir /tmp/cs-ducting -port 13596 -db /tmp/cs-ducting/e2e-fixture.db -public public-instrumented &
+          echo $! > .server-ducting.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:13596/api/healthz > /dev/null 2>&1; then echo "ducting server ready after ${i}s"; break; fi
+            if [ "$i" -eq 30 ]; then echo "ducting server failed to start within 30s"; exit 1; fi
+            sleep 1
+          done
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:13596/api/ducting | grep -q '"status":"ok"'; then echo "ducting forecast ok after $((i*5))s"; break; fi
+            if [ "$i" -eq 60 ]; then echo "no ducting forecast within 300s"; curl -s http://localhost:13596/api/ducting | head -c 500; exit 1; fi
+            sleep 5
           done
 
       - name: Run Playwright E2E tests (fail-fast)
@@ -616,19 +713,26 @@ jobs:
           # Allowlist: tests/a11y-allowlist.yaml (0 entries — hard pass policy).
           # Per-viewport summary printed at the end; any net>0 fails the build.
           suite 1 test-a11y-axe-1668.js BASE_URL=$B AXE_SCREENSHOT_DIR=/tmp/axe-1668
+          # The static build on another origin than the API (scripts/static/build.sh).
+          suite 1 test-split-anonymous-e2e.js SPLIT_URL=http://localhost:8788 API_URL=http://localhost:13591
           suite 2 test-filter-ux-e2e.js BASE_URL=$B
+          suite 2 test-radio-setting-1869-e2e.js BASE_URL=$B
+          suite 2 test-observer-neighbors-2270-e2e.js BASE_URL=$B
           suite 1 test-channel-issue-1087-e2e.js BASE_URL=$B
           suite 1 test-channel-issue-1111-e2e.js BASE_URL=$B
           suite 2 test-map-modal-fluid-e2e.js BASE_URL=$B
           suite 2 test-map-nodes-pagination-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-map-estimated-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 2 test-map-foreign-advert-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-planner-e2e.js BASE_URL=$B
           suite 3 test-reported-nodes-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 3 test-observer-iata-1188-e2e.js BASE_URL=$B
           suite 2 test-issue-1639-observers-sort-e2e.js BASE_URL=$B
           suite 2 test-issue-748-node-analytics-coverage-e2e.js BASE_URL=$B
           suite 2 test-issue-2218-node-analytics-stale-e2e.js BASE_URL=$B
+          suite 2 test-node-analytics-heard-by-e2e.js BASE_URL=$B
           suite 2 test-issue-661-airtime-e2e.js BASE_URL=$B
-          suite 2 test-health-status-e2e.js BASE_URL=$B
+          suite 1 test-health-status-e2e.js BASE_URL=$B
           suite 2 test-issue-1268-rf-params-e2e.js BASE_URL=$B
           suite 2 test-issue-1758-ng-filter-rerenders-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-nav-fluid-1055-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
@@ -658,9 +762,10 @@ jobs:
           suite 3 test-issue-1150-404-state-e2e.js BASE_URL=$B
           suite 2 test-issue-1146-path-link-contrast-e2e.js BASE_URL=$B
           suite 1 test-issue-1705-subpath-contrast-e2e.js CHROMIUM_REQUIRE=1
-          suite 2 test-issue-1147-section-order-e2e.js BASE_URL=$B
+          suite 1 test-issue-1147-section-order-e2e.js BASE_URL=$B
           suite 3 test-issue-1151-orphan-separators-e2e.js BASE_URL=$B
           suite 3 test-issue-1486-collapse-reopens-detail-e2e.js BASE_URL=$B
+          suite 3 test-map-deeplink-path-params-e2e.js BASE_URL=$B
           suite 1 test-hop-path-inference-e2e.js BASE_URL=$B
           suite 1 test-logo-rebrand-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-logo-theme-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
@@ -688,7 +793,7 @@ jobs:
           suite 3 test-issue-1236-map-mobile-e2e.js BASE_URL=$B
           suite 3 test-issue-1329-map-controls-accordion-e2e.js BASE_URL=$B
           suite 1 test-issue-1273-qr-overlay-height-e2e.js BASE_URL=$B
-          suite 3 test-issue-1281-location-row-e2e.js BASE_URL=$B
+          suite 1 test-issue-1281-location-row-e2e.js BASE_URL=$B
           suite 1 test-issue-1279-legend-p2-e2e.js BASE_URL=$B
           suite 2 test-issue-1799-label-vocab-e2e.js BASE_URL=$B
           suite 2 test-home-coverage-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
@@ -718,6 +823,7 @@ jobs:
           suite 2 test-issue-1630-reach-mobile-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-node-reach-coverage-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 3 test-issue-1640-compare-discovery-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-observer-detail-ownership-e2e.js BASE_URL=$B
           suite 2 test-neighbor-map-btn-clip-e2e.js CHROMIUM_REQUIRE=1
           suite 3 test-rx-coverage-viewport-e2e.js BASE_URL=$B
           suite 1 test-rx-coverage-noise-e2e.js BASE_URL=$B
@@ -733,22 +839,38 @@ jobs:
           suite 2 test-issue-1274-legend-coverage-e2e.js BASE_URL=$B
           suite 3 test-issue-1648-m5-icons-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-issue-1997-distance-building-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 3 test-analytics-direct-snr-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-channel-modal-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-issue-1522-trace-url-sync-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-marker-outline-weight.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-node-reach-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-neighbor-rank-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 3 test-packets-compact-columns-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-packets-node-filter-e2e.js BASE_URL=$B
           suite 3 test-packets-scope-column.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 3 test-path-inspector-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 3 test-pr-1490-live-map-gpu-animations-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-region-quick-picks.js
+          # The lint rule that keeps network calls on CSApi (needs eslint).
+          suite 1 test-lint-network-calls.js
           suite 3 test-table-sort.js
+          # jsdom suites for the map teardown races and vector zoom limits (#2428).
+          suite 2 test-map-teardown-races.js
+          suite 2 test-map-vector-leaflet-zoom.js
+          # The #2428 tile providers and the harness that serves their tiles: every
+          # tile host is stubbed in the browser, so the fixture server is enough.
+          suite 3 test-map-providers-e2e.js BASE_URL=$B
+          suite 3 test-map-providers-harness-e2e.js BASE_URL=$B
           suite 1 test-touch-targets.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-touch-filter-zoom-e2e.js BASE_URL=$B
           suite 3 test-live-dedup.js BASE_URL=$B
           suite 1 test-nodes-export-e2e.js BASE_URL=$B
+          suite 1 test-node-quick-actions-e2e.js BASE_URL=$B
           suite 2 test-show-neighbors.js BASE_URL=$B
+          # #2508-#2510: Nodes filters, count pills and Home health stats on a touch phone.
+          suite 3 test-phone-layout-e2e.js BASE_URL=$B
           suite 3 test-user-management-e2e.js BASE_URL=http://localhost:13582 BASE_URL_OFF=$B
+          suite 1 test-map-ducting-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=http://localhost:13596
 
       # #1616: slide-over focus-restore flake-gate. Runs the slide-over
       # E2E 3 more times against the SAME backend instance (it already
@@ -807,6 +929,9 @@ jobs:
             kill $(cat .server-um.pid) 2>/dev/null || true
             rm -f .server-um.pid
           fi
+          for f in .server-split.pid .static-split.pid .server-ducting.pid .fake-ducting.pid; do
+            if [ -f "$f" ]; then kill $(cat "$f") 2>/dev/null || true; rm -f "$f"; fi
+          done
 
       - name: Upload shard results
         if: success()
@@ -967,8 +1092,33 @@ jobs:
       - name: Validate staging compose file
         run: docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging config --quiet
 
+      # Split containers: operators build the web image from their checkout and
+      # nothing publishes it, so without this a broken base image, package or
+      # Caddyfile would reach an operator first.
+      - name: Validate split compose file
+        run: CORESCOPE_IMAGE=corescope:check docker compose -f docker-compose.split.yml config --quiet
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Build and smoke the web image (Dockerfile.web)
+        env:
+          GIT_COMMIT: ${{ steps.meta.outputs.git_commit }}
+        run: |
+          set -euo pipefail
+          docker buildx build . -f Dockerfile.web --load -t corescope-web:check --build-arg GIT_COMMIT="$GIT_COMMIT"
+          # BACKEND is a closed port: /api must reach it (502), not the file server (404).
+          docker run -d --name web-check -p 8080:80 -e BACKEND=127.0.0.1:9 corescope-web:check
+          trap 'docker logs web-check 2>&1 | tail -20; docker rm -f web-check >/dev/null' EXIT
+          for i in $(seq 1 30); do curl -fs -o /dev/null http://localhost:8080/ && break; sleep 1; done
+          page=$(curl -fsS -D headers.txt http://localhost:8080/)
+          echo "$page" | grep -q "app.js?v=$GIT_COMMIT" || { echo "::error::index.html is not busted with the commit"; exit 1; }
+          if echo "$page" | grep -q __BUST__; then echo "::error::index.html still has __BUST__"; exit 1; fi
+          grep -qi '^cache-control: no-cache' headers.txt || { echo "::error::index.html may be cached"; exit 1; }
+          curl -fsS http://localhost:8080/deployment.js | grep -q "apiBase: ''" || { echo "::error::deployment.js is not same-origin"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/healthz)
+          [ "$code" = 502 ] || { echo "::error::/api/healthz answered $code, not 502 from the closed BACKEND"; exit 1; }
+          echo "web image serves the packaged UI and forwards /api ✅"
 
       - name: Set up QEMU (arm64 runtime stage + arm64 smoke)
         uses: docker/setup-qemu-action@v3
@@ -1003,7 +1153,7 @@ jobs:
               || { echo "::error::$b is not an arm64 binary"; exit 1; }
           done
           docker run --rm --platform linux/arm64 \
-            -v "$PWD/arm64-image/app:/bin-under-test:ro" alpine:3.20 \
+            -v "$PWD/arm64-image/app:/bin-under-test:ro" alpine:3.24 \
             /bin-under-test/corescope-decrypt --version
           rm -rf ./arm64-image
           echo "arm64 static binaries run under QEMU ✅"
@@ -1036,12 +1186,9 @@ jobs:
   # Go file changed, so for it skipped is accepted; a master push always runs it.
   build-and-publish:
     name: "🏗️ Build & Publish Docker Image"
-    needs: [go-test, race-test, e2e-test, image-check, changes]
+    needs: [go-test, race-test, server-race, e2e-test, image-check, changes]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    if: ${{ !inputs.sqlite_benchmark && !cancelled() && needs.changes.outputs.code == 'true' && !(startsWith(github.ref, 'refs/tags/v') && inputs.images_published) }}
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && !(startsWith(github.ref, 'refs/tags/v') && inputs.images_published) }}
     steps:
       - name: Require every test job and the image check to have passed
         run: |
@@ -1055,6 +1202,7 @@ jobs:
           }
           require go-test "${{ needs['go-test'].result }}" "success"
           require race-test "${{ needs['race-test'].result }}" "success skipped"
+          require server-race "${{ needs['server-race'].result }}" "success"
           require e2e-test "${{ needs['e2e-test'].result }}" "success"
           require image-check "${{ needs['image-check'].result }}" "success"
           exit $fail
@@ -1112,13 +1260,18 @@ jobs:
   # ───────────────────────────────────────────────────────────────
   # 4. Release Artifacts (tags only)
   # ───────────────────────────────────────────────────────────────
+  # The results are checked here instead of through the implicit success(),
+  # which also requires every job further up. After the release fast path
+  # (images_published) the server-race shards skip and server-race passes on
+  # its own, and the implicit check then skipped this job: v3.19.0 got no
+  # GitHub release until a dispatch without images_published.
   release-artifacts:
     name: "📦 Release Artifacts"
-    needs: [go-test, changes]
+    needs: [go-test, server-race, changes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    if: ${{ !inputs.sqlite_benchmark && startsWith(github.ref, 'refs/tags/v') && needs.changes.outputs.code == 'true' }}
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.changes.outputs.code == 'true' && needs['go-test'].result == 'success' && needs['server-race'].result == 'success' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -1142,18 +1295,21 @@ jobs:
       - name: Build corescope-decrypt (static, linux/amd64)
         run: |
           cd cmd/decrypt
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC="zig cc -target x86_64-linux-musl" go build -trimpath -tags netgo,osusergo,sqlite_omit_load_extension -ldflags="-s -w -extldflags '-static -Wl,-s' -X main.version=${{ github.ref_name }}" -o ../../corescope-decrypt-linux-amd64 .
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC="zig cc -target x86_64-linux-musl" go build -trimpath -tags netgo,osusergo,sqlite_omit_load_extension -ldflags="-s -w -extldflags '-static -Wl,-s -Wl,-z,stack-size=8388608' -X main.version=${{ github.ref_name }}" -o ../../corescope-decrypt-linux-amd64 .
 
       - name: Build corescope-decrypt (static, linux/arm64)
         run: |
           cd cmd/decrypt
-          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="zig cc -target aarch64-linux-musl" go build -trimpath -tags netgo,osusergo,sqlite_omit_load_extension -ldflags="-s -w -extldflags '-static -Wl,-s' -X main.version=${{ github.ref_name }}" -o ../../corescope-decrypt-linux-arm64 .
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="zig cc -target aarch64-linux-musl" go build -trimpath -tags netgo,osusergo,sqlite_omit_load_extension -ldflags="-s -w -extldflags '-static -Wl,-s -Wl,-z,stack-size=8388608' -X main.version=${{ github.ref_name }}" -o ../../corescope-decrypt-linux-arm64 .
 
       - name: Verify release binaries are static and runnable
         run: |
           set -e
           for f in corescope-decrypt-linux-amd64 corescope-decrypt-linux-arm64; do
             file "$f" | grep -q 'statically linked' || { echo "::error::$f is not statically linked"; exit 1; }
+            # musl sizes thread stacks from PT_GNU_STACK; the build's
+            # -Wl,-z,stack-size flag must have reached the artifact.
+            readelf -lW "$f" | grep -Eq 'GNU_STACK .* 0x0*800000 +RW' || { echo "::error::$f: PT_GNU_STACK is not 8 MiB, musl thread stacks are not pinned"; exit 1; }
           done
           # amd64 runs natively on the runner; arm64 is only checked structurally
           # here (the container image job exercises arm64 under QEMU).
@@ -1196,121 +1352,11 @@ jobs:
             corescope-decrypt-linux-arm64
 
   # ───────────────────────────────────────────────────────────────
-  # 4b. Deploy Staging (master only)
-  # ───────────────────────────────────────────────────────────────
-  deploy:
-    name: "🚀 Deploy Staging"
-    # DISABLED. Re-enable by setting the repository variable
-    # ENABLE_STAGING_DEPLOY to 'true' (Settings > Secrets and variables >
-    # Actions > Variables). No code change needed.
-    #
-    # Why: this job runs on [self-hosted, meshcore-runner-2] and that runner
-    # has not picked up a job since at least 2026-08-31. It has no
-    # timeout-minutes, so it sat queued for 22+ hours, held its run open, and
-    # through the concurrency group ci-refs/heads/master caused GitHub to
-    # cancel every subsequent master push. The result was that master produced
-    # no completed pipeline result at all: 30+ runs cancelled or stuck while
-    # go-test, e2e-test and build-and-publish were passing inside them.
-    #
-    # timeout-minutes alone would unblock the queue but leave master
-    # permanently red on a job that cannot succeed while the runner is absent,
-    # so the deploy is gated instead. It is added here as well, so that if the
-    # variable is set while the runner is still missing the job fails in ten
-    # minutes rather than blocking the branch again.
-    if: |
-      !inputs.sqlite_benchmark
-      && vars.ENABLE_STAGING_DEPLOY == 'true'
-      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && github.ref == 'refs/heads/master'
-    needs: [build-and-publish]
-    runs-on: [self-hosted, meshcore-runner-2]
-    timeout-minutes: 10
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Pull latest image from GHCR
-        run: |
-          # Try to pull the edge image from GHCR and tag for docker-compose compatibility
-          if docker pull ghcr.io/kpa-clawbot/corescope:edge; then
-            docker tag ghcr.io/kpa-clawbot/corescope:edge corescope-go:latest
-            echo "Pulled and tagged GHCR edge image ✅"
-          else
-            echo "⚠️ GHCR pull failed — falling back to locally built image"
-          fi
-
-      - name: Deploy staging
-        run: |
-          # Force-remove the staging container regardless of how it was created
-          # (compose-managed OR manually created via docker run)
-          docker stop corescope-staging-go 2>/dev/null || true
-          docker rm -f corescope-staging-go 2>/dev/null || true
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging down --timeout 30 2>/dev/null || true
-
-          # Wait for container to be fully gone and OS to reclaim memory (3GB limit)
-          for i in $(seq 1 15); do
-            if ! docker ps -a --format '{{.Names}}' | grep -q 'corescope-staging-go'; then
-              break
-            fi
-            sleep 1
-          done
-          sleep 5  # extra pause for OS memory reclaim
-
-          # Ensure staging data dir exists (config.json lives here, no separate file mount)
-          STAGING_DATA="${STAGING_DATA_DIR:-$HOME/meshcore-staging-data}"
-          mkdir -p "$STAGING_DATA"
-
-          # If no config exists, copy the example (CI doesn't have a real prod config)
-          if [ ! -f "$STAGING_DATA/config.json" ]; then
-            echo "Staging config missing — copying config.example.json"
-            cp config.example.json "$STAGING_DATA/config.json" 2>/dev/null || true
-          fi
-
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging up -d staging-go
-
-      - name: Healthcheck staging container
-        run: |
-          for i in $(seq 1 120); do
-            HEALTH=$(docker inspect corescope-staging-go --format '{{.State.Health.Status}}' 2>/dev/null || echo "starting")
-            if [ "$HEALTH" = "healthy" ]; then
-              echo "Staging healthy after ${i}s"
-              break
-            fi
-            if [ "$i" -eq 120 ]; then
-              echo "Staging failed health check after 120s"
-              docker logs corescope-staging-go --tail 50
-              exit 1
-            fi
-            sleep 1
-          done
-
-      - name: Smoke test staging API
-        run: |
-          PORT="${STAGING_GO_HTTP_PORT:-80}"
-          if curl -sf "http://localhost:${PORT}/api/stats" | grep -q engine; then
-            echo "Staging verified — engine field present ✅"
-          else
-            echo "Staging /api/stats did not return engine field (port ${PORT})"
-            exit 1
-          fi
-
-      - name: Clean up old Docker images
-        if: always()
-        run: |
-          # Remove dangling images and images older than 24h (keeps current build)
-          echo "--- Docker disk usage before cleanup ---"
-          docker system df
-          docker image prune -af --filter "until=24h" 2>/dev/null || true
-          docker builder prune -f --keep-storage=1GB 2>/dev/null || true
-          echo "--- Docker disk usage after cleanup ---"
-          docker system df
-
-  # ───────────────────────────────────────────────────────────────
   # 5. Publish Badges & Summary (master only)
   # ───────────────────────────────────────────────────────────────
   publish:
     name: "📝 Publish Badges & Summary"
-    if: github.event_name == 'push' && !inputs.sqlite_benchmark
+    if: github.event_name == 'push'
     # Was needs: [deploy]. The badges are built from the go-test and e2e-test
     # artifacts and never needed the deploy step; depending on it meant the
     # coverage badges stopped updating whenever the self-hosted runner was

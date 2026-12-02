@@ -16,6 +16,7 @@
  */
 'use strict';
 const vm = require('vm');
+const { loadApiBase } = require('./api-base-sandbox');
 const fs = require('fs');
 const assert = require('assert');
 const { createCipheriv, createHmac, createHash } = require('crypto');
@@ -51,6 +52,7 @@ function loadPathHashSize() {
     fetch: () => new Promise(() => {}),
   };
   vm.createContext(appCtx);
+  loadApiBase(appCtx);
   vm.runInContext(fs.readFileSync('public/app.js', 'utf8'), appCtx);
   return appCtx.pathHashSize;
 }
@@ -125,6 +127,7 @@ function makeChannelsSandbox(apiImpl) {
   };
   ctx.window.matchMedia = ctx.matchMedia;
   vm.createContext(ctx);
+  loadApiBase(ctx);
   for (const file of ['public/vendor/aes-ecb.js', 'public/channel-decrypt.js', 'public/channels.js']) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
@@ -455,6 +458,29 @@ test('a decrypt cache written before path_hash_size existed is decrypted again',
   });
   const state = ctx.window._channelsGetStateForTest();
   assert.deepStrictEqual(Array.from(state.messages, (m) => m.path_hash_size), [2, 2, 2]);
+});
+
+// #2515: /api/packets filters on `type` (cmd/server/routes.go); a
+// `payloadType` parameter is ignored and every packet type comes back, so the
+// newest 1000 rows held few GRP_TXT and older channel history never loaded.
+test('client-side decrypt requests GRP_TXT packets with type=5', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  const paths = [];
+  const { ctx } = makeChannelsSandbox(listApi((path) => {
+    if (path.indexOf('/packets?') === 0) paths.push(path);
+    return Promise.resolve(path.indexOf('/packets?') === 0 ? { packets: fx.packets } : {});
+  }));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+    userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
+  });
+  assert.ok(paths.length > 0, 'decrypting a user channel must fetch /packets');
+  for (const path of paths) {
+    const params = new URLSearchParams(path.slice(path.indexOf('?') + 1));
+    assert.strictEqual(params.get('type'), '5', 'packet fetch must filter with type=5: ' + path);
+    assert.strictEqual(params.get('payloadType'), null, 'the API does not read payloadType: ' + path);
+    assert.strictEqual(params.get('limit'), '1000', path);
+  }
 });
 
 Promise.all(pending).then(() => {

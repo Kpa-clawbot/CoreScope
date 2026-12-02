@@ -24,6 +24,9 @@ public-instrumented/
 .squad/sessions/
 # Squad: SubSquad activation file (local to this machine)
 .squad-workstream
+# Local worktrees at the repository root
+/_wt-*/
+/.worktrees/
 # Temp scripts / build artifacts
 recover-delta.sh
 merge.sh
@@ -41,3 +44,4 @@ docs/superpowers/
 # Environment-specific deploy scripts — live only on the deploy host, not tracked
 deploy-live.sh
 deploy-staging.sh
+test-results/map-perf/

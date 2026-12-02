@@ -210,7 +210,7 @@ func TestClientConfigAdvertisesNotifications(t *testing.T) {
 	srv.auth = a
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	if !strings.Contains(w.Body.String(), `"userManagement":{"enabled":true,"notifications":true,"companionLinking":true}`) {
+	if !strings.Contains(w.Body.String(), `"userManagement":{"enabled":true,"notifications":true,"companionLinking":true,"repeaterTokens":true}`) {
 		t.Fatalf("client config = %s", w.Body.String())
 	}
 }
@@ -269,5 +269,20 @@ func TestWatchRoutesStoreLowercaseKeys(t *testing.T) {
 	expectStatus(t, f.do("POST", "/api/account/notifications/watch-my-nodes", nil, as(pat)), 200)
 	if got := stored(); !reflect.DeepEqual(got, []string{evPkB}) {
 		t.Fatalf("watch-my-nodes stored %v", got)
+	}
+}
+
+func TestNotifyPutAllowsOwnEventForUser(t *testing.T) {
+	f := newNotifyFixture(t, defaultNotifySettings())
+	pat := f.registerAndActivate(t, "pat@example.org", "Pat", pw)
+	put := func(ev string) *httptest.ResponseRecorder {
+		return f.do("PUT", "/api/account/notifications", notifyPrefsRequest{Enabled: true, Events: []string{ev}}, as(pat))
+	}
+	w := put("observer.offline.own")
+	if got := decode[notifyAccountJSON](t, w); w.Code != 200 || !reflect.DeepEqual(got.Events, []string{"observer.offline.own"}) {
+		t.Fatalf("own event: %d %s", w.Code, w.Body.String())
+	}
+	if w := put("observer.offline"); w.Code != 403 {
+		t.Errorf("observer.offline by a user: %d", w.Code)
 	}
 }

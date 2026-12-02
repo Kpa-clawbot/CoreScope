@@ -248,6 +248,7 @@
  *   SlideOver.shouldUse()   → boolean (current viewport <= breakpoint)
  *   SlideOver.open(opts)    → returns the inner content element. opts:
  *     { title?: string, onClose?: function, restoreFocus?: () => Element|null }
+ *     `onClose` receives `'replace'` when a new preview takes over.
  *     `restoreFocus` (optional) overrides the auto-captured
  *     `document.activeElement` and is invoked at close time to look up the
  *     element to focus. Use this when the caller re-renders the originating
@@ -431,7 +432,7 @@
   function open(opts) {
     // If already open, properly close the prior caller first so its onClose
     // (which clears `selectedKey`/hash state) fires before we replace it.
-    if (isOpen()) close();
+    if (isOpen()) close('replace');
     ensureNodes();
     opts = opts || {};
     // #1168 Munger #1: bump open sequence so any pending rAF from a
@@ -475,7 +476,7 @@
     return content;
   }
 
-  function close() {
+  function close(reason) {
     if (!panel || !panelOpen) return;
     // #1168 Munger #3: release the ref-counted scroll-lock token.
     if (scrollLockToken != null) {
@@ -494,7 +495,7 @@
     // re-render the originating table inside cb() (e.g. clearing the
     // selected row state), which detaches the originating <tr>; we
     // intentionally re-look-up via the resolver below.
-    if (cb) try { cb(); } catch {}
+    if (cb) try { cb(reason); } catch {}
 
     // Resolve the focus target by DATA-VALUE LOOKUP AT RESTORE TIME.
     // #1616: no captured-element-ref path — if cb() re-rendered the
@@ -734,6 +735,9 @@
   let selectedId = null;
   function _isColorByHash() { return localStorage.getItem('meshcore-color-packets-by-hash') !== 'false'; }
   function _currentTheme() { return document.documentElement.dataset.theme || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); }
+  // HB cell. Route type comes from this raw_hex's own header, not the transmission's
+  // route_type: the same packet can be heard as FLOOD and as TRANSPORT_FLOOD.
+  function hashBytesText(rawHex) { return pathHashSize(rawHex) || '—'; }
   function _hashStripeStyle(hash) { return _isColorByHash() && hash && window.HashColor ? 'border-left:4px solid ' + HashColor.hashToHsl(hash, _currentTheme()) + ';' : ''; }
   let groupByHash = true;
   let filters = {};
@@ -749,13 +753,19 @@
   // already built (decouples observer fetch from row render).
   let _rebuildObserverMenu = null;
   let regionMap = {};
-  const TYPE_NAMES = SHORT_BY_ID;
-  function typeName(t) { return TYPE_NAMES[t] ?? `Type ${t}`; }
+  function typeName(t) { return window.PayloadLabels.api.displayName(t); }
   const isMobile = window.innerWidth <= 1024;
   const PACKET_LIMIT = isMobile ? 1000 : 50000;
-  let savedTimeWindowMin = Number(localStorage.getItem('meshcore-time-window'));
-  if (!Number.isFinite(savedTimeWindowMin) || savedTimeWindowMin <= 0) savedTimeWindowMin = 15;
-  if (isMobile && savedTimeWindowMin > 180) savedTimeWindowMin = 15;
+  const DEFAULT_TIME_WINDOW = 15;
+  function normalizeTimeWindow(value, fallback = DEFAULT_TIME_WINDOW) {
+    // Only an explicit zero means All time; absent/empty preferences do not.
+    if (value == null || String(value).trim() === '') return fallback;
+    const minutes = Number(value);
+    if (!Number.isFinite(minutes) || minutes < 0) return fallback;
+    if (isMobile && (minutes === 0 || minutes > 180)) return DEFAULT_TIME_WINDOW;
+    return minutes;
+  }
+  let savedTimeWindowMin = normalizeTimeWindow(localStorage.getItem('meshcore-time-window'));
   let totalCount = 0;
   let expandedHashes = new Set();
   let hopNameCache = {};
@@ -775,11 +785,9 @@
   let _regionChangeHandler = null;
   let _areaChangeHandler = null;
 
-  var DEFAULT_TIME_WINDOW = 15;
-
   function buildPacketsQuery(timeWindowMin, regionParam, skipHash) {
     var parts = [];
-    if (timeWindowMin && timeWindowMin !== DEFAULT_TIME_WINDOW) parts.push('timeWindow=' + timeWindowMin);
+    if (timeWindowMin != null && timeWindowMin !== DEFAULT_TIME_WINDOW) parts.push('timeWindow=' + timeWindowMin);
     if (regionParam) parts.push('region=' + encodeURIComponent(regionParam));
     if (!skipHash && filters.hash) parts.push('hash=' + encodeURIComponent(filters.hash));
     if (filters.node) parts.push('node=' + encodeURIComponent(filters.node));
@@ -803,8 +811,11 @@
     // Preserve any subpath after /packets (e.g. #/packets/<hash>).
     var cur = String(location.hash || '');
     var subpath = '';
-    var m = cur.match(/^#\/packets(\/[^?]*)?/);
-    if (m && m[1]) subpath = m[1];
+    // A response may render after the hash changes but before hashchange
+    // destroys this view. Its filters must not replace the requested route.
+    var m = cur.match(/^#\/packets(\/[^?]*)?(?:\?|$)/);
+    if (!m) return;
+    if (m[1]) subpath = m[1];
     // Don't double-encode filters.hash when it's already the path segment.
     var skipHash = !!(filters.hash && subpath === '/' + filters.hash);
     var query = buildPacketsQuery(savedTimeWindowMin, RegionFilter.getRegionParam(), skipHash);
@@ -905,6 +916,7 @@
       var layout = panel.closest('.split-layout');
       if (layout) layout.classList.add('detail-collapsed');
       selectedId = null;
+      if (window.setRouteTitle) window.setRouteTitle('packets');
       renderTableRows();
     }
   }
@@ -1149,6 +1161,8 @@
   let directPacketId = null;
   let directPacketHash = null;
   let initGeneration = 0;
+  let rowSelectionGeneration = 0;
+  let detailGeneration = 0;
   let _docActionHandler = null;
   let _docMenuCloseHandler = null;
   let _docColMenuCloseHandler = null;
@@ -1280,18 +1294,15 @@
   if (typeof window !== 'undefined') window._packetsMatchesChannelForTest = packetMatchesChannel;
 
   function renderTimestampCell(isoString) {
-    if (typeof formatTimestampWithTooltip !== 'function' || typeof getTimestampMode !== 'function') {
+    if (typeof renderTimestampHtml !== 'function') {
       return escapeHtml(typeof timeAgo === 'function' ? timeAgo(isoString) : '—');
     }
-    const f = formatTimestampWithTooltip(isoString, getTimestampMode());
-    const warn = f.isFuture
-      ? ' <span class="timestamp-future-icon" title="Timestamp is in the future — node clock may be skewed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg></span>'
-      : '';
-    return `<span class="timestamp-text" title="${escapeHtml(f.tooltip)}">${escapeHtml(f.text)}</span>${warn}`;
+    return renderTimestampHtml(isoString);
   }
 
   async function init(app, routeParam) {
     const gen = ++initGeneration;
+    const routePath = location.hash.split('?')[0];
     // #1689 r1 (adv #4): subscribe to the customizer hide-1-byte-hops toggle
     // so the packets table re-renders LIVE when operators flip it (the
     // toggle promised "applies everywhere" — without a listener it only
@@ -1325,7 +1336,7 @@
 
     // Read URL params (router strips query from routeParam; read from location.hash)
     var _initUrlParams = getHashParams();
-    directObsId = _initUrlParams.get('obs');
+    directObsId = _initUrlParams.get('obs') || null;
     // Full Names is a view mode: a shared link carries it (fullNames=1/0).
     // It applies to this page only; the visitor's saved preference is theirs,
     // so opening somebody else's link does not overwrite it.
@@ -1335,10 +1346,9 @@
     } else {
       showFullNames = localStorage.getItem('meshcore-full-names') === 'true';
     }
-    var _urlTimeWindow = Number(_initUrlParams.get('timeWindow'));
-    if (Number.isFinite(_urlTimeWindow) && _urlTimeWindow > 0) {
-      savedTimeWindowMin = _urlTimeWindow;
-      localStorage.setItem('meshcore-time-window', String(_urlTimeWindow));
+    if (_initUrlParams.has('timeWindow')) {
+      savedTimeWindowMin = normalizeTimeWindow(_initUrlParams.get('timeWindow'), savedTimeWindowMin);
+      localStorage.setItem('meshcore-time-window', String(savedTimeWindowMin));
     }
     var _urlHash = _initUrlParams.get('hash');
     if (_urlHash) filters.hash = _urlHash;
@@ -1381,6 +1391,7 @@
     // them together rather than in series halves worst-case time-to-first-row
     // on slow links / loaded CI runners without changing render contracts.
     await Promise.all([loadObservers(), loadPackets()]);
+    if (gen !== initGeneration) return;
 
     // Auto-select packet detail when arriving via hash URL
     if (directPacketHash) {
@@ -1390,7 +1401,9 @@
       directObsId = null;
       try {
         const data = await api(`/packets/${h}`);
-        if (gen === initGeneration && data?.packet) {
+        // A new packet or observation can be requested before hashchange runs.
+        const sameLink = location.hash.split('?')[0] === routePath && (getHashParams().get('obs') || null) === obsTarget;
+        if (gen === initGeneration && sameLink && data?.packet) {
           if (obsTarget && data.observations) {
             // Find the matching observation by its unique id
             const obs = data.observations.find(o => String(o.id) === String(obsTarget));
@@ -1407,6 +1420,7 @@
           }
         }
       } catch {}
+      if (gen !== initGeneration) return;
     }
 
     // Event delegation for data-action buttons
@@ -1448,6 +1462,7 @@
           const hashInput = document.getElementById('fHash');
           if (hashInput) hashInput.value = filters.hash;
           await loadPackets();
+          if (gen !== initGeneration) return;
         }
         // Show detail in sidebar
         const panel = document.getElementById('pktRight');
@@ -1460,10 +1475,12 @@
           try {
             await resolveHopsForPackets([pkt]);
           } catch {}
+          if (gen !== initGeneration) return;
           await renderDetail(content, data, obsTarget);
-          initPanelResize();
+          if (gen === initGeneration) initPanelResize();
         }
       } catch {}
+      if (gen !== initGeneration) return;
     }
     wsHandler = debouncedOnWS(function (msgs) {
       if (packetsPaused) {
@@ -1554,6 +1571,7 @@
                 payload_type: p.payload_type,
                 raw_hex: p.raw_hex,
                 decoded_json: p.decoded_json,
+                radio: p.radio, // #1869: the filter's radio/sf fields read it
               };
               packets.unshift(newGroup);
               if (h) hashIndex.set(h, newGroup);
@@ -1582,6 +1600,7 @@
   }
 
   function destroy() {
+    ++detailGeneration;
     clearTimeout(_renderTimer);
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
@@ -1614,6 +1633,7 @@
     totalCount = 0;
     observers = [];
     observerMap = new Map();
+    ++initGeneration;
     directPacketId = null;
     directPacketHash = null;
     groupByHash = true;
@@ -1678,8 +1698,7 @@
 
   async function loadPackets() {
     try {
-      const selectedWindow = Number(document.getElementById('fTimeWindow')?.value);
-      const windowMin = Number.isFinite(selectedWindow) ? selectedWindow : savedTimeWindowMin;
+      const windowMin = normalizeTimeWindow(document.getElementById('fTimeWindow')?.value, savedTimeWindowMin);
       const params = buildPacketsParams({
         filters,
         regionParam: RegionFilter.getRegionParam(),
@@ -1799,6 +1818,7 @@
           <button class="btn-icon" data-action="pkt-byop" title="Bring Your Own Packet" aria-label="Bring Your Own Packet - paste raw packet hex for analysis" aria-haspopup="dialog"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> BYOP</button>
         </div>
       </div>
+      <p id="packetObserverContext" class="text-muted" style="font-size:var(--fs-sm);margin-bottom:var(--space-md)">Packets shown are based on observer reports received by this instance. Counts reflect a partial view of network traffic, not network-wide totals or device firmware counters.</p>
       <div class="filter-group pkt-filter-expr" style="flex:1;margin-bottom:8px;position:relative">
         <input type="text" id="packetFilterInput" class="packet-filter-input"
           placeholder='Filter: type == Advert && snr > 5 · payload.name contains "Gilroy"'
@@ -1879,7 +1899,7 @@
         </div>
       </div>
       <div class="path-symbols-legend-wrapper">${(window.HopDisplay && HopDisplay.renderPathSymbolsLegend) ? HopDisplay.renderPathSymbolsLegend() : ''}</div>
-      <div class="table-fluid-wrap"><table class="data-table${showFullNames ? ' pkt-full-names' : ''}" id="pktTable">
+      <div class="table-fluid-wrap"><table class="data-table${showFullNames ? ' pkt-full-names' : ''}" id="pktTable" aria-describedby="packetObserverContext">
         <thead><tr>
           <th scope="col" class="col-expand" data-priority="1"></th><th scope="col" class="col-region" data-sort-key="region" data-priority="3">Region</th><th scope="col" class="col-time" data-sort-key="time" data-type="date" data-priority="1">Time</th><th scope="col" class="col-hash" data-sort-key="hash" data-priority="3">Hash</th><th scope="col" class="col-size" data-sort-key="size" data-type="numeric" data-priority="4">Size</th>
           <th scope="col" class="col-hashsize" data-sort-key="hb" data-type="numeric" data-priority="5">HB</th>
@@ -2232,8 +2252,8 @@
     const fTimeWindow = document.getElementById('fTimeWindow');
     fTimeWindow.value = String(savedTimeWindowMin);
     fTimeWindow.addEventListener('change', () => {
-      savedTimeWindowMin = Number(fTimeWindow.value);
-      if (!Number.isFinite(savedTimeWindowMin) || savedTimeWindowMin <= 0) savedTimeWindowMin = 15;
+      savedTimeWindowMin = normalizeTimeWindow(fTimeWindow.value);
+      fTimeWindow.value = String(savedTimeWindowMin);
       localStorage.setItem('meshcore-time-window', fTimeWindow.value);
       updatePacketsUrl();
       loadPackets();
@@ -2265,11 +2285,7 @@
         if (toFetch.length > 0) {
           const hashes = toFetch.map(p => p.hash);
           try {
-            const resp = await fetch('/api/packets/observations', {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({hashes})
-            });
+            const resp = await CSApi.postJSON('/api/packets/observations', {hashes});
             if (resp.ok) {
               const data = await resp.json();
               const results = data.results || {};
@@ -2397,7 +2413,7 @@
         return;
       }
       try {
-        const resp = await fetch('/api/nodes/search?q=' + encodeURIComponent(q));
+        const resp = await CSApi.fetch('/api/nodes/search?q=' + encodeURIComponent(q));
         const data = await resp.json();
         if (seq !== nodeSearchSeq) return;
         const nodes = data.nodes || [];
@@ -2493,14 +2509,8 @@
             selectPacket(child.id, parentHash, {packet: obsPacket, observations: parentData?.observations}, child.id);
           }
         }
-        else if (action === 'select-hash') pktSelectHash(value);
-        else if (action === 'toggle-select') {
-          // #1486: pktToggleGroup() already opens the detail panel on EXPAND
-          // (via selectPacket()), and must NOT open it on COLLAPSE. The
-          // previously-unconditional pktSelectHash() trailing call was both
-          // redundant on expand AND reopened the panel the operator had just
-          // closed when they clicked the chevron to collapse — drop it.
-          pktToggleGroup(value);
+        else if (action === 'select-hash' || action === 'toggle-select') {
+          pktSelectHash(value, action === 'toggle-select');
         }
       };
       pktBody.addEventListener('click', handler);
@@ -2586,12 +2596,11 @@
     const groupTypeName = payloadTypeName(p.payload_type);
     const groupTypeClass = payloadTypeColor(p.payload_type);
     const groupSize = p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0;
-    const _grpPlOff = getPathLenOffset(p.route_type);
     // #1849: TRACE (payload_type=9) header path bytes are per-hop SNR readings,
     // not truncated hop hashes (see internal/packetpath/route.go PathBytesAreHops).
     // The (>>6)+1 derivation is meaningless for TRACE — render — with a tooltip.
     const _grpIsTrace = p.payload_type === 9;
-    const groupHashBytes = _grpIsTrace ? '—' : (((parseInt(p.raw_hex?.slice(_grpPlOff * 2, _grpPlOff * 2 + 2), 16) || 0) >> 6) + 1);
+    const groupHashBytes = _grpIsTrace ? '—' : hashBytesText(p.raw_hex);
     const _grpHashSizeTitle = _grpIsTrace ? ' title="TRACE path bytes are SNR readings, not hash prefixes — see sidebar decoder for actual hop count"' : '';
     const isSingle = p.count <= 1;
     // Channel color highlighting (#271)
@@ -2623,13 +2632,12 @@
         const typeClass = payloadTypeColor(c.payload_type);
         const size = c.raw_hex ? Math.floor(c.raw_hex.length / 2) : 0;
         const childPath = getParsedPath(c);
-        const _cPlOff = getPathLenOffset(p.route_type);
         // #1849: TRACE header path bytes are SNR readings, not hop hashes.
         const _cIsTrace = c.payload_type === 9;
         const childHashBytes = _cIsTrace
           ? '—'
           : (c.raw_hex
-            ? (((parseInt(c.raw_hex.slice(_cPlOff * 2, _cPlOff * 2 + 2), 16) || 0) >> 6) + 1)
+            ? hashBytesText(c.raw_hex)
             : (childPath.length > 0 ? childPath[0].length / 2 : 0));
         const _cHashSizeTitle = _cIsTrace ? ' title="TRACE path bytes are SNR readings, not hash prefixes — see sidebar decoder for actual hop count"' : '';
         const childRegion = c.observer_id ? (observerMap.get(c.observer_id)?.iata || '') : '';
@@ -2663,10 +2671,9 @@
     // Channel color highlighting (#271)
     const _chanStyle = window.ChannelColors ? window.ChannelColors.getRowStyle(decoded.type || typeName, decoded.channel) : '';
     const size = p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0;
-    const _flatPlOff = getPathLenOffset(p.route_type);
     // #1849: TRACE path bytes = SNR readings, not hop hashes.
     const _flatIsTrace = p.payload_type === 9;
-    const hashBytes = _flatIsTrace ? '—' : (((parseInt(p.raw_hex?.slice(_flatPlOff * 2, _flatPlOff * 2 + 2), 16) || 0) >> 6) + 1);
+    const hashBytes = _flatIsTrace ? '—' : hashBytesText(p.raw_hex);
     const _flatHashSizeTitle = _flatIsTrace ? ' title="TRACE path bytes are SNR readings, not hash prefixes — see sidebar decoder for actual hop count"' : '';
     const pathStr = renderPath(pathHops, p.observer_id, { summary: true });
     const detail = getDetailPreview(decoded);
@@ -3485,14 +3492,16 @@
   let selectedObservationId = null;
 
   async function selectPacket(id, hash, prefetchedData, obsRowId) {
+    // Retire the outgoing overlay before installing the new packet's selection and route.
+    if (window.SlideOver) window.SlideOver.close('replace');
+    if (window.setRouteTitle) window.setRouteTitle('packets', String(hash || id));
     selectedId = id;
     selectedObservationId = obsRowId || null;
     const obsParam = selectedObservationId ? `?obs=${selectedObservationId}` : '';
-    if (hash) {
-      history.replaceState(null, '', `#/packets/${hash}${obsParam}`);
-    } else {
-      history.replaceState(null, '', `#/packets/${id}${obsParam}`);
-    }
+    const openingRoute = `#/packets/${hash || id}`;
+    let canonicalRoute;
+    history.replaceState(null, '', openingRoute + obsParam);
+    updatePacketsUrl();
     renderTableRows();
     const isMobileNow = window.innerWidth <= 640;
     // #1168 review note: this branch is intentionally narrower than nodes.js /
@@ -3522,10 +3531,15 @@
           return document.querySelector('#pktTable tbody tr[data-hash="' + esc + '"]')
               || document.querySelector('#pktTable tbody tr[data-id="' + esc + '"]');
         },
-        onClose: function () {
+        onClose: function (reason) {
+          // Observation links use the resolved packet hash even when opened by an alias.
+          const route = location.hash.split('?')[0];
+          if (reason !== 'replace' && (route === openingRoute || route === canonicalRoute)) {
+            history.replaceState(null, '', '#/packets');
+            if (window.setRouteTitle) window.setRouteTitle('packets');
+          }
           selectedId = null;
           selectedObservationId = null;
-          history.replaceState(null, '', '#/packets');
           renderTableRows();
         }
       });
@@ -3541,9 +3555,11 @@
         document.body.appendChild(sheet);
         sheet.querySelector('#mobileSheetClose').addEventListener('click', () => {
           sheet.classList.remove('open');
+          if (window.setRouteTitle) window.setRouteTitle('packets');
         });
         sheet.querySelector('.mobile-sheet-handle').addEventListener('click', () => {
           sheet.classList.remove('open');
+          if (window.setRouteTitle) window.setRouteTitle('packets');
         });
       }
       panel = sheet.querySelector('.mobile-sheet-content');
@@ -3558,26 +3574,39 @@
       initPanelResize();
     }
 
+    const gen = ++detailGeneration;
     try {
       const data = prefetchedData || await api(hash ? `/packets/${hash}` : `/packets/${id}`);
+      if (gen !== detailGeneration) return;
       // Resolve path hops for detail view
       const pkt = data.packet;
+      canonicalRoute = `#/packets/${pkt.hash || pkt.id}`;
       try {
         await resolveHopsForPackets([pkt]);
       } catch {}
+      if (gen !== detailGeneration) return;
       panel.innerHTML = isMobileNow ? '' : (useSlideOver ? '' : ('<div class="panel-resize-handle" id="pktResizeHandle"></div>' + PANEL_CLOSE_HTML));
       const content = document.createElement('div');
       panel.appendChild(content);
       await renderDetail(content, data, selectedObservationId);
       if (!isMobileNow && !useSlideOver) initPanelResize();
     } catch (e) {
-      panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
+      if (gen === detailGeneration) panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
     }
+  }
+
+  // #1869: escaped text of an observation's radio setting. rf-params.js
+  // formats it; should that script fail to load, the raw string is shown
+  // (escaped) instead of the detail panel throwing.
+  function radioSettingHtml(radio) {
+    return window.RfParams ? window.RfParams.radioText(radio) : escapeHtml(radio || '');
   }
 
   async function renderDetail(panel, data, chosenObsId) {
     const pkt = data.packet;
     const observations = data.observations || [];
+    // #1869: the Radio column only earns its width when the server reports one.
+    const obsHaveRadio = observations.some(o => o.radio);
 
     // Per-observation rendering (issue #849):
     // When opened from a packet row (no specific observer), default to first observation.
@@ -3661,7 +3690,7 @@
         const origin = senderLat != null && senderLon != null ? { lat: senderLat, lon: senderLon } : null;
         inferFor = o => {
           const [lat, lon] = observerPosition(o.observer_id);
-          return inferObservationPath(o, lat === null ? null : { lat, lon }, origin);
+          return inferObservationPath(o, lat === null ? null : { lat, lon }, origin, pkt.payload_type);
         };
         pathEntries = inferFor(currentObs || pkt);
         if (observations.length > 1) aggregateEntries = inferFor(pkt);
@@ -3821,6 +3850,7 @@
         <dt>Path</dt><dd>${displayHopCount > 0 ? `<span class="badge badge-info">${displayHopCount} hop${displayHopCount !== 1 ? 's' : ''}</span> ` + '<span class="detail-path-hops">' + renderPath(pathHops, effectivePkt.observer_id, { entries: pathEntries }) + '</span>' : '— (direct)'}</dd>
         <dt>Timestamp</dt><dd>${renderTimestampCell(effectivePkt.timestamp)}</dd>
         <dt>Observer</dt><dd>${escapeHtml(obsNameOnly(effectivePkt.observer_id))}${obsIataBadge(effectivePkt)}</dd>
+        ${effectivePkt.radio ? `<dt>Radio</dt><dd data-testid="detail-radio" title="Radio setting the observer was on when it heard this packet">${radioSettingHtml(effectivePkt.radio)}</dd>` : ''}
         ${locationHtml ? `<dt>Location</dt><dd>${locationHtml}</dd>` : ''}
         <dt>SNR / RSSI</dt><dd>${snr != null ? snr + ' dB' : '—'} / ${rssi != null ? rssi + ' dBm' : '—'}</dd>
         <dt>Route Type</dt><dd>${routeTypeName(pkt.route_type)}</dd>
@@ -3855,6 +3885,7 @@
             <th style="padding:4px 6px;text-align:left">Hops</th>
             <th style="padding:4px 6px;text-align:left">SNR</th>
             <th style="padding:4px 6px;text-align:left">RSSI</th>
+            ${obsHaveRadio ? '<th style="padding:4px 6px;text-align:left">Radio</th>' : ''}
             <th style="padding:4px 6px;text-align:left">Time</th>
           </tr></thead>
           <tbody>${observations.map(o => {
@@ -3865,6 +3896,7 @@
               <td style="padding:4px 6px">${oPath.length}</td>
               <td style="padding:4px 6px">${o.snr != null ? o.snr + ' dB' : '—'}</td>
               <td style="padding:4px 6px">${o.rssi != null ? o.rssi + ' dBm' : '—'}</td>
+              ${obsHaveRadio ? `<td style="padding:4px 6px">${o.radio ? radioSettingHtml(o.radio) : '—'}</td>` : ''}
               <td style="padding:4px 6px">${renderTimestampCell(o.timestamp)}</td>
             </tr>`;
           }).join('')}</tbody>
@@ -3891,6 +3923,7 @@
         const pktHash = pkt.hash || pkt.id;
         const obsParam = obsId ? `?obs=${obsId}` : '';
         history.replaceState(null, '', `#/packets/${pktHash}${obsParam}`);
+        updatePacketsUrl();
         renderDetail(panel, data, obsId);
       });
     });
@@ -4271,10 +4304,7 @@
       if (!/^[0-9a-fA-F]+$/.test(hex)) { result.innerHTML = '<p class="byop-err" role="alert">Invalid hex — only 0-9 and A-F allowed</p>'; return; }
       result.innerHTML = '<p class="text-muted">Decoding...</p>';
       try {
-        const res = await fetch('/api/decode', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ hex })
-        });
+        const res = await CSApi.postJSON('/api/decode', { hex });
         const data = await res.json();
         if (data.error) throw new Error(data.error);
         result.innerHTML = renderDecodedPacket(data.decoded, hex);
@@ -4417,38 +4447,39 @@
   }
 
   // Global handlers
-  async function pktToggleGroup(hash) {
-    if (expandedHashes.has(hash)) {
+  async function pktSelectHash(hash, toggleGroup) {
+    if (toggleGroup && expandedHashes.has(hash)) {
       expandedHashes.delete(hash);
       renderTableRows();
       return;
     }
-    // Single fetch — gets packet + observations + path
+    // A pending click supersedes earlier clicks. The open detail can finish
+    // rendering until a replacement actually opens, including if this lookup fails.
+    const rowGen = ++rowSelectionGeneration;
+    const detailGen = detailGeneration;
+    const route = location.hash;
+    const group = toggleGroup ? hashIndex.get(hash) : null;
     try {
       const data = await api(`/packets/${hash}`);
-      const pkt = data.packet;
-      if (!pkt) return;
-      const group = hashIndex.get(hash);
-      if (group && data.observations) {
-        group._children = data.observations.map(o => clearParsedCache({...pkt, ...o, _isObservation: true}));
-        group._fetchedData = data;
-        // Sort children based on current sort mode
-        sortGroupChildren(group);
+      if (!data?.packet) return;
+      if (toggleGroup) {
+        // Other group arrows on this list expand independently of the preview.
+        if (!group || hashIndex.get(hash) !== group) return;
+        if (data.observations) {
+          group._children = data.observations.map(o => clearParsedCache({...data.packet, ...o, _isObservation: true}));
+          group._fetchedData = data;
+          sortGroupChildren(group);
+        }
+        await cacheResolvedPaths(group._children || []);
+        await resolveHopsForPackets(group._children || []);
+        if (hashIndex.get(hash) !== group) return;
+        expandedHashes.add(hash);
+        renderTableRows();
       }
-      // Resolve hops from children: prefer server-side resolved_path
-      await cacheResolvedPaths(group?._children || []);
-      await resolveHopsForPackets(group?._children || []);
-      expandedHashes.add(hash);
-      renderTableRows();
-      // Also open detail panel — no extra fetch needed
-      selectPacket(pkt.id, hash, data);
-    } catch {}
-  }
-  async function pktSelectHash(hash) {
-    // When grouped, select packet — reuse cached detail endpoint
-    try {
-      const data = await api(`/packets/${hash}`);
-      if (data?.packet) selectPacket(data.packet.id, hash, data);
+      // The hash can change before the router tears down the old page.
+      if (rowGen === rowSelectionGeneration && detailGen === detailGeneration && route === location.hash) {
+        selectPacket(data.packet.id, hash, data);
+      }
     } catch {}
   }
 
@@ -4486,6 +4517,7 @@
     document.addEventListener('channel-colors-changed', function() { renderVisibleRows(); });
     window._packetsTestAPI = {
       typeName,
+      hashBytesText,
       obsName,
       getDetailPreview,
       sortGroupChildren,

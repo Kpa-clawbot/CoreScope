@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,17 +17,20 @@ import (
 // unsubscribe tokens and companion link challenges; of a pending email
 // change only the new address is exported. Other accounts appear as ids only (activatedBy, audit).
 type accountExport struct {
-	FormatVersion int                 `json:"formatVersion"`
-	ExportedAt    string              `json:"exportedAt"`
-	Instance      string              `json:"instance"`
-	Profile       exportProfile       `json:"profile"`
-	Sessions      []exportSession     `json:"sessions"`
-	Companions    []exportCompanion   `json:"companions"`
-	Settings      *exportSettings     `json:"settings"`
-	Proposals     []exportProposal    `json:"proposals"`
-	Notifications exportNotifications `json:"notifications"`
-	Audit         []exportAuditEntry  `json:"audit"`
-	Mail          []exportMail        `json:"mail"`
+	FormatVersion    int                     `json:"formatVersion"`
+	ExportedAt       string                  `json:"exportedAt"`
+	Instance         string                  `json:"instance"`
+	Profile          exportProfile           `json:"profile"`
+	Sessions         []exportSession         `json:"sessions"`
+	Companions       []exportCompanion       `json:"companions"`
+	ObserverLogin    *exportObserverLogin    `json:"observerLogin"`
+	ObserverBindings []exportObserverBinding `json:"observerBindings"`
+	RepeaterClaims   []repeaterClaimRefJSON  `json:"repeaterClaims"`
+	Settings         *exportSettings         `json:"settings"`
+	Proposals        []exportProposal        `json:"proposals"`
+	Notifications    exportNotifications     `json:"notifications"`
+	Audit            []exportAuditEntry      `json:"audit"`
+	Mail             []exportMail            `json:"mail"`
 }
 
 type exportProfile struct {
@@ -57,6 +61,20 @@ type exportCompanion struct {
 	LinkedAt string `json:"linkedAt"`
 }
 
+// exportObserverLogin is the login's metadata. The password, its hash and
+// the stored ciphertext are never exported.
+type exportObserverLogin struct {
+	Username  string `json:"username"`
+	CreatedAt string `json:"createdAt"`
+	Revoked   bool   `json:"revoked"`
+}
+
+type exportObserverBinding struct {
+	Pubkey  string `json:"pubkey"`
+	BoundAt string `json:"boundAt"`
+	BoundBy string `json:"boundBy"`
+}
+
 type exportSettings struct {
 	Revision  int64       `json:"revision"`
 	UpdatedAt string      `json:"updatedAt"`
@@ -73,8 +91,27 @@ type exportProposal struct {
 }
 
 type exportNotifications struct {
-	Prefs   *exportNotifyPrefs `json:"prefs"`
-	Watches []exportWatch      `json:"watches"`
+	Prefs       *exportNotifyPrefs `json:"prefs"`
+	Watches     []exportWatch      `json:"watches"`
+	PushDevices []exportPushDevice `json:"pushDevices"`
+	Pushover    *exportPushover    `json:"pushover"` // null without a saved key
+}
+
+// exportPushover is the user's Pushover destination. Like the API, it
+// shows only the key's last 4 characters: the key lets any Pushover
+// application message the user, and they have it on pushover.net.
+type exportPushover struct {
+	KeyHint     string `json:"keyHint"`
+	Enabled     bool   `json:"enabled"`
+	ValidatedAt string `json:"validatedAt"`
+}
+
+// exportPushDevice is a push relay device link: the relay's analyzer
+// and installation IDs and when the link expires unless the app renews it.
+type exportPushDevice struct {
+	AnalyzerID     string `json:"analyzerId"`
+	InstallationID string `json:"installationId"`
+	ExpiresAt      string `json:"expiresAt"`
 }
 
 type exportNotifyPrefs struct {
@@ -114,12 +151,14 @@ func (a *authService) buildAccountExport(u *users.User, now time.Time) (*account
 		Profile: exportProfile{ID: u.ID, Email: u.Email, DisplayName: u.DisplayName, Role: u.Role, Status: u.Status,
 			CreatedAt: rfc3339(u.CreatedAt), LastLoginAt: rfc3339Ptr(u.LastLoginAt), EmailBouncing: u.EmailBouncing,
 			ActivatedAt: rfc3339Ptr(u.ActivatedAt), ActivatedBy: u.ActivatedBy},
-		Sessions:      []exportSession{},
-		Companions:    []exportCompanion{},
-		Proposals:     []exportProposal{},
-		Notifications: exportNotifications{Watches: []exportWatch{}},
-		Audit:         []exportAuditEntry{},
-		Mail:          []exportMail{},
+		Sessions:         []exportSession{},
+		Companions:       []exportCompanion{},
+		ObserverBindings: []exportObserverBinding{},
+		RepeaterClaims:   []repeaterClaimRefJSON{},
+		Proposals:        []exportProposal{},
+		Notifications:    exportNotifications{Watches: []exportWatch{}, PushDevices: []exportPushDevice{}},
+		Audit:            []exportAuditEntry{},
+		Mail:             []exportMail{},
 	}
 	pending, err := a.st.PendingEmailChange(u.ID)
 	if err != nil {
@@ -142,6 +181,24 @@ func (a *authService) buildAccountExport(u *users.User, now time.Time) (*account
 	for _, l := range links {
 		x.Companions = append(x.Companions, exportCompanion{Pubkey: l.Pubkey, Name: l.Name, LinkedAt: rfc3339(l.LinkedAt)})
 	}
+	switch l, err := a.st.MQTTLoginForUser(u.ID); {
+	case err == nil:
+		x.ObserverLogin = &exportObserverLogin{Username: l.Username, CreatedAt: rfc3339(l.CreatedAt), Revoked: l.RevokedAt != nil}
+	case !errors.Is(err, users.ErrNotFound):
+		return nil, fmt.Errorf("observer login: %w", err)
+	}
+	bindings, err := a.st.ObserverBindingsForUser(u.ID)
+	if err != nil {
+		return nil, fmt.Errorf("observer bindings: %w", err)
+	}
+	for _, b := range bindings {
+		x.ObserverBindings = append(x.ObserverBindings, exportObserverBinding{Pubkey: b.Pubkey, BoundAt: rfc3339(b.BoundAt), BoundBy: b.BoundBy})
+	}
+	claims, err := a.st.RepeaterClaimsByUser(u.ID)
+	if err != nil {
+		return nil, fmt.Errorf("repeater claims: %w", err)
+	}
+	x.RepeaterClaims = claimRefsJSON(claims)
 	rec, err := a.st.SettingsRecordFor(u.ID)
 	if err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
@@ -174,6 +231,19 @@ func (a *authService) buildAccountExport(u *users.User, now time.Time) (*account
 	}
 	for _, w := range watches {
 		x.Notifications.Watches = append(x.Notifications.Watches, exportWatch{Pubkey: w.Pubkey, CreatedAt: rfc3339(w.CreatedAt)})
+	}
+	devices, err := a.st.PushBindingsFor(u.ID)
+	if err != nil {
+		return nil, fmt.Errorf("push devices: %w", err)
+	}
+	for _, d := range devices {
+		x.Notifications.PushDevices = append(x.Notifications.PushDevices,
+			exportPushDevice{AnalyzerID: d.AnalyzerID, InstallationID: d.InstallationID, ExpiresAt: rfc3339(d.ExpiresAt)})
+	}
+	if p, ok, err := a.st.PushoverFor(u.ID); err != nil {
+		return nil, fmt.Errorf("pushover: %w", err)
+	} else if ok {
+		x.Notifications.Pushover = &exportPushover{KeyHint: pushoverKeyHint(p.UserKey), Enabled: p.Enabled, ValidatedAt: rfc3339(p.ValidatedAt)}
 	}
 	entries, err := a.st.AuditAllFor(u.ID)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +155,10 @@ type Config struct {
 	// CORSAllowedOrigins is the list of origins permitted to make cross-origin
 	// requests. When empty (default), no Access-Control-* headers are sent,
 	// so browsers enforce same-origin policy. Set to ["*"] to allow all origins.
+	// An entry may use one wildcard label, "https://*.myproject.pages.dev"
+	// (see originMatches); LoadConfig drops malformed wildcards and those over
+	// fewer than three labels, a sanity floor rather than a Public Suffix List
+	// check (see wildcardOrigin).
 	CORSAllowedOrigins []string `json:"corsAllowedOrigins,omitempty"`
 
 	// WebSocket carries the /ws transport limits from #1794. Omitted entirely
@@ -231,6 +236,22 @@ type Config struct {
 	// LoRa RF parameters per node from the MeshCore map (issue #1268).
 	// OPT-IN: nil or an empty nodesUrl starts no fetch.
 	RfParams *RfParamsConfig `json:"rfParams,omitempty"`
+
+	// Radio line-of-sight on the map's packet route view (los_config.go).
+	// OPT-IN: nil or enabled=false fetches no elevation data.
+	LOS *LOSConfig `json:"los,omitempty"`
+
+	// Repeater planner (#/tools/planner, planner_types.go). OPT-IN: nil or
+	// enabled=false fetches no terrain tiles and /api/planner/* answers 404.
+	Planner *PlannerConfig `json:"planner,omitempty"`
+
+	// Tropospheric ducting overlay (ducting_types.go). OPT-IN: nil or
+	// enabled=false makes no Open-Meteo calls and exposes nothing.
+	Ducting *DuctingConfig `json:"ducting,omitempty"`
+
+	// SRTM terrain tiles shared by route LOS and the planner
+	// (terrain_config.go). Read only while one of them is enabled.
+	Terrain *TerrainConfig `json:"terrain,omitempty"`
 }
 
 // CustomizerConfig holds operator-side knobs for the in-app customizer modal.
@@ -304,6 +325,10 @@ type ClientRxCoverageConfig struct {
 	// RequireLinkedCompanion (companion linking): the ingestor drops client
 	// messages from companions no user linked. Only with userManagement.enabled.
 	RequireLinkedCompanion bool `json:"requireLinkedCompanion,omitempty"`
+	// AppURL is the operator's CoreDrive RX web deployment, shown as a QR
+	// code on the coverage page. Only an absolute https URL with a host is
+	// used; see validClientRxAppURL.
+	AppURL string `json:"appUrl,omitempty"`
 }
 
 // ClientRxCoverageEnabled reports whether the opt-in mobile client-RX coverage
@@ -317,6 +342,30 @@ func (c *Config) ClientRxCoverageEnabled() bool {
 // management on).
 func (c *Config) ClientRxRequireLinkedCompanionSet() bool {
 	return c != nil && c.ClientRxCoverage != nil && c.ClientRxCoverage.RequireLinkedCompanion
+}
+
+// ClientRxAppURL returns clientRxCoverage.appUrl when the coverage feature is
+// on and the URL is valid, else "".
+func (c *Config) ClientRxAppURL() string {
+	if !c.ClientRxCoverageEnabled() || !validClientRxAppURL(c.ClientRxCoverage.AppURL) {
+		return ""
+	}
+	return c.ClientRxCoverage.AppURL
+}
+
+// validClientRxAppURL accepts only an absolute https URL with a host name.
+func validClientRxAppURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != ""
+}
+
+// warnClientRxAppURL logs one line at startup when clientRxCoverage.appUrl is
+// set but unusable, since the coverage page then silently shows no QR code.
+func warnClientRxAppURL(c *Config) {
+	if c == nil || c.ClientRxCoverage == nil || c.ClientRxCoverage.AppURL == "" || validClientRxAppURL(c.ClientRxCoverage.AppURL) {
+		return
+	}
+	log.Printf("[config] clientRxCoverage.appUrl %q ignored: it must be an absolute https URL with a host", c.ClientRxCoverage.AppURL)
 }
 
 // ClientRfSamplesConfig gates the opt-in RF environment sample stream.
@@ -486,9 +535,8 @@ type HealthThresholds struct {
 	InfraSilentHours   float64 `json:"infraSilentHours"`
 	NodeDegradedHours  float64 `json:"nodeDegradedHours"`
 	NodeSilentHours    float64 `json:"nodeSilentHours"`
-	// RelayActiveHours: how recent a path-hop appearance must be for a
-	// repeater to be considered "actively relaying" vs only "alive
-	// (advert-only)". See issue #662. Defaults to 24h.
+	// RelayActiveHours: window for the legacy attributed relay_active API
+	// field and the UI's certain-relay indicator (#2331). Defaults to 24h.
 	RelayActiveHours float64 `json:"relayActiveHours"`
 	// Issue #1552 — observer health classification thresholds (minutes).
 	// Defaults match prior hardcoded behavior in public/observers.js (10/60).
@@ -531,12 +579,14 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		cfg.migrateDeprecatedConfig()
 		cfg.applyListLimitsDefaults()
 		applyCORSEnv(cfg)
+		cfg.CORSAllowedOrigins = sanitizeCORSOrigins(cfg.CORSAllowedOrigins)
 		return cfg, nil
 	}
 	cfg.NormalizeTimestampConfig()
 	cfg.migrateDeprecatedConfig()
 	cfg.applyListLimitsDefaults()
 	applyCORSEnv(cfg)
+	cfg.CORSAllowedOrigins = sanitizeCORSOrigins(cfg.CORSAllowedOrigins)
 	return cfg, nil // defaults
 }
 
@@ -567,6 +617,12 @@ type WebSocketConfig struct {
 	// X-Forwarded-For may be believed. REQUIRED for the limits to do anything
 	// behind nginx/Caddy/Traefik/ingress: without it every visitor shares the
 	// proxy's address, so the limits are skipped and a warning is logged.
+	// /ws takes the leftmost X-Forwarded-For entry; the terrain-backed
+	// /api/elevation/profile and /api/planner/* limits take the rightmost
+	// entry that is not a trusted proxy, so behind a CDN list the CDN's
+	// ranges here too, or every client looks like the CDN.
+	// A listed proxy MUST append to X-Forwarded-For (nginx $proxy_add_x_forwarded_for);
+	// behind a CDN, anyone sending from inside its ranges can choose the hop used.
 	// Never list an address you do not control; anyone reaching the server
 	// from a trusted address can name any client IP they like.
 	TrustedProxies []string `json:"trustedProxies,omitempty"`
@@ -759,6 +815,7 @@ func (h HealthThresholds) ToClientMs() map[string]int {
 		"infraSilentMs":    int(h.InfraSilentHours * hourMs),
 		"nodeDegradedMs":   int(h.NodeDegradedHours * hourMs),
 		"nodeSilentMs":     int(h.NodeSilentHours * hourMs),
+		"relayActiveMs":    int(h.RelayActiveHours * hourMs),
 		"observerOnlineMs": h.ObserverOnlineMinutes * minMs,
 		"observerStaleMs":  h.ObserverStaleMinutes * minMs,
 	}

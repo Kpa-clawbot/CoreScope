@@ -18,11 +18,17 @@ import (
 // the URL on their own lines in plain text.
 type mailLine struct{ text, url string }
 
+// mailBlock is a titled preformatted block: the title and the note as a
+// heading and a paragraph, the body verbatim in text and escaped in <pre> in
+// HTML.
+type mailBlock struct{ title, note, body string }
+
 type mailContent struct {
 	subject     string
 	greeting    string
 	paragraphs  []string
-	lines       []mailLine // after the paragraphs
+	pre         []mailBlock // after the paragraphs
+	lines       []mailLine  // after the paragraphs
 	actionLabel string
 	actionURL   string
 	footer      *mailLine // replaces the default footer when set
@@ -55,6 +61,11 @@ func (a *authService) render(to, toName, tag string, c mailContent) mailer.Messa
 	for _, p := range c.paragraphs {
 		text.WriteString(p + "\n\n")
 		h.WriteString("<p>" + html.EscapeString(p) + "</p>")
+	}
+	for _, b := range c.pre {
+		text.WriteString("=== " + b.title + " ===\n" + b.note + "\n\n" + b.body + "\n\n")
+		h.WriteString("<h3>" + html.EscapeString(b.title) + "</h3><p>" + html.EscapeString(b.note) + "</p><pre>" +
+			html.EscapeString(b.body) + "</pre>")
 	}
 	if len(c.lines) > 0 {
 		h.WriteString("<ul>")
@@ -90,6 +101,15 @@ func (a *authService) activationMail(u *users.User, token string) mailer.Message
 		paragraphs: []string{"Confirm your address to activate your account. The link works once and expires in 48 hours.",
 			"When you open the link, enter the password you chose when you registered."},
 		actionLabel: "Activate my account", actionURL: a.link("activate", token)})
+}
+
+// testMail is the admin's test mail: no link, no token, only the host and
+// the provider it went through.
+func (a *authService) testMail(u *users.User) mailer.Message {
+	return a.render(u.Email, u.DisplayName, "test", mailContent{
+		subject: "Test mail", greeting: "Hello " + u.DisplayName + ",",
+		paragraphs: []string{"This is a test mail from " + a.set.baseURL.Host + ", sent through " + a.set.provider +
+			" by an admin. No action is needed."}})
 }
 
 func (a *authService) resetMail(u *users.User, token string) mailer.Message {
@@ -136,15 +156,21 @@ func redactAddrs(err error) string {
 // sendMail sends msg and records it in the mail log. The error is logged
 // (without tokens) and returned so the caller can answer 503.
 func (a *authService) sendMail(ctx context.Context, u *users.User, purpose string, msg mailer.Message) error {
+	_, err := a.sendMailID(ctx, u, purpose, msg)
+	return err
+}
+
+// sendMailID is sendMail that also returns the provider's message id.
+func (a *authService) sendMailID(ctx context.Context, u *users.User, purpose string, msg mailer.Message) (string, error) {
 	id, err := a.mail.Send(ctx, msg)
 	if err != nil {
 		log.Printf("[users] mail %s for user #%d failed: %s", purpose, u.ID, redactAddrs(err))
-		return err
+		return "", err
 	}
 	if _, err := a.st.LogMail(idPtr(u.ID), msg.To, purpose, id); err != nil {
 		log.Printf("[users] mail log for user #%d: %v", u.ID, err)
 	}
-	return nil
+	return id, nil
 }
 
 // ingestMailEvents records provider events and flags undeliverable addresses.

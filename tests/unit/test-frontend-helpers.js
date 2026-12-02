@@ -1,6 +1,7 @@
 /* Unit tests for frontend helper functions (tested via VM sandbox) */
 'use strict';
 const REPO_ROOT = require('path').resolve(__dirname, '..', '..');
+const { loadApiBase } = require('./api-base-sandbox');
 const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
@@ -86,6 +87,7 @@ function makeSandbox() {
     requestAnimationFrame: (cb) => setTimeout(cb, 0),
   };
   vm.createContext(ctx);
+  loadApiBase(ctx);
   return ctx;
 }
 
@@ -118,6 +120,50 @@ function realPathHashSize() {
 }
 
 // ===== APP.JS TESTS =====
+console.log('\n=== app.js: column resize handle positioning (#2217) ===');
+{
+  function resizeFixture(positions, saved) {
+    const ctx = makeSandbox();
+    loadInCtx(ctx, 'public/roles.js');
+    loadInCtx(ctx, 'public/app.js');
+    const ths = positions.map(position => ({
+      style: { position: '' }, dataset: {}, scrollWidth: 80,
+      computedPosition: position, children: [],
+      appendChild(handle) { this.children.push(handle); },
+    }));
+    const table = {
+      style: {}, dataset: {}, parentElement: { clientWidth: 400 },
+      querySelector: sel => sel === 'thead' ? { querySelectorAll: () => ths } : null,
+      querySelectorAll: () => ths,
+    };
+    ctx.document.querySelector = () => table;
+    ctx.document.createElement = () => ({ addEventListener: () => {} });
+    ctx.getComputedStyle = th => ({ position: th.style.position || th.computedPosition });
+    if (saved) ctx.localStorage.setItem('column-widths', JSON.stringify(ths.map(() => 100 / ths.length)));
+    return { ctx, table, ths };
+  }
+
+  for (const saved of [false, true]) {
+    test('static headers anchor handles with ' + (saved ? 'saved' : 'measured') + ' widths', () => {
+      const { ctx, ths } = resizeFixture(['static', 'static', 'static'], saved);
+      ctx.makeColumnsResizable('#table', 'column-widths');
+      assert.strictEqual(ths[0].style.position, 'relative', 'first handle needs its own header as containing block');
+      assert.strictEqual(ths[1].style.position, 'relative', 'each handle needs its own containing block');
+      assert.strictEqual(ths[2].style.position, '', 'last header has no handle and needs no change');
+      ctx.makeColumnsResizable('#table', 'column-widths');
+      assert.deepStrictEqual(ths.map(th => th.children.length), [1, 1, 0], 'repeated setup must not duplicate handles');
+    });
+
+    test('already positioned headers are preserved with ' + (saved ? 'saved' : 'measured') + ' widths', () => {
+      const { ctx, ths } = resizeFixture(['sticky', 'relative', 'absolute', 'fixed', 'static'], saved);
+      ctx.makeColumnsResizable('#table', 'column-widths');
+      assert.deepStrictEqual(ths.map(th => th.style.position), ['', '', '', '', ''],
+        'computed CSS positioning must not be overridden by an inline style');
+      assert.deepStrictEqual(ths.map(th => th.children.length), [1, 1, 1, 1, 0]);
+    });
+  }
+}
+
 console.log('\n=== app.js: timeAgo ===');
 {
   const ctx = makeSandbox();
@@ -435,6 +481,54 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
       assert.ok(!info.explanation.includes('Not heard'), info.explanation);
     });
   }
+
+  // #1154: exercise the real timestamp formatter in each status explanation.
+  const timestampCtx = makeNodesSandbox();
+  timestampCtx.Date = class extends Date { static now() { return Date.parse('2025-06-10T12:00:00Z'); } };
+  timestampCtx.localStorage.setItem('meshcore-timestamp-mode', 'ago');
+  timestampCtx.localStorage.setItem('meshcore-timestamp-timezone', 'utc');
+  timestampCtx.localStorage.setItem('meshcore-timestamp-format', 'iso');
+  const statusInfo = timestampCtx.window._nodesGetStatusInfo;
+  const timestampSpans = html => Array.from(html.matchAll(/<span class="timestamp-text" title="([^"]*)">([^<]*)<\/span>/g), m => [m[1], m[2]]);
+  const certain = '2025-06-10T11:55:00Z', old = '2025-06-06T12:00:00Z', relayed = '2025-06-10T11:59:00Z';
+
+  test('active status explanation retains the newest certain timestamp and exact tooltip (#1154)', () => {
+    const info = statusInfo({ role: 'repeater', _lastHeard: old, last_heard: certain, last_seen: old, last_relayed: relayed });
+    assert.strictEqual(info.status, 'active');
+    assert.ok(info.statusLabel.includes('Active'));
+    assert.strictEqual(info.lastHeardMs, Date.parse(certain));
+    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''), 'Last heard 5m ago');
+    assert.deepStrictEqual(timestampSpans(info.explanation), [['2025-06-10 11:55:00', '5m ago']]);
+  });
+
+  test('uncertain status explanation retains separate certain and attributed timestamps (#1154)', () => {
+    const info = statusInfo({ role: 'repeater', last_heard: old, last_relayed: relayed });
+    assert.strictEqual(info.status, 'uncertain');
+    assert.ok(info.statusLabel.includes('Uncertain'));
+    assert.strictEqual(info.lastHeardMs, Date.parse(old));
+    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''),
+      'Last certainly heard 4d ago — its shared hop prefix was last in a path 1m ago, possibly another node');
+    assert.deepStrictEqual(timestampSpans(info.explanation), [
+      ['2025-06-06 12:00:00', '4d ago'], ['2025-06-10 11:59:00', '1m ago'],
+    ]);
+  });
+
+  test('uncertain status without certain activity keeps never and only the attributed timestamp (#1154)', () => {
+    const info = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
+    assert.strictEqual(info.status, 'uncertain');
+    assert.strictEqual(info.lastHeardMs, 0);
+    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''),
+      'Last certainly heard never — its shared hop prefix was last in a path 1m ago, possibly another node');
+    assert.deepStrictEqual(timestampSpans(info.explanation), [['2025-06-10 11:59:00', '1m ago']]);
+  });
+
+  test('status explanation preserves the future clock warning and original date (#1154)', () => {
+    const info = statusInfo({ role: 'repeater', last_heard: '2025-06-10T12:05:00Z', last_relayed: relayed });
+    assert.strictEqual(info.status, 'active');
+    assert.deepStrictEqual(timestampSpans(info.explanation), [['in 5m', '2025-06-10 12:05:00']]);
+    assert.strictEqual((info.explanation.match(/class="timestamp-future-icon"/g) || []).length, 1);
+    assert.ok(info.explanation.includes('Timestamp is in the future — node clock may be skewed'));
+  });
 
   if (ex.renderNodeBadges) {
     test('renderNodeBadges includes role', () => {
@@ -3231,9 +3325,10 @@ console.log('\n=== channels.js: encrypted channel without key shows lock message
 // ===== PACKETS.JS: savedTimeWindowMin default guard =====
 console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
 {
-  async function captureInitialPacketsRequest(storageValue, innerWidth) {
+  async function captureInitialPacketsRequest(storageValue, innerWidth, hash = '#/packets') {
     const ctx = makeSandbox();
     const apiCalls = [];
+    ctx.location.hash = hash;
     if (storageValue !== undefined) ctx.localStorage.setItem('meshcore-time-window', storageValue);
     ctx.window.localStorage = ctx.localStorage;
     ctx.window.innerWidth = innerWidth;
@@ -3272,7 +3367,7 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     const firstPacketsCall = apiCalls.find(p => p.indexOf('/packets?') === 0);
     assert.ok(firstPacketsCall, 'packets API should be called during initial packets page load');
     const params = new URLSearchParams((firstPacketsCall.split('?')[1] || ''));
-    return { firstPacketsCall, params };
+    return { firstPacketsCall, params, storageValue: ctx.localStorage.getItem('meshcore-time-window') };
   }
 
   test('savedTimeWindowMin defaults to 15 when localStorage returns null', async () => {
@@ -3283,12 +3378,69 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     assert.ok(deltaMin > 10 && deltaMin < 25, `expected default ~15m window, got ${deltaMin.toFixed(2)}m`);
   });
 
-  test('savedTimeWindowMin defaults to 15 when localStorage returns "0"', async () => {
+  test('desktop preserves saved All time on the first request after reload (#2231)', async () => {
     const r = await captureInitialPacketsRequest('0', 1366);
-    const since = r.params.get('since');
-    assert.ok(since, 'initial packets request should include since parameter');
-    const deltaMin = (Date.now() - Date.parse(since)) / 60000;
-    assert.ok(deltaMin > 10 && deltaMin < 25, `expected default ~15m window, got ${deltaMin.toFixed(2)}m`);
+    assert.strictEqual(r.params.get('since'), null, 'All time must not apply a time cutoff');
+    assert.strictEqual(r.storageValue, '0');
+  });
+
+  test('desktop shared All time overrides storage and survives reload (#2231)', async () => {
+    for (const saved of [undefined, '60']) {
+      const shared = await captureInitialPacketsRequest(saved, 1366, '#/packets?timeWindow=0');
+      assert.strictEqual(shared.params.get('since'), null, 'a shared All time link must omit the cutoff');
+      assert.strictEqual(shared.storageValue, '0');
+      const reloaded = await captureInitialPacketsRequest(shared.storageValue, 1366);
+      assert.strictEqual(reloaded.params.get('since'), null, 'stored All time must survive a bare-page reload');
+    }
+  });
+
+  test('empty and non-finite storage keep the 15-minute default (#2231)', async () => {
+    for (const saved of ['', '  ', 'Infinity']) {
+      const r = await captureInitialPacketsRequest(saved, 1366);
+      const deltaMin = (Date.now() - Date.parse(r.params.get('since'))) / 60000;
+      assert.ok(deltaMin >= 15 && deltaMin < 16, `invalid storage ${JSON.stringify(saved)} must use 15 minutes`);
+    }
+  });
+
+  test('missing and malformed URL windows preserve the saved/default window (#2231)', async () => {
+    for (const saved of [undefined, '60']) {
+      for (const value of [undefined, '', '  ', 'abc', '-5', 'Infinity']) {
+        const hash = '#/packets' + (value === undefined ? '' : '?timeWindow=' + encodeURIComponent(value));
+        const r = await captureInitialPacketsRequest(saved, 1366, hash);
+        const expected = saved === undefined ? 15 : 60;
+        const deltaMin = (Date.now() - Date.parse(r.params.get('since'))) / 60000;
+        assert.ok(deltaMin >= expected && deltaMin < expected + 1,
+          `invalid/missing URL ${JSON.stringify(value)} must preserve ${expected} minutes`);
+      }
+    }
+  });
+
+  test('mobile shared windows retain the existing safety guard (#2231)', async () => {
+    for (const width of [375, 1024]) {
+      for (const value of ['0', '1440']) {
+        const r = await captureInitialPacketsRequest('60', width, '#/packets?timeWindow=' + value);
+        const deltaMin = (Date.now() - Date.parse(r.params.get('since'))) / 60000;
+        assert.ok(deltaMin >= 15 && deltaMin < 16, `mobile shared ${value} must use 15 minutes`);
+        assert.strictEqual(r.storageValue, '15');
+        assert.strictEqual(r.params.get('limit'), '1000');
+      }
+    }
+  });
+
+  test('mobile keeps a supported 180-minute shared window (#2231)', async () => {
+    const r = await captureInitialPacketsRequest(undefined, 375, '#/packets?timeWindow=180');
+    const deltaMin = (Date.now() - Date.parse(r.params.get('since'))) / 60000;
+    assert.ok(deltaMin >= 180 && deltaMin < 181);
+    assert.strictEqual(r.storageValue, '180');
+  });
+
+  test('a pinned older grouped packet still bypasses the mobile cutoff (#2231)', async () => {
+    const r = await captureInitialPacketsRequest(undefined, 375,
+      '#/packets?timeWindow=0&hash=deadbeef');
+    assert.strictEqual(r.params.get('hash'), 'deadbeef');
+    assert.strictEqual(r.params.get('groupByHash'), 'true');
+    assert.strictEqual(r.params.get('since'), null, 'explicit packet selection must ignore the time cutoff');
+    assert.strictEqual(r.params.get('limit'), '1000');
   });
 
   test('savedTimeWindowMin preserves valid value (60)', async () => {
@@ -3838,6 +3990,7 @@ console.log('\n=== channels.js: formatHashHex (issue #465) ===');
     const match = chSource.match(/function formatHashHex\(hash\)\s*\{[^}]+\}/);
     assert.ok(match, 'should extract formatHashHex');
     const ctx = vm.createContext({});
+    loadApiBase(ctx);
     vm.runInContext(match[0], ctx);
     const fmt = vm.runInContext('formatHashHex', ctx);
     assert.strictEqual(fmt(10), '0x0A');
@@ -4331,10 +4484,9 @@ console.log('\n=== nodes.js: syncClaimedToFavorites ===');
   });
 }
 
-// ===== NODES.JS: renderNodeTimestampHtml / renderNodeTimestampText =====
-console.log('\n=== nodes.js: renderNodeTimestampHtml / renderNodeTimestampText ===');
+// ===== NODES.JS: renderNodeTimestampHtml =====
+console.log('\n=== nodes.js: renderNodeTimestampHtml ===');
 {
-  
   test('renderNodeTimestampHtml returns HTML with tooltip', () => {
     const ctx = makeNodesSandbox();
     const d = new Date(Date.now() - 300000).toISOString();
@@ -4356,18 +4508,250 @@ console.log('\n=== nodes.js: renderNodeTimestampHtml / renderNodeTimestampText =
     assert.ok(html.includes('—'), 'null should produce dash');
   });
 
-  test('renderNodeTimestampText returns plain text', () => {
+  test('renderNodeTimestampHtml falls back to relative text without the shared renderer', () => {
     const ctx = makeNodesSandbox();
+    ctx.renderTimestampHtml = undefined;
     const d = new Date(Date.now() - 300000).toISOString();
-    const text = ctx.window._nodesRenderNodeTimestampText(d);
-    assert.ok(!text.includes('<'), 'should be plain text, not HTML');
-    assert.ok(text.includes('5m ago') || text.includes('ago') || /^\d{4}/.test(text), 'should be a readable timestamp');
+    assert.strictEqual(ctx.window._nodesRenderNodeTimestampHtml(d), '5m ago');
   });
 
-  test('renderNodeTimestampText handles null', () => {
+  test('renderNodeTimestampHtml shows a dash for null and valid timestamps when both formatters are missing', () => {
     const ctx = makeNodesSandbox();
-    const text = ctx.window._nodesRenderNodeTimestampText(null);
-    assert.strictEqual(text, '—');
+    ctx.renderTimestampHtml = undefined;
+    ctx.timeAgo = undefined;
+    assert.strictEqual(ctx.window._nodesRenderNodeTimestampHtml(null), '—');
+    assert.strictEqual(ctx.window._nodesRenderNodeTimestampHtml('2024-01-02T03:04:05.000Z'), '—');
+  });
+}
+
+// #2405: run the real tablet selection/fetch/render glue with divergent dates.
+console.log('\n=== nodes.js: tablet Last Heard (#2405) ===');
+{
+  const now = Date.parse('2025-06-10T12:00:00Z');
+  const old = '2025-06-06T12:00:00Z', recent = '2025-06-10T11:55:00Z';
+  const newer = '2025-06-10T11:58:00Z', future = '2025-06-10T12:02:00Z';
+  const cases = [
+    { name: 'newer health evidence wins', health: recent, expected: recent },
+    { name: 'newer node evidence wins', node: { last_heard: newer }, health: recent, expected: newer },
+    { name: 'newer advert wins', node: { last_seen: newer }, health: recent, expected: newer },
+    { name: 'missing health falls back to node', node: { last_heard: recent }, health: null, expected: recent },
+    { name: 'missing node dates use health', node: { last_heard: null, last_seen: null }, health: recent, expected: recent },
+    { name: 'invalid health falls back to node', node: { last_heard: recent }, health: 'not-a-date', expected: recent },
+    { name: 'invalid node date uses valid health', node: { last_heard: 'not-a-date' }, health: recent, expected: recent },
+    { name: 'all invalid dates stay unknown', node: { last_heard: 'not-a-date', last_seen: 'not-a-date' }, health: 'not-a-date', expected: null },
+    { name: 'future health preserves the clock warning', health: future, expected: future },
+    { name: 'ambiguous relay cannot refresh old certain evidence', node: { last_relayed: newer }, health: old, expected: old },
+    { name: 'ambiguous relay alone stays unknown', node: { last_heard: null, last_seen: null, last_relayed: newer }, health: null, expected: null },
+  ];
+  for (const c of cases) test('tablet Last Heard: ' + c.name, async () => {
+    const ctx = makeNodesSandbox();
+    ctx.Date = class extends Date { static now() { return now; } };
+    ctx.localStorage.setItem('meshcore-timestamp-mode', 'ago');
+    ctx.localStorage.setItem('meshcore-timestamp-timezone', 'utc');
+    ctx.window.innerWidth = 800;
+    ctx.history = { replaceState: () => {} };
+    const panel = { innerHTML: '', querySelector: () => ({ addEventListener: () => {} }) };
+    ctx.window.SlideOver = { shouldUse: () => true, open: () => panel };
+    const node = { public_key: 'ab'.repeat(32), role: 'repeater', last_seen: old, last_heard: old, ...c.node };
+    const calls = [];
+    ctx.api = async url => {
+      calls.push(url);
+      if (url === '/rf-params') return { enabled: false };
+      if (url.endsWith('/health')) return c.health === null ? null : { stats: { lastHeard: c.health } };
+      return { node, recentAdverts: [] };
+    };
+    const source = fs.readFileSync('public/nodes.js', 'utf8');
+    vm.runInContext(source.replace('  // Test hooks',
+      '  window.testSelectNode = selectNode;\n  // Test hooks'), ctx);
+    await ctx.window.testSelectNode(node.public_key);
+    assert.deepStrictEqual(calls.sort(), ['/nodes/' + node.public_key, '/nodes/' + node.public_key + '/health', '/rf-params'].sort(), 'reuse the existing detail requests');
+    const heard = panel.innerHTML.match(/<dt>Last Heard<\/dt><dd>([\s\S]*?)<\/dd>/);
+    assert.ok(heard, 'tablet must render Last Heard: ' + panel.innerHTML);
+    assert.strictEqual(heard[1], ctx.renderTimestampHtml(c.expected));
+  });
+}
+
+// #2309: exercise the real side-panel renderer, not a copied formatter.
+console.log('\n=== nodes.js: preview metadata (#2309) ===');
+{
+  function renderPreview(overrides, relayActiveMs, now, healthData = { stats: {} }) {
+    const ctx = makeNodesSandbox();
+    if (relayActiveMs !== undefined) ctx.HEALTH_THRESHOLDS.relayActiveMs = relayActiveMs;
+    if (now !== undefined) ctx.Date = class extends Date { static now() { return now; } };
+    const source = fs.readFileSync('public/nodes.js', 'utf8');
+    vm.runInContext(source.replace('  // Test hooks',
+      '  window.testRenderNodeDetail = renderDetail;\n  // Test hooks'), ctx);
+    const node = {
+      public_key: 'abcdef01'.repeat(8), name: 'Preview fixture', role: 'repeater',
+      last_seen: '2020-01-01T00:00:00Z', hash_size: 2, ...overrides,
+    };
+    const panel = { innerHTML: '', querySelector: () => null };
+    ctx.window.testRenderNodeDetail(panel, { node, recentAdverts: [], healthData });
+    const value = label => {
+      const match = panel.innerHTML.match(new RegExp('<dt[^>]*>' + label + '(?: <span[\\s\\S]*?</span>)?</dt><dd[^>]*>([\\s\\S]*?)</dd>'));
+      return match ? match[1] : null;
+    };
+    return { value, html: panel.innerHTML, status: ctx.window._nodesGetStatusInfo(node).status };
+  }
+
+  for (const role of ['repeater', 'room']) {
+    test(role + ' preview preserves zero traffic score ahead of legacy fallback', () => {
+      const { value } = renderPreview({ role, traffic_share_score: 0, usefulness_score: 0.8 });
+      assert.match(value('Traffic share') || '', /0\.0%/);
+      assert.doesNotMatch(value('Traffic share'), /80\.0%/);
+    });
+  }
+  test('preview formats numeric strings and uses legacy score only when the new score is absent', () => {
+    assert.match(renderPreview({ traffic_share_score: '0.125' }).value('Traffic share') || '', /12\.5%/);
+    assert.match(renderPreview({ traffic_share_score: null, usefulness_score: '0.25' }).value('Traffic share') || '', /25\.0%/);
+  });
+  test('traffic-share help defines traffic and its Bridge distinction without stale planning claims', () => {
+    const { html } = renderPreview({ traffic_share_score: 0.5 });
+    assert.match(html, /non-advert mesh traffic/);
+    assert.match(html, /see Bridge score/);
+    assert.doesNotMatch(html, /others pending|planned scoring axes/);
+  });
+  test('missing and malformed scores do not become a measured zero', () => {
+    for (const raw of [undefined, null, '', ' ', 'bad', Infinity, -0.1, 1.1]) {
+      assert.strictEqual(renderPreview({ traffic_share_score: raw }).value('Traffic share'), null, String(raw));
+    }
+  });
+  test('companion preview omits relay metrics but retains its hash prefix', () => {
+    const { value } = renderPreview({ role: 'companion', traffic_share_score: 0.5, last_relayed: '2020-01-02T00:00:00Z' });
+    assert.strictEqual(value('Last Relayed'), null);
+    assert.strictEqual(value('Traffic share'), null);
+    assert.match(value('Hash Prefix') || '', /ABCD.*\(2-byte\)/);
+  });
+  test('relay attribution does not promote an uncertain node to alive or active', () => {
+    const { value, status } = renderPreview({ last_relayed: new Date().toISOString(), relay_active: true, relay_count_1h: 0, relay_count_24h: '7' });
+    assert.strictEqual(status, 'uncertain');
+    assert.match(value('Last Relayed') || '', /attributed relay/i);
+    assert.match(value('Last Relayed'), /0 relays\/hr, 7 relays\/24h/);
+    assert.doesNotMatch(value('Last Relayed'), /alive|actively relaying/i);
+    assert.match(value('Last Relayed'), /class="timestamp-text" title="[^"]+"/);
+  });
+  test('missing relay evidence stays missing and a missing count does not become zero', () => {
+    const { value } = renderPreview({ relay_count_24h: 0 });
+    assert.match(value('Last Relayed') || '', /never observed as relay hop/);
+    assert.match(value('Last Relayed'), /— relays\/hr, 0 relays\/24h/);
+    assert.doesNotMatch(value('Last Relayed'), /alive|actively relaying/i);
+  });
+  test('node counts group exact numbers and numeric strings without compact rounding', () => {
+    for (const asInput of [n => n, String]) {
+      const { value, html } = renderPreview({
+        relay_count_1h: asInput(34255), relay_count_24h: asInput(1234567),
+      }, undefined, undefined, {
+        stats: { totalTransmissions: asInput(12345), totalPackets: 2, packetsToday: asInput(1234) },
+        observers: [{ observer_name: 'Count fixture', packetCount: asInput(34255) }],
+      });
+      assert.ok(html.includes('</button></dt><dd>' + (12345).toLocaleString() + '</dd>'), 'Total Packets must group the preferred transmission count');
+      assert.strictEqual(value('Packets Today'), (1234).toLocaleString());
+      assert.ok(html.includes((34255).toLocaleString() + ' pkts'), 'observer packet count must be grouped');
+      assert.ok(value('Last Relayed').includes((34255).toLocaleString() + ' relays/hr, ' + (1234567).toLocaleString() + ' relays/24h'));
+    }
+  });
+  test('count formatting retains zero, small counts and existing packet fallbacks', () => {
+    for (const raw of [0, '0', -0, '-0']) {
+      const { value } = renderPreview({ relay_count_1h: raw, relay_count_24h: 7 });
+      assert.ok(value('Last Relayed').includes('0 relays/hr, 7 relays/24h'));
+      assert.ok(!value('Last Relayed').includes('-0 relays/hr'), 'negative zero must retain its previous zero display');
+    }
+    for (const [node, stats, want] of [
+      [{}, {}, '0'],
+      [{ advert_count: 7 }, {}, '7'],
+      [{ advert_count: 9 }, { totalTransmissions: 0, totalPackets: 7 }, '7'],
+      [{ advert_count: 9 }, { totalTransmissions: 0, totalPackets: 0 }, '9'],
+      [{ advert_count: 9 }, { totalTransmissions: '0', totalPackets: 7 }, '0'],
+    ]) {
+      const { value, html } = renderPreview(node, undefined, undefined, { stats });
+      assert.ok(html.includes('</button></dt><dd>' + want + '</dd>'), 'existing Total Packets fallback must remain ' + want);
+      assert.strictEqual(value('Packets Today'), '0');
+    }
+  });
+  test('invalid and unsafe relay counts remain missing rather than becoming rounded counts', () => {
+    for (const raw of [undefined, null, '', ' ', 'bad', Infinity, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, true, {}]) {
+      const { value } = renderPreview({ relay_count_1h: raw, relay_count_24h: 0 });
+      assert.ok(value('Last Relayed').includes('— relays/hr, 0 relays/24h'), String(raw));
+    }
+    const { value } = renderPreview({ relay_count_1h: Number.MAX_SAFE_INTEGER, relay_count_24h: '7' });
+    assert.ok(value('Last Relayed').includes(Number.MAX_SAFE_INTEGER.toLocaleString() + ' relays/hr, 7 relays/24h'));
+  });
+  test('certain relay evidence restores the green mark for repeaters and rooms only', () => {
+    const now = Date.parse('2026-10-26T12:00:00Z');
+    for (const role of ['repeater', 'room']) {
+      const { value } = renderPreview({ role, last_certain_relay: '2026-10-26T11:59:00Z', relay_active: false }, undefined, now);
+      assert.match(value('Last Relayed'), /actively relaying/);
+      assert.match(value('Last Relayed'), /var\(--status-green-text\)/);
+      assert.doesNotMatch(value('Last Relayed'), /alive|idle|never observed as relay hop/i);
+    }
+    assert.strictEqual(renderPreview({ role: 'companion', last_certain_relay: '2026-10-26T11:59:00Z' }, undefined, now).value('Last Relayed'), null);
+  });
+  test('certain relay mark uses the existing configured window with an exclusive expiry boundary', () => {
+    const now = Date.parse('2026-10-26T12:00:00Z');
+    const hour = 3600000;
+    for (const [age, active] of [[0, true], [2 * hour - 1, true], [2 * hour, false], [3 * hour, false], [-1, false]]) {
+      const { value } = renderPreview({ last_certain_relay: new Date(now - age).toISOString(), relay_active: true }, 2 * hour, now);
+      assert.strictEqual(/actively relaying/.test(value('Last Relayed')), active, 'age=' + age);
+      assert.doesNotMatch(value('Last Relayed'), /alive|idle/i);
+    }
+    assert.match(renderPreview({ last_certain_relay: new Date(now - 23 * hour).toISOString() }, undefined, now).value('Last Relayed'), /actively relaying/);
+    assert.doesNotMatch(renderPreview({ last_certain_relay: new Date(now - 24 * hour).toISOString() }, undefined, now).value('Last Relayed'), /actively relaying/);
+  });
+  test('absent or invalid certainty never falls back to attributed relay activity', () => {
+    for (const evidence of [undefined, null, '', 'bad-date', 0, true, {}, '<img src=x onerror="bad()">']) {
+      const { value } = renderPreview({ last_certain_relay: evidence, last_relayed: new Date().toISOString(), relay_active: true });
+      assert.doesNotMatch(value('Last Relayed'), /alive|idle|actively relaying|<img|onerror=/i, String(evidence));
+      assert.match(value('Last Relayed'), /attributed relay observation/);
+    }
+  });
+  test('hash size strings format consistently, missing and malformed sizes stay unknown', () => {
+    assert.match(renderPreview({ hash_size: '2' }).value('Hash Prefix') || '', /ABCD.*\(2-byte\)/);
+    for (const size of [null, 0, -1, 1.5, '<img src=x>']) {
+      assert.strictEqual(renderPreview({ hash_size: size }).value('Hash Prefix'), 'Unknown');
+    }
+  });
+  for (const size of [1, '1']) {
+    test('one-byte repeater prefix links its full key to Prefix Tool (' + typeof size + ')', () => {
+      const key = 'aBcDeF01'.repeat(8);
+      const value = renderPreview({ public_key: key, hash_size: size }).value('Hash Prefix');
+      assert.match(value, /<code[^>]*>AB<\/code> \(1-byte\)/);
+      const link = value.match(/<a\b[^>]*href="([^"]+)"[^>]*>Inspect in Prefix Tool<\/a>/);
+      assert.ok(link, 'known one-byte repeater must offer Inspect in Prefix Tool');
+      assert.strictEqual(link[1], '#/analytics?tab=prefix-tool&amp;prefix=' + key);
+      assert.doesNotMatch(value, /collision|other nodes/i, 'navigation must not assert a collision');
+    });
+  }
+  test('Prefix Tool action requires a known one-byte size and a repeater', () => {
+    for (const size of [undefined, null, '', ' ', 'bad', '<img src=x>', false, true, {}, [], NaN, Infinity, -1, 0, 1.5, 2, '2', 3, 4]) {
+      assert.doesNotMatch(renderPreview({ hash_size: size }).value('Hash Prefix'), /<a\b|Inspect in Prefix Tool/, 'size=' + String(size));
+    }
+    for (const role of [undefined, '', 'room', 'companion', 'sensor', 'Repeater', 'unknown']) {
+      assert.doesNotMatch(renderPreview({ role, hash_size: 1 }).value('Hash Prefix'), /<a\b|Inspect in Prefix Tool/, 'role=' + String(role));
+    }
+  });
+  test('Prefix Tool action rejects incomplete and non-hex public keys', () => {
+    for (const key of ['', 'ab', 'ab'.repeat(31), 'a'.repeat(63), 'a'.repeat(65), 'g'.repeat(64), 'ab'.repeat(31) + '"><']) {
+      const value = renderPreview({ public_key: key, hash_size: 1 }).value('Hash Prefix');
+      assert.doesNotMatch(value, /<a\b|Inspect in Prefix Tool/, 'key=' + key);
+    }
+    assert.match(renderPreview({ public_key: '<"' + 'a'.repeat(62), hash_size: 1 }).value('Hash Prefix'), /&lt;&quot;<\/code> \(1-byte\)/);
+  });
+  test('one-byte inspection link preserves the escaped variation marker', () => {
+    const bad = '"><img src=x onerror="bad()">';
+    const value = renderPreview({ hash_size: 1, hash_size_inconsistent: true, hash_sizes_seen: [1, bad] }).value('Hash Prefix');
+    assert.match(value, /<code[^>]*>AB<\/code> \(1-byte\)/);
+    assert.match(value, /title="Seen: 1, &quot;&gt;&lt;img src=x onerror=&quot;bad\(\)&quot;&gt;-byte"/);
+    assert.match(value, /<\/svg>varies<\/span>/);
+    assert.doesNotMatch(value, /<img/);
+    assert.match(value, />Inspect in Prefix Tool<\/a>/);
+  });
+  test('relay counts and hash-size tooltip text cannot inject markup', () => {
+    const bad = '"><img src=x onerror="bad()">';
+    const { value } = renderPreview({ relay_count_1h: bad, hash_size_inconsistent: true, hash_sizes_seen: [1, bad] });
+    assert.ok(value('Last Relayed'), 'relay row is present');
+    assert.doesNotMatch(value('Last Relayed'), /<img|onerror=/);
+    assert.match(value('Hash Prefix') || '', /&quot;&gt;&lt;img/);
+    assert.doesNotMatch(value('Hash Prefix'), /<img/);
   });
 }
 
@@ -5072,6 +5456,7 @@ console.log('\n=== app.js: routeTypeName/payloadTypeName edge cases ===');
   const helperSource = fs.readFileSync('public/packet-helpers.js', 'utf8');
   const helperCtx = { window: {}, JSON, Array, Object, console, process };
   vm.createContext(helperCtx);
+  loadApiBase(helperCtx);
   vm.runInContext(helperSource, helperCtx);
   const getParsedPath = helperCtx.window.getParsedPath;
   const getParsedDecoded = helperCtx.window.getParsedDecoded;
@@ -5247,6 +5632,7 @@ console.log('\n=== app.js: routeTypeName/payloadTypeName edge cases ===');
 
   const helperSource = fs.readFileSync('public/packet-helpers.js', 'utf8');
   const ctx = vm.createContext({ window: {}, console, JSON, Array, Object });
+  loadApiBase(ctx);
   vm.runInContext(helperSource, ctx);
   const getParsedPath = ctx.window.getParsedPath;
   const getParsedDecoded = ctx.window.getParsedDecoded;
@@ -5460,8 +5846,8 @@ console.log('\n=== packets.js: buildPacketsQuery ===');
     test('buildPacketsQuery: timeWindow + region', () => {
       assert.strictEqual(buildPacketsQuery(30, 'US-SFO,US-LAX'), '?timeWindow=30&region=US-SFO%2CUS-LAX');
     });
-    test('buildPacketsQuery: timeWindow=0 treated as default', () => {
-      assert.strictEqual(buildPacketsQuery(0, ''), '');
+    test('buildPacketsQuery: All time is explicit in shared links (#2231)', () => {
+      assert.strictEqual(buildPacketsQuery(0, ''), '?timeWindow=0');
     });
   } else {
     console.log('  ⚠️ buildPacketsQuery not exposed — skipping');
@@ -6615,6 +7001,7 @@ console.log('\n=== analytics.js: renderCollisionsFromServer collision table ==='
     sb.self = sb.window;
     sb.globalThis = sb.window;
     const ctx = vm.createContext(sb);
+    loadApiBase(ctx);
     const hopSrc = fs.readFileSync(REPO_ROOT + '/public/hop-display.js', 'utf8');
     vm.runInContext(hopSrc, ctx);
     return ctx;
@@ -6764,6 +7151,7 @@ console.log('\n=== roles.js: Map Tile Config Parsing ===');
   };
   sb.window.document = sb.document; sb.self = sb.window; sb.globalThis = sb.window;
   const ctx1504 = vm.createContext(sb);
+  loadApiBase(ctx1504);
   vm.runInContext(fs.readFileSync(REPO_ROOT + '/public/hop-display.js', 'utf8'), ctx1504);
   const HD = ctx1504.window.HopDisplay;
 
@@ -7249,6 +7637,100 @@ console.log('\n=== node-reach.js: reachRetryDelayMs + api() 429 errors ===');
   });
 }
 
+// ===== Analytics Nodes: role counts use the filtered, paged node list (#2213) =====
+console.log('\n=== analytics.js: filtered role breakdown ===');
+{
+  const globalCounts = Object.freeze({ repeater: 9000, companion: 8000, room: 7000, sensor: 6000, observer: 5000, unknown: 4000 });
+  const zeroCounts = { repeater: 0, companion: 0, room: 0, sensor: 0, observer: 0, unknown: 0 };
+  const nodesFor = roles => roles.map((role, i) => ({ public_key: 'node-' + i, role }));
+
+  function nodesHarness() {
+    const ctx = makeSandbox();
+    loadInCtx(ctx, 'public/roles.js');
+    loadInCtx(ctx, 'public/app.js');
+    const selection = { region: 'SJC', area: '', nodes: [] };
+    const calls = [];
+    ctx.RegionFilter = { regionQueryString: () => selection.region ? '&region=' + selection.region : '' };
+    ctx.AreaFilter = { areaQueryString: () => selection.area ? '&area=' + selection.area : '' };
+    ctx.fetch = async url => {
+      calls.push(url);
+      const parsed = new URL(url, 'http://localhost');
+      assert.strictEqual(parsed.searchParams.get('region'), selection.region || null);
+      assert.strictEqual(parsed.searchParams.get('area'), selection.area || null);
+      let data;
+      if (parsed.pathname === '/api/nodes/bulk-health') data = [];
+      else {
+        assert.strictEqual(parsed.pathname, '/api/nodes');
+        const offset = Number(parsed.searchParams.get('offset'));
+        const limit = Number(parsed.searchParams.get('limit'));
+        const nodes = selection.nodes.slice(offset, offset + limit);
+        data = { nodes, total: nodes.length, counts: globalCounts, has_more: offset + limit < selection.nodes.length };
+      }
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => data };
+    };
+    // Expose the real renderer without copying its implementation or changing production exports.
+    const src = fs.readFileSync('public/analytics.js', 'utf8');
+    vm.runInContext(src.replace("  registerPage('analytics',", "  window.testNodesRenderer = renderNodesTab;\n  registerPage('analytics',"), ctx);
+    const el = { innerHTML: '' };
+    return { ctx, calls, selection, el, render: () => ctx.window.testNodesRenderer(el) };
+  }
+
+  function assertRoleCounts(html, expected, total) {
+    assert.ok(!html.includes('Failed to load'), html);
+    const breakdown = html.split('Role Breakdown</h3>')[1].split('</div>')[0];
+    const counts = Object.fromEntries([...breakdown.matchAll(/>([^<>]+): (\d+)<\/span>/g)]
+      .map(match => [match[1], Number(match[2])]));
+    assert.deepStrictEqual(counts, { ...zeroCounts, ...expected });
+    assert.strictEqual(Object.values(counts).reduce((sum, count) => sum + count, 0), total);
+    const cards = [...html.matchAll(/font-size:28px[^>]*>(\d+)<\/div>/g)].map(match => Number(match[1]));
+    assert.strictEqual(cards[3], total, 'role counts and Total Nodes must describe the same nodes');
+  }
+
+  test('role breakdown follows region and area changes without extra requests', async () => {
+    const h = nodesHarness();
+    const cases = [
+      { region: 'SJC', area: '', roles: ['repeater', 'repeater', 'companion'], counts: { repeater: 2, companion: 1 } },
+      { region: 'SJC', area: 'rooms', roles: ['room'], counts: { room: 1 } },
+      { region: 'SFO', area: '', roles: ['sensor', 'observer'], counts: { sensor: 1, observer: 1 } },
+      { region: '', area: '', roles: ['repeater', 'companion', 'room'], counts: { repeater: 1, companion: 1, room: 1 } },
+    ];
+    for (const entry of cases) {
+      Object.assign(h.selection, { region: entry.region, area: entry.area, nodes: nodesFor(entry.roles) });
+      const before = h.calls.length;
+      await h.render();
+      assertRoleCounts(h.el.innerHTML, entry.counts, entry.roles.length);
+      assert.strictEqual(h.calls.length - before, 2, 'only the node-list and bulk-health requests');
+    }
+    const response = await h.ctx.fetchAllNodes('&sortBy=lastSeen', { ttl: 90000 });
+    assert.strictEqual(response.counts, globalCounts, 'global API metadata remains available to other callers');
+  });
+
+  test('empty filtered results show zero roles despite nonzero global metadata', async () => {
+    const h = nodesHarness();
+    h.selection.area = 'empty';
+    await h.render();
+    assertRoleCounts(h.el.innerHTML, {}, 0);
+  });
+
+  test('missing and unfamiliar roles are counted as unknown', async () => {
+    const h = nodesHarness();
+    h.selection.nodes = nodesFor(['unknown', undefined, null, '', 'future-role', '__proto__', 'constructor', 'toString']);
+    await h.render();
+    assertRoleCounts(h.el.innerHTML, { unknown: 8 }, 8);
+  });
+
+  test('role breakdown includes every page returned by fetchAllNodes', async () => {
+    const h = nodesHarness();
+    h.selection.nodes = nodesFor([...Array(500).fill('repeater'), 'room']);
+    await h.render();
+    assertRoleCounts(h.el.innerHTML, { repeater: 500, room: 1 }, 501);
+    const offsets = h.calls.filter(url => url.startsWith('/api/nodes?'))
+      .map(url => Number(new URL(url, 'http://localhost').searchParams.get('offset')));
+    assert.deepStrictEqual(offsets, [0, 500]);
+    assert.strictEqual(h.calls.length, 3, 'two node pages and one bulk-health request');
+  });
+}
+
 // ===== SUMMARY =====
 Promise.allSettled(pendingTests).then(() => {
   console.log(`\n${'═'.repeat(40)}`);
@@ -7274,6 +7756,7 @@ console.log('\n=== observers.js: healthStatus (configurable thresholds) ===');
     const ctx = { window: {}, Date };
     if (healthThresholds) ctx.window.HEALTH_THRESHOLDS = healthThresholds;
     vm.createContext(ctx);
+    loadApiBase(ctx);
     vm.runInContext(healthStatusSrc + '\n; result = healthStatus(lastSeen);', Object.assign(ctx, { lastSeen, result: null }));
     return ctx.result;
   }
@@ -7915,5 +8398,53 @@ console.log('\n=== scope-audit.js: transport view (#2142) ===');
 
   test('region suggestions list every carried scope once, sorted', () => {
     assert.deepStrictEqual(Array.from(sa.transportRegions([neverAsked, asked])), ['be', 'fr']);
+  });
+}
+
+console.log('\n=== node SNR: direct reception only ===');
+{
+  // /api/nodes/*/health stats.avgSnr is null when no observer heard the
+  // node's own transmission (direct_heard.go). The UI must say so, never
+  // grade it or print a number.
+  const actx = makeSandbox();
+  actx.getComputedStyle = () => ({ getPropertyValue: () => '' });
+  actx.registerPage = () => {};
+  actx.api = () => Promise.resolve({});
+  actx.RegionFilter = { init: () => {}, onChange: () => {}, regionQueryString: () => '' };
+  actx.onWS = () => {}; actx.offWS = () => {}; actx.connectWS = () => {};
+  actx.invalidateApiCache = () => {}; actx.makeColumnsResizable = () => {}; actx.initTabBar = () => {};
+  actx.IATA_COORDS_GEO = {};
+  loadInCtx(actx, 'public/roles.js');
+  loadInCtx(actx, 'public/app.js');
+  try { loadInCtx(actx, 'public/analytics.js'); } catch (e) { /* page wiring only */ }
+  const cell = actx.window._analyticsDirectSnrCell;
+
+  test('analytics: a direct SNR prints in dB', () => {
+    assert.strictEqual(cell(7.25), '7.3 dB');
+    assert.strictEqual(cell(-3), '-3.0 dB');
+  });
+  test('analytics: no direct reception prints a dash that says why', () => {
+    for (const v of [null, undefined]) {
+      const h = cell(v);
+      assert.ok(h.includes('—') && h.includes('No direct reception'), h);
+    }
+  });
+
+  const hctx = makeSandbox();
+  hctx.registerPage = () => {};
+  loadInCtx(hctx, 'public/home.js');
+  const quality = hctx.window._homeSnrQuality;
+
+  test('home: no direct reception grades n/a in the muted colour, not Poor', () => {
+    for (const v of [null, undefined]) {
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(quality(v))), { label: 'n/a', color: 'var(--text-muted)' });
+    }
+  });
+  test('home: a direct SNR is graded on the existing scale, label and colour together', () => {
+    const got = [11, 0.5, -2, -6, 0].map(v => { const q = quality(v); return q.label + '|' + q.color; });
+    assert.deepStrictEqual(got, [
+      'Excellent|var(--status-green)', 'Good|var(--accent)', 'Marginal|var(--status-yellow)',
+      'Poor|var(--status-red)', 'Marginal|var(--status-yellow)',
+    ]);
   });
 }

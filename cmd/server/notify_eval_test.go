@@ -434,9 +434,9 @@ func TestEvaluateWatcherWithoutPrefsGetsDefaults(t *testing.T) {
 	}
 }
 
-// A disabled user keeps being evaluated: states follow the node, nothing is
-// mailed, and re-enabling does not mail what changed while off.
-func TestEvaluateDisabledUserUpdatesStatesSilently(t *testing.T) {
+// Email opt-out leaves transitions available to other destinations. States
+// still advance so re-enabling email cannot replay old transitions.
+func TestEvaluateReportsTransitionsWithEmailOff(t *testing.T) {
 	in := evInput()
 	in.Prefs[0].Enabled = false
 	in.Prefs = append(in.Prefs, users.NotifyPrefs{UserID: evAdmin, Enabled: false, Events: []string{users.NotifyForeignNew}})
@@ -448,8 +448,13 @@ func TestEvaluateDisabledUserUpdatesStatesSilently(t *testing.T) {
 	in.Nodes[evPkA] = notifyNode{Pubkey: evPkA, Name: "Alpha", Role: "companion", LastSeen: evAgo(48 * time.Hour)}
 	in.Nodes[evPkG] = notifyNode{Pubkey: evPkG, Name: "Golf", Foreign: true}
 	res := evaluateNotifications(in)
-	if len(res.Changes) != 0 {
-		t.Fatalf("disabled users mailed: %+v", res.Changes)
+	if changes := res.Changes[evUser]; len(changes) != 1 || changes[0].Event != users.NotifyNodeOffline ||
+		changes[0].Subject != evPkA || changes[0].To != users.NotifyBad {
+		t.Fatalf("offline changes with email off = %+v; want Alpha offline", changes)
+	}
+	if changes := res.Changes[evAdmin]; len(changes) != 1 || changes[0].Event != users.NotifyForeignNew ||
+		changes[0].Subject != evPkG || changes[0].To != users.NotifyTold {
+		t.Fatalf("foreign changes with email off = %+v; want Golf discovered", changes)
 	}
 	if s, ok := evState(res, evUser, users.NotifyNodeOffline, evPkA); !ok || s != users.NotifyBad {
 		t.Fatalf("disabled user's offline state = %q, %v; want bad stored", s, ok)
@@ -463,7 +468,7 @@ func TestEvaluateDisabledUserUpdatesStatesSilently(t *testing.T) {
 	in.Prefs[0].Enabled = true
 	in.Prefs[1].Enabled = true
 	if res := evaluateNotifications(in); len(res.Changes) != 0 || len(res.States) != 0 {
-		t.Fatalf("re-enabling mailed old changes: %+v", res)
+		t.Fatalf("re-enabling email replayed old changes: %+v", res)
 	}
 }
 
@@ -552,5 +557,61 @@ func TestEvaluateGraceAfterIngestResumes(t *testing.T) {
 	}
 	if ch := res.Changes[evAdmin]; len(ch) != 1 || ch[0].Subject != "OBS2" || ch[0].To != users.NotifyGood {
 		t.Fatalf("observer heard after recovery = %+v; want Mast back online", ch)
+	}
+}
+
+func ownInput(events ...string) notifyInput {
+	in := evInput()
+	in.Watches = nil
+	in.Prefs = []users.NotifyPrefs{{UserID: evUser, Enabled: true, Events: events}}
+	in.Observers = []notifyObserver{
+		{ID: "obs1", Name: "Roof", LastSeen: evAgo(25 * time.Hour)},
+		{ID: "OBS2", Name: "Other", LastSeen: evAgo(25 * time.Hour)},
+	}
+	in.ObserverOwners = map[string]int64{"OBS1": evUser, "OBS2": evAdmin2}
+	in.States = []users.NotifyState{
+		evStateRow(evUser, users.NotifyObserverOfflineOwn, "obs1", users.NotifyGood),
+		evStateRow(evUser, users.NotifyObserverOfflineOwn, "OBS2", users.NotifyGood),
+	}
+	return in
+}
+
+func TestEvalOwnObserverOffline(t *testing.T) {
+	res := evaluateNotifications(ownInput(users.NotifyObserverOfflineOwn))
+	ch := res.Changes[evUser]
+	if len(ch) != 1 || ch[0].Subject != "obs1" || ch[0].Event != users.NotifyObserverOfflineOwn || ch[0].To != users.NotifyBad {
+		t.Fatalf("changes = %+v; want one bad change for obs1", ch)
+	}
+	if _, ok := evState(res, evUser, users.NotifyObserverOfflineOwn, "OBS2"); ok {
+		t.Fatal("someone else's observer was evaluated")
+	}
+}
+
+func TestEvalAdminWithBothGetsOneMail(t *testing.T) {
+	in := ownInput(users.NotifyObserverOffline, users.NotifyObserverOfflineOwn)
+	in.Prefs[0].UserID = evAdmin
+	in.ObserverOwners = map[string]int64{"OBS1": evAdmin}
+	in.States = []users.NotifyState{evStateRow(evAdmin, users.NotifyObserverOffline, "obs1", users.NotifyGood)}
+	res := evaluateNotifications(in)
+	n := 0
+	for _, c := range res.Changes[evAdmin] {
+		if c.Subject == "obs1" {
+			n++
+			if c.Event != users.NotifyObserverOffline {
+				t.Errorf("event = %q; want observer.offline", c.Event)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d changes for obs1, want 1: %+v", n, res.Changes[evAdmin])
+	}
+}
+
+func TestEvalOwnObserverIngestStaleNoChange(t *testing.T) {
+	in := ownInput(users.NotifyObserverOfflineOwn)
+	in.IngestStale = true
+	res := evaluateNotifications(in)
+	if len(res.Changes[evUser]) != 0 {
+		t.Fatalf("changes during stale ingest: %+v", res.Changes[evUser])
 	}
 }

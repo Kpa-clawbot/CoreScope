@@ -109,7 +109,7 @@ func TestObsRawHexNotRetainedOnLoad(t *testing.T) {
 			observer_name TEXT, direction TEXT, snr REAL, rssi REAL, score INTEGER,
 			path_json TEXT, timestamp TEXT, raw_hex TEXT
 		)`,
-		`CREATE TABLE observers (rowid INTEGER PRIMARY KEY, id TEXT, name TEXT, iata TEXT, inactive INTEGER)`,
+		`CREATE TABLE observers (idx INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT, iata TEXT, inactive INTEGER)`,
 		`CREATE TABLE nodes (
 			public_key TEXT PRIMARY KEY, name TEXT, role TEXT, lat REAL, lon REAL,
 			last_seen TEXT, first_seen TEXT, frequency REAL
@@ -159,9 +159,7 @@ func TestObsRawHexNotRetainedOnLoad(t *testing.T) {
 	obs := tx.Observations[0]
 
 	// The dup must NOT be retained, even though the DB column held obsHex.
-	if obs.RawHex != "" {
-		t.Errorf("obs.RawHex should be empty after load (dropped as redundant dup), got %q", obs.RawHex)
-	}
+	ceAssertNoRaw(t, obs)
 
 	// The read path must still serve raw_hex via the parent-tx fallback.
 	store.mu.RLock()

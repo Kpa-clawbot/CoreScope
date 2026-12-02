@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meshcore-analyzer/mailer"
 	"github.com/meshcore-analyzer/users"
 )
 
@@ -25,6 +27,7 @@ type UserManagementConfig struct {
 	ChannelProposals *ChannelProposalsConfig `json:"channelProposals,omitempty"`
 	Notifications    *NotificationsConfig    `json:"notifications,omitempty"`
 	Backup           *UsersBackupConfig      `json:"backup,omitempty"`
+	ObserverLogins   *ObserverLoginsConfig   `json:"observerLogins,omitempty"`
 }
 
 // UserMailConfig is userManagement.mail.
@@ -36,6 +39,13 @@ type UserMailConfig struct {
 	FromEmail     string `json:"fromEmail,omitempty"`
 	FromName      string `json:"fromName,omitempty"`
 	WebhookSecret string `json:"webhookSecret,omitempty"`
+
+	// provider "smtp"
+	SMTPHost     string `json:"smtpHost,omitempty"`
+	SMTPPort     int    `json:"smtpPort,omitempty"`
+	SMTPTLS      string `json:"smtpTls,omitempty"` // starttls (default), tls or none
+	SMTPUser     string `json:"smtpUser,omitempty"`
+	SMTPPassword string `json:"smtpPassword,omitempty"`
 }
 
 // ChannelProposalsConfig is userManagement.channelProposals
@@ -84,11 +94,13 @@ func resolveProposals(c *ChannelProposalsConfig) proposalSettings {
 // NotificationsConfig is userManagement.notifications
 // (docs/specs/2026-10-07-node-notifications-design.md). Off by default.
 type NotificationsConfig struct {
-	Enabled           bool `json:"enabled"`
-	IntervalMinutes   int  `json:"intervalMinutes,omitempty"`
-	PerUserPerDay     int  `json:"perUserPerDay,omitempty"`
-	MaxMailsPerDay    int  `json:"maxMailsPerDay,omitempty"`
-	MaxWatchesPerUser int  `json:"maxWatchesPerUser,omitempty"`
+	PushRelay         *NotifyRelayConfig `json:"pushRelay,omitempty"`
+	Pushover          *PushoverConfig    `json:"pushover,omitempty"`
+	Enabled           bool               `json:"enabled"`
+	IntervalMinutes   int                `json:"intervalMinutes,omitempty"`
+	PerUserPerDay     int                `json:"perUserPerDay,omitempty"`
+	MaxMailsPerDay    int                `json:"maxMailsPerDay,omitempty"`
+	MaxWatchesPerUser int                `json:"maxWatchesPerUser,omitempty"`
 	// ExternalAlerts feeds the node.external event (#2177). Absent: the
 	// event is not offered.
 	ExternalAlerts *ExternalAlertsConfig `json:"externalAlerts,omitempty"`
@@ -115,6 +127,11 @@ type ExternalAlertsConfig struct {
 
 // notifySettings is the resolved form; the zero value means off.
 type notifySettings struct {
+	relay             *notifyRelayClient
+	relayOrigin       string
+	relayAnalyzerID   string
+	relayCredential   string
+	relayPlatforms    []string
 	enabled           bool
 	interval          time.Duration // between evaluations, at least a minute
 	perUserPerDay     int           // notification mails per user per 24 hours
@@ -122,6 +139,7 @@ type notifySettings struct {
 	maxWatchesPerUser int
 	external          externalAlertSettings
 	adaptive          adaptiveSettings
+	pushover          *pushoverSettings // nil unless notifications.pushover
 }
 
 // adaptiveSettings is the resolved adaptiveOffline block; the zero value is
@@ -239,6 +257,96 @@ func resolveBackup(c *UsersBackupConfig, dbPath string) backupSettings {
 	return b
 }
 
+// ObserverLoginsConfig is userManagement.observerLogins: personal MQTT logins
+// for observers. Off by default.
+type ObserverLoginsConfig struct {
+	Enabled       bool                 `json:"enabled"`
+	HookSecret    string               `json:"hookSecret,omitempty"`
+	EncryptionKey string               `json:"encryptionKey,omitempty"`
+	Broker        ObserverBrokerConfig `json:"broker"`
+	// SharedUsernames are the broker's own shared login names; the authz
+	// hook denies them a publish under a confirmed observer pubkey.
+	SharedUsernames []string `json:"sharedUsernames,omitempty"`
+}
+
+// ObserverBrokerConfig is the broker an observer connects to, as shown to
+// the user.
+type ObserverBrokerConfig struct {
+	Host      string `json:"host"`
+	Port      int    `json:"port,omitempty"`
+	Transport string `json:"transport,omitempty"`
+	TLS       bool   `json:"tls,omitempty"`
+}
+
+// observerLoginSettings is the resolved form; the zero value means off.
+type observerLoginSettings struct {
+	enabled    bool
+	hookSecret string
+	key        []byte // 32 bytes, for users.NewSecretBox
+	host       string
+	port       int
+	transport  string
+	tls        bool
+	// sharedUsernames is nil when none are configured.
+	sharedUsernames map[string]bool
+}
+
+const (
+	defaultObserverBrokerPort      = 1883
+	defaultObserverBrokerTransport = "tcp"
+)
+
+// resolveObserverLogins validates the block only when it is enabled. The
+// hook secret and key may come from the environment, which wins.
+func resolveObserverLogins(c *ObserverLoginsConfig, getenv func(string) string) (observerLoginSettings, error) {
+	if c == nil || !c.Enabled {
+		return observerLoginSettings{}, nil
+	}
+	o := observerLoginSettings{enabled: true, tls: c.Broker.TLS}
+	o.hookSecret = envOrValue(getenv, "CORESCOPE_OBSERVER_HOOK_SECRET", c.HookSecret)
+	if o.hookSecret == "" {
+		return observerLoginSettings{}, errors.New("userManagement.observerLogins.hookSecret is required (or CORESCOPE_OBSERVER_HOOK_SECRET)")
+	}
+	if len(o.hookSecret) < 16 {
+		return observerLoginSettings{}, errors.New("userManagement.observerLogins.hookSecret must be at least 16 characters")
+	}
+	rawKey := envOrValue(getenv, "CORESCOPE_OBSERVER_KEY", c.EncryptionKey)
+	if rawKey == "" {
+		return observerLoginSettings{}, errors.New("userManagement.observerLogins.encryptionKey is required (or CORESCOPE_OBSERVER_KEY)")
+	}
+	key, err := base64.StdEncoding.DecodeString(rawKey)
+	if err != nil || len(key) != 32 {
+		return observerLoginSettings{}, errors.New("userManagement.observerLogins.encryptionKey must be standard base64 of exactly 32 bytes")
+	}
+	o.key = key
+	o.host = strings.TrimSpace(c.Broker.Host)
+	if o.host == "" {
+		return observerLoginSettings{}, errors.New("userManagement.observerLogins.broker.host is required")
+	}
+	o.port = positiveOr(c.Broker.Port, defaultObserverBrokerPort)
+	o.transport = strings.TrimSpace(c.Broker.Transport)
+	if o.transport == "" {
+		o.transport = defaultObserverBrokerTransport
+	}
+	if o.transport != "tcp" && o.transport != "websockets" {
+		return observerLoginSettings{}, fmt.Errorf("userManagement.observerLogins.broker.transport %q is not supported (use \"tcp\" or \"websockets\")", o.transport)
+	}
+	for _, name := range c.SharedUsernames {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if strings.HasPrefix(name, mqttUsernamePrefix) {
+			return observerLoginSettings{}, fmt.Errorf("userManagement.observerLogins.sharedUsernames: %q is a personal login name", name)
+		}
+		if o.sharedUsernames == nil {
+			o.sharedUsernames = map[string]bool{}
+		}
+		o.sharedUsernames[name] = true
+	}
+	return o, nil
+}
+
 // UserManagementEnabled reports whether optional accounts are on. Nil config
 // or absent section means off (the default).
 func (c *Config) UserManagementEnabled() bool {
@@ -253,16 +361,22 @@ type userMgmtSettings struct {
 	secureCookie   bool
 	sessionTTL     time.Duration
 	trustedProxies []*net.IPNet
-	provider       string // "brevo", "postal" or (e2etest builds only) "fake"
+	provider       string // "brevo", "postal", "smtp" or (e2etest builds only) "fake"
 	brevoAPIKey    string
 	postalBaseURL  string // no trailing slash
 	postalAPIKey   string
 	fromEmail      string
 	fromName       string
 	webhookSecret  string
+	smtp           mailer.SMTPConfig // carries the password: never log or format it
 	proposals      proposalSettings
 	notify         notifySettings
-	backup         backupSettings
+	// selfEnrollOrigin locks self-service enrollment to one relay: a
+	// pushRelay block with an origin and no analyzerId.
+	selfEnrollOrigin    string
+	selfEnrollPlatforms []string
+	backup              backupSettings
+	observerLogins      observerLoginSettings
 }
 
 const defaultSessionDays = 30
@@ -318,6 +432,10 @@ func resolveUserManagement(u *UserManagementConfig, measurementDBPath string, ge
 		webhookEnv = "CORESCOPE_POSTAL_WEBHOOK_SECRET"
 	}
 	set.webhookSecret = envOrValue(getenv, webhookEnv, u.Mail.WebhookSecret)
+	if set.provider == "smtp" {
+		// No webhook env var applies: a leftover Brevo one must not fail an smtp setup.
+		set.webhookSecret = strings.TrimSpace(u.Mail.WebhookSecret)
+	}
 	from, err := users.NormalizeEmail(u.Mail.FromEmail)
 	if err != nil {
 		return nil, errors.New("userManagement.mail.fromEmail must be a valid address")
@@ -345,12 +463,19 @@ func resolveUserManagement(u *UserManagementConfig, measurementDBPath string, ge
 		if set.webhookSecret != "" && !postalSecretRe.MatchString(set.webhookSecret) {
 			return nil, errors.New("userManagement.mail.webhookSecret may contain only letters, digits, '.', '_' and '-' with the postal provider")
 		}
+	case "smtp":
+		if set.smtp, err = resolveSMTP(u.Mail, set.fromEmail, set.fromName, getenv); err != nil {
+			return nil, err
+		}
+		if set.webhookSecret != "" {
+			return nil, errors.New("userManagement.mail.webhookSecret cannot be used with the smtp provider: plain SMTP has no delivery webhook")
+		}
 	case "fake":
 		if !fakeMailerAllowed {
 			return nil, errors.New(`userManagement.mail.provider "fake" is only available in e2etest builds`)
 		}
 	default:
-		return nil, fmt.Errorf("userManagement.mail.provider %q is not supported (use \"brevo\" or \"postal\")", u.Mail.Provider)
+		return nil, fmt.Errorf("userManagement.mail.provider %q is not supported (use \"brevo\", \"postal\" or \"smtp\")", u.Mail.Provider)
 	}
 	if set.webhookSecret != "" && len(set.webhookSecret) < 16 {
 		return nil, errors.New("userManagement.mail.webhookSecret must be at least 16 characters")
@@ -358,12 +483,76 @@ func resolveUserManagement(u *UserManagementConfig, measurementDBPath string, ge
 	set.proposals = resolveProposals(u.ChannelProposals)
 	set.notify = resolveNotifications(u.Notifications)
 	if set.notify.enabled {
+		if relay := u.Notifications.PushRelay; relay != nil && strings.TrimSpace(relay.AnalyzerID) == "" {
+			if set.selfEnrollOrigin, set.selfEnrollPlatforms, err = resolveSelfEnrollRelay(relay); err != nil {
+				return nil, err
+			}
+		} else if err = set.notify.configureRelay(relay, getenv); err != nil {
+			return nil, err
+		}
+		if set.notify.pushover, err = resolvePushover(u.Notifications.Pushover, getenv); err != nil {
+			return nil, err
+		}
 		if set.notify.external, err = resolveExternalAlerts(u.Notifications.ExternalAlerts); err != nil {
 			return nil, err
 		}
 	}
 	set.backup = resolveBackup(u.Backup, set.dbPath)
+	if set.observerLogins, err = resolveObserverLogins(u.ObserverLogins, getenv); err != nil {
+		return nil, err
+	}
 	return set, nil
+}
+
+// resolveSMTP validates the smtp* keys and fills the TLS mode and port,
+// because mailer.NewSMTP applies no defaults. The password is never put in an error.
+func resolveSMTP(m UserMailConfig, fromEmail, fromName string, getenv func(string) string) (mailer.SMTPConfig, error) {
+	c := mailer.SMTPConfig{
+		Host: strings.TrimSpace(m.SMTPHost), User: strings.TrimSpace(m.SMTPUser),
+		Password:  envOrValue(getenv, "CORESCOPE_SMTP_PASSWORD", m.SMTPPassword),
+		FromEmail: fromEmail, FromName: fromName,
+	}
+	if len(c.Host) >= 2 && strings.HasPrefix(c.Host, "[") && strings.HasSuffix(c.Host, "]") {
+		c.Host = strings.TrimSpace(c.Host[1 : len(c.Host)-1])
+	}
+	if c.Host == "" {
+		return c, errors.New("userManagement.mail.smtpHost is required with the smtp provider")
+	}
+	// Host names are case-insensitive, and net/smtp PlainAuth compares the
+	// host exactly with "localhost" before it allows an unencrypted AUTH.
+	c.Host = strings.ToLower(c.Host)
+	// The builder refuses CR or LF in a header, so every send would fail.
+	if strings.ContainsAny(fromName, "\r\n") {
+		return c, errors.New("userManagement.mail.fromName must not contain CR or LF with the smtp provider")
+	}
+	c.TLS = strings.ToLower(strings.TrimSpace(m.SMTPTLS))
+	defPort := 0
+	switch c.TLS {
+	case "", "starttls":
+		c.TLS, defPort = "starttls", 587
+	case "tls":
+		defPort = 465
+	case "none":
+		defPort = 25
+		switch c.Host {
+		case "localhost", "127.0.0.1", "::1":
+		default:
+			return c, errors.New("userManagement.mail.smtpTls \"none\" is allowed only for the host localhost, 127.0.0.1 or ::1")
+		}
+	default:
+		return c, fmt.Errorf("userManagement.mail.smtpTls %q is not supported (use starttls, tls, none)", m.SMTPTLS)
+	}
+	if m.SMTPPort < 0 || m.SMTPPort > 65535 {
+		return c, errors.New("userManagement.mail.smtpPort must be between 1 and 65535")
+	}
+	c.Port = m.SMTPPort
+	if c.Port == 0 {
+		c.Port = defPort
+	}
+	if (c.User == "") != (c.Password == "") {
+		return c, errors.New("userManagement.mail: smtpUser and smtpPassword must be set together (smtpPassword or CORESCOPE_SMTP_PASSWORD)")
+	}
+	return c, nil
 }
 
 var postalSecretRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)

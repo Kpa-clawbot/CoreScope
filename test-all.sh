@@ -6,6 +6,7 @@ set -e
 cd "$(dirname "$0")"
 
 node tests/unit/test-test-inventory.js
+node tests/unit/test-manage-workflow.js
 node tests/unit/test-1108-region-hide-nodes.js
 node tests/unit/test-1659-analytics-warmup.js
 node tests/unit/test-a11y-1705-subpath-hop-prefix-e2e.js
@@ -19,7 +20,10 @@ node tests/unit/test-admin-dashboard-ui.js
 node tests/unit/test-aging.js
 node tests/unit/test-analytics-channels-integration.js
 node tests/unit/test-anl1-tooltip-render.js
+node tests/unit/test-anonymous-mode.js
+node tests/unit/test-api-base.js
 node tests/unit/test-area-filter.js
+node tests/unit/test-beta-ui.js
 node tests/unit/test-channel-color-picker.js
 node tests/unit/test-channel-colors.js
 node tests/unit/test-channel-decrypt-ecb.js
@@ -47,14 +51,19 @@ node tests/unit/test-compare-overlap.js
 node tests/unit/test-confidence-indicator.js
 node tests/unit/test-coverage-gate.js
 node tests/unit/test-customizer-v2.js
+node tests/unit/test-dev-static.js
+node tests/unit/test-dockerfile-buildplatform.js
 node tests/unit/test-drag-manager.js
 node tests/unit/test-e2e-coverage.js
 node tests/unit/test-direct-rf-heard-by.js
 node tests/unit/test-embed-mode-1369.js
+node tests/unit/test-static-build.js
+node tests/unit/test-web-container.js
 node tests/unit/test-theme-url-param-2236.js
 node tests/unit/test-fetch-all-nodes-pagination.js
 node tests/unit/test-fluid-scaffolding.js
 node tests/unit/test-frontend-helpers.js
+node tests/unit/test-tools-landing-planner.js
 node tests/unit/test-geofilter-draft.js
 node tests/unit/test-hash-color.js
 node tests/unit/test-health-status.js
@@ -82,6 +91,15 @@ node tests/unit/test-issue-1412-customizer-no-override.js
 node tests/unit/test-issue-1415-packets-layout.js
 node tests/unit/test-issue-1418-cb-preset-ramp.js
 node tests/unit/test-issue-1418-deeplink-hops-channels.js
+node tests/unit/test-map-deeplink-path-params.js
+node tests/unit/test-los.js
+node tests/unit/test-los-panel.js
+node tests/unit/test-route-view-ux-hints.js
+node tests/unit/test-route-los.js
+node tests/unit/test-planner-los-vectors.js
+node tests/unit/test-planner-area.js
+node tests/unit/test-planner-coverage.js
+node tests/unit/test-planner.js
 node tests/unit/test-issue-1418-edge-weights.js
 node tests/unit/test-issue-1418-polish-review.js
 node tests/unit/test-issue-1418-raw-hex-extraction.js
@@ -96,6 +114,7 @@ node tests/unit/test-issue-1456-score-labels.js
 node tests/unit/test-issue-1461-mobile-page-actions.js
 node tests/unit/test-issue-1470-card-bg-contrast.js
 node tests/unit/test-issue-1470-node-tile-helper.js
+node tests/unit/test-tile-resolver.js
 node tests/unit/test-issue-1473-prefix-generator.js
 node tests/unit/test-issue-1473-reserved-prefixes.js
 node tests/unit/test-issue-1485-live-anim-z.js
@@ -107,7 +126,9 @@ node tests/unit/test-issue-1518-home-url.js
 node tests/unit/test-issue-1532-live-fullscreen.js
 node tests/unit/test-issue-1562-observers-summary.js
 node tests/unit/test-issue-748-node-analytics-coverage.js
+node tests/unit/test-node-analytics-timeline-gaps.js
 node tests/unit/test-node-analytics-certain-timeline.js
+node tests/unit/test-node-analytics-heard-by.js
 node tests/unit/test-issue-661-observer-airtime.js
 node tests/unit/test-issue-1268-rf-params.js
 node tests/unit/test-issue-1563-aggregate-and-inflight.js
@@ -143,6 +164,7 @@ node tests/unit/test-issue-1836-crossnav-case-normalization.js
 node tests/unit/test-issue-1843-node-qr-quiet-zone.js
 node tests/unit/test-issue-1846-observers-width.js
 node tests/unit/test-issue-1849-trace-hashbytes.js
+node tests/unit/test-hb-column-header-route.js
 node tests/unit/test-issue-1851-channel-message-scope.js
 node tests/unit/test-issue-1862-map-region-filter.js
 node tests/unit/test-issue-1868-control-decode.js
@@ -151,6 +173,7 @@ node tests/unit/test-packet-detail-hash-size.js
 node tests/unit/test-issue-1890-og-url.js
 node tests/unit/test-issue-1956-release-routing.js
 node tests/unit/test-issue-1979-scope-adverts-by-role.js
+node tests/unit/test-issue-2364-scope-summary-cards.js
 node tests/unit/test-issue-1997-distance-building.js
 node tests/unit/test-issue-2042-recent-adverts-label.js
 node tests/unit/test-issue-2001-map-scope-state.js
@@ -178,13 +201,17 @@ node tests/unit/test-nav-stats-throttle.js
 node tests/unit/test-node-hop-analytics.js
 node tests/unit/test-node-reach-coverage-debounce.js
 node tests/unit/test-node-reach-coverage.js
+node tests/unit/test-neighbor-rank.js
 node tests/unit/test-nodes-export-wiring.js
 node tests/unit/test-nav-drawer-version-footer.js
 node tests/unit/test-nodes-export.js
+node tests/unit/test-node-quick-actions.js
 node tests/unit/test-notifications-ui.js
+node tests/unit/test-repeater-info.js
 node tests/unit/test-observer-iata-1188.js
 node tests/unit/test-observer-menu-interactions.js
 node tests/unit/test-observer-naive-clock-1478.js
+node tests/unit/test-observer-detail-ownership.js
 node tests/unit/test-observer-search-filter.js
 node tests/unit/test-observers-headings.js
 node tests/unit/test-packet-filter-time.js
@@ -197,6 +224,7 @@ node tests/unit/test-panel-corner.js
 node tests/unit/test-path-inspector.js
 node tests/unit/test-payload-labels-content.js
 node tests/unit/test-payload-labels-namespace.js
+node tests/unit/test-payload-labels-surfaces.js
 node tests/unit/test-perf-anomaly.js
 node tests/unit/test-perf-disk-io-1120.js
 node tests/unit/test-perf-go-runtime.js
@@ -213,6 +241,7 @@ node tests/unit/test-rx-coverage-mine.js
 node tests/unit/test-rx-coverage-escape.js
 node tests/unit/test-rx-coverage-noise.js
 node tests/unit/test-rx-coverage-viewport.js
+node tests/unit/test-rx-coverage-app-qr.js
 node tests/unit/test-scope-audit-styles-linked.js
 node tests/unit/test-settings-sync.js
 node tests/unit/test-slideover-1056-rowsel-strict.js
@@ -221,8 +250,21 @@ node tests/unit/test-top-routes-overlay.js
 node tests/unit/test-traces.js
 node tests/unit/test-url-state.js
 node tests/unit/test-user-management-ui.js
+node tests/unit/test-vendored-libs.js
+node tests/unit/test-observer-neighbors.js
 node tests/unit/test-warmup-banner.js
 node tests/unit/test-ws-stale-watchdog-1074.js
 node tests/unit/test-xss-escape-sinks.js
+node tests/unit/test-secondary-map-tile-builder.js
+node tests/unit/test-map-layer-builder.js
+node tests/unit/test-map-custom-providers.js
+node tests/unit/test-map-harness-png.js
+node tests/unit/test-map-hillshade.js
+node tests/unit/test-map-vector.js
+node tests/unit/test-map-overlays-vector.js
+node tests/unit/test-map-tile-pin.js
+node tests/unit/test-map-ducting.js
+node tests/unit/test-issue-2444-secondary-map-tile-sync.js
+node tests/unit/test-issue-2461-stale-detail-load.js
 
 echo "All standalone frontend suites passed"

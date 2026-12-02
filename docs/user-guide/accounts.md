@@ -49,7 +49,57 @@ API instead of Brevo:
 }
 ```
 
-Everything else below applies to both providers, except where it names one.
+#### Or: use your own SMTP server
+
+CoreScope can also send through any SMTP server (your own Postfix, a mail host you
+already use) with no HTTP API or webhook involved:
+
+1. Make sure the server accepts mail from the address in `mail.fromEmail`.
+2. In `config.json`, set `mail.provider` to `"smtp"` and `mail.smtpHost` to the server's
+   name, e.g. `smtp.example.org`.
+3. If the server requires a login, set `mail.smtpUser` and provide the password as
+   `mail.smtpPassword` or, better, the environment variable `CORESCOPE_SMTP_PASSWORD`,
+   which wins over the config value. User and password are set together or not at all.
+   Leading and trailing whitespace of the password is removed. Only AUTH PLAIN is used.
+
+```json
+"mail": {
+  "provider": "smtp",
+  "smtpHost": "smtp.example.org",
+  "smtpPort": 587,
+  "smtpTls": "starttls",
+  "smtpUser": "noreply@example.org",
+  "smtpPassword": "<password, or leave out and use the env variable>",
+  "fromEmail": "noreply@example.org",
+  "fromName": "My CoreScope"
+}
+```
+
+- `smtpTls` is `starttls` (default), `tls` (implicit TLS) or `none`, in any letter case.
+  `none` is accepted only for the host `localhost`, `127.0.0.1` or `::1`.
+- `smtpPort` defaults to 587 with `starttls`, 465 with `tls` and 25 with `none`. 0 or
+  leaving it out means the default. Otherwise 1 to 65535.
+- With `starttls` and `tls` the server certificate is always verified against
+  `smtpHost`. There is no option to skip the check.
+- `smtpHost` may be an IPv6 literal in brackets, e.g. `[2001:db8::25]`. Verification
+  then needs a certificate that names that address.
+- A line break in `mail.fromName` is a startup error with SMTP.
+- An address with non-ASCII characters (e.g. `jürgen@example.org`) needs a server that
+  supports SMTPUTF8. Without it the mail fails with "the recipient address is not ASCII
+  and the server does not support SMTPUTF8" (or "sender" for `mail.fromEmail`).
+- `mail.webhookSecret` in the config is a startup error with SMTP, and
+  `CORESCOPE_BREVO_WEBHOOK_SECRET` is ignored.
+- At startup CoreScope connects, negotiates TLS (unless `smtpTls` is `none`) and logs in
+  (only when `smtpUser` is set), then quits without sending
+  anything. The log shows `[mail] SMTP ready: smtp.example.org:587 (starttls)` or
+  `[mail] SMTP check failed: <error>`. After a failed check the server keeps starting.
+- There is **no delivery status** with SMTP: the server only tells CoreScope that it
+  accepted the mail. A user's mail shows as "sent (no delivery status with SMTP)",
+  *Refresh status* is hidden and the admin overview shows one *Sent* figure instead of
+  delivered, bounced, blocked and so on. Bounces arrive in the mailbox of the sender
+  address, and CoreScope never flags an address as bouncing.
+
+Everything else below applies to every provider, except where it names one.
 
 ### 2. Configure
 
@@ -75,11 +125,16 @@ incomplete, and the log says what is missing.
 | `dbPath` | Where accounts are stored. Default: `users.db` next to the analyzer database. |
 | `sessionDays` | Login lifetime, extended while in use. Default 30, maximum 365. |
 | `trustedProxies` | CIDRs of your reverse proxy, so the per-IP login limits see real client IPs. Without it, behind a proxy every client shares the proxy's IP for the per-IP limits (they are switched off when that IP is loopback or private). Per-address and per-account limits apply either way. |
-| `mail.provider` | `brevo` (default) or `postal`. |
+| `mail.provider` | `brevo` (default), `postal` or `smtp`. |
 | `mail.brevoApiKey` | Brevo only: the API key. `CORESCOPE_BREVO_API_KEY` wins over it. Required with Brevo. |
 | `mail.postalBaseUrl` | Postal only: your Postal host, https (http only for localhost). Required with Postal. |
 | `mail.postalApiKey` | Postal only: the key of the server's API credential. `CORESCOPE_POSTAL_API_KEY` wins over it. Required with Postal. |
-| `mail.webhookSecret` | Enables delivery status (below). At least 16 characters. With Postal, only letters, digits, `.`, `_` and `-`. |
+| `mail.smtpHost` | SMTP only: the server. Required with SMTP. |
+| `mail.smtpPort` | SMTP only: default 587 (`starttls`), 465 (`tls`), 25 (`none`). |
+| `mail.smtpTls` | SMTP only: `starttls` (default), `tls` or `none` (localhost only). |
+| `mail.smtpUser` | SMTP only: login name. Set together with the password. |
+| `mail.smtpPassword` | SMTP only: the password. `CORESCOPE_SMTP_PASSWORD` wins over it. |
+| `mail.webhookSecret` | Enables delivery status (below). At least 16 characters. With Postal, only letters, digits, `.`, `_` and `-`. Not allowed with SMTP. |
 
 ### 3. The first admin
 
@@ -122,6 +177,19 @@ If the provider cannot reach your instance, use **Refresh status** in a user's d
 instead: CoreScope then asks the provider directly. Mails sent before you switched
 provider cannot be refreshed. "Opened" is indicative only. Some mail apps load
 tracking pixels automatically, and others block them.
+
+### Send a test mail
+
+To check the mail setup without registering an account, open **Admin, Overview**, find
+the *System* card and press *Send test mail*. It works with every provider and sends a
+fixed message only to your own address (the address of the logged-in admin, never one you
+type). Each admin and each IP address can send 3 per 10 minutes, and a failed attempt
+counts too. The counter is in memory, so a restart resets it. The attempt is recorded in
+the audit log as `mail.test` (result `ok` or `failed`). A mail that was sent also appears
+in the mail log with purpose `test`. With Brevo or Postal, once the webhook is set up or
+*Refresh status* is pressed, the delivery status of the test mail shows in your own
+entry's details under **Admin, Users**, and a bounce of it flags your own address like
+any other mail.
 
 ### When mail fails
 
@@ -169,8 +237,10 @@ on the *Proposals* tab.
 
 - An approved channel is decrypted by the ingestor from its next refresh (once a
   minute, no restart) and listed for every visitor on the Channels page, also before
-  it has traffic and regardless of the region filter. Messages received before the
-  approval stay encrypted.
+  it has traffic and regardless of the region filter. Messages stored before the
+  approval are decrypted too: the ingestor re-decodes the stored messages it could
+  not decrypt with the new key (#2133), and the server picks them up without a
+  restart.
 - Revoking stops decryption of new messages from the next refresh; stored messages
   stay. A channel that is also in `hashChannels` or `channelKeys` stays decrypted.
 - A name in `hashChannels`, or a `channelKeys` name written with its leading `#`, cannot
@@ -297,13 +367,258 @@ The feed is JSON, at most 1 MB, fetched once per check while someone has the eve
   The server log says when the feed stops and starts being usable.
 - The server only reads the feed; the states live in `users.db` like the other events.
 
+#### Pushover (optional)
+
+[Pushover](https://pushover.net) delivers alerts to its own app on iOS, Android and the
+desktop. With it on, each user can add their Pushover user key and get the same alerts
+as email, in the Pushover app. CoreScope sends them straight to Pushover; no relay is
+involved.
+
+1. Create an application at [pushover.net/apps/build](https://pushover.net/apps/build)
+   and copy its 30-character API token.
+2. Set `CORESCOPE_PUSHOVER_TOKEN` to that token in the server environment. Keep it out
+   of `config.json` and the web customizer.
+3. Add a `pushover` block inside `userManagement.notifications` and restart:
+
+```json
+"notifications": {
+  "enabled": true,
+  "pushover": { "maxPerMonth": 7500, "subscriptionCode": "YourApp-1oiwozgx5tg38a1" }
+}
+```
+
+CoreScope refuses to start with the block but without a valid token.
+
+4. Optional, recommended: in the application's settings on pushover.net, create a
+   web-based subscription with the analyzer's `publicBaseUrl` (for example
+   `https://analyzer.example.org/`) as its base URL, and copy the subscription code into
+   `subscriptionCode`. Users then get a **Connect Pushover** button instead of copying
+   their user key by hand. Pushover only returns users to addresses under that base URL,
+   so it must match `publicBaseUrl`.
+
+Users then open **My account → Notifications → Pushover** and either click **Connect
+Pushover** (with a subscription code), confirm on pushover.net and come back connected,
+or paste the user key from their pushover.net dashboard. **Send test** checks it.
+CoreScope checks every key with Pushover before saving it.
+
+- **Connect Pushover** gives CoreScope a key made for this application only. The return
+  from pushover.net only counts for the signed-in user who clicked the button, within 15
+  minutes and once, so a link from someone else can't put their key on your account.
+- To stop, a user removes the key on the account page, or unsubscribes in the Pushover
+  app (tap and hold the application, then **Unsubscribe**). Pushover then rejects the
+  key, and CoreScope turns Pushover off for that user at their next message. To connect
+  again, remove the old key and click **Connect Pushover**.
+- Pushover uses the events a user chose for notifications, and has its own on and off:
+  turning notification mails off, or the unsubscribe link in a mail, doesn't stop
+  Pushover, and the reverse.
+- All of a user's changes in one check go into one message, with a link to the node or,
+  for several changes, to the notification settings. CoreScope sends Pushover the
+  instance's host name as the title and the same lines a mail would contain: node
+  names, what changed and when.
+- Messages wait in `users.db` and are sent within seconds. A message Pushover can't take
+  is retried with backoff for up to an hour, then dropped. If Pushover rejects a user's
+  key, CoreScope turns Pushover off for that user; saving the key again turns it back on.
+- `maxPerMonth` (default 7,500) caps the messages the instance sends in 30 days, test
+  messages included. Pushover's free tier allows 10,000 per application per month.
+  Messages queued after the cap is reached expire unsent.
+- Each user gets at most `notifications.perUserPerDay` (default 20) Pushover messages in
+  24 hours, test messages included, so one user can't use up the instance's cap. It is
+  the same number as the mail limit, counted separately: messages past it are not
+  queued.
+- The key is personal data. The API and the account export show only its last four
+  characters; the user has the full key on pushover.net. Deleting the account or the key
+  removes it and any queued messages.
+- The key is stored unencrypted in `users.db`, and so in its backups (see
+  [Backups](#backups)). Anyone holding the file could send that user Pushover messages.
+
+#### Mobile push (optional)
+
+With push enabled, a signed-in user's watched-node alerts also arrive as push
+notifications on their phone, through a mobile app for CoreScope. CoreScope
+decides when an alert fires, with the same rules as email, and sends each
+alert to a **push relay**, which forwards it to Apple or Google for delivery.
+A relay is needed because Apple and Google only accept pushes signed with the
+receiving app's own credentials, which a self-hosted analyzer does not have.
+Each relay serves one app: it reaches only the users of the app whose push
+credentials it holds.
+
+[NodeScope](https://nodescope.app) runs a relay at `https://push.nodescope.app`
+for its iOS and Android app, and it is the built-in choice on the admin page.
+Its source is public at
+[github.com/anieto/nodescope-push-relay](https://github.com/anieto/nodescope-push-relay),
+so you can check what it receives and keeps, and another app can run its own
+copy. Any relay that implements the
+[push relay contract](../specs/2026-11-22-push-relay-contract.md) works.
+
+For each alert, CoreScope sends the relay the alert type, the node's public key
+and name, when it happened, and the opaque subscription ID of the device link.
+Linking a device passes the relay the device's installation ID and a one-time
+proof from the app. CoreScope sends no email addresses, account names,
+locations or messages. Phones register their push tokens with the relay
+themselves, so CoreScope never sees them.
+
+Push covers the watched-node offline and battery alerts. Observer, external
+alert and new-node alerts stay email-only. The email toggle and the unsubscribe
+link in alert mails only affect email: to stop push alerts, a user turns them
+off in the app, which unlinks the device.
+
+Push needs user management with `userManagement.notifications.enabled` set to
+`true`, and a public HTTPS address in `userManagement.publicBaseUrl`. Nothing is
+sent to a relay until an admin enables it. For a staging deployment, use a
+separate relay enrollment, analyzer data directory and accounts.
+
+**Enroll from the admin page**
+
+1. Set `userManagement.publicBaseUrl` to the analyzer's public HTTPS
+   address. Self-service enrollment requires a public DNS hostname on port 443.
+   Route `GET /api/push-relay/enrollment-proof` to this analyzer without a login
+   wall, redirect, or response cache so the relay can verify the public origin.
+2. In CoreScope, open **Admin → Notifications → Mobile push**, choose a
+   relay and click **Enable**. **NodeScope** is the relay at
+   `https://push.nodescope.app`, for users of the NodeScope app. **Custom
+   relay** takes the HTTPS origin of any other relay that implements the push
+   relay contract; it reaches only the users of the app whose push
+   credentials it holds. CoreScope proves control of its public origin and
+   saves the verified enrollment on the server. Enter the relay's own public
+   origin, not an alias: the proof names the relay it was made for, and a
+   relay that sees a different origin rejects it ("The relay could not verify
+   this analyzer"). The same error appears when the relay is configured with
+   the wrong public origin.
+
+   To fix the relay in the server configuration instead, add a `pushRelay`
+   block with only an `origin` (and optionally `platforms`) inside
+   `userManagement.notifications`. The card then enrolls only with that relay.
+   A connected analyzer keeps using the relay it enrolled with.
+3. When the card shows **Connected**, users can enable watched-node alerts in
+   the relay's app, signed in to this analyzer.
+
+CoreScope keeps the enrollment credential in the private
+`<users.db path>.push-relay.json` file next to the account database.
+Keep it private and on persistent storage. If a connection attempt is
+interrupted, click **Enable** again with the same relay. CoreScope keeps the
+retry credential in a `<users.db path>.push-relay-pending-<hash>.json` file
+named after the relay, so each relay has its own.
+
+**Enroll manually**
+
+Use a one-time code if the relay operator has disabled self-service or the
+relay cannot reach the proof endpoint. The requests below go to the relay; the
+[contract](../specs/2026-11-22-push-relay-contract.md#manual) describes them.
+
+1. Set `userManagement.publicBaseUrl` to the analyzer's public HTTPS address.
+2. Ask the relay operator for a one-time enrollment code for that address's
+   origin (scheme, hostname and port if present).
+3. Send `POST /v1/analyzers/enroll` with
+   `{"code":"<enrollment-code>","request_id":"enrollment-1"}`.
+   HTTP 201 returns
+   `{"analyzer_id":"<analyzer-id>","sender_credential":"<sender-credential>"}`.
+4. Call `GET /v1/analyzer` with the sender credential as a bearer token.
+   HTTP 200 returns
+   `{"analyzer_id":"<analyzer-id>","origin":"https://analyzer.example.org","contract_version":1}`.
+   Verify these values against your enrollment and public origin.
+5. Add the block below inside `userManagement.notifications`, using the
+   returned ID for `analyzerId` and the relay's HTTPS origin for `origin`.
+   List the platforms available on the relay. Store the sender credential
+   in the service environment as `CORESCOPE_PUSH_RELAY_CREDENTIAL`.
+   Keep the credential out of the web customizer and logs.
+6. Restart CoreScope. Run one CoreScope notifier per analyzer account
+   database.
+7. Sign in to CoreScope and confirm that `GET /api/account/notifications`
+   includes `pushRelay` with the expected relay origin, analyzer ID
+   and platforms.
+
+```json
+"pushRelay": {
+  "origin": "https://push.example.org",
+  "analyzerId": "analyzer_id_from_enrollment",
+  "platforms": ["ios", "android"]
+}
+```
+
+**Test watched-node alerts**
+
+When CoreScope knows the node’s name, it sends it to the relay for the
+notification text. Unnamed nodes use generic wording.
+
+Users enable push in the app on each device. CoreScope uses the same
+watched-node offline and battery rules for push and email.
+
+A new analyzer database starts empty. Send a flood advert from the companion
+or repeater you want to watch so the analyzer learns its public key. The
+watch API returns HTTP 404 for an unknown node.
+
+Keep a live packet feed running while testing offline alerts. The notifier
+pauses offline checks when the newest packet is more than 30 minutes old or
+when no packets have arrived. Keep sending traffic from other nodes while
+the watched node is silent. A packet relayed through a repeater's hop prefix
+can count as hearing that repeater when the prefix uniquely identifies it in
+the analyzer's data. Leave out packets originated by the watched node and
+packets relayed through its prefix.
+
+The default silent thresholds are 72 hours for repeaters and rooms and
+24 hours for other nodes. For a quicker staging test, temporarily set the
+top-level `healthThresholds` values below and restart CoreScope. Keep each
+degraded threshold below its corresponding silent threshold so node health
+displays stay consistent. The example uses three minutes for degraded and
+six minutes for silent. Keep the feed running and allow time for the next
+notifier check. Remove the override and restart when testing is finished.
+
+```json
+"healthThresholds": {
+  "infraDegradedHours": 0.05,
+  "infraSilentHours": 0.1,
+  "nodeDegradedHours": 0.05,
+  "nodeSilentHours": 0.1
+}
+```
+
+**Pause or resume delivery**
+
+Open **Admin → Notifications → Mobile push** and click **Pause delivery**.
+CoreScope keeps the enrollment and device links. It drops queued push
+deliveries in its own queue and skips new push alerts during the pause.
+Alerts already handed to the relay may still arrive. Click **Resume delivery**
+to send future alerts. Email notifications continue during the pause.
+Keep the `<users.db path>.push-relay-lifecycle.json` file on persistent
+storage so a pause or pending disconnect survives a restart.
+
+**Revoke an analyzer**
+
+For a self-service enrollment, click **Disconnect relay** in the Mobile push
+card and confirm. CoreScope revokes the analyzer at the relay and removes
+its local enrollment and device links. After reconnecting, users need to
+enable watched-node alerts on their devices again. Email notifications continue.
+If the card shows **Disconnect pending**, delivery stays paused. Click
+**Retry disconnect** to finish removing the enrollment.
+
+For a manual enrollment, send `DELETE /v1/analyzer` to the relay with this
+analyzer's sender credential as a bearer token. HTTP 204 confirms revocation.
+Remove the `pushRelay` block and `CORESCOPE_PUSH_RELAY_CREDENTIAL`, then
+restart CoreScope.
+
+On every start with user management enabled and a relay enrollment in
+place, CoreScope removes stored device links for any other analyzer. It
+keeps the enrolled analyzer's links even when notifications are disabled.
+With no enrollment at all, it removes nothing and push stays off, so a
+configuration mistake can't unlink every device. Push deliveries that were
+already queued also stay in `notification_push_jobs` until the next
+enrollment or a disconnect; nothing new is queued meanwhile. Disconnect relay
+removes the links and the queue.
+If cleanup fails, CoreScope logs the error, continues starting and retries
+on the next start.
+
+While the old configuration is still running, delivery attempts for the
+revoked analyzer log `notification relay returned HTTP 410` and CoreScope
+drops those push jobs. Configured email notifications continue throughout.
+
 ### Companion linking (CoreDrive RX)
 
 With user management on, a user logs in from the CoreDrive RX app with their email and password.
 RX then holds a **device token** instead of a cookie: it shows under *My account, Devices* as
 "CoreDrive RX – <device name>", lasts 90 days from its last use, and *Log out* there revokes it.
 The token is limited to the account routes RX needs (`/api/auth/me`, `/api/auth/logout`,
-`/api/account/settings`, `/api/account/companions*`); anything else answers 403.
+`/api/account/settings`, `/api/account/companions*`); anything else answers 403. Other apps can
+ask for other scopes instead (see *Repeater info, Mobile apps*).
 
 RX then links the companion it is connected to: the companion signs a server challenge with its
 own key, so only whoever holds the device can link it. The newest proof wins: a companion that
@@ -326,6 +641,56 @@ coverage counts as the owner's (*My coverage* on the coverage page). Links are p
   everything from RX builds without account support: upgrade the RX clients first. See
   [Client RX Coverage, Linked companions only](../client-rx-coverage.md#linked-companions-only-optional).
 
+### Repeater info
+
+With user management on, a repeater's node page has a *Repeater info* section: antenna height,
+antenna gain, status (active, maintenance, decommissioned), power (mains, battery, solar) and
+free notes (500 characters). There is no separate switch: it is on whenever `userManagement` is
+enabled.
+
+- **Who may edit:** a repeater nobody claimed can be edited by any logged-in active user. Once
+  it has claimers, only its active claimers can. Admins can always edit. An unchanged save
+  writes nothing.
+- **Public names:** the display names of the claimers, and of the user who made the last edit,
+  are shown to every visitor. Email addresses never are. Claims of a disabled user are kept
+  but hidden and do not count, so a repeater whose only claimer is disabled is open again.
+- **Audit log:** edits are recorded as `repeater.edit` (with the old and new value of each
+  changed field), claims as `repeater.claim` and `repeater.unclaim`.
+- **My repeaters:** *My account, My repeaters* lists the repeaters you claimed, silent ones
+  first: when each was last heard (by the same rule as the node pages), its saved status, who
+  else maintains it, and an *Unclaim* button. A repeater silent longer than
+  `retention.nodeDays`, which the analyzer moves to its inactive nodes, stays listed by name as
+  silent with its last advert. A repeater the analyzer has no record of at all is listed as no
+  longer in the database until you unclaim it. Deep link: `#/account?section=repeaters`.
+- **Removing a claim:** *Admin, Users*, open the user, *Remove* next to the claim. Admins use
+  this when a claimer left or claimed a repeater that is not theirs.
+- **Mobile apps:** an app logs in at `POST /api/auth/device-token` like CoreDrive RX, but asks
+  for the scopes it needs: `repeater:claim` to claim a repeater and remove its own claim,
+  `repeater:edit` to edit details (still only where the account may edit, as above). Either
+  scope also lets the app read the account's own *My repeaters* list
+  (`GET /api/account/repeaters`). The token shows under *My account, Devices*, and its claims and edits are recorded with `via: device`.
+  Admin claim removal stays in the browser. There is no separate switch. An admin's
+  `repeater:edit` token can edit the details of every repeater, as an admin can in the browser,
+  for as long as the token lives (90 days, renewed with use); log it out under *Devices* when the
+  device is lost or changes hands.
+- **Edits from two places:** each save of the details counts up a `revision`. The node page and
+  an app both send the revision they started from, and if someone saved in between, CoreScope
+  refuses the save and returns the current details instead of overwriting them. The node page
+  keeps what you typed and shows the saved values under the form: *Save* again replaces them,
+  *Cancel* keeps them.
+
+### Observer MQTT logins (optional)
+
+`userManagement.observerLogins` lets every user request a personal MQTT login for their observers,
+generated by CoreScope and sent only by mail, in place of the shared broker login. A login may
+publish only under the observers bound to its user; an observer is bound on its first publish
+with that login. The broker (EMQX) checks each connect and publish with CoreScope over HTTP and
+keeps handling the shared login and bridges itself, also while CoreScope is down. Users find it
+under *My account, Observer MQTT login*, admins under *Admin, Observer logins*.
+
+Configuration, the EMQX setup and the migration steps: [Personal MQTT logins for
+observers](../observer-mqtt-logins.md).
+
 ### Backups
 
 `users.db` holds password hashes and addresses. The server keeps its own snapshots of
@@ -345,6 +710,9 @@ server's user only yourself (`chmod 700 <dir>`).
 A deleted account, including one the user deleted themselves, stays in the snapshots
 for up to `keep` days (one snapshot a day), and in every downloaded copy until you
 delete that copy.
+
+Snapshots and downloads also contain users' Pushover user keys in plain text, if
+Pushover is set up. Keep them as private as the database itself.
 
 ```json
 "userManagement": {
@@ -370,7 +738,11 @@ The analyzer database has its own backup route, `GET /api/backup`.
 - old passwords of users who changed them since;
 - sessions that were logged out or revoked since (valid again until they expire, for
   anyone who still holds the cookie);
-- activation, reset and email change links used since (valid again until they expire).
+- activation, reset and email change links used since (valid again until they expire);
+- with observer logins on: logins revoked since (they authenticate again), the username and
+  password from before a reissue (the reissued ones stop working), and the observer bindings
+  of the snapshot. Check *Admin, Observer logins* after a restore and revoke or reissue
+  where needed.
 
 The audit log is replaced too, so note the deletions before you overwrite it.
 
@@ -446,6 +818,11 @@ version N is newer than this binary supports"): run that version or newer. Delet
   not a node to monitor. The app shows
   under *Devices* as "CoreDrive RX – <device name>"; *Log out* there signs the app out.
   *Unlink* removes the link; the coverage it already collected stays on the map. On the coverage page, *My coverage* shows only what your linked companions heard.
+- **Repeater info:** on a repeater's page, *Repeater info* shows what the community knows
+  about it. *Claim this repeater* says you operate it; after that only you (and the other
+  claimers and admins) can edit it. An unclaimed repeater can be edited by any logged-in
+  user. Your display name is public next to your claims and edits, your email address is
+  not. *Unclaim* removes your claim.
 - **Never synced:** channel keys and decrypted messages, the API key, panel and column
   sizes, collapsed panels and map positions. They stay in the browser where you set them.
 - **Logging out** asks whether to keep your settings on this device (the default) or

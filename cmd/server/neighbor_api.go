@@ -283,7 +283,7 @@ func (s *Server) handleNeighborGraph(w http.ResponseWriter, r *http.Request) {
 			minScore = f
 		}
 	}
-	region := r.URL.Query().Get("region")
+	region := strings.Join(normalizeRegionCodes(r.URL.Query().Get("region")), ",")
 	roleFilter := strings.ToLower(r.URL.Query().Get("role"))
 
 	// #1481 P0-1: serve the default-shape request from the atomic-pointer
@@ -335,16 +335,30 @@ func (s *Server) buildDefaultNeighborGraphResponse() NeighborGraphResponse {
 // pipeline previously inlined in handleNeighborGraph.
 func (s *Server) computeNeighborGraphResponse(minCount int, minScore float64, region, roleFilter string) NeighborGraphResponse {
 	graph := s.getNeighborGraph()
-	allEdges := graph.AllEdges()
 	now := time.Now()
 
 	// Resolve region observers if filtering.
 	var regionObs map[string]bool
 	if region != "" && s.store != nil {
-		regionObs = s.store.resolveRegionObservers(region)
+		// Edges key observers by lower-case ID (buildFromStore lower-cases
+		// them, #562), while observers.id is stored as reported, usually
+		// upper case: compare like with like, or every region filter returns
+		// an empty graph.
+		if ids := s.store.resolveRegionObservers(region); ids != nil {
+			regionObs = make(map[string]bool, len(ids))
+			for id := range ids {
+				regionObs[strings.ToLower(id)] = true
+			}
+		}
 	}
 
-	nodeMap := s.buildNodeInfoMap()
+	// An explicit region with no observers cannot contribute any edges.
+	var allEdges []*NeighborEdge
+	var nodeMap map[string]nodeInfo
+	if region == "" || len(regionObs) > 0 {
+		allEdges = graph.AllEdges()
+		nodeMap = s.buildNodeInfoMap()
+	}
 	nodeSet := make(map[string]bool)
 	var filteredEdges []GraphEdge
 	ambiguousCount := 0

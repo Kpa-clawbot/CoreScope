@@ -27,6 +27,15 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
+// finishIngestStartup keeps required migrations ahead of ingestion, but lets
+// buffered writes use the writer gaps between packet-retention batches.
+// The sweep stays synchronous: this introduces no background shutdown owner.
+func finishIngestStartup(store *Store, ready func(), prunePackets func() (int64, error)) (int64, error) {
+	store.WaitForAsyncMigrations()
+	ready()
+	return prunePackets()
+}
+
 func main() {
 	// pprof profiling — off by default, enable with ENABLE_PPROF=true
 	if os.Getenv("ENABLE_PPROF") == "true" {
@@ -131,6 +140,19 @@ func main() {
 	// set grows. Built here so the approved-channels refresh can kick it;
 	// started below, once the write path is ready.
 	keyBackfill := newKeyBackfiller(store, keySet, regionSet)
+
+	// #2107: catalogue names that stored traffic confirms, as the lowest key
+	// tier. Promoted keys are put in force before ingest starts, so they do
+	// not depend on the catalogue being reachable; the fetch and the gates
+	// run later in the background.
+	var catalogKeys *catalogKeyWorker
+	if cfg.CatalogKeysEnabled() {
+		catalogKeys = newCatalogKeyWorker(store, cfg.CatalogKeysSettings(), keySet, regionSet, keyBackfill.Kick)
+		if err := catalogKeys.apply(context.Background()); err != nil {
+			log.Printf("[catalog] loading promoted keys: %v", err)
+		}
+		log.Printf("[catalog] catalogue key tier enabled: %s, refreshing every %v", cfg.CatalogKeysSettings().url, cfg.CatalogKeysSettings().refresh)
+	}
 	if cfg.ApprovedChannelsEnabled() {
 		go func() {
 			t := time.NewTicker(approvedChannelsRefresh)
@@ -174,6 +196,7 @@ func main() {
 		// registration across reconnects returns the same state so
 		// counters accumulate across the process lifetime.
 		status := RegisterSourceStatus(tag, source.Broker)
+		subs := &subscriptionManager{}
 
 		opts.SetOnConnectHandler(func(c mqtt.Client) {
 			log.Printf("MQTT [%s] connected to %s as client %s", tag, source.Broker, opts.ClientID)
@@ -187,19 +210,15 @@ func main() {
 			if len(topics) == 0 {
 				topics = []string{"meshcore/#"}
 			}
-			for _, t := range topics {
-				token := c.Subscribe(t, 0, nil)
-				token.Wait()
-				if token.Error() != nil {
-					log.Printf("MQTT [%s] subscribe error for %s: %v", tag, t, token.Error())
-				} else {
-					log.Printf("MQTT [%s] subscribed to %s", tag, t)
-				}
-			}
+			// Checks SUBACK return codes and retries rejected
+			// subscriptions; supersedes retry loops from the previous
+			// connection (see subscribe_retry.go).
+			subs.start(c, tag, topics)
 		})
 
 		opts.SetConnectionLostHandler(func(c mqtt.Client, err error) {
 			log.Printf("MQTT [%s] disconnected from %s: %v", tag, source.Broker, err)
+			subs.stop()
 			status.MarkDisconnect(time.Now(), err)
 		})
 
@@ -314,14 +333,8 @@ func main() {
 	// Packet (transmissions) retention: previously lived in cmd/server,
 	// moved to ingestor in #1283 to eliminate cross-process write
 	// contention (SQLITE_BUSY). 0 = disabled.
+	// The initial sweep runs after the ingestion gate opens below.
 	packetDays := cfg.PacketDaysOrZero()
-	if packetDays > 0 {
-		if n, err := store.PruneOldPackets(packetDays); err != nil {
-			log.Printf("[prune] error: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d transmissions older than %d days", n, packetDays)
-		}
-	}
 
 	// Keep observation_hops bounded to its window (no-op when the index is off).
 	if n, err := store.TrimObservationHops(); err != nil {
@@ -391,12 +404,23 @@ func main() {
 	vacuumPages := cfg.IncrementalVacuumPages()
 	store.RunIncrementalVacuum(vacuumPages)
 
-	// Gate open: the synchronous startup writes above cannot return until the
-	// single SQLite writer is free, which means any blocking async migration
-	// (e.g. the CREATE INDEX) has finished. WaitForAsyncMigrations() makes that
-	// explicit. Now drain everything the subscription buffered during startup.
-	store.WaitForAsyncMigrations()
-	ingestBuffer.Ready()
+	// Keep all required startup work ahead of the gate. Packet retention is
+	// already chunked and yields the writer between batches; open ingestion
+	// first so buffered MQTT work can actually use those gaps (#2325).
+	if n, err := finishIngestStartup(store, func() {
+		ingestBuffer.Ready()
+		if d := ingestBuffer.Dropped(); d > 0 {
+			log.Printf("[ingest-buffer] write path ready; draining backlog (dropped %d during startup — consider raising ingestBufferSize)", d)
+		} else {
+			log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
+		}
+	}, func() (int64, error) {
+		return store.PruneOldPackets(packetDays)
+	}); err != nil {
+		log.Printf("[prune] error: %v", err)
+	} else if n > 0 {
+		log.Printf("[prune] startup pruned %d transmissions older than %d days", n, packetDays)
+	}
 	// History recovery must not join the startup readiness wait above.
 	// Its known evidence is a lower bound: old UPSERTs erased some frames.
 	evidenceCtx, stopEvidenceBackfill := context.WithCancel(context.Background())
@@ -410,14 +434,12 @@ func main() {
 	keyBackfillCtx, stopKeyBackfill := context.WithCancel(context.Background())
 	defer stopKeyBackfill()
 	keyBackfillDone := keyBackfill.Start(keyBackfillCtx)
+	if catalogKeys != nil {
+		catalogKeys.Start(keyBackfillCtx)
+	}
 	// After the gate: ingest is live, the backfill yields to it between chunks.
 	// No-op when the index is off or already covers its window.
 	store.ScheduleObservationHopsBackfill()
-	if d := ingestBuffer.Dropped(); d > 0 {
-		log.Printf("[ingest-buffer] write path ready; draining backlog (dropped %d during startup — consider raising ingestBufferSize)", d)
-	} else {
-		log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
-	}
 
 	// Daily ticker for node retention
 	retentionTicker := time.NewTicker(1 * time.Hour)
@@ -998,6 +1020,11 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	// does not apply.
 	if len(parts) >= 4 && parts[3] == "neighbors" {
 		handleNeighborsReport(store, tag, parts[2], msg)
+		// #2270/#2271: keep the report itself for the observer pages. A
+		// retained replay must not pose as a fresh report.
+		if err := store.UpsertNeighborReport(clampObserverField(parts[2], maxObserverIDLen), msg, m.Retained(), time.Now()); err != nil {
+			log.Printf("MQTT [%s] neighbors report store error: %v", tag, err)
+		}
 		return
 	}
 
@@ -1033,6 +1060,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		// (which can be stale/skewed even when well-formed). See #1465.
 		if err := store.UpsertObserverAt(observerID, name, iata, meta, ""); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
+		}
+		if err := store.RecordObserverRadios(observerID, extractRadioReports(msg), time.Now()); err != nil {
+			log.Printf("MQTT [%s] observer radio history error: %v", tag, err)
 		}
 		// Insert metrics sample from status message
 		if meta != nil {
@@ -1161,6 +1191,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 		if v, ok := msg["origin"].(string); ok {
 			mqttMsg.Origin = v
+		}
+		if v, ok := msg["rx_radio_id"].(string); ok {
+			mqttMsg.RxRadioID = clampObserverField(strings.TrimSpace(v), maxRadioIDLen)
 		}
 
 		// For ADVERT packets with known coordinates, enforce geo_filter before
@@ -1925,24 +1958,45 @@ func matchingRegions(regionKeys map[string][]byte, payloadType byte, payloadRaw 
 	if code1 == "0000" || len(regionKeys) == 0 || len(payloadRaw) == 0 {
 		return nil
 	}
+	want, ok := parseCode1(code1)
+	if !ok {
+		return nil
+	}
 	var matched []string
+	var sum [sha256.Size]byte
+	pt := [1]byte{payloadType}
 	for name, key := range regionKeys {
 		mac := hmac.New(sha256.New, key)
-		mac.Write([]byte{payloadType})
+		mac.Write(pt[:])
 		mac.Write(payloadRaw)
-		hmacBytes := mac.Sum(nil)
-		code := uint16(hmacBytes[0]) | uint16(hmacBytes[1])<<8
-		if code == 0 {
-			code = 1
-		} else if code == 0xFFFF {
-			code = 0xFFFE
-		}
-		codeBytes := [2]byte{byte(code & 0xFF), byte(code >> 8)}
-		if strings.ToUpper(hex.EncodeToString(codeBytes[:])) == code1 {
+		if regionCode(mac.Sum(sum[:0])) == want {
 			matched = append(matched, name)
 		}
 	}
 	return matched
+}
+
+// regionCode is the 16-bit transport code an HMAC-SHA256 sum yields: its
+// first two bytes, little-endian, with 0000 and FFFF clamped because the
+// firmware reserves them (TransportKeyStore.cpp, calcTransportCode).
+func regionCode(sum []byte) uint16 {
+	code := uint16(sum[0]) | uint16(sum[1])<<8
+	if code == 0 {
+		code = 1
+	} else if code == 0xFFFF {
+		code = 0xFFFE
+	}
+	return code
+}
+
+// parseCode1 turns code1 as the decoder reports it (the two code bytes in
+// wire order, as hex) into the value regionCode returns.
+func parseCode1(code1 string) (uint16, bool) {
+	b, err := hex.DecodeString(code1)
+	if err != nil || len(b) != 2 {
+		return 0, false
+	}
+	return uint16(b[0]) | uint16(b[1])<<8, true
 }
 
 // Version info (set via ldflags)

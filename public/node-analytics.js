@@ -1,7 +1,6 @@
 /* === CoreScope — node-analytics.js === */
 'use strict';
 (function () {
-  const PAYLOAD_LABELS = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 11: 'Control' };
   const CHART_COLORS = ['#4a9eff', '#ff6b6b', '#51cf66', '#fcc419', '#cc5de8', '#20c997', '#ff922b', '#845ef7', '#f06595', '#339af0'];
   const GRADE_COLORS = { A: '#51cf66', 'A-': '#51cf66', 'B+': '#339af0', B: '#339af0', C: '#fcc419', D: '#ff6b6b' };
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -60,6 +59,38 @@
   }
   window.NodeAnalyticsCoverage = { notice: coverageNotice, rateText: rateText };
 
+  // The server sends only the hours that hold packets. Put every hour of the
+  // covered window (dataFrom when partial, else from) on the axis, silent
+  // ones as 0, or an outage collapses into two neighbouring bars. Above
+  // DAY_BUCKETS_ABOVE_HOURS the hours are summed per UTC day: 337 hourly bars
+  // (14 days in memory) are about 1.5 px wide and a quiet node looks empty.
+  const DAY_BUCKETS_ABOVE_HOURS = 8 * 24;
+  function fillTimeline(tl, tr) {
+    if (!tr || !tr.to) return tl;
+    const start = Date.parse(tr.dataFrom || tr.from);
+    const end = Date.parse(tr.to);
+    if (isNaN(start) || isNaN(end) || end < start) return tl;
+    const HOUR = 3600000;
+    const daily = (end - start) / HOUR > DAY_BUCKETS_ABOVE_HOURS;
+    // Rows from older ingestors carry "2006-01-02 15:04:05", so their bucket
+    // has a space where the ISO key has a T.
+    const key = iso => daily ? iso.slice(0, 10) + 'T00:00:00Z' : iso.slice(0, 13) + ':00:00Z';
+    const byKey = {};
+    tl.forEach(b => {
+      const k = key(String(b.bucket).replace(' ', 'T'));
+      const c = b.certain == null ? b.count : b.certain;
+      const cur = byKey[k];
+      byKey[k] = cur ? { bucket: k, count: cur.count + b.count, certain: cur.certain + c }
+        : { bucket: k, count: b.count, certain: c };
+      if (daily) byKey[k].day = true;
+    });
+    for (let ms = Math.floor(start / HOUR) * HOUR; ms <= end; ms += HOUR) {
+      const k = key(new Date(ms).toISOString());
+      if (!byKey[k]) byKey[k] = daily ? { bucket: k, count: 0, certain: 0, day: true } : { bucket: k, count: 0, certain: 0 };
+    }
+    return Object.keys(byKey).sort().map(k => byKey[k]);
+  }
+
   // #2260: split each timeline bucket into packets that can only be this
   // node (certain) and packets attributed to it through a hop prefix it
   // shares with other nodes (uncertain). A server without the certain field
@@ -74,7 +105,131 @@
     });
     return { certain, uncertain };
   }
-  window.NodeAnalyticsTimeline = { series: timelineSeries };
+  window.NodeAnalyticsTimeline = { series: timelineSeries, fill: fillTimeline };
+
+  // "Heard by observers": one row per fixed observer that heard this node
+  // itself in the window (heardBy from the analytics API).
+  const HEARD_ROWS = 10;
+  const HEARD_CHANGE_DB = 3;
+  const HEARD_SCALE_DB = 20;
+
+  function stripPct(v) {
+    return Math.max(0, Math.min(100, (v + HEARD_SCALE_DB) / (2 * HEARD_SCALE_DB) * 100));
+  }
+
+  function changeCell(recent, earlier) {
+    if (recent == null || earlier == null) return { text: '', cls: '' };
+    const d = recent - earlier;
+    if (Math.abs(d) < HEARD_CHANGE_DB) return { text: '=', cls: '' };
+    return { text: (d > 0 ? '+' : '') + d.toFixed(1), cls: d > 0 ? 'status-ok' : 'status-warn' };
+  }
+
+  function dotClass(median) {
+    if (median == null) return '';
+    if (median >= 0) return 'na-heard-good';
+    if (median >= -10) return 'na-heard-fair';
+    return 'na-heard-weak';
+  }
+
+  function dbText(v) {
+    return v == null ? '' : Number(v).toFixed(1) + ' dB';
+  }
+
+  function heardStrip(r) {
+    if (r.medianSnr == null) return '';
+    const lo = stripPct(r.p10Snr), hi = stripPct(r.p90Snr);
+    return '<div class="na-heard-strip" title="' + escapeHtml('p10 ' + dbText(r.p10Snr) + ', median ' + dbText(r.medianSnr) + ', p90 ' + dbText(r.p90Snr)) + '">' +
+      '<span class="na-heard-zero"></span>' +
+      '<span class="na-heard-range" style="left:' + lo.toFixed(1) + '%;width:' + (hi - lo).toFixed(1) + '%"></span>' +
+      '<span class="na-heard-dot ' + dotClass(r.medianSnr) + '" style="left:' + stripPct(r.medianSnr).toFixed(1) + '%"></span>' +
+      '</div>';
+  }
+
+  function mobileGroup(m, pubkey) {
+    if (!m) return '';
+    const parts = [m.receptions + ' reception' + (m.receptions === 1 ? '' : 's'), m.receivers + ' receiver' + (m.receivers === 1 ? '' : 's')];
+    if (m.medianSnr != null) parts.push('median ' + dbText(m.medianSnr));
+    if (m.maxDistanceKm != null) parts.push('furthest ' + Number(m.maxDistanceKm).toFixed(1) + ' km');
+    return '<details class="na-heard-mobile"><summary>Mobile receptions (' + m.receptions + ')</summary>' +
+      '<div class="na-heard-mobile-row">' + escapeHtml(parts.join(' · ')) +
+      ' · <a href="#/nodes/' + encodeURIComponent(pubkey) + '/reach">Reach</a></div>' +
+      '<div class="analytics-chart-desc">Phones with a companion radio that heard this node directly. Not part of the stats above.</div>' +
+      '</details>';
+  }
+
+  function snrDistributionHtml(trend) {
+    const min = -30, max = 30, step = 5;
+    // The two end bins hold readings outside the half-open range [min, max).
+    const bins = new Array((max - min) / step + 2).fill(0);
+    let total = 0;
+    for (const sample of Array.isArray(trend) ? trend : []) {
+      const raw = sample?.snr;
+      const snr = typeof raw === 'string' && /^[\d.e+-]+$/i.test(raw.trim()) ? Number(raw) : raw;
+      if (!Number.isFinite(snr)) continue;
+      const i = 1 + Math.floor(snr / step) - min / step;
+      bins[Math.max(0, Math.min(i, bins.length - 1))]++;
+      total++;
+    }
+
+    const peak = Math.max(...bins);
+    const rows = total ? bins.map((count, i) => {
+      const lower = min + (i - 1) * step;
+      let interval = lower + ' to under ' + (lower + step);
+      if (i === 0) interval = 'Below ' + min;
+      if (i === bins.length - 1) interval = max + ' and above';
+      return `<tr><th scope="row">${interval}</th><td><div class="na-snr-count"><span aria-hidden="true" style="width:${100 * count / peak}%"></span>${count}</div></td></tr>`;
+    }).join('') : '';
+    const summary = total ? total + (total === 1 ? ' sample' : ' samples') + ' in this window.' : 'No direct SNR samples in this window.';
+    return `<section class="na-snr" aria-labelledby="naSnrTitle"><h5 id="naSnrTitle">Direct SNR distribution</h5>
+      <p class="analytics-chart-desc">${summary} CoreScope keeps recent direct receptions per fixed observer. The chart shows up to the 500 newest retained SNR readings in the selected window.</p>
+      ${rows ? `<table tabindex="0" aria-labelledby="naSnrTitle"><thead><tr><th scope="col">SNR interval (dB)</th><th scope="col">Samples</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    </section>`;
+  }
+
+  function heardByHtml(data, opts) {
+    const pubkey = opts.pubkey;
+    const rows = data.heardBy || [];
+    const nodeLink = '<a href="#/nodes/' + encodeURIComponent(pubkey) + '?section=node-observers">Heard By, direct</a>';
+    let body;
+    if (!rows.length) {
+      body = '<div class="na-heard-empty">No observer heard this node directly in this window. ' +
+        'Only a zero-hop advert or a flood packet whose last hop names this node with 2 or more bytes, shared with no other node, proves who was heard. ' +
+        'An empty list is missing evidence, not proof of missing coverage.</div>';
+    } else {
+      const withChange = rows.some(r => r.recentMedianSnr != null);
+      body = '<div class="analytics-table-scroll"><table class="na-heard-table">' +
+        '<thead><tr><th scope="col">Observer</th><th scope="col" class="num">Receptions</th>' +
+        '<th scope="col">SNR, -20 to +20 dB (bar p10 to p90, dot median)</th><th scope="col" class="num">Median</th>' +
+        (withChange ? '<th scope="col" class="num" title="Median of the last 24 h minus the median of the rest of the window">24 h change</th>' : '') +
+        '</tr></thead><tbody>' +
+        rows.map((r, i) => {
+          const c = changeCell(r.recentMedianSnr, r.earlierMedianSnr);
+          return '<tr data-testid="heard-by-row"' + (i >= HEARD_ROWS ? ' hidden' : '') + '>' +
+            '<td><a href="#/observers/' + encodeURIComponent(r.observer_id) + '">' + escapeHtml(r.observer_name || r.observer_id) + '</a></td>' +
+            '<td class="num">' + r.count + '</td>' +
+            '<td class="na-heard-strip-cell">' + heardStrip(r) + '</td>' +
+            '<td class="num">' + dbText(r.medianSnr) + '</td>' +
+            (withChange ? '<td class="num ' + c.cls + '">' + c.text + '</td>' : '') +
+            '</tr>';
+        }).join('') +
+        '</tbody></table></div>' +
+        (rows.length > HEARD_ROWS ? '<button type="button" class="na-heard-showall" data-action="heard-show-all">Show all ' + rows.length + '</button>' : '');
+    }
+    return body +
+      '<div class="analytics-chart-desc">Same evidence as the node page’s ' + nodeLink + ' table.</div>' +
+      snrDistributionHtml(data.snrTrend) +
+      mobileGroup(data.mobileReceptions, pubkey);
+  }
+
+  // Signal Grade comes from the direct observers' medians; without one the
+  // server's "D" means no evidence, not a bad signal. color null = grade colour.
+  function gradeView(data) {
+    const has = (data.heardBy || []).some(r => r.medianSnr != null);
+    if (!has) return { text: 'n/a', color: 'var(--text-muted)' };
+    return { text: data.computedStats.signalGrade, color: null };
+  }
+
+  window.NodeAnalyticsHeardBy = { html: heardByHtml, stripPct, changeCell, dotClass, gradeView };
 
   async function loadAnalytics(container, pubkey, days) {
     const gen = viewGeneration();
@@ -99,6 +254,7 @@
 
     const n = data.node;
     const s = data.computedStats;
+    const grade = gradeView(data);
     const nodeName = escapeHtml(n.name || n.public_key.slice(0, 12));
 
     container.innerHTML = `
@@ -125,8 +281,8 @@
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Signal Grade</div>
-            <div class="analytics-stat-value" style="color:${GRADE_COLORS[s.signalGrade]||'var(--text)'}">${s.signalGrade}</div>
-            <div class="analytics-stat-desc">A–F based on average SNR across all observers</div>
+            <div class="analytics-stat-value" style="color:${grade.color || GRADE_COLORS[grade.text] || 'var(--text)'}">${grade.text}</div>
+            <div class="analytics-stat-desc">From the median SNR of each observer that heard this node directly; each observer counts once</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Packets / Day</div>
@@ -136,7 +292,7 @@
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Observers</div>
             <div class="analytics-stat-value">${s.uniqueObservers}</div>
-            <div class="analytics-stat-desc">Distinct stations that heard this node</div>
+            <div class="analytics-stat-desc">Fixed observers that heard this node directly</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Relay %</div>
@@ -156,20 +312,15 @@
             <div class="analytics-chart-desc">Packet count per time bucket. Certain: can only be this node. Uncertain: a hop prefix this node shares with others, so possibly another node.</div>
             <canvas id="activityChart" role="img" aria-label="Activity timeline chart"></canvas>
           </div>
-          <div class="analytics-chart-card">
-            <h4>SNR Trend</h4>
-            <div class="analytics-chart-desc">Signal-to-noise ratio over time — higher is better reception</div>
-            <canvas id="snrChart" role="img" aria-label="SNR trend chart"></canvas>
+          <div class="analytics-chart-card full" id="heardByCard">
+            <h4>Heard by observers</h4>
+            <div class="analytics-chart-desc">Fixed observers that received this node's own transmissions in this window, with the spread of their SNR. Relayed copies are left out: they measure the relay, not this node.</div>
+            <div id="heardByBody">${heardByHtml(data, { pubkey: n.public_key })}</div>
           </div>
           <div class="analytics-chart-card">
             <h4>Packet Types</h4>
             <div class="analytics-chart-desc">Breakdown of advert, position, text, and other packet types</div>
             <canvas id="packetTypeChart" role="img" aria-label="Packet types chart"></canvas>
-          </div>
-          <div class="analytics-chart-card">
-            <h4>Observer Coverage</h4>
-            <div class="analytics-chart-desc">Which stations hear this node and how often</div>
-            <canvas id="observerChart" role="img" aria-label="Observer coverage chart"></canvas>
           </div>
           <div class="analytics-chart-card">
             <h4>Hop Distribution</h4>
@@ -200,7 +351,7 @@
               <tbody>${data.peerInteractions.map(p => `<tr>
                 <td><a href="#/nodes/${encodeURIComponent(p.peer_key)}" style="color:var(--link-color)">${escapeHtml(p.peer_name)}</a></td>
                 <td>${p.messageCount}</td>
-                <td>${timeAgo(p.lastContact)}</td>
+                <td>${renderTimestampHtml(p.lastContact)}</td>
               </tr>`).join('')}</tbody>
             </table></div>
           </div>` : ''}
@@ -211,15 +362,20 @@
     container.querySelectorAll('#timeRangeBtns button').forEach(btn => {
       btn.addEventListener('click', () => {
         const d = Number(btn.dataset.days);
+        if (window.URLState) history.replaceState(null, '', URLState.updateHashParams({ days: d === 7 ? null : d }, location.hash));
         loadAnalytics(container, pubkey, d);
       });
     });
 
     // Build charts
     buildActivityChart(data);
-    buildSnrChart(data);
     buildPacketTypeChart(data);
-    buildObserverChart(data);
+    const heardBody = document.getElementById('heardByBody');
+    if (heardBody) heardBody.addEventListener('click', e => {
+      if (!e.target.closest('[data-action="heard-show-all"]')) return;
+      heardBody.querySelectorAll('tr[hidden]').forEach(tr => tr.removeAttribute('hidden'));
+      e.target.closest('[data-action="heard-show-all"]').remove();
+    });
     buildHopChart(data);
     buildHeatmap(data);
     loadBatteryChart(pubkey, currentDays, isCurrent);
@@ -229,7 +385,7 @@
   function buildActivityChart(data) {
     const ctx = document.getElementById('activityChart');
     if (!ctx) return;
-    const tl = data.activityTimeline;
+    const tl = fillTimeline(data.activityTimeline, data.timeRange);
     const series = timelineSeries(tl);
     const style = getComputedStyle(document.documentElement);
     const certainColor = style.getPropertyValue('--accent').trim();
@@ -238,6 +394,9 @@
       type: 'bar',
       data: {
         labels: tl.map(b => {
+          // A day bucket is a UTC day: label it by its date, a local time
+          // of its midnight would read as one hour.
+          if (b.day) return b.bucket.slice(0, 10) + ' UTC';
           const d = new Date(b.bucket);
           return (typeof formatChartAxisLabel === 'function') ? formatChartAxisLabel(d, currentDays <= 3) : (currentDays <= 3 ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }));
         }),
@@ -251,38 +410,6 @@
     charts.push(c);
   }
 
-  function buildSnrChart(data) {
-    const ctx = document.getElementById('snrChart');
-    if (!ctx) return;
-    // Group by observer
-    const byObs = {};
-    data.snrTrend.forEach(p => {
-      const key = p.observer_id || 'unknown';
-      if (!byObs[key]) byObs[key] = { name: p.observer_name || key, points: [] };
-      byObs[key].points.push({ x: new Date(p.timestamp), y: p.snr });
-    });
-    const datasets = Object.values(byObs).map((obs, i) => ({
-      label: obs.name, data: obs.points.map(p => p.y), borderColor: CHART_COLORS[i % CHART_COLORS.length],
-      backgroundColor: 'transparent', pointRadius: 1, borderWidth: 1.5, tension: 0.3
-    }));
-    // Use labels from the observer with most points
-    const longestObs = Object.values(byObs).sort((a, b) => b.points.length - a.points.length)[0];
-    const labels = longestObs ? longestObs.points.map(p => {
-      const d = p.x;
-      return (typeof formatChartAxisLabel === 'function') ? formatChartAxisLabel(d, false) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }) : [];
-    const c = new Chart(ctx, {
-      type: 'line',
-      data: { labels, datasets },
-      options: {
-        responsive: true,
-        scales: { x: { display: false }, y: { title: { display: true, text: 'SNR (dB)' } } },
-        plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } } }
-      }
-    });
-    charts.push(c);
-  }
-
   function buildPacketTypeChart(data) {
     const ctx = document.getElementById('packetTypeChart');
     if (!ctx) return;
@@ -290,29 +417,10 @@
     const c = new Chart(ctx, {
       type: 'doughnut',
       data: {
-        labels: items.map(i => PAYLOAD_LABELS[i.payload_type] || 'Type ' + i.payload_type),
+        labels: items.map(i => window.PayloadLabels.api.displayName(i.payload_type)),
         datasets: [{ data: items.map(i => i.count), backgroundColor: items.map((_, i) => CHART_COLORS[i % CHART_COLORS.length]) }]
       },
       options: { responsive: true, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } } } }
-    });
-    charts.push(c);
-  }
-
-  function buildObserverChart(data) {
-    const ctx = document.getElementById('observerChart');
-    if (!ctx) return;
-    const obs = data.observerCoverage;
-    const c = new Chart(ctx, {
-      type: 'bar',
-      data: {
-        labels: obs.map(o => (o.observer_name || o.observer_id || '?').slice(0, 20)),
-        datasets: [{ label: 'Packets', data: obs.map(o => o.packetCount), backgroundColor: obs.map(o => {
-          const snr = o.avgSnr || 0;
-          const alpha = Math.min(1, Math.max(0.3, snr / 20));
-          return `rgba(74,158,255,${alpha})`;
-        }) }]
-      },
-      options: { indexAxis: 'y', responsive: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
     });
     charts.push(c);
   }
@@ -379,14 +487,16 @@
     const thr = (data && data.thresholds) || { low_mv: 3300, critical_mv: 3000 };
 
     if (badge) {
-      const STATUS_COLOR = { ok: '#51cf66', low: '#fcc419', critical: '#ff6b6b', unknown: 'var(--text-muted)' };
+      const STATUS_COLOR = { ok: 'var(--success)', low: 'var(--warning)', critical: 'var(--danger)', unknown: 'var(--text-muted)' };
       const label = data && data.status === 'ok' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-battery-high"/></svg> OK'
         : data && data.status === 'low' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Low'
         : data && data.status === 'critical' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-battery-low"/></svg> Critical'
         : 'No data';
-      const mv = data && data.latest_mv ? ' · ' + data.latest_mv + ' mV' : '';
-      badge.textContent = label + mv;
-      badge.style.color = STATUS_COLOR[(data && data.status) || 'unknown'];
+      const mv = data && data.latest_mv != null ? ' · ' + data.latest_mv + ' mV' : '';
+      badge.innerHTML = label; // Only fixed status markup is parsed as HTML.
+      badge.insertAdjacentText('beforeend', mv);
+      badge.style.color = Object.prototype.hasOwnProperty.call(STATUS_COLOR, data && data.status)
+        ? STATUS_COLOR[data.status] : STATUS_COLOR.unknown;
     }
 
     if (!ctx || samples.length === 0) {
@@ -432,7 +542,8 @@
       return;
     }
     const pubkey = routeParam.slice(0, -'/analytics'.length);
-    loadAnalytics(container, pubkey, 7);
+    const saved = window.URLState && URLState.parseHash(location.hash).params.days;
+    loadAnalytics(container, pubkey, ['1', '7', '30', '365'].includes(saved) ? Number(saved) : 7);
   }
 
   function destroy() {

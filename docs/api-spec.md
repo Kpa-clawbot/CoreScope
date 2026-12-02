@@ -18,6 +18,7 @@
 - [POST /api/perf/reset](#post-apiperfreset)
 - [GET /api/nodes](#get-apinodes)
 - [GET /api/nodes/search](#get-apinodessearch)
+- [GET /api/nodes/neighbor-rank](#get-apinodesneighbor-rank)
 - [GET /api/nodes/bulk-health](#get-apinodesbulk-health)
 - [GET /api/nodes/network-status](#get-apinodesnetwork-status)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
@@ -35,8 +36,15 @@
 - [GET /api/observers/:id/analytics](#get-apiobserversidanalytics)
 - [GET /api/channels](#get-apichannels)
 - [GET /api/channels/:hash/messages](#get-apichannelshashmessages)
+- [GET /api/known-channels](#get-apiknown-channels)
 - [GET /api/rf-noise](#get-apirf-noise)
+- [GET /api/elevation/profile](#get-apielevationprofile)
+- [GET /api/planner/profile](#get-apiplannerprofile)
+- [GET /api/planner/relay](#get-apiplannerrelay)
+- [GET /api/planner/viewshed](#get-apiplannerviewshed)
+- [GET /api/planner/coverage](#get-apiplannercoverage)
 - [GET /api/analytics/rf](#get-apianalyticsrf)
+- [GET /api/analytics/observer-comparison](#get-apianalyticsobserver-comparison)
 - [GET /api/analytics/topology](#get-apianalyticstopology)
 - [GET /api/analytics/retransmissions](#get-apianalyticsretransmissions)
 - [GET /api/analytics/channels](#get-apianalyticschannels)
@@ -124,10 +132,10 @@ These routes are registered only when `userManagement.enabled` is true. When it 
 | `GET /api/account/settings` | session | -> `{revision, generation, doc, allowlist}`. `doc` is `{v: 1, keys: {<localStorage key>: <raw string>}}`, or `null` at revision 0. `generation` is a random id of the stored document (`""` at revision 0): revisions restart at 1 after a `DELETE`, the generation does not repeat. `allowlist` is `[{key, kind, id?}]`: `kind` is `set` (JSON array merged per item; `id` names the field that identifies an item, absent means the item itself) or `scalar` |
 | `PUT /api/account/settings` | session | `{baseRevision, baseGeneration, doc}` -> `{revision, generation}`. `409` `{revision, generation, doc}` when `baseRevision` is not the stored revision or, with a stored document, `baseGeneration` is not its generation; `baseRevision` 0 without a stored document starts a new generation; `400` for another shape, a key that is never synced (`corescope_channel_*`, `live-channel-colors`, `meshcore-api-key`) or a key not in the allowlist; `413` when `doc` is over 256 KiB (body cap 264 KiB); `429` above 60 PUT requests per hour per user |
 | `DELETE /api/account/settings` | session | -> `{ok}`. The next `PUT` with `baseRevision` 0 starts a new document in a new generation |
-| `GET /api/account/export` | session | -> attachment `corescope-account-<YYYY-MM-DD>.json`: `{formatVersion: 1, exportedAt, instance, profile, sessions, companions, settings, proposals, notifications, audit, mail}`. `profile` is `{id, email, displayName, role, status, createdAt, lastLoginAt, emailBouncing, activatedAt, activatedBy}` (`activatedBy` is the admin id, `null` for a link activation); `sessions` `[{kind, label?, createdAt, lastSeenAt, userAgent?}]` (`kind` is `web` or `device`, `label` the device name); `companions` `[{pubkey, name, linkedAt}]`; `settings` `{revision, updatedAt, doc}` or `null`; `proposals` `[{kind, subject, status, note, createdAt, decidedAt}]`; `notifications` `{prefs: {enabled, events} or null, watches: [{pubkey, createdAt}]}`; `audit` `[{at, action, actorUserId, targetUserId, detail}]` (other accounts by id only); `mail` `[{to, purpose, sentAt, status, statusAt, reason?, events}]`. No row caps. No password hash, no session, link or unsubscribe token and no companion link challenge. Writes a `user.export` audit row afterwards |
+| `GET /api/account/export` | session | -> attachment `corescope-account-<YYYY-MM-DD>.json`: `{formatVersion: 1, exportedAt, instance, profile, sessions, companions, settings, proposals, notifications, audit, mail}`. `profile` is `{id, email, displayName, role, status, createdAt, lastLoginAt, emailBouncing, activatedAt, activatedBy}` (`activatedBy` is the admin id, `null` for a link activation); `sessions` `[{kind, label?, createdAt, lastSeenAt, userAgent?}]` (`kind` is `web` or `device`, `label` the device name); `companions` `[{pubkey, name, linkedAt}]`; `settings` `{revision, updatedAt, doc}` or `null`; `proposals` `[{kind, subject, status, note, createdAt, decidedAt}]`; `notifications` `{prefs: {enabled, events} or null, watches: [{pubkey, createdAt}], pushDevices: [{analyzerId, installationId, expiresAt}], pushover: {keyHint, enabled, validatedAt} or null}` (`pushDevices` are mobile push device links); `audit` `[{at, action, actorUserId, targetUserId, detail}]` (other accounts by id only); `mail` `[{to, purpose, sentAt, status, statusAt, reason?, events}]`. No row caps. No password hash, no session, link or unsubscribe token, no companion link challenge and no full Pushover user key (`keyHint` is its last 4 characters). Writes a `user.export` audit row afterwards |
 | `DELETE /api/account` | session | `{currentPassword}` -> `{ok, message}`. `409` you are the last admin |
 | `GET /api/admin/users?status=&role=&q=&bouncing=` | admin | -> `[adminUser]`, at most 1000, newest first. `status` is `pending`, `active` or `disabled`; `role` is `user` or `admin`; `bouncing=1` keeps only addresses whose mail bounces (any other value is `400`) |
-| `GET /api/admin/users/{id}` | admin | -> `{user, sessions, mail, audit}` |
+| `GET /api/admin/users/{id}` | admin | -> `{user, sessions, mail, audit, mailDeliveryStatus}`. `mailDeliveryStatus` is `false` when the provider (`smtp`) cannot report delivery events: mail shows as sent and there is nothing to refresh |
 | `POST /api/admin/users/{id}/disable` | admin | -> adminUser. Active accounts only; ends the user's sessions and links |
 | `POST /api/admin/users/{id}/enable` | admin | -> adminUser. Disabled accounts only |
 | `DELETE /api/admin/users/{id}` | admin | -> `{ok}` |
@@ -136,7 +144,8 @@ These routes are registered only when `userManagement.enabled` is true. When it 
 | `POST /api/admin/users/{id}/activate` | admin | -> adminUser. Pending accounts only; the address stays unverified |
 | `POST /api/admin/users/{id}/mail/{mailId}/refresh` | admin | -> mail record with `events`, pulled from the provider. `502` provider unavailable |
 | `GET /api/admin/audit?action=&user=&from=&to=&before=&limit=` | admin | -> `{entries, next}`, newest first. `action` is one action or a group ending in `.*` (`user.login.*`); `user` matches actor or target; `from`/`to` are RFC 3339 and inclusive; pass `next` as `before` for the next page (`null` on the last page); `limit` defaults to 100, capped at 500. Entry: `{id, at, action, actor, target, detail}`, with actor and target `{id, displayName, email}`, `{id, deleted: true}` or `null` (system). Login rows are kept 90 days. `400` on an invalid parameter |
-| `GET /api/admin/stats` | admin | -> `{total, active, pending, disabled, admins, stuckPending, bouncing, new7d, new30d, newPerDay, active7d, active30d, logins24h, failedLogins24h, mail7d, guessing}`. `newPerDay` is `[{day, count}]` for 30 UTC days, oldest first; registrations count `user.register` audit rows. `stuckPending` counts pending accounts older than 24 hours. `mail7d` is `{delivered, bounced, blocked, spam, pending, other}` by latest delivery event. `guessing` is `[{userId, displayName, failed}]`: accounts with 5 or more failed logins in 24 hours |
+| `GET /api/admin/stats` | admin | -> `{total, active, pending, disabled, admins, stuckPending, bouncing, new7d, new30d, newPerDay, active7d, active30d, logins24h, failedLogins24h, mail7d, guessing, mailDeliveryStatus}`. `newPerDay` is `[{day, count}]` for 30 UTC days, oldest first; registrations count `user.register` audit rows. `stuckPending` counts pending accounts older than 24 hours. `mail7d` is `{delivered, bounced, blocked, spam, pending, other}` by latest delivery event. `guessing` is `[{userId, displayName, failed}]`: accounts with 5 or more failed logins in 24 hours. `mailDeliveryStatus` is `false` when the provider (`smtp`) cannot report delivery events, so mail counts only as sent |
+| `POST /api/admin/mail/test` | admin | any body ignored -> `{ok: true, provider, messageId}`: a fixed test mail to the calling admin's own address through the configured provider. `502` `{ok: false, provider, error}` with the provider's error text, addresses redacted. Mail log purpose `test`; audit row `mail.test` with detail `{provider, result}` (`ok` or `failed`). `429` above 3 test mails per admin and per IP address per 10 minutes |
 | `GET /api/admin/users-backup` | admin | -> `application/octet-stream`, attachment `corescope-users-<YYYYMMDD-HHMMSS>.db` (UTC): a fresh consistent copy of `users.db`. It holds every password hash and address, so store it encrypted. Writes a `user.backup` audit row. Restore: docs/user-guide/accounts.md, Backups |
 | `POST /api/mail/brevo/webhook` | `Authorization: Bearer <webhookSecret>` | Brevo transactional event payload -> `{ok}`. `401` on a wrong secret |
 | `POST /api/mail/postal/webhook` | HTTP Basic auth, password `<webhookSecret>` (any user name) | Postal webhook payload `{event, timestamp, payload, uuid}` -> `{ok}`, also for events that are not about a message. `401` on a wrong secret |
@@ -157,7 +166,7 @@ Error codes you can get on the routes above:
 | `502` | `"mail provider unavailable"` (mail refresh) |
 | `503` | `"mail could not be sent, try again later"` |
 
-With user management on, every endpoint that needs `X-API-Key` also accepts an admin session (plus the CSRF header for unsafe methods). A request that sends `X-API-Key` is judged on the key alone. `GET /api/config/client` gains `"userManagement": {"enabled": true}` only when the feature is on; that block also carries `"companionLinking": true` on servers with the device-token and companion routes, which CoreDrive RX checks before it shows its login (an older server answers those paths with the SPA page).
+With user management on, every endpoint that needs `X-API-Key` also accepts an admin session (plus the CSRF header for unsafe methods). A request that sends `X-API-Key` is judged on the key alone. `GET /api/config/client` gains `"userManagement": {"enabled": true}` only when the feature is on; that block also carries `"companionLinking": true` on servers with the device-token and companion routes, which CoreDrive RX checks before it shows its login (an older server answers those paths with the SPA page), and `"repeaterTokens": true` on servers whose device tokens can ask for the `repeater:claim` and `repeater:edit` scopes and whose repeater edits take a `baseRevision` (a mobile client offers native repeater claims and edits only then).
 
 ---
 
@@ -406,6 +415,46 @@ Paginated node list with filtering.
 
 ---
 
+## GET /api/nodes/neighbor-rank
+
+Leaderboard of nodes ranked by neighbour count (#2100). The Reach page's Rank card (`importance.degree_rank`, `importance.nodes_with_edges`) uses the same rank, so the two always agree.
+
+### Query Parameters
+
+| Param    | Type    | Required | Description |
+|----------|---------|----------|-------------|
+| `q`      | string  | no       | Trimmed, max 64 chars. Case-insensitive name substring, or pubkey prefix. |
+| `role`   | string  | no       | One of `repeater`, `room`, `companion`, `sensor`. |
+| `offset` | integer | no       | 0 to 1,000,000. Default 0. |
+| `limit`  | integer | no       | 1 to 200. Default 50. |
+| `focus`  | string  | no       | 64-hex pubkey, case-insensitive; anything else is `400`. When that node is in the filtered list, `offset` is ignored and the `limit`-aligned page containing it is returned (`offset = index / limit * limit`). Otherwise `offset` applies. |
+
+A bad value returns `400`. `503` when the degree snapshot is unavailable.
+
+### Response `200`
+
+```jsonc
+{
+  "entries": [
+    { "rank": number, "pubkey": string (lowercase hex), "name": string,
+      "role": string, "neighbors": number }
+  ],                                     // never null
+  "total": number,                       // entries matching q/role, before paging
+  "offset": number,                      // offset of entries[0] in the filtered list (the focus page's when focus matched)
+  "ranked": number,                      // size of the visible ranked population
+  "snapshot_at": string (RFC3339 UTC)    // time of the degree snapshot
+}
+```
+
+**Rank rules:**
+- `neighbors` is the all-time count of distinct `neighbor_edges` rows touching the node. It is a historical neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
+- Population: nodes that have a row in the node cache and at least one edge and are visible by the same rule `/api/nodes` uses (blacklist, hidden name prefixes, geo_filter). A pubkey with no nodes row is never ranked (its name cannot be checked against the hidden prefixes). Only edges whose both ends are valid 64-hex pubkeys count toward `neighbors`; rows with an empty or short key are ignored. Hidden nodes are neither listed nor counted in `ranked`.
+- Order: neighbours descending, then pubkey ascending. Ties share a rank (competition ranking: 1, 1, 3).
+- `q` and `role` narrow the list but never renumber it: each entry keeps its rank in the whole population.
+- Degrees come from a snapshot refreshed at most every 60 seconds; the ranked view is rebuilt when the snapshot, the visibility rules or the node cache change (a rename into a hidden prefix applies after the next node-cache refresh, at most 30 s). Names and roles come from the node cache; a pubkey with no nodes row has empty `name` and `role`.
+
+---
+
 ## GET /api/nodes/search
 
 Quick node search for autocomplete/typeahead.
@@ -467,7 +516,7 @@ Returns a JSON array (not wrapped in an object):
       "totalObservations":  number,
       "totalPackets":       number,   // same as totalTransmissions (backward compat)
       "packetsToday":       number,
-      "avgSnr":             number | null,
+      "avgSnr":             number | null,  // direct receptions only, see /health
       "lastHeard":          string (ISO) | null
     },
     // Direct-RF only, same shape and rule as GET /api/nodes/:pubkey/health.
@@ -582,7 +631,8 @@ Detailed health information for a single node.
   // Observers that received this node's OWN transmission off the air:
   // a flood packet whose last path hop resolves unambiguously to this
   // node, or a flood ADVERT it originated that arrived with an empty
-  // path. Only here do avgSnr/avgRssi describe this node's signal.
+  // path. These rows and stats.avgSnr below are the only signal numbers
+  // that describe this node.
   // Direct routes never qualify: their path is the remaining route,
   // not the travelled one.
   "observers": [
@@ -604,8 +654,19 @@ Detailed health information for a single node.
     "totalObservations":  number,
     "totalPackets":       number,    // same as totalTransmissions (backward compat)
     "packetsToday":       number,
+    // Mean SNR over every direct reception in "observers" (all samples, all
+    // observers). null when no observer heard the node directly. Before
+    // #2451 this averaged every transmission involving the node, relayed
+    // copies included.
     "avgSnr":             number | null,
-    "avgHops":            number,    // rounded integer
+    // One sample per transmission involving this node in the packet store
+    // (sender, recipient or resolved relay). Take the hop count of its longest
+    // observed path and skip empty paths. Additional copies carry no extra weight.
+    "avgHops":            number,    // rounded mean, zero when there are no samples
+    "pathHops": {                    // omitted when there are no samples
+      "median": number,              // mean of the two middle lengths for an even sample
+      "p90":    integer              // length at rank ceil(0.9 * sample count), starting at 1
+    },
     "lastHeard":          string (ISO) | null
   },
   "recentPackets": [                 // last 20 packets, observations stripped
@@ -695,7 +756,9 @@ Per-node analytics over a time range.
   "activityTimeline": [
     { "bucket": string (ISO),  "count": number }   // hourly buckets
   ],
-  "snrTrend": [
+  "snrTrend": [                     // direct receptions by fixed observers only
+                                     // (see heardBy), newest 500 in the window,
+                                     // oldest first
     {
       "timestamp":     string (ISO),
       "snr":           number,
@@ -704,10 +767,29 @@ Per-node analytics over a time range.
       "observer_name": string | null
     }
   ],
+  "heardBy": [                      // fixed observers that heard this node itself:
+                                     // the last path hop names it with 2 or more
+                                     // bytes and no other node shares that prefix,
+                                     // or a zero-hop advert. Sorted by medianSnr,
+                                     // best first; rows without an SNR last.
+    {
+      "observer_id":      string,
+      "observer_name":    string,
+      "count":            number,        // direct receptions in the window
+      "medianSnr":        number | null, // null: no reception carried an SNR
+      "p10Snr":           number | null,
+      "p90Snr":           number | null,
+      "recentMedianSnr":  number | null, // last 24 h; both change medians are
+      "earlierMedianSnr": number | null  // null unless the window is >= 3 days
+                                         // and each part has >= 3 receptions
+    }
+  ],
   "packetTypeBreakdown": [
     { "payload_type": number, "count": number }
   ],
-  "observerCoverage": [
+  "observerCoverage": [              // deprecated: every observer that saw a
+                                     // packet attributed to this node, relayed
+                                     // or not. The analytics page uses heardBy.
     {
       "observer_id":   string,
       "observer_name": string | null,
@@ -736,17 +818,38 @@ Per-node analytics over a time range.
     "availabilityPct":    number,     // 0–100
     "longestSilenceMs":   number,
     "longestSilenceStart": string (ISO) | null,
-    "signalGrade":        string,     // "A", "A-", "B+", "B", "C", "D"
-    "snrMean":            number,
-    "snrStdDev":          number,
+    "signalGrade":        string,     // "A", "A-", "B+", "B", "C", "D", from
+                                      // snrMean and snrStdDev
+    "snrMean":            number,     // mean of heardBy medianSnr: each observer
+                                      // counts once; 0 when there is none
+    "snrStdDev":          number,     // spread of those medians
     "relayPct":           number,     // % of packets with >1 hop
     "totalPackets":       number,
-    "uniqueObservers":    number,
+    "uniqueObservers":    number,     // fixed observers in heardBy
     "uniquePeers":        number,
     "avgPacketsPerDay":   number
   }
 }
 ```
+
+When `clientRxCoverage` is enabled the response also carries
+`mobileReceptions` (absent otherwise, and when there are none):
+
+```jsonc
+"mobileReceptions": {
+  "receptions":    number,        // mobile client receptions since timeRange.from
+  "receivers":     number,        // distinct receiving clients
+  "medianSnr":     number | null,
+  "maxDistanceKm": number | null  // null when the node has no position
+}
+```
+
+A reception counts when its heard key is this node's full key, its 8-byte
+discover prefix, or a 2- or 3-byte prefix that no other known node and no
+retired repeater shares. These receptions do not enter `computedStats`.
+
+`hopDistribution`, `peerInteractions` and `computedStats.relayPct` are
+deprecated: the analytics page will stop showing them.
 
 ### Response `404`
 
@@ -830,6 +933,11 @@ the **bottleneck** (weaker direction) rates two-way stability. Read-only; bounde
 to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
 (1-byte prefixes collide and are excluded).
 
+The windowed links, relay counts and direct-observer signal averages exclude
+observations whose direction is `tx` before the scan cap. Other observers can
+still contribute reception evidence for the same transmission. Legacy reports
+with missing or empty direction remain eligible.
+
 ### Query Parameters
 
 | Param  | Type   | Default | Description                          |
@@ -846,8 +954,8 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // all-time, from neighbor_edges
-    "degree_rank":        number,        // 1-based rank among nodes with edges
-    "nodes_with_edges":   number,
+    "degree_rank":        number,        // 1-based rank among visible nodes with edges (0 = not ranked); ties share a rank
+    "nodes_with_edges":   number,        // size of that visible population
     "relay_observations": number,        // windowed obs with this node anywhere in path
     "bidirectional_links":number,
     "direct_observers":   number
@@ -895,6 +1003,28 @@ Returned when the node is unknown or blacklisted.
 { "error": "Not found" }
 ```
 
+### Response `429`
+
+Reach reports and observer comparisons share 2 scan slots, with up to 8 distinct cold build
+leaders waiting for a slot for up to 3 s. A further distinct cold leader gets
+429 immediately when the queue is full; an admitted leader gets 429 if no
+slot frees before its wait expires. Waiting holds no database connection.
+These are fixed internal defaults, with no operator or customizer setting.
+
+Cached answers never wait. Concurrent requests for the same node and `days`
+share one computation and one queue admission, so the eight-leader cap does
+not bound all existing singleflight followers. When the request that started
+a shared computation disconnects first, the others sharing it also get 429.
+Nothing is cached for a 429; retry after `Retry-After` seconds.
+
+```
+Retry-After: 2
+```
+
+```json
+{ "error": "reach is busy computing other reports", "retryAfter": 2 }
+```
+
 ---
 
 ## GET /api/packets
@@ -911,6 +1041,7 @@ Paginated packet (transmission) list with filtering.
 | `route`      | string | —       | Filter by route type                               |
 | `region`     | string | —       | Filter by region (IATA code substring)             |
 | `observer`   | string | —       | Filter by observer ID                              |
+| `excludeTx`  | boolean | `false` | Set exactly `true` to exclude TX-only evidence for the selected observer(s) |
 | `hash`       | string | —       | Filter by packet hash                              |
 | `since`      | string | —       | ISO timestamp lower bound                          |
 | `until`      | string | —       | ISO timestamp upper bound                          |
@@ -919,6 +1050,14 @@ Paginated packet (transmission) list with filtering.
 | `order`      | string | `DESC`  | Sort direction: `asc` or `desc`                    |
 | `groupByHash`| string | —       | Set to `"true"` for grouped response               |
 | `expand`     | string | —       | Set to `"observations"` to include observation arrays |
+
+With `excludeTx=true`, a transmission must have at least one observation whose
+direction is not `tx`. When `observer` is set, that same observation must belong
+to one of its comma-separated IDs; without it, any observer can qualify.
+Missing/empty directions remain eligible for legacy data. This filters membership,
+including totals and grouped results; displayed direction and signal values still
+come from the transmission's representative observation. Multi-node mode (`nodes`)
+ignores this option, as it does the other ordinary packet filters.
 
 ### Response `200` (default)
 
@@ -1157,7 +1296,9 @@ Single observer detail.
 
 ## GET /api/observers/:id/analytics
 
-Per-observer analytics.
+The packet timeline, packet type counts and recent packets include the observer's
+TX and RX reports. The unique-node timeline and SNR distribution exclude reports
+marked `tx`. Reports without a recorded direction remain eligible for both charts.
 
 ### Query Parameters
 
@@ -1268,6 +1409,67 @@ Messages for a specific channel.
 The same field is on the WebSocket `packet` broadcast, both top-level and inside `packet`.
 
 ---
+
+## GET /api/known-channels
+
+This public endpoint returns the cached community channel catalogue. A channel can appear before CoreScope observes or decrypts any messages on it.
+
+### Query Parameters
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `region` | string | All entries | One catalogue label. Matching ignores case and surrounding whitespace. A blank value selects all entries. Commas are part of the label. |
+
+### Response `200`
+
+```json
+{
+  "generatedAt": "edition-7",
+  "license": "CC0-1.0",
+  "fetchedAt": "2026-01-02T03:04:05.123456789+02:00",
+  "source": "https://example.invalid/channels.json",
+  "entries": [
+    { "channel": "#example", "region": "test-region", "regionName": "Example region" }
+  ]
+}
+```
+
+`source` is the configured catalogue URL. `fetchedAt` is the server's last successful fetch time in RFC 3339 format, with optional fractional seconds and the server's UTC offset (`Z` for UTC).
+
+Each entry has a trimmed `channel` (including any `#` prefix) and a trimmed, lowercase `region`. The catalogue can use any region label, including an empty string. The optional fields `generatedAt` and `license` on the snapshot and `description`, `key`, and `regionName` on each entry are copied verbatim and omitted when empty. Entry order is unspecified.
+
+A cached snapshot uses `Cache-Control: public, max-age=300`. An empty catalogue or unmatched region returns the snapshot metadata with `"entries": []`. A failed refresh keeps the last successful snapshot.
+
+Before the first successful fetch, including when fetching is disabled, the response uses `Cache-Control: public, max-age=30` and has this body.
+
+```json
+{ "fetchedAt": "0001-01-01T00:00:00Z", "source": "", "entries": [] }
+```
+
+---
+
+## GET /api/analytics/observer-comparison
+
+Compare one reference observer with the other visible observers over the last 24 hours.
+Pass its ID in the required `ref` parameter. Optional `region` takes comma-separated IATA
+codes for the peers. The reference can belong to any region. An absent `ref` returns
+400. An unknown, inactive or blacklisted reference returns 404. Region selections
+share the same reference snapshot for up to 30 seconds. Cold reference comparisons
+and Reach reports share 2 scan slots and room for 8 distinct requests to wait.
+Requests for the same reference share a single place. A full queue or a 3-second
+wait without a slot returns 429 with a `Retry-After` header in seconds.
+
+`referenceTotal` is the number of distinct transmissions received by the reference.
+`peers` lists each peer's `id`, `name`, distinct `total`, and number `shared` with the
+reference, in descending order of shared transmissions. Divide `shared` by
+`referenceTotal` or `total` for the respective overlap percentages. A zero
+denominator has no defined percentage.
+
+Only stored observations within the window count. Explicit TX observations are
+excluded. For each shared transmission, average the available SNR separately at
+each receiver. `snrDelta` is the mean of the peer minus reference differences in
+dB for the `snrPairs` transmissions with measurements at both receivers. With no
+pairs, `snrDelta` is `null`.
 
 ## GET /api/analytics/rf
 
@@ -1402,6 +1604,579 @@ Returned when `bbox` is missing or malformed.
 
 ---
 
+## GET /api/elevation/profile
+
+Terrain elevation along consecutive legs of a route, for the map's line-of-sight
+view. Only available when `los.enabled` is `true` in `config.json`; otherwise the
+endpoint returns `404`.
+
+The terrain is the repeater planner's: the same SRTM tiles (the shared [`terrain`](#terrain-tiles) block) sampled the same way as [`/api/planner/profile`](#get-apiplannerprofile), so a leg gets the same heights, and the same verdict, in both views.
+
+### Query Parameters
+
+| Param | Type   | Default | Description                                                              |
+|-------|--------|---------|--------------------------------------------------------------------------|
+| `pts` | string | -       | **Required.** Flat comma list `lat1,lon1,lat2,lon2,...`. 2 to 16 points. Lat in `[-90,90]`, lon in `[-180,180]` |
+
+### Response `200`
+
+```json
+{"source":"SRTM (AWS Open Data)","legs":[{"distance_km":12.345,"elev_m":[201.4,203.0,207.8,"... N values ..."]},{"distance_km":412.1,"error":"too_long"}]}
+```
+
+| Field         | Description                                                                                  |
+|---------------|----------------------------------------------------------------------------------------------|
+| `source`      | Terrain attribution: `"SRTM (AWS Open Data)"` for the default tiles, otherwise `"SRTM (<host of terrain.tileUrl>)"`. The planner reports the same string |
+| `legs[i]`     | The leg from `pts[i]` to `pts[i+1]`                                                          |
+| `distance_km` | Great-circle distance of the leg                                                             |
+| `elev_m`      | Terrain height in metres (0.1 m steps), evenly spaced along the great circle from the first point to the second, both ends included. The count varies with the leg: about one sample per 90 m, at least 64 and at most 600. Omitted on error |
+| `error`       | See below                                                                                    |
+
+Per-leg failures do not fail the request: a leg with an `error` has no `elev_m`. The codes, checked in this order:
+
+| Code | Meaning |
+|------|---------|
+| `too_long` | The leg is longer than 300 km. No terrain is loaded for it |
+| `unknown_point` | An endpoint is not a known node (see below). No terrain is loaded for it |
+| `too_many_tiles` | The leg's tiles would take the request past 16 distinct 1° terrain tiles. It loads nothing; later legs over tiles already in the request still fit. Split the route to check it |
+| `upstream` | A tile the leg needs could not be loaded: tile downloads are paused after a tile-server failure, over their budget, or the download failed. Worth retrying later |
+| `no_terrain` | A sample lies in a tile without data (open sea, or a tile the server lacks) |
+
+### Response `202`
+
+Some tiles the request needs are still downloading after the server waited about 1.5 s for them. The downloads carry on; re-poll the same URL after `retry_after_s`. Sent with `Retry-After` and `Cache-Control: no-store`.
+
+```json
+{"state":"loading_terrain","progress":0.5,"retry_after_s":2}
+```
+
+`progress` is the share of the request's tiles already in memory, from `0` to `1`.
+
+### Known-node rule
+
+Every point must be the position of a known node that `/api/nodes` shows (GPS set, not 0,0), matched at 5 decimals. A leg with any other endpoint answers `unknown_point` and loads no terrain. This bounds the tiles a client can make the server download to those under real node pairs. The node set is refreshed at most every 60 s, and at once when the node-hiding rules change.
+
+### Terrain tiles
+
+Route line of sight and the [repeater planner](#get-apiplannerprofile) read one shared terrain source, configured by the top-level `terrain` block in `config.json`. It is built only while `los.enabled` or `planner.enabled` is `true`.
+
+| Key | Default | Valid | Meaning |
+|-----|---------|-------|---------|
+| `terrain.tileUrl` | `https://s3.amazonaws.com/elevation-tiles-prod/skadi` (AWS Open Data) | `https` URL without a query | Base of an SRTM `skadi` tile tree: `<tileUrl>/N30/N30W098.hgt.gz` |
+| `terrain.tileCacheTiles` | 24 | 4 to 200 | Tiles kept in memory, about 2.9 MB each |
+
+A value of 0 or a missing key means the default; an invalid value falls back to the default and logs a warning at startup. The cache never holds fewer tiles than the largest single load of an enabled feature (16 for route line of sight, 12 for the planner at its default sizes), so a request never evicts its own tiles; a smaller `tileCacheTiles` is raised at startup and the log says so.
+
+Tiles are 1 arc-second SRTM, downsampled to 3 arc-seconds (about 90 m) and held in server memory only. Downsampling keeps every third sample, not the highest of each cell, and a leg is sampled at most 600 times, so the spacing grows past 90 m on legs over about 54 km. Both can step over a ridge narrower than the spacing, which leans a verdict towards clear. Nothing is written to disk or the database. Downloads are shared by both features: at most 2 at a time, 20 per minute and 200 per hour. When the planner's size limits let one load span more than 20 tiles (up to 40 at the largest sizes), the per-minute limit is that many and the hourly one five times that, if more than 200, so the largest load can still download in one go. After a `429`, `5xx` or transport error from the tile server, every download pauses for 60 s, then 5 min, 30 min and 1 h for each further consecutive failure; a successful download resets this. A tile the server does not have (`404`, `403`), or one whose body is unusable or all void, has no terrain for a while instead.
+
+Each client IP also has one download budget for both features, so using both buys no more downloads. A route line-of-sight request, or a new planner job, takes one token for each tile download it starts, all or nothing, before any starts. Tiles already in memory or already downloading (for any client, or for either feature) cost nothing, and neither do downloads the server-wide limits above would refuse. The budget holds the largest single load of an enabled feature (16 tiles for route line of sight, 12 to 40 for the planner depending on its size limits), so any one request fits it, and refills at 10 tokens a minute. A second bucket caps it at 40 tokens an hour, or twice the largest load when that is more, refilled at the same number an hour. The startup log prints the numbers in effect.
+
+The per-client budgets (this one and the planner's jobs per minute) need clients the server can tell apart. Behind a reverse proxy on a loopback or private address that is not in `webSocket.trustedProxies`, every visitor arrives from the proxy's address, so no client is charged and only the server-wide limits apply; one warning is logged.
+
+### Caching & limits
+
+- Terrain comes from SRTM 1° tiles held in server memory (see [Terrain tiles](#terrain-tiles)). Only the tiles the legs' samples fall in are loaded, not each leg's bounding box. A request loads at most 16 distinct tiles.
+- `Cache-Control: public, max-age=86400` when every leg is OK or `too_long`; otherwise `no-store`.
+- Per client IP, a request takes one token from the client's [download budget](#terrain-tiles), shared with the planner, for each tile download it starts, all or nothing, before any starts. A request that would start more downloads than its tokens allow answers `429` with `Retry-After` and starts none. Tiles already in memory or already downloading (for any client, or for the planner) cost nothing. So do tiles the server-wide download limits have no room for: they are not downloaded, and their legs answer `upstream`. A request whose tiles are all in memory is never limited, and a poll after `202` costs nothing unless the server-wide limits have since made room for a tile they refused.
+- The request query may not exceed 2048 bytes.
+- Data: SRTM terrain only; trees and buildings are not modelled. The grid is about 90 m and a leg has at most 600 samples, so a narrow ridge can be missed (see [Terrain tiles](#terrain-tiles)): read `clear` as a best case.
+
+### Response `400`
+
+Returned when `pts` is missing, has an odd number of values, holds fewer than 2 or more than 16 points, contains a non-numeric value, or has a lat or lon out of range.
+
+### Response `404`
+
+Returned when `los.enabled` is not `true` in `config.json`.
+
+```json
+{ "error": "los disabled" }
+```
+
+### Response `429`
+
+Returned when the request would start more tile downloads than the client's [download budget](#terrain-tiles) allows. The budget is shared with the planner. The `Retry-After` header gives whole seconds to wait.
+
+```json
+{ "error": "rate limited" }
+```
+
+---
+
+## GET /api/planner/profile
+
+Line-of-sight profile along a chain of points, for the repeater planner at `#/tools/planner`. The server returns the terrain height along each consecutive leg. Only available when `planner.enabled` is `true` in `config.json`; otherwise the endpoint returns `404`.
+
+### Common rules
+
+These rules apply to all planner endpoints: this one, [`/api/planner/relay`](#get-apiplannerrelay), [`/api/planner/viewshed`](#get-apiplannerviewshed) and [`/api/planner/coverage`](#get-apiplannercoverage).
+
+- **Opt-in.** Only available when `planner.enabled` is `true`. Otherwise the endpoints return `404`, and `/api/config/client` omits the `planner` block.
+- **Quantised input.** Points are rounded to 0.001°, antenna heights to 1 m, and `range` must be one of a fixed set. Coverage boxes are snapped outward to a 0.05° grid. Requests that round to the same values share one cache entry and one job.
+- **Unknown or repeated parameters.** A parameter the endpoint does not take, a repeated parameter, or a query longer than 512 bytes returns `400`.
+- **Terrain.** SRTM 1° tiles, shared with route line of sight (see [Terrain tiles](#terrain-tiles)). A tile that is missing upstream (open sea or no data), unusable or all void has no terrain: relay and area searches skip every site and link that touches it, a profile leg across it is `no_terrain`, and a relay `direct` link across it carries `error: "no_terrain"` with no verdict.
+- **Size limits.** Three `config.json` keys set how large a request may be. A value of 0 or a missing key means the default. A value outside the valid range falls back to the default and logs a warning at startup.
+
+  | Key | Default | Valid | Limits |
+  |-----|---------|-------|--------|
+  | `planner.maxAreaKm` | 100 | 20 to 250 | Each side of a snapped coverage box |
+  | `planner.nodeMarginKm` | 30 | 10 to 60 | How far outside the coverage box repeaters and rooms are still read |
+  | `planner.maxLegKm` | 100 | 10 to 200 | The A to B leg of a profile or relay. Only `range` values up to it are accepted |
+
+  The server derives from these how many 1° terrain tiles one request may load, as the worst case anywhere within latitudes -56 to 60. At the defaults that is 12 tiles for each endpoint. Each resident tile takes about 2.9 MB, so larger limits cost memory, and the terrain cache never holds fewer tiles than one full view. The startup log prints the tile counts, the memory one view and the cache take, and how many tiles the cache has dropped that views still in use may briefly keep in memory (about a minute of downloads). `/api/config/client` reports the sizes in effect.
+- **Caveat.** Results are line of sight against bare terrain on a grid of about 90 m, which can miss a narrow ridge (see [Terrain tiles](#terrain-tiles)). Trees, buildings and other clutter are not modelled. The output is not a link budget: it has no transmit power, gain or receiver sensitivity.
+
+### Job protocol
+
+The planner runs each request as a background job, one per cache key. A request waits up to about 1.5 s for its job. If the job is still running, the response is `202` and the client re-polls the same URL.
+
+| Status | Body | Meaning |
+|--------|------|---------|
+| `200`  | The endpoint's result | Finished. Cached on the server for about 10 minutes. Sent with `Cache-Control: public, max-age=300`. |
+| `202`  | `{"state":"computing","progress":0.42,"retry_after_s":1}` | Job still running. The `Retry-After` header carries the same wait. Re-poll the same URL after `retry_after_s` seconds. |
+| `400`  | `{"error":"..."}` | Bad input. See the endpoint's error codes. |
+| `404`  | `{"error":"planner disabled"}` | `planner.enabled` is not `true`. |
+| `429`  | `{"error":"rate limited"}` | Per-IP limit of 6 new jobs per minute. A new job also takes one token from the client's [download budget](#terrain-tiles), shared with route line of sight, for each tile download its terrain view starts, all or nothing; tiles in memory or already downloading cost nothing. The `Retry-After` header gives whole seconds to wait. Cache hits and polls of a live job are never limited. |
+| `503`  | `{"error":"planner busy"}` | Too many jobs are live or queued (`planner busy`). The server is shutting down (`planner unavailable`). The terrain fetch for this key failed and is cooling down (`terrain busy`). The `Retry-After` header gives whole seconds to wait. |
+
+`state` is one of `queued`, `loading_terrain` or `computing`. `progress` runs from `0` to `1`. A job that no client has polled for 15 s is cancelled.
+
+### Query Parameters
+
+| Param | Type   | Default | Description |
+|-------|--------|---------|-------------|
+| `pts` | string | -       | **Required.** Flat comma list `lat1,lon1,lat2,lon2,...`. 2 to 16 points. Lat in `[-90,90]`, lon in `[-180,180]`. |
+
+### Response `200`
+
+```json
+{"source":"SRTM (AWS Open Data)","legs":[{"distance_km":12.345,"elev_m":[201.4,203.0,207.8,"... N values ..."]},{"distance_km":118.9,"error":"too_long"}]}
+```
+
+| Field         | Description |
+|---------------|-------------|
+| `source`      | Terrain attribution: `"SRTM (AWS Open Data)"` for the default tiles, otherwise `"SRTM (<host of terrain.tileUrl>)"`. Route line of sight reports the same string |
+| `legs[i]`     | The leg from `pts[i]` to `pts[i+1]`. One entry per leg, in order |
+| `distance_km` | Great-circle distance of the leg, rounded to 3 decimals |
+| `elev_m`      | Terrain height in metres at evenly spaced points along the great circle, both endpoints included, rounded to 0.1 m. The count depends on the leg length (about one sample per 90 m, between 64 and 600). Omitted on error |
+| `error`       | Omitted on success. Per-leg code, see below |
+
+Per-leg failures do not fail the request. A leg with an `error` has no `elev_m`.
+
+### Error codes
+
+Whole-request `400` messages:
+
+| Message | Cause |
+|---------|-------|
+| `pts required` | `pts` is missing |
+| `pts must hold 2 to 16 lat,lon points` | Odd number of values, fewer than 2 points or more than 16 |
+| `pts contains an invalid or out-of-range number` | A value is not a number, or lat or lon is out of range |
+| `too_many_tiles` | The chain needs more 1° terrain tiles than the server loads for one request. Any single leg up to the maximum length within latitudes -56 to 60 fits. Long multi-leg chains may not |
+
+Per-leg `error` codes (the request still returns `200`):
+
+| Code | Cause |
+|------|-------|
+| `too_long` | The leg is longer than `planner.maxLegKm` (100 km by default). No terrain is loaded for it |
+| `out_of_area` | An endpoint is not within 50 km of a known node. Legs touching that point are marked |
+| `no_terrain` | Terrain for the leg could not be read |
+
+### Response `400`
+
+```json
+{ "error": "pts must hold 2 to 16 lat,lon points" }
+```
+
+### Response `404`
+
+```json
+{ "error": "planner disabled" }
+```
+
+---
+
+## GET /api/planner/relay
+
+Best relay for a link from point A to point B. The server analyses the direct path, then ranks candidate relay sites in two lists:
+
+- `existing`: known repeaters and rooms from the node store, with an assumed mast height (`planner.existingAntennaM`).
+- `open`: sites picked from the terrain, with the new-relay height `hr`.
+
+Each candidate is checked as two legs, A to relay and relay to B. Common rules and the job protocol are described under [`/api/planner/profile`](#get-apiplannerprofile).
+
+### Query Parameters
+
+| Param   | Type   | Default                       | Description |
+|---------|--------|-------------------------------|-------------|
+| `a`     | string | -                             | **Required.** Point A as `lat,lon`. Must be within 50 km of a known node |
+| `b`     | string | -                             | **Required.** Point B as `lat,lon`. Same rule as `a` |
+| `ha`    | number | `planner.newAntennaM` (10)    | Antenna height at A, metres. Rounded to 1 m and clamped to 1 to 100 |
+| `hb`    | number | `planner.newAntennaM` (10)    | Antenna height at B, metres. Same limits as `ha` |
+| `hr`    | number | `planner.newAntennaM` (10)    | Height of a new relay at an open site, metres. Same limits as `ha` |
+| `range` | number | `planner.defaultRangeKm` (30) | Largest distance in km from the relay to each end. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` (the client config's `rangesKm`) |
+
+The A to B distance is limited to `planner.maxLegKm` (100 km by default). The existing-relay height comes from `planner.existingAntennaM` and is echoed in `params.he`. It is not a query parameter.
+
+### Response `200`
+
+```json
+{
+  "source": "SRTM (AWS Open Data)",
+  "direct": {
+    "distance_km": 24.812,
+    "clearance_pct": -35.2,
+    "verdict": "blocked",
+    "worst_km": 9.4,
+    "obstruction_m": 38.6,
+    "elev_m": [212.0, 240.5, "... up to 200 values ..."]
+  },
+  "existing": [
+    {
+      "kind": "existing",
+      "pubkey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "name": "Example Hilltop",
+      "lat": 30.1,
+      "lon": -97.7,
+      "elev_m": 312,
+      "antenna_m": 5,
+      "leg_a": {"distance_km": 12.1, "clearance_pct": 74.0, "verdict": "clear60", "worst_km": 6.0, "obstruction_m": -8.2},
+      "leg_b": {"distance_km": 12.7, "clearance_pct": 61.5, "verdict": "clear60", "worst_km": 5.1, "obstruction_m": -4.0},
+      "bottleneck_pct": 61.5
+    }
+  ],
+  "open": [
+    {
+      "kind": "open",
+      "lat": 30.2,
+      "lon": -97.6,
+      "elev_m": 298,
+      "antenna_m": 10,
+      "leg_a": {"distance_km": 11.8, "clearance_pct": 88.0, "verdict": "clear", "worst_km": 4.2, "obstruction_m": -20.1},
+      "leg_b": {"distance_km": 12.9, "clearance_pct": 66.3, "verdict": "clear60", "worst_km": 6.7, "obstruction_m": -6.5},
+      "bottleneck_pct": 66.3
+    }
+  ],
+  "params": {
+    "a": {"lat": 30.1, "lon": -97.7},
+    "b": {"lat": 30.2, "lon": -97.5},
+    "ha": 10,
+    "hb": 10,
+    "hr": 10,
+    "he": 5,
+    "range_km": 30,
+    "frequency_mhz": 910.525,
+    "k_factor": 1.333
+  },
+  "warnings": []
+}
+```
+
+Abbreviated: the `elev_m` arrays in `direct`, `leg_a` and `leg_b` are truncated for readability. A real response includes them in full, and `leg_a`/`leg_b` carry an `elev_m` array as well.
+
+| Field | Description |
+|-------|-------------|
+| `source` | Terrain attribution |
+| `direct` | The A to B link, see *Link object* below |
+| `existing` | Up to 5 known repeaters and rooms, ranked by `bottleneck_pct`, then by total distance |
+| `open` | Up to 5 terrain sites, ranked the same way |
+| `params` | The quantised inputs the result was computed with, and the mast heights used |
+| `warnings` | Human-readable notes, for example `No relay gives a clear first Fresnel zone`. Always an array |
+
+**Option object** (`existing[]` and `open[]`):
+
+| Field | Description |
+|-------|-------------|
+| `kind` | `existing` or `open` |
+| `pubkey` | Node public key. Present only for `existing` |
+| `name` | Node name. Present only for `existing`, when the node has one |
+| `lat`, `lon` | Site position |
+| `elev_m` | Terrain height at the site, metres |
+| `antenna_m` | Mast height used at the site: `he` for existing, `hr` for open |
+| `leg_a`, `leg_b` | Link objects for A to site and site to B. Each carries its own `elev_m` profile |
+| `bottleneck_pct` | The weaker of `leg_a.clearance_pct` and `leg_b.clearance_pct` |
+
+**Link object** (`direct`, `leg_a`, `leg_b`):
+
+| Field | Description |
+|-------|-------------|
+| `distance_km` | Great-circle distance of the link |
+| `clearance_pct` | 100 × the worst first-Fresnel clearance along the path. Negative means terrain crosses the line |
+| `verdict` | `clear` (100% or more), `clear60` (60% or more), `marginal` (0% or more) or `blocked` (below 0%). Empty when `error` is set |
+| `worst_km` | Distance along the link to the point with the worst clearance |
+| `obstruction_m` | Height of the highest terrain point above the line of sight, metres. Negative means it clears the line |
+| `elev_m` | Terrain profile, decimated to at most 200 samples. Present on `direct` and on the option legs, absent when `error` is set |
+| `error` | Present only when the link could not be measured: `no_terrain` (part of it has no terrain data). `verdict` is then empty, `clearance_pct`, `worst_km` and `obstruction_m` are 0, and `warnings` says so. Only `direct` can carry it: an option whose leg would is not offered |
+
+### Error codes
+
+| Message or code | Cause |
+|-----------------|-------|
+| `a required`, `b required` | Point missing |
+| `a must be lat,lon within range`, `b must be lat,lon within range` | Point malformed or out of range |
+| `ha must be a number of metres`, `hb ...`, `hr ...` | Height is not a number |
+| `range must be one of 10,15,20,30,40,50,60` | Range not in the allowed set. The message lists the values allowed up to `planner.maxLegKm` |
+| `too_long` | A to B is longer than `planner.maxLegKm` (100 km by default) |
+| `out_of_area` | A or B is not within 50 km of a known node |
+| `too_many_tiles` | The corridor around A and B needs more 1° terrain tiles than the server loads for one request. Any leg up to the maximum length with both ends within latitudes -56 to 60 fits |
+
+### Response `400`
+
+```json
+{ "error": "too_long" }
+```
+
+### Response `404`
+
+```json
+{ "error": "planner disabled" }
+```
+
+---
+
+## GET /api/planner/viewshed
+
+Theoretical reach of one candidate repeater site, for the planner's Coverage tab. The server profiles the site to every cell of a grid around it and returns two classes per cell, plus the site's link to each known repeater within range. Common rules and the job protocol are described under [`/api/planner/profile`](#get-apiplannerprofile). A viewshed job shares the coverage endpoint's compute slot, queue limit and result cache.
+
+### Query Parameters
+
+| Param   | Type   | Default                         | Description |
+|---------|--------|---------------------------------|-------------|
+| `site`  | string | -                               | **Required.** The site as `lat,lon`. Must be within 50 km of a known node |
+| `h`     | number | `planner.newAntennaM` (10)      | Antenna height at the site, metres. Rounded to 1 m and clamped to 1 to 100 |
+| `rx`    | number | `planner.existingAntennaM` (5)  | Antenna height of the other repeater, for the Repeaters class and the links. Same limits as `h` |
+| `range` | number | `planner.defaultRangeKm` (30)   | Radius in km of the grid and of the link list. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` |
+
+### Response `200`
+
+```json
+{
+  "source": "SRTM (AWS Open Data)",
+  "params": {
+    "site": {"lat": 30.11, "lon": -97.09},
+    "antenna_m": 10,
+    "rx_antenna_m": 5,
+    "range_km": 30,
+    "frequency_mhz": 910.525,
+    "k_factor": 1.333,
+    "user_reach": {"d50_km": 2.7, "slope": 0.3}
+  },
+  "bbox": [29.8402, -97.4027, 30.3798, -96.7773],
+  "rows": 301,
+  "cols": 301,
+  "cell_km": 0.2,
+  "cells": "AAAAQkJDQ0RE...",
+  "links": [
+    {
+      "pubkey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "name": "Example Hilltop",
+      "lat": 30.1,
+      "lon": -97.1,
+      "link": {"distance_km": 1.43, "clearance_pct": 212.4, "verdict": "clear", "worst_km": 0.7, "obstruction_m": -14.2}
+    }
+  ],
+  "warnings": [],
+  "truncated": false
+}
+```
+
+Abbreviated: `cells` is truncated for readability.
+
+| Field | Description |
+|-------|-------------|
+| `source` | Terrain attribution |
+| `params` | The quantised inputs the result was computed with, the radio settings and the users reach curve (`planner.userReach`) |
+| `bbox` | `[s, w, n, e]` of the grid in degrees: the site ± `range_km` |
+| `rows`, `cols` | Grid size. Cell (r, c) is centred in the r-th of `rows` equal latitude bands from the north and the c-th of `cols` equal longitude bands from the west |
+| `cell_km` | Nominal cell size: 0.2 km, or `range_km / 150` above 30 km |
+| `cells` | Base64 of `rows × cols` bytes, row 0 north, row-major. Low nibble: Users class 1 to 5 from the handheld reach curve `P(d) = 1 / (1 + exp((ln d - ln d50) / slope))` (1: P below 0.10, 2: below 0.25, 3: below 0.50, 4: below 0.75, 5: 0.75 or more), two classes lower (at least 1) where a 1.5 m receiver is in deep terrain shadow. High nibble: Repeaters class for a receiver at `rx`, from the first-Fresnel clearance of the site-to-cell path: 1 blocked (below -20%), 2 slightly blocked (-20% to 0%), 3 line of sight (0% or more). These bounds differ from the link `verdict` on purpose: checked against one repeater's heard links, every link heard within 16 km had a clearance between 2% and 54%. A nibble of 0 means no data: outside `range_km`, or no terrain at the cell, the site or the path between |
+| `links` | Known repeaters within `range_km` (rooms and stale repeaters excluded, as in `/api/planner/relay`, and repeaters within 100 m of the site, which are the site itself), nearest first. Each carries `pubkey`, `name`, `lat`, `lon` and a `link` object (see [`/api/planner/relay`](#get-apiplannerrelay)) for the site at `h` to the repeater at `rx`. The `link` has no `elev_m` profile. Always an array |
+| `warnings` | Human-readable notes, for example missing terrain tiles. Always an array |
+| `truncated` | `true` when the grid holds more repeaters and rooms than the planner reads for one job (300) and the farthest one kept is still within `range_km`, so a repeater in range may be missing from `links`. `false` when the cut only dropped nodes beyond `range_km` (the corners of the square grid) |
+
+### Error codes
+
+| Message or code | Cause |
+|-----------------|-------|
+| `site required` | Site missing |
+| `site must be lat,lon within range` | Site malformed or out of range |
+| `h must be a number of metres`, `rx ...` | Height is not a number |
+| `range must be one of 10,15,20,30,40,50,60` | Range not in the allowed set. The message lists the values allowed up to `planner.maxLegKm` |
+| `out_of_area` | The site is not within 50 km of a known node |
+| `too_many_tiles` | The grid needs more 1° terrain tiles than the server loads for one request. Any site within latitudes -56 to 60 at any offered range fits |
+
+### Response `404`
+
+```json
+{ "error": "planner disabled" }
+```
+
+---
+
+## GET /api/planner/coverage
+
+Repeater backbone plan for an area. The server reads the repeaters and rooms in a bounding box, builds the backbone graph between them, and suggests up to `sites` new sites that would strengthen it. The result is a suggestion, not an optimum. Common rules and the job protocol are described under [`/api/planner/profile`](#get-apiplannerprofile).
+
+### Objective
+
+Sites are picked greedily, one at a time, against a fixed order of goals:
+
+1. **Fewer separate clusters.** Reduce the number of backbone components. An isolated repeater counts as a component of its own. Ties go to a larger largest component.
+2. **Fewer single points of failure.** Reduce cut vertices, the repeaters whose loss would split the backbone. Each is weighted by the size of the smaller side it separates.
+3. **Reach.** Add repeaters that have no solid link to the rest, so more of the area is covered at solid quality.
+
+Each pick is the candidate that gives the best gain under this order, comparing the goals in turn. Candidates are local high points on a 1 km grid, and no two picks sit closer than 2 km. Each pick links to nearby repeaters and earlier picks within `range`.
+
+### Query Parameters
+
+| Param      | Type   | Default                        | Description |
+|------------|--------|--------------------------------|-------------|
+| `bbox`     | string | -                              | **Required.** `s,w,n,e` in degrees. Snapped outward to a 0.05° grid. South below north, west below west-east (no antimeridian crossing). Latitude must be within -56 to 60 (SRTM coverage). The snapped box may be at most `planner.maxAreaKm` (100 km by default) on either side |
+| `sites`    | int    | 3                              | Number of suggested sites, 1 to 10 |
+| `range`    | number | `planner.defaultRangeKm` (30)  | Largest link distance in km considered. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` |
+| `hr`       | number | `planner.newAntennaM` (10)     | Height of a new site, metres. Rounded to 1 m and clamped to 1 to 100 |
+| `he`       | number | `planner.existingAntennaM` (5) | Assumed mast height of existing repeaters and rooms, metres. Same limits as `hr` |
+| `baseline` | string | `predicted`                    | `predicted`: the backbone is every pair in range that terrain says is clear enough, plus observed links. `observed`: only links seen in real neighbour data (score × confidence of at least 0.1) |
+| `stale`    | string | `0`                            | `1` includes repeaters the node store marks as stale. `0` leaves them out and counts them in `stale_excluded` |
+
+The area must hold at least one repeater or room within 10 km of the box. Nodes are read from up to `planner.nodeMarginKm` (30 km by default) outside the box, at most 300 of them.
+
+### Response `200`
+
+```json
+{
+  "area": {"s": 30.10, "w": -97.80, "n": 30.35, "e": -97.55},
+  "params": {
+    "sites": 3,
+    "range_km": 30,
+    "hr": 10,
+    "he": 5,
+    "baseline": "predicted",
+    "stale": false,
+    "frequency_mhz": 910.525,
+    "k_factor": 1.333,
+    "min_clearance": 0.6
+  },
+  "source": "SRTM (AWS Open Data)",
+  "status": "improved",
+  "baseline": {"repeaters": 9, "components": 3, "largest_component": 5, "isolated": 1, "cut_vertices": 2, "stale_excluded": 0},
+  "final": {"repeaters": 9, "components": 1, "largest_component": 9, "isolated": 0, "cut_vertices": 0, "stale_excluded": 0},
+  "nodes": [
+    {"pubkey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "name": "Example Hilltop", "role": "repeater", "lat": 30.12, "lon": -97.74, "stale": false, "in_area": true, "component": 0}
+  ],
+  "edges": [
+    {"a": 0, "b": 1, "class": "observed", "distance_km": 8.4, "clearance_pct": 112.0}
+  ],
+  "sites": [
+    {
+      "step": 1,
+      "lat": 30.24,
+      "lon": -97.66,
+      "elev_m": 301,
+      "antenna_m": 10,
+      "reason": "joins",
+      "gain": {"components_joined": 2, "cut_vertices_removed": 0, "repeaters_reached": 1},
+      "after": {"repeaters": 9, "components": 2, "largest_component": 6, "isolated": 0, "cut_vertices": 2, "stale_excluded": 0},
+      "links": [
+        {"node": 4, "distance_km": 9.7, "clearance_pct": 64.2, "class": "solid"},
+        {"node": -1, "peer_step": 0, "distance_km": 6.1, "clearance_pct": 71.0, "class": "solid"}
+      ],
+      "joins_components": [1, 2]
+    }
+  ],
+  "warnings": [],
+  "truncated": false,
+  "computed_at": "2026-11-11T12:00:00Z"
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `area` | The snapped bounding box actually analysed |
+| `params` | The quantised inputs. `hr`, `he`, `baseline` and `stale` are echoed here |
+| `source` | Terrain attribution |
+| `status` | `improved`: at least one site was picked and the backbone changed. `connected`: the baseline backbone was already a single component, so the sites added redundancy. `no_gain`: no candidate improved anything |
+| `baseline` | Backbone summary before any site is added |
+| `final` | Backbone summary after the last site |
+| `nodes[]` | Repeaters and rooms considered. Fields come from the same data `/api/nodes` shows. `component` is the baseline component id, `0` being the largest |
+| `edges[]` | Backbone links. `a` and `b` are indexes into `nodes`. Capped at 2000 edges |
+| `sites[]` | Greedy picks in order. See the site object below |
+| `warnings` | Human-readable notes, for example `Area has no candidate high ground with a usable link`. Always an array |
+| `truncated` | `true` when the node or candidate set was capped (300 nodes, 500 candidates) |
+| `computed_at` | When the plan was computed (UTC) |
+
+**Summary object** (`baseline`, `final`, `sites[].after`):
+
+| Field | Description |
+|-------|-------------|
+| `repeaters` | In-area repeaters and rooms counted |
+| `components` | Number of backbone components. An isolated repeater counts as one |
+| `largest_component` | Size of the largest component |
+| `isolated` | Repeaters with no backbone link |
+| `cut_vertices` | Single points of failure |
+| `stale_excluded` | Stale repeaters left out of the plan |
+
+**Edge class** (`edges[].class`):
+
+| Class | Meaning |
+|-------|---------|
+| `observed` | A link seen in real neighbour data, with a score × confidence of at least 0.1 |
+| `solid` | A terrain-predicted link with at least 60% first-Fresnel clearance (`min_clearance`) |
+| `marginal` | A terrain-predicted link with clearance from 0% up to 60%. The line clears the terrain but not by much |
+
+**Site object** (`sites[]`):
+
+| Field | Description |
+|-------|-------------|
+| `step` | 1-based greedy order |
+| `lat`, `lon` | Suggested position |
+| `elev_m` | Terrain height at the site, metres |
+| `antenna_m` | Mast height used, `hr` |
+| `reason` | Why this site was picked (see below) |
+| `gain` | What the pick improved: `components_joined`, `cut_vertices_removed`, `repeaters_reached` |
+| `after` | Backbone summary after this pick |
+| `links[]` | Links from the site. `node` is an index into `nodes`, or `-1` when the peer is an earlier site, in which case `peer_step` gives its step. `class` is `solid` or `marginal` |
+| `joins_components` | Baseline component ids this site connects |
+
+**Site reason** (`sites[].reason`):
+
+| Reason | Meaning |
+|--------|---------|
+| `joins` | The site connects two or more separate backbone components |
+| `redundancy` | No components joined, but the site removes a single point of failure or otherwise reduces fragility |
+| `reach` | Neither of the above. The site brings in repeaters that had no solid link |
+
+### Error codes
+
+| Message or code | Cause |
+|-----------------|-------|
+| `bbox required` | `bbox` missing |
+| `bbox must be s,w,n,e in degrees` | Wrong number of values, not a number, or out of range |
+| `bbox needs south below north and west below east (no antimeridian crossing)` | Degenerate or reversed box |
+| `bbox must lie within latitudes -56 to 60 (terrain coverage)` | Outside SRTM coverage |
+| `area_too_large` | The snapped box is over `planner.maxAreaKm` (100 km by default) on a side |
+| `too_many_tiles` | The box plus the node margin needs more 1° terrain tiles than the server loads for one request. Never returned for a box the size check accepts; kept as a safeguard |
+| `no_nodes_in_area` | No repeater or room within 10 km of the box |
+| `sites must be an integer 1-10` | `sites` not an integer in range |
+| `range must be one of 10,15,20,30,40,50,60` | `range` not in the allowed set. The message lists the values allowed up to `planner.maxLegKm` |
+| `hr and he must be numbers of metres` | A height is not a number |
+| `baseline must be predicted or observed` | Unknown `baseline` value |
+| `stale must be 0 or 1` | Unknown `stale` value |
+
+### Response `400`
+
+```json
+{ "error": "no_nodes_in_area" }
+```
+
+### Response `404`
+
+```json
+{ "error": "planner disabled" }
+```
+
+---
+
 ## GET /api/analytics/topology
 
 Network topology analytics.
@@ -1442,9 +2217,6 @@ Network topology analytics.
       "pubkeyA": string | null,
       "pubkeyB": string | null
     }
-  ],
-  "hopsVsSnr": [
-    { "hops": number, "count": number, "avgSnr": number }
   ],
   "observers": [
     { "id": string, "name": string }
@@ -1653,7 +2425,7 @@ Hop distance analytics.
       "toPk":     string,
       "dist":     number,      // km
       "type":     string,      // "R↔R" | "C↔R" | "C↔C"
-      "snr":      number | null,
+      "obsCount": number,      // observations of this node pair
       "hash":     string,
       "timestamp": string (ISO)
     }
@@ -2113,10 +2885,14 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 {
   "window":    string,               // echoed window ("1h", "24h", or "7d")
   "summary": {
-    "transportTotal": number,        // scoped + unscoped transport-route packets
-    "scoped":         number,        // Code1 ≠ 0000 (named + unknown regions)
-    "unscoped":       number,        // transport-route with Code1 = 0000
-    "unknownScope":   number         // scoped but no configured region matched (subset of scoped)
+    "total":             number,     // all observed transmissions, routes 0-3 (= scoped + unscoped)
+    "transportTotal":    number,     // transport routes 0 and 3 (= scoped + unscopedTransport)
+    "scoped":            number,     // Code1 ≠ 0000 (named + unknown regions)
+    "unscoped":          number,     // all unscoped traffic (= unscopedTransport + unscopedFlood + unscopedDirect)
+    "unscopedTransport": number,     // transport route (0, 3) with Code1 = 0000
+    "unscopedFlood":     number,     // FLOOD (route 1): no transport code, unscoped by protocol
+    "unscopedDirect":    number,     // DIRECT (route 2): no transport code, never floods
+    "unknownScope":      number      // scoped but no configured region matched (subset of scoped)
   },
   "byRegion": [
     { "name": string, "count": number }  // region name and packet count
@@ -2136,9 +2912,16 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 ```
 
 **Notes:**
-- `transportTotal` = `scoped` + `unscoped` (only route_type 0 or 3 packets)
+- Route types per MeshCore `docs/packet_format.md`: 0 = TRANSPORT_FLOOD, 1 = FLOOD, 2 = DIRECT,
+  3 = TRANSPORT_DIRECT. Only routes 0 and 3 carry a transport code (Code1).
+- `total` = `scoped` + `unscoped` (all route types)
+- `transportTotal` = `scoped` + `unscopedTransport` (only route_type 0 or 3 packets)
 - `scoped` = packets with Code1 ≠ 0000
-- `unscoped` = transport-route packets with Code1 = 0000
+- `unscoped` = `unscopedTransport` + `unscopedFlood` + `unscopedDirect`. Since #1838 it includes the
+  non-transport routes 1 and 2, so it can exceed `transportTotal`; compute shares against `total` (#2364).
+- `unscopedFlood` is the figure to watch for region rollout: DIRECT traffic (`unscopedDirect`) is not
+  subject to flood-region filtering, which repeaters apply to flood routes only.
+- `timeSeries` counts transport routes (0, 3) only; its `unscoped` corresponds to `unscopedTransport`.
 - `unknownScope` = scoped packets that did not match any configured region name
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
@@ -2357,7 +3140,7 @@ Returns `[]` when no areas are configured.
 
 ## GET /api/config/areas/polygons
 
-Full area definitions including polygon/bounding-box coordinates. Intended for map rendering tools (e.g. the area-map debug tool).
+Returns polygon coordinates and bounds for every configured area, including entries with an empty label. The Area Map tool uses this endpoint.
 
 ### Response `200`
 
@@ -2366,14 +3149,18 @@ Full area definitions including polygon/bounding-box coordinates. Intended for m
   {
     "key":   string,
     "label": string,
-    "polygon": [[number, number]] | undefined,   // [lat, lon] pairs (if polygon-style)
-    "latMin":  number | undefined,               // bounding-box style
+    "polygon": [[number, number]] | undefined,   // [latitude, longitude] in degrees
+    "latMin":  number | undefined,               // each bound can appear independently or alongside a polygon
     "latMax":  number | undefined,
     "lonMin":  number | undefined,
     "lonMax":  number | undefined
   }
 ]
 ```
+
+CoreScope decodes each JSON vertex into a fixed pair, filling missing positions with zero and discarding elements after the second.
+For example, `[[10], [11, 20, 99]]` in the configuration yields `[[10, 0], [11, 20]]` in the response.
+The endpoint omits `polygon` when it has no vertices and returns nonempty polygons without validating their geometry.
 
 Returns `[]` when no areas are configured.
 
@@ -2399,7 +3186,10 @@ Client-side configuration values.
   "cacheInvalidateMs":  number | null,
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
-  "clientRfSamples":    boolean          // opt-in flag; gates /api/rf-noise
+  "clientRfSamples":    boolean,         // opt-in flag; gates /api/rf-noise
+  "los":                object,          // omitted unless los.enabled is true: frequencyMhz, antennaHeightM, kFactor, maxPoints, maxLegKm. frequencyMhz 910.525 is the US default; use 869.618 for EU/UK meshes (set los.frequencyMhz to your mesh's frequency). The planner reads frequencyMhz and kFactor from the los block even when los.enabled is false.
+  "planner":            object,          // omitted unless planner.enabled is true: defaultRangeKm, rangesKm (only those up to maxLegKm), newAntennaM, existingAntennaM, frequencyMhz, kFactor, maxPoints, maxLegKm, maxAreaKm, nodeMarginKm, maxSites, minClearance
+  "clientRxAppUrl":     string           // omitted unless clientRxCoverage is on and clientRxCoverage.appUrl is an https URL
 }
 ```
 
@@ -2607,7 +3397,7 @@ A transmission/packet as stored in memory and returned by most endpoints:
   "hash":              string,              // content hash (dedup key)
   "first_seen":        string (ISO),        // when first observed
   "timestamp":         string (ISO),        // display timestamp (= first_seen)
-  "route_type":        number,              // 0=DIRECT, 1=FLOOD, 2=reserved, 3=TRANSPORT
+  "route_type":        number,              // 0=TRANSPORT_FLOOD, 1=FLOOD, 2=DIRECT, 3=TRANSPORT_DIRECT
   "payload_type":      number,              // 0=REQ, 1=RESPONSE, 2=TXT_MSG, 3=ACK, 4=ADVERT, 5=GRP_TXT, 7=ANON_REQ, 8=PATH, 9=TRACE, 11=CONTROL
   "payload_version":   number | null,
   "decoded_json":      string | null,       // JSON-stringified decoded payload

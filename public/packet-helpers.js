@@ -60,6 +60,10 @@ window.getParsedDecoded = function getParsedDecoded(p) {
   return p._parsedDecoded;
 };
 
+// Firmware PAYLOAD_TYPE_TRACE; same value as PayloadLabels.enums.TRACE.enumId.
+// Not read from PayloadLabels: unit tests load this file without it.
+var TRACE_PAYLOAD_TYPE = 9;
+
 /**
  * One observation's hops, inferred as a whole path (HopResolver.inferPath).
  * Shared by the packet detail pane and the map route view so both show the
@@ -68,14 +72,17 @@ window.getParsedDecoded = function getParsedDecoded(p) {
  * @param {Object} obs - an observation (path_json, observer_id, resolved_path)
  * @param {{lat,lon}|null} observer - where its observer is, when known
  * @param {{lat,lon}|null} origin - where the sender is, when known
+ * @param {number} [payloadType] - the packet's payload_type; a TRACE (9) route
+ *   may come back through a node (#2520), no other path visits one twice
  * @returns {Array} one inferPath entry per hop
  */
-window.inferObservationPath = function inferObservationPath(obs, observer, origin) {
+window.inferObservationPath = function inferObservationPath(obs, observer, origin, payloadType) {
   return window.HopResolver.inferPath(window.getParsedPath(obs), {
     observer: observer,
     observerId: obs.observer_id,
     origin: origin,
     resolvedPath: window.getResolvedPath(obs),
+    allowRevisit: Number(payloadType) === TRACE_PAYLOAD_TYPE,
   });
 };
 
