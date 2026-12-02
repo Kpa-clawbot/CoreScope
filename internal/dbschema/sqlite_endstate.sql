@@ -29,6 +29,21 @@ CREATE TABLE advert_route_evidence (
 			UNIQUE(tx_id,bit)
 		);
 
+-- table catalog_keys
+CREATE TABLE catalog_keys (
+			kind TEXT NOT NULL CHECK(kind IN ('channel','region')),
+			name TEXT NOT NULL,
+			key_hex TEXT NOT NULL,
+			status TEXT NOT NULL CHECK(status IN ('proposed','promoted','rejected')),
+			hits INTEGER NOT NULL DEFAULT 0,
+			threshold INTEGER NOT NULL DEFAULT 0,
+			window_n INTEGER NOT NULL DEFAULT 0,
+			candidates INTEGER NOT NULL DEFAULT 0,
+			first_seen INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+			updated_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+			PRIMARY KEY(kind, name)
+		) WITHOUT ROWID;
+
 -- table client_node_names
 CREATE TABLE client_node_names (
 			id             INTEGER PRIMARY KEY AUTOINCREMENT,

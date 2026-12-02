@@ -1098,14 +1098,21 @@ func (s *Store) prepareStatements() error {
 		return err
 	}
 
+	// foreign_advert: a node returning from inactive_nodes keeps its archived
+	// foreign flag (#2498), and an ordinary advert never clears one. The
+	// archived flag is looked up with its own placeholder, bound to the public
+	// key again: a numbered ?1 is SQLite-only (dbx.Rebind turns it into $11).
 	s.stmtUpsertNode, err = s.db.Prepare(`
-		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, foreign_advert)
+		VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN EXISTS (
+			SELECT 1 FROM inactive_nodes WHERE public_key = ? AND foreign_advert = 1
+		) THEN 1 ELSE 0 END)
 		ON CONFLICT(public_key) DO UPDATE SET
 			name = COALESCE(?, nodes.name),
 			role = COALESCE(?, nodes.role),
 			lat = COALESCE(?, nodes.lat),
 			lon = COALESCE(?, nodes.lon),
+			foreign_advert = CASE WHEN excluded.foreign_advert = 1 THEN 1 ELSE nodes.foreign_advert END,
 			last_seen = ` + lastSeenClampSQL(s.pg, "nodes", "last_seen"))
 	if err != nil {
 		return err
@@ -1381,7 +1388,7 @@ func (s *Store) UpsertNode(pubKey, name, role string, lat, lon *float64, lastSee
 		now = ingestNow
 	}
 	_, err := s.stmtUpsertNode.Exec(
-		pubKey, name, role, lat, lon, now, now,
+		pubKey, name, role, lat, lon, now, now, pubKey,
 		name, role, lat, lon, ingestNow, now,
 	)
 	if err != nil {
@@ -2343,6 +2350,15 @@ func (s *Store) MoveStaleNodes(nodeDays int) (int64, error) {
 	}
 	defer tx.Rollback()
 
+	// An older ingestor may have reactivated a node with foreign_advert=0.
+	// Preserve its archived evidence before the upsert below can overwrite it.
+	_, err = tx.Exec(`UPDATE nodes SET foreign_advert = 1
+		WHERE last_seen < ? AND foreign_advert IS DISTINCT FROM 1 AND EXISTS (
+			SELECT 1 FROM inactive_nodes WHERE public_key = nodes.public_key AND foreign_advert = 1
+		)`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("restore archived foreign flag: %w", err)
+	}
 	_, err = tx.Exec(moveStaleNodesSQL, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("insert inactive: %w", err)

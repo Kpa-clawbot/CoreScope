@@ -1031,10 +1031,13 @@ jobs:
           suite 3 test-map-providers-e2e.js BASE_URL=$B
           suite 3 test-map-providers-harness-e2e.js BASE_URL=$B
           suite 1 test-touch-targets.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-touch-filter-zoom-e2e.js BASE_URL=$B
           suite 3 test-live-dedup.js BASE_URL=$B
           suite 1 test-nodes-export-e2e.js BASE_URL=$B
           suite 1 test-node-quick-actions-e2e.js BASE_URL=$B
           suite 2 test-show-neighbors.js BASE_URL=$B
+          # #2508-#2510: Nodes filters, count pills and Home health stats on a touch phone.
+          suite 3 test-phone-layout-e2e.js BASE_URL=$B
           suite 3 test-user-management-e2e.js BASE_URL=http://localhost:13582 BASE_URL_OFF=$B
           suite 1 test-map-ducting-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=http://localhost:13596
 

@@ -176,7 +176,7 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 		return err
 	}
 	show := func(idx int, v any) string {
-		if (a.redact || b.redact) && secretColumn(cols[idx]) {
+		if ((a.redact || b.redact) && secretColumn(cols[idx])) || analyzerSecretColumns[t.name][cols[idx]] {
 			return redactedValue(v)
 		}
 		return formatValue(v)
@@ -269,6 +269,13 @@ func secretColumn(name string) bool {
 		}
 	}
 	return false
+}
+
+// analyzerSecretColumns are the analyzer-database columns verify never
+// prints, whichever store it compares: catalog_keys.key_hex holds channel
+// secrets (a private channel's key when includeExplicitSecrets promoted one).
+var analyzerSecretColumns = map[string]map[string]bool{
+	"catalog_keys": {"key_hex": true},
 }
 
 // redactedValue stands in for a secret value: its size only.

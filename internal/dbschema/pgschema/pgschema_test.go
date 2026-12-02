@@ -146,8 +146,8 @@ func TestApplyCreatesSchemaAndIsIdempotent(t *testing.T) {
 		WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 27 { // 26 SQLite tables + schema_version
-		t.Errorf("base tables = %d, want 27", tables)
+	if tables != 28 { // 27 SQLite tables + schema_version
+		t.Errorf("base tables = %d, want 28", tables)
 	}
 	for _, rel := range []string{"packets_v", "idx_observations_dedup", "idx_observers_iata_norm", "idx_tx_last_seen_zero"} {
 		if !relationExists(t, db, rel) {
@@ -250,6 +250,60 @@ func TestApplyRollsBackFailedMigration(t *testing.T) {
 	}
 	if got := versionRows(t, db); len(got) != 2 {
 		t.Errorf("schema_version after fix = %v, want [1 2]", got)
+	}
+}
+
+// TestUpgradeFromVersion3AddsCatalogKeys: a database the previous release
+// created (versions 1-3, with data) gains catalog_keys in place, with
+// SQLite's defaults and CHECKs, and keeps its rows.
+func TestUpgradeFromVersion3AddsCatalogKeys(t *testing.T) {
+	db := dbxtest.OpenPostgres(t)
+	ctx := context.Background()
+	migs, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ctx, db, nil, migs[:3]); err != nil {
+		t.Fatalf("apply 1-3: %v", err)
+	}
+	if relationExists(t, db, "catalog_keys") {
+		t.Fatal("catalog_keys exists at version 3")
+	}
+	if _, err := db.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen) VALUES ('aa', 'h1', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	var rec logRecorder
+	if err := Apply(ctx, db, rec.logf); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if n := rec.count("applied migration"); n != 1 {
+		t.Errorf("upgrade logged %d applications, want 1", n)
+	}
+	if err := AssertReady(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM transmissions`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("transmissions after upgrade = %d, %v; want 1", n, err)
+	}
+	before := time.Now().Unix() - 1
+	if _, err := db.Exec(`INSERT INTO catalog_keys (kind, name, key_hex, status) VALUES ('region', '#x', 'ab', 'proposed')`); err != nil {
+		t.Fatal(err)
+	}
+	var hits, firstSeen, updatedAt int64
+	if err := db.QueryRow(`SELECT hits, first_seen, updated_at FROM catalog_keys`).Scan(&hits, &firstSeen, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 0 || firstSeen < before || updatedAt < before || firstSeen > time.Now().Unix()+1 {
+		t.Errorf("defaults: hits=%d first_seen=%d updated_at=%d, want 0 and epoch now", hits, firstSeen, updatedAt)
+	}
+	for _, bad := range []string{
+		`INSERT INTO catalog_keys (kind, name, key_hex, status) VALUES ('node', '#y', 'ab', 'proposed')`,
+		`INSERT INTO catalog_keys (kind, name, key_hex, status) VALUES ('region', '#y', 'ab', 'maybe')`,
+	} {
+		if _, err := db.Exec(bad); err == nil {
+			t.Errorf("CHECK let through: %s", bad)
+		}
 	}
 }
 

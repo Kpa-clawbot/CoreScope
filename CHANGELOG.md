@@ -15,6 +15,7 @@
 - The ingestor on Postgres refuses to start on an empty database while the SQLite file at `dbPath` still holds transmissions, so a forgotten copy cannot silently start a fresh history.
 
 ### Fixed
+- **USGS Imagery tiles** - The National Map retired its `USGSImageryTopo` service, so the `usgs-imagery` base map (USGS group, opt-in) showed no tiles. It now uses `USGSImageryOnly`; the id is unchanged, so saved map picks keep working.
 - **Pinned maps** (#2444) - a load with a saved map pick no longer starts the theme's Auto tiles first; a pick made in another tab reaches the maps already open there (the Home mini-map, Analytics route maps and node maps follow it, and **Auto** in one tab clears it in the others).
 - `corescope-decrypt` printed empty observer names; the join is fixed.
 - The server dropped observations with fractional scores on both backends.

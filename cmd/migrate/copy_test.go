@@ -122,6 +122,9 @@ func newSource(t testing.TB, path string, migrations []string) {
 	mustExec(t, db, `INSERT INTO advert_evidence_backfill (id, tx_cursor, obs_cursor) VALUES (1, ?, 71)`, bigID)
 	mustExec(t, db, `INSERT INTO key_backfill_state (kind, run_fp, cursor, upper, rewritten, started_at) VALUES ('channel', 'fp1', 10, 20, 3, 1740823200)`)
 	mustExec(t, db, `INSERT INTO key_backfill_done (kind, key_fp, done_at) VALUES ('channel', 'b', 1), ('channel', 'a', 2), ('region', 'a', 3)`)
+	mustExec(t, db, `INSERT INTO catalog_keys (kind, name, key_hex, status, hits, threshold, window_n, candidates, first_seen, updated_at)
+		VALUES ('channel', '#saarland', ?, 'promoted', 2, 1, 2, 3, 1740823200, 1740823201),
+		       ('region', '#de-sl', ?, 'proposed', 4, 3, 900, 12, 1740823202, 1740823203)`, catalogSecretA, catalogSecretB)
 	mustExec(t, db, `INSERT INTO scope_match_totals (id, since_unix, unique_matches, explicit_over_derived, ambiguous, none_matches, updated_unix) VALUES (1, 1, 2, 3, 4, 5, 6)`)
 	mustExec(t, db, `INSERT INTO ingestor_stats (id, updated_at, payload) VALUES (1, '2026-11-13T03:00:00Z', '{"sampledAt":"2026-11-13T03:00:00Z","tx":1}')`)
 
@@ -299,6 +302,36 @@ func TestVerifyReportsFirstDifference(t *testing.T) {
 		"2 of ")
 	if !strings.Contains(out, "verify nodes") || !strings.Contains(out, "ok rows") {
 		t.Errorf("unchanged tables should still report ok")
+	}
+}
+
+// The seeded catalog_keys secrets; verify must never print them.
+const (
+	catalogSecretA = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	catalogSecretB = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+)
+
+// TestVerifyRedactsCatalogKeys: a catalog_keys row that differs is reported
+// without its key_hex, a channel secret, on either side.
+func TestVerifyRedactsCatalogKeys(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.db"), filepath.Join(dir, "dst.db")
+	newSource(t, src, srcMigrations())
+	code, out := run(t, "copy", "-from", "sqlite:"+src, "-to", "sqlite:"+dst)
+	wantOK(t, code, out)
+
+	const changed = "ffeeddccbbaa99887766554433221100"
+	db := openWriter(t, dst)
+	mustExec(t, db, `UPDATE catalog_keys SET key_hex = ? WHERE kind = 'channel'`, changed)
+	db.Close()
+
+	code, out = run(t, "verify", "-a", "sqlite:"+src, "-b", "sqlite:"+dst)
+	wantFail(t, code, out, "verify catalog_keys", "MISMATCH",
+		`first difference at kind="channel", name="#saarland": column key_hex is <redacted, 32 bytes> on side a, <redacted, 32 bytes> on side b`)
+	for _, secret := range []string{catalogSecretA, catalogSecretB, changed} {
+		if strings.Contains(out, secret) {
+			t.Errorf("verify output contains the catalog_keys secret %s:\n%s", secret, out)
+		}
 	}
 }
 

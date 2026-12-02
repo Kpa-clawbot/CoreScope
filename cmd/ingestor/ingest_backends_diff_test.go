@@ -45,6 +45,17 @@ func openPostgresTestStore(t testing.TB, queuePath string) *Store {
 	return s
 }
 
+// onBothStores runs fn on a fresh SQLite store and, with
+// $CORESCOPE_TEST_PG_DSN set, on a fresh Postgres store, as subtests named
+// after the backend. Tests written against newTestStore move over by taking
+// the store as a parameter.
+func onBothStores(t *testing.T, fn func(t *testing.T, s *Store)) {
+	t.Run("sqlite", func(t *testing.T) { fn(t, newTestStore(t)) })
+	t.Run("postgres", func(t *testing.T) {
+		fn(t, openPostgresTestStore(t, filepath.Join(t.TempDir(), "meshcore.db")))
+	})
+}
+
 // wallClockColumns are the only columns TestIngestSameOnBothBackends does not
 // require to be equal: each is written from the ingestor's (or the
 // database's) clock at the moment of the write, so the two backends, written
