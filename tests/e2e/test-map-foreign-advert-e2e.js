@@ -111,7 +111,7 @@ async function scenario(browser, width, theme) {
     if (url.pathname === '/api/config/map') return json({ center: [51, 5], zoom: 16 });
     return json({});
   });
-  await page.goto(BASE + '/#/analytics?tab=nodes&theme=' + theme, { waitUntil: 'load' });
+  await page.goto(BASE + '/#/analytics?tab=nodes&theme=' + theme, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForFunction(() => window.fixtureThemeReady);
   await step(width + 'px ' + theme + ': analytics counts both flagged nodes and opens the positioned one on the map', async () => {
     await page.getByRole('heading', { name: 'Network Status' }).waitFor();
