@@ -53,7 +53,7 @@ func TestCoreScopeBenchmarkSmallCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	if hasIdx {
-		var matched bool
+		var linked, retuned bool
 		err := db.QueryRow(`SELECT EXISTS (
 			SELECT 1 FROM observation_radios tag
 			JOIN observations o ON o.id=tag.observation_id
@@ -61,11 +61,16 @@ func TestCoreScopeBenchmarkSmallCorpus(t *testing.T) {
 			JOIN observer_radios r ON r.observer_id=obs.id AND r.radio_id=tag.radio_id
 			JOIN observer_neighbor_reports rep ON rep.observer_id=obs.id
 			JOIN nodes neighbor ON neighbor.public_key=json_extract(rep.neighbors_json,'$[0].pubkey')
-			WHERE r.radio<>'' AND rep.neighbor_count=json_array_length(rep.neighbors_json)
+			WHERE r.radio_id<>'' AND r.radio<>'' AND rep.neighbor_count=json_array_length(rep.neighbors_json)
 			AND rep.received_at IS NOT NULL AND rep.reported_at IS NOT NULL
-		)`).Scan(&matched)
-		if err != nil || !matched {
-			t.Fatalf("current fixture has no linked radio observation and neighbor report: matched=%t err=%v", matched, err)
+		), EXISTS (
+			SELECT 1 FROM observer_radios a JOIN observer_radios b
+			ON a.observer_id=b.observer_id AND a.radio_id=b.radio_id
+			JOIN observers obs ON obs.id=b.observer_id AND obs.radio=b.radio
+			WHERE a.radio_id='' AND a.radio<>b.radio AND a.last_seen<b.first_seen
+		)`).Scan(&linked, &retuned)
+		if err != nil || !linked || !retuned {
+			t.Fatalf("current fixture: linked radio/neighbor=%t main radio retuned=%t err=%v", linked, retuned, err)
 		}
 	}
 	assertBenchPathCoverage(t, c, db)
@@ -233,6 +238,8 @@ func benchPrepare(c benchConfig) error {
 			return e
 		}
 	}
+	// SQLite's rowid aliases the declared idx INTEGER PRIMARY KEY on current
+	// stores, and is the observer identity on the legacy schema.
 	for i := 0; i < c.Shape.Observers; i++ {
 		if e := exec(`INSERT INTO observers(rowid,id,name,iata,last_seen,first_seen,packet_count,noise_floor,can_relay,can_relay_seen) VALUES(?,?,?,?,?,?,0,-110.5,1,1)`, i+1, f.public[i], fmt.Sprintf("Synthetic observer %d", i), []string{"AAA", "BBB", "CCC", "DDD"}[i%4], stamp, stamp); e != nil {
 			return e
@@ -348,6 +355,36 @@ func benchPrepare(c benchConfig) error {
 			if _, e := metric.Exec(f.public[observer], at, -110.5+float64(observer%5), sample*2, sample*9, sample%3, 3700+observer%200, sample*3, sample*20); e != nil {
 				return e
 			}
+		}
+	}
+	// Seed the optional schema supplied by this application's own migrations.
+	// Give one observer a main-radio retune, sparse auxiliary-radio tags, and
+	// a known neighbor. Other observers still exercise the absent-data paths.
+	var radios, reports bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_radios'),
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_neighbor_reports')`).Scan(&radios, &reports); err != nil {
+		return err
+	}
+	if radios {
+		first := time.Unix(c.Epoch-int64(c.Shape.Days)*86400, 0).UTC()
+		retune := time.Unix(c.Epoch-86400, 0).UTC()
+		if err := exec(`UPDATE observers SET radio='916,125,9,5' WHERE id=?`, f.public[0]); err != nil {
+			return err
+		}
+		if err := exec(`INSERT INTO observer_radios(observer_id,radio_id,radio,first_seen,last_seen)
+			VALUES(?1,'','915,125,9,5',?2,?3),(?1,'','916,125,9,5',?4,?5),(?1,'aux','917,125,9,5',?2,?5)`,
+			f.public[0], first.Format(time.RFC3339), retune.Add(-time.Second).Format(time.RFC3339), retune.Format(time.RFC3339), stamp); err != nil {
+			return err
+		}
+		if err := exec(`INSERT INTO observation_radios(observation_id,radio_id)
+			SELECT id,'aux' FROM observations WHERE transmission_id IN (1,11) AND observer_idx=1`); err != nil {
+			return err
+		}
+	}
+	if reports {
+		if err := exec(`INSERT INTO observer_neighbor_reports(observer_id,received_at,reported_at,neighbor_count,neighbors_json)
+			VALUES(?,?,?,1,json_array(json_object('pubkey',?,'snr',6.5)))`, f.public[0], stamp, stamp, f.public[1]); err != nil {
+			return err
 		}
 	}
 	// Every enabled mobile feature has deterministic data; this is the base

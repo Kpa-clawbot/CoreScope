@@ -43,7 +43,7 @@ TABLES = ["nodes", "inactive_nodes", "observers", "transmissions", "observations
 # These are operational receipt/creation times, not packet timestamps. Full
 # pre-run parity includes them; only post-replay logical parity excludes them.
 VOLATILE = {"transmissions": {"created_at"}, "observers": {"last_seen", "last_packet_at", "first_seen"}, "_async_migrations": {"started_at", "ended_at"}, "scope_match_totals": {"updated_unix", "since_unix"}}
-TEXT_TIMES = {"first_seen", "last_seen", "created_at", "last_packet_at", "clock_last_naive_at", "configured_scope_at", "timestamp", "dropped_at", "rx_at", "ingested_at", "sampled_at", "observed_at", "started_at", "ended_at", "done_at"}
+TEXT_TIMES = {"first_seen", "last_seen", "created_at", "last_packet_at", "clock_last_naive_at", "configured_scope_at", "timestamp", "dropped_at", "rx_at", "ingested_at", "sampled_at", "observed_at", "received_at", "started_at", "ended_at", "done_at"}
 
 
 def shift_timestamp(value, delta):
@@ -490,11 +490,15 @@ def table_manifest(source, required=None):
                 raise ValueError("corpus lacks canonical table " + table)
         manifest = []
         for table in tables:
-            columns = [row[1] for row in db.execute(f"PRAGMA table_info({quote_identifier(table)})")]
+            info = list(db.execute(f"PRAGMA table_info({quote_identifier(table)})"))
+            columns = [row[1] for row in info]
             if not columns:
                 raise ValueError("corpus lacks canonical table " + table)
             if table == "observers" and "rowid" not in columns:
-                columns.insert(0, "rowid")
+                # idx INTEGER PRIMARY KEY is already the SQLite rowid on #2407.
+                primary_key = [(row[1], row[2].upper()) for row in info if row[5]]
+                if primary_key != [("idx", "INTEGER")]:
+                    columns.insert(0, "rowid")
             manifest.append(dict(name=table, columns=columns))
         return manifest
 
@@ -1140,7 +1144,7 @@ def main(argv=None):
         summary = summarize(output)
         manifest.update(status="completed", comparison_eligible=args.profile == "primary" and manifest["comparison_kind"] != "A/A controller qualification", measured_rows=len(summary), completed_pairs=args.pairs)
         write_json(output / "manifest.json", manifest)
-        (output / "report.md").write_text("# CoreScope native SQLite before/after\n\nSee the exact source/harness refs, corpus, common settings, correctness gates and raw evidence in manifest.json. Diagnostic profiling runs and A/A controls establish no performance improvement. OS-cold behavior and long soak were not measured.\n")
+        (output / "report.md").write_text("# CoreScope native SQLite before/after\n\nSee the exact source/harness refs, corpus, common settings, correctness gates and raw evidence in manifest.json. Diagnostic profiling runs and A/A controls establish no performance improvement. Primary timings on shared hosted runners are indicative. Confirm small differences on a dedicated idle host. OS-cold behavior and long soak were not measured.\n")
     except BaseException as error:
         for child in reversed(PROCESSES): stop(child)
         try: summarize(output)

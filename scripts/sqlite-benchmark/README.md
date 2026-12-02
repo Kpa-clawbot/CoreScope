@@ -12,8 +12,8 @@ committed harness must pass the Linux A/A pilot before a candidate matrix.
 No new B performance result or L capacity result is claimed here.
 
 The automatic S smoke pins its baseline to upstream
-`7fa86fe1c1304b88e0f2a44052465dfb86abb8a6` (v3.15.0), with the PR head as candidate and
-harness. Since this PR changes only benchmark tooling, that is a contemporary
+`2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d`, with the PR head as candidate
+and harness. Since this PR changes only benchmark tooling, that is a contemporary
 A/A qualification. Explicit baseline, candidate and harness selections remain
 independent for requested runs. Inactive historical request markers do not
 select a comparison or override the automatic smoke.
@@ -26,7 +26,8 @@ select a comparison or override the automatic smoke.
   dirty, missing, unexpected and symlinked harness files fail verification.
 - Use one isolated Linux host, Python 3.12+, Go 1.27.2, a C compiler, Git and
   coreutils. Both revisions use the same compiler and `-trimpath` build flags.
-  Actual SQLite versions and PRAGMAs are captured through real connections.
+  The fixed compiler keeps repeat runs comparable. Record a new qualification
+  when updating the pin. SQLite versions and PRAGMAs come from real connections.
 - The host needs at least four CPUs and 8 GiB physical RAM. The *available*
   memory guard requires 8 GiB before preparation: the 6 GiB measured envelope
   plus coordinator/generator and host headroom. Nominal installed RAM is not
@@ -50,9 +51,9 @@ the ingestor alone performs application writes and retention.
 ## Commands
 
 Use the runner from the reviewed harness checkout. `REPO` must have all three
-commit objects; it may be a different checkout. Parent CI can invoke these
-commands through the existing opt-in workflow without putting harness files on
-the application candidate branch.
+commit objects; it may be a different checkout. The **Native SQLite benchmark**
+workflow has its own manual dispatch with a profile and three optional full commit
+SHAs. Application candidates can come from branches without the harness.
 
 ```sh
 python3 "$HARNESS/scripts/sqlite-benchmark/run.py" --repo "$REPO" \
@@ -73,7 +74,9 @@ python3 "$HARNESS/scripts/sqlite-benchmark/run.py" --repo "$REPO" \
 ```
 
 Primary defaults to 60 seconds of warmup and 180 measured seconds. Both revisions
-receive the same generated event file, rate and durations. Five pairs contain
+receive the same generated event file, rate and durations. Primary timings on
+shared GitHub-hosted runners are indicative. Confirm small differences on a
+dedicated idle Linux host using the same commands and resource limits. Five pairs contain
 40 minutes of load windows plus preparation, validation and startup. Do not run
 this matrix until the harness and application candidate have been reviewed.
 
@@ -132,8 +135,11 @@ under the common seven-day retention, 2048 MiB store and 3072 MiB server limits.
 S/B coverage overrides are refused. Every application table undergoes ordered
 logical digest checks before and after replay, including the current
 `tx_rewrite_feed`, `key_backfill_state`, `key_backfill_done` and `client_node_names`
-tables (22 application tables on v3.15.0). The original
-18 canonical tables remain required; additional tables are discovered from
+tables (22 application tables on v3.15.0). The pinned baseline has 25, including
+`observer_radios`, `observation_radios` and `observer_neighbor_reports`. The
+synthetic corpus retunes one observer's main radio, tags two observations on
+its auxiliary radio, and gives it a report naming a known synthetic neighbor.
+The original 18 canonical tables remain required; additional tables are discovered from
 SQLite, and added, removed or changed column inventories fail validation.
 SQLite's internal bookkeeping tables are excluded. The source and recorded
 input must remain unchanged. Operational receipt times alone are excluded from post-run parity.
@@ -141,14 +147,16 @@ The harness never rewrites production sources or issues its own schema migration
 
 The same manifest covers both restored copies and is checked again after replay.
 Index-only candidate changes are allowed; table/column drift within either leg
-or between candidates is unsupported and fails. Observer rowids are recorded
-once whether implicit or explicit, preserving the supported layout adoption
-below. Freshening applies the single pair offset to rewrite-feed `created_at`
-and backfill `started_at`/`done_at` as lifecycle times; their digests remain fully
+or between candidates is unsupported and fails. Use separate A/A runs for
+the v3.15.0 and current application schemas. The manifest records each observer
+identity once, whether implicit, explicitly named `rowid`, or declared as
+`idx INTEGER PRIMARY KEY`. Freshening applies the single pair offset to rewrite-feed
+`created_at` and backfill `started_at`/`done_at` as lifecycle times; their digests remain fully
 checked, and cursor, fingerprint and rewritten-count values are unchanged.
 Client-name `observed_at` and `ingested_at` receipt times receive the same offset;
-the reported `repeater_clock` remains unchanged. Certain-liveness timestamps are
-derived from the freshened packet receipt times, with no additional persisted
+the reported `repeater_clock` remains unchanged. Radio history bounds and neighbor
+`received_at` are freshened. The device-supplied neighbor `reported_at` stays fixed.
+Certain-liveness timestamps are derived from the freshened packet receipt times, with no additional persisted
 column to shift on this upstream revision.
 
 Revisions whose archived server explicitly opens a persisted storage selection
@@ -238,5 +246,5 @@ python3 -m unittest discover -s scripts/sqlite-benchmark -p 'test_*.py'
 
 Builds execute the actual generator and shared profile/endpoint controls in both
 compiled variants before preparation. No production source file is changed by
-the overlays; the source hashes are checked again at completion. CI wiring and
-the first committed-harness A/A pilot are separate review steps.
+the overlays; the source hashes are checked again at completion. The automatic
+PR run exercises the bounded S workload on both native builds.

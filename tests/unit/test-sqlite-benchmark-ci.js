@@ -26,11 +26,18 @@ assert(!/^\s*(secrets:|environment:|packages:|id-token:)/m.test(workflow), 'benc
 const dispatch = block(workflow, 'workflow_dispatch', 2);
 assert(dispatch, 'benchmark needs its own manual dispatch');
 const inputs = block(dispatch, 'inputs', 4);
-assert.equal(value(block(inputs, 'profile', 6), 'default', 8), 'smoke');
+const profileInput = block(inputs, 'profile', 6);
+assert.equal(value(profileInput, 'default', 8), 'smoke');
+assert.equal(value(profileInput, 'type', 8), 'choice');
+assert.equal(value(profileInput, 'options', 8), '[smoke, primary, diagnostic]');
+const parserEnv = block(step('Parse benchmark request'), 'env', 8);
+assert.equal(value(parserEnv, 'INPUT_PROFILE', 10), '${{ inputs.profile }}');
 for (const name of ['baseline_sha', 'candidate_sha', 'harness_sha']) {
   assert.equal(value(block(inputs, name, 6), 'type', 8), 'string', 'missing manual input ' + name);
+  const envKey = 'INPUT_' + name.slice(0, -4).toUpperCase();
+  assert.equal(value(parserEnv, envKey, 10), '${{ inputs.' + name + ' }}');
 }
-assert.deepEqual(block(workflow, 'paths', 4).trim().split('\n').slice(1).map(line => line.trim()), [
+assert.deepEqual(block(block(workflow, 'pull_request', 2), 'paths', 4).trim().split('\n').slice(1).map(line => line.trim()), [
   "- 'scripts/sqlite-benchmark/**'", "- '.github/workflows/sqlite-benchmark.yml'", "- 'tests/unit/test-sqlite-benchmark-ci.js'",
 ]);
 

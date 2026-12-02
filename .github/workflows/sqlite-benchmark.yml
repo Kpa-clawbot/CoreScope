@@ -14,22 +14,24 @@ on:
     paths:
       - 'scripts/sqlite-benchmark/**'
       - '.github/workflows/sqlite-benchmark.yml'
-      - '.github/workflows/deploy.yml'
       - 'tests/unit/test-sqlite-benchmark-ci.js'
-  # Use the already registered deploy.yml dispatcher before this workflow is
-  # on the default branch. Application and harness commits stay independent.
-  workflow_call:
+  workflow_dispatch:
     inputs:
       profile:
-        type: string
+        description: Benchmark profile
+        type: choice
         default: smoke
+        options: [smoke, primary, diagnostic]
       baseline_sha:
+        description: Baseline commit (full SHA, optional)
         type: string
         default: ''
       candidate_sha:
+        description: Candidate commit (full SHA, optional)
         type: string
         default: ''
       harness_sha:
+        description: Harness commit (full SHA, optional)
         type: string
         default: ''
 
@@ -112,7 +114,7 @@ jobs:
                   refs = {name: os.environ['INPUT_' + name.upper()] for name in ('baseline', 'candidate', 'harness')}
               else:
                   raise ValueError('Unsupported benchmark event')
-              defaults = {'baseline': '7fa86fe1c1304b88e0f2a44052465dfb86abb8a6',
+              defaults = {'baseline': '2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d',
                           'candidate': os.environ['EVENT_SHA'], 'harness': os.environ['EVENT_SHA']}
               values = {'profile': profile}
               for name, default in defaults.items():
@@ -183,7 +185,7 @@ jobs:
           # A PR executes its merge workflow, but measures independent exact
           # application/harness refs. Refuse workflow changes introduced by the merge.
           git diff --quiet "$WORKFLOW_SHA" "$EVENT_SHA" -- \
-            .github/workflows/deploy.yml .github/workflows/sqlite-benchmark.yml \
+            .github/workflows/sqlite-benchmark.yml \
             || { echo 'Workflow source differs from the selected event commit; update the PR branch' >&2; exit 1; }
 
       - name: Test portable benchmark controls
