@@ -374,7 +374,11 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// newest matching row and start the walk there. Same filter as the walk;
 	// an id-DESC scan of the primary key stops after maxPackets matches.
 	// No such row (fewer than maxPackets match) means no lower bound.
+	var capStartID int64
+	var capBound bool
+	var baseConditions []string
 	if maxPackets > 0 {
+		baseConditions = append([]string{}, loadConditions...)
 		startSQL := "SELECT t2.id FROM transmissions t2"
 		if len(loadConditions) > 0 {
 			startSQL += " WHERE " + strings.Join(loadConditions, " AND ")
@@ -384,6 +388,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 		switch err := s.db.conn.QueryRow(startSQL).Scan(&startID); {
 		case err == nil:
 			loadConditions = append(loadConditions, fmt.Sprintf("t2.id >= %d", startID))
+			capStartID, capBound = startID, true
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("start id for memory cap: %w", err)
 		}
@@ -504,6 +509,10 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 
 	// Post-load: pick best observation, build indexes — same shape as
 	// legacy Load().
+	var capEdge string
+	if capped {
+		capEdge = s.capEdge(capBound, capStartID, baseConditions)
+	}
 	s.mu.Lock()
 	for _, tx := range s.packets {
 		pickBestObservation(tx)
@@ -532,7 +541,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 		s.oldestLoaded = s.packets[0].FirstSeen
 	}
 	if capped {
-		s.loadCapEdge = time.Now().UTC().Format(time.RFC3339)
+		s.loadCapEdge = capEdge
 	}
 	s.loaded = true
 	s.mu.Unlock()
@@ -747,3 +756,30 @@ func loadStatusMiddleware(s *PacketStore, next http.Handler) http.Handler {
 // reminder keeps the chunked-load surface easy to audit.
 var _ = sync.Once{}
 var _ atomic.Bool
+
+// capEdge returns the loadCapEdge for a startup load the memory cap cut
+// short (#2501). With the start-id bound applied the store holds the newest
+// rows from startID up, so it is complete from the first_seen of the newest
+// row below startID (the newest one left out) onward. Ids are not strictly
+// monotonic with first_seen (a later insert can carry an older timestamp),
+// so this is the pragmatic edge, not an exact one. Without a bound, or when
+// that row cannot be read or parsed, the store is only complete from now.
+// baseConds is the retention filter without the id bound. Called with s.mu
+// not held; it reads one row by primary key.
+func (s *PacketStore) capEdge(bounded bool, startID int64, baseConds []string) string {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if !bounded {
+		return now
+	}
+	conds := append(append([]string{}, baseConds...), fmt.Sprintf("t2.id < %d", startID))
+	q := "SELECT t2.first_seen FROM transmissions t2 WHERE " + strings.Join(conds, " AND ") + " ORDER BY t2.id DESC LIMIT 1"
+	var fs sql.NullString
+	if err := s.db.conn.QueryRow(q).Scan(&fs); err != nil || !fs.Valid {
+		return now
+	}
+	t, ok := parseStoreTime(fs.String)
+	if !ok {
+		return now
+	}
+	return t.UTC().Format(time.RFC3339)
+}

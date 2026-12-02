@@ -336,9 +336,11 @@ func TestNodeAnalyticsCoverageTooShortForRates(t *testing.T) {
 	}
 }
 
-// A load cut short by the memory cap leaves a gap between the last loaded
-// row and what the poller picks up, so the store is only complete from the
-// end of the load; packets[0] or the retention edge would overstate it.
+// A load cut short by the memory cap keeps the newest ids (#2501), so the
+// store is complete from the first_seen of the newest id left out; packets[0]
+// or the retention edge would overstate it, and "now" would understate it.
+// The fixture's first_seen runs opposite to id, so the left-out ids 1..100
+// are the newest by time and that edge wins over the oldest loaded row.
 func TestLoadChunkedMemoryCapSetsCoverageEdge(t *testing.T) {
 	store := openReverseTimeStore(t, 1100)
 	defer store.db.conn.Close()
@@ -351,11 +353,13 @@ func TestLoadChunkedMemoryCapSetsCoverageEdge(t *testing.T) {
 	if len(store.packets) >= 1100 {
 		t.Fatalf("cap did not apply: %d packets loaded", len(store.packets))
 	}
+	excluded := 1100 - len(store.packets) // newest id left out; id i is i-1 minutes old
+	want := before.Add(-time.Duration(excluded-1) * time.Minute)
 	store.mu.RLock()
 	start, reason := store.coverageStart(time.Now().UTC())
 	store.mu.RUnlock()
-	if start.Before(before) || reason != "memory" {
-		t.Errorf("capped load: coverage start %v (%q), want at or after %v (\"memory\")", start, reason, before)
+	if d := start.Sub(want); d < -2*time.Second || d > 2*time.Second || reason != "memory" {
+		t.Errorf("capped load: coverage start %v (%q), want about %v (\"memory\")", start, reason, want)
 	}
 }
 
