@@ -758,21 +758,23 @@ var _ = sync.Once{}
 var _ atomic.Bool
 
 // capEdge returns the loadCapEdge for a startup load the memory cap cut
-// short (#2501). With the start-id bound applied the store holds the newest
-// rows from startID up, so it is complete from the first_seen of the newest
-// row below startID (the newest one left out) onward. Ids are not strictly
-// monotonic with first_seen (a later insert can carry an older timestamp),
-// so this is the pragmatic edge, not an exact one. Without a bound, or when
-// that row cannot be read or parsed, the store is only complete from now.
+// short (#2501). With the start-id bound applied the store holds every
+// matching row from startID up, so it is complete from the newest first_seen
+// among the rows left out (id < startID) onward. That is the MAX, not the
+// first_seen of the row just below startID: ids are not monotonic with
+// first_seen (out-of-order ingest), and a left-out row can be newer than
+// rows that were loaded. The MAX uses idx_transmissions_first_seen (about
+// 12 ms on 300K rows, once at startup). Without a bound, or when the value
+// cannot be read or parsed, the store is only complete from now.
 // baseConds is the retention filter without the id bound. Called with s.mu
-// not held; it reads one row by primary key.
+// not held.
 func (s *PacketStore) capEdge(bounded bool, startID int64, baseConds []string) string {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if !bounded {
 		return now
 	}
 	conds := append(append([]string{}, baseConds...), fmt.Sprintf("t2.id < %d", startID))
-	q := "SELECT t2.first_seen FROM transmissions t2 WHERE " + strings.Join(conds, " AND ") + " ORDER BY t2.id DESC LIMIT 1"
+	q := "SELECT MAX(t2.first_seen) FROM transmissions t2 WHERE " + strings.Join(conds, " AND ")
 	var fs sql.NullString
 	if err := s.db.conn.QueryRow(q).Scan(&fs); err != nil || !fs.Valid {
 		return now

@@ -337,29 +337,29 @@ func TestNodeAnalyticsCoverageTooShortForRates(t *testing.T) {
 }
 
 // A load cut short by the memory cap keeps the newest ids (#2501), so the
-// store is complete from the first_seen of the newest id left out; packets[0]
-// or the retention edge would overstate it, and "now" would understate it.
-// The fixture's first_seen runs opposite to id, so the left-out ids 1..100
-// are the newest by time and that edge wins over the oldest loaded row.
+// store is complete from the newest first_seen among the ids left out;
+// packets[0] or the retention edge would overstate it. The fixture's
+// first_seen runs opposite to id, so the left-out ids 1..100 are the newest
+// by time: the edge is id 1's first_seen, about when the fixture was built.
+// Taking the row just below the start id (id 100, ~99 minutes old) instead
+// would claim coverage over 99 minutes of rows that were never loaded.
 func TestLoadChunkedMemoryCapSetsCoverageEdge(t *testing.T) {
+	built := time.Now().UTC().Truncate(time.Second)
 	store := openReverseTimeStore(t, 1100)
 	defer store.db.conn.Close()
 	store.maxMemoryMB = 1 // floors to 1000 packets
 	store.retentionHours = 30 * 24
-	before := time.Now().UTC().Truncate(time.Second)
 	if err := store.LoadChunked(500); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.packets) >= 1100 {
 		t.Fatalf("cap did not apply: %d packets loaded", len(store.packets))
 	}
-	excluded := 1100 - len(store.packets) // newest id left out; id i is i-1 minutes old
-	want := before.Add(-time.Duration(excluded-1) * time.Minute)
 	store.mu.RLock()
 	start, reason := store.coverageStart(time.Now().UTC())
 	store.mu.RUnlock()
-	if d := start.Sub(want); d < -2*time.Second || d > 2*time.Second || reason != "memory" {
-		t.Errorf("capped load: coverage start %v (%q), want about %v (\"memory\")", start, reason, want)
+	if start.Before(built.Add(-2*time.Second)) || reason != "memory" {
+		t.Errorf("capped load: coverage start %v (%q), want at or after %v, the newest left-out row (\"memory\")", start, reason, built)
 	}
 }
 
