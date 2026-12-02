@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -161,4 +163,64 @@ func TestNotifyPushCapabilityOmittedWhenUnconfigured(t *testing.T) {
 	path := "/api/account/notifications/devices/install_Ab13"
 	expectStatus(t, f.do("PUT", path, nil, as(pat)), http.StatusNotFound)
 	expectStatus(t, f.do("DELETE", path, nil, as(pat)), http.StatusNotFound)
+}
+
+func manualRelayFixture(t *testing.T) (*notifyFixture, *client) {
+	t.Helper()
+	relay := newTestNotifyRelayClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	ns := defaultNotifySettings()
+	ns.relay, ns.relayOrigin, ns.relayAnalyzerID, ns.relayCredential = relay, relay.origin, "analyzer_test", "sender_fixture"
+	f := newNotifyFixture(t, ns)
+	return f, f.registerAndActivate(t, "pat@example.org", "Pat", pw)
+}
+
+// A device lock that cannot be taken (a full lock pool, a lost database)
+// answers 503 at once, and frees the in-process entry.
+func TestNotifyPushDeviceLockErrorAnswers503(t *testing.T) {
+	f, pat := manualRelayFixture(t)
+	fail := true
+	f.srv.auth.tryExclusive = func(ctx context.Context, name string) (func(), bool, error) {
+		if fail && strings.HasPrefix(name, "push-device:") {
+			return func() {}, false, errors.New("lock pool exhausted")
+		}
+		return func() {}, true, nil
+	}
+	path := "/api/account/notifications/devices/install_Ab13"
+	started := time.Now()
+	if w := f.do("PUT", path, map[string]string{"proof": strings.Repeat("a", 43)}, as(pat)); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("link with a lock error = %d", w.Code)
+	}
+	if w := f.do("DELETE", path, nil, as(pat)); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unlink with a lock error = %d", w.Code)
+	}
+	if took := time.Since(started); took > 2*time.Second {
+		t.Fatalf("lock errors took %s", took)
+	}
+	fail = false
+	if w := f.do("DELETE", path, nil, as(pat)); w.Code != http.StatusNoContent {
+		t.Fatalf("unlink after the lock recovered = %d", w.Code)
+	}
+}
+
+// Links and unlinks are limited per user and action: 10 a minute.
+func TestNotifyPushDeviceChangesRateLimited(t *testing.T) {
+	f, pat := manualRelayFixture(t)
+	path := "/api/account/notifications/devices/install_Ab13"
+	for i := 0; i < 10; i++ {
+		if w := f.do("DELETE", path, nil, as(pat)); w.Code != http.StatusNoContent {
+			t.Fatalf("unlink %d = %d", i, w.Code)
+		}
+	}
+	w := f.do("DELETE", path, nil, as(pat))
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("unlink 11 = %d", w.Code)
+	}
+	// Links have their own budget.
+	if w := f.do("PUT", path, map[string]string{"proof": strings.Repeat("a", 43)}, as(pat)); w.Code == http.StatusTooManyRequests {
+		t.Fatal("unlinks used up the link budget")
+	}
+	quinn := f.registerAndActivate(t, "quinn@example.org", "Quinn", pw)
+	if w := f.do("DELETE", path, nil, as(quinn)); w.Code != http.StatusNoContent {
+		t.Fatalf("another user was limited: %d", w.Code)
+	}
 }

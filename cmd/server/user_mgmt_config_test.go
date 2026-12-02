@@ -540,3 +540,41 @@ func TestResolveUserManagementSMTPFromNameCRLF(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveUserManagementEncryptionKey(t *testing.T) {
+	configKey := bytes.Repeat([]byte{3}, 32)
+	envKey := bytes.Repeat([]byte{4}, 32)
+	withKey := func(k string) *UserManagementConfig {
+		u := validUM()
+		u.EncryptionKey = k
+		return u
+	}
+	if set, err := resolveUserManagement(validUM(), "meshcore.db", noEnv); err != nil || set.accountsKey != nil {
+		t.Fatalf("no key: %v, %v", set.accountsKey, err)
+	}
+	set, err := resolveUserManagement(withKey(base64.StdEncoding.EncodeToString(configKey)), "meshcore.db", noEnv)
+	if err != nil || !bytes.Equal(set.accountsKey, configKey) {
+		t.Fatalf("config key: %v", err)
+	}
+	env := func(k string) string {
+		if k == "CORESCOPE_ACCOUNTS_KEY" {
+			return " " + base64.StdEncoding.EncodeToString(envKey) + " "
+		}
+		return ""
+	}
+	set, err = resolveUserManagement(withKey(base64.StdEncoding.EncodeToString(configKey)), "meshcore.db", env)
+	if err != nil || !bytes.Equal(set.accountsKey, envKey) {
+		t.Fatalf("the environment did not win: %v", err)
+	}
+	for name, key := range map[string]string{
+		"16 bytes":   base64.StdEncoding.EncodeToString(make([]byte, 16)),
+		"33 bytes":   base64.StdEncoding.EncodeToString(make([]byte, 33)),
+		"not base64": "!!!not base64!!!",
+		"url base64": base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xfb}, 32)),
+	} {
+		_, err := resolveUserManagement(withKey(key), "meshcore.db", noEnv)
+		if err == nil || !strings.Contains(err.Error(), "userManagement.encryptionKey") || strings.Contains(err.Error(), key) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

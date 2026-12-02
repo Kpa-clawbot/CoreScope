@@ -3,13 +3,14 @@ package users
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestSnapshotCopiesRows(t *testing.T) {
-	st, _ := newTestStore(t)
+	st, _ := newSQLiteTestStore(t)
 	u := mustCreate(t, st, "a@example.org", "Aaa")
 	uid := u.ID
 	if err := st.Audit(&uid, "user.register", &uid, nil); err != nil {
@@ -40,7 +41,7 @@ func TestSnapshotFileMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix file modes")
 	}
-	st, _ := newTestStore(t)
+	st, _ := newSQLiteTestStore(t)
 	path := filepath.Join(t.TempDir(), "snap.db")
 	if err := st.Snapshot(path); err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestSnapshotFileMode(t *testing.T) {
 }
 
 func TestSnapshotRefusesExistingTarget(t *testing.T) {
-	st, _ := newTestStore(t)
+	st, _ := newSQLiteTestStore(t)
 	path := filepath.Join(t.TempDir(), "snap.db")
 	// An empty file: VACUUM INTO alone would accept and fill it.
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -71,7 +72,7 @@ func TestSnapshotRefusesExistingTarget(t *testing.T) {
 }
 
 func TestSnapshotFailureLeavesNoFile(t *testing.T) {
-	st, _ := newTestStore(t)
+	st, _ := newSQLiteTestStore(t)
 	st.Close()
 	path := filepath.Join(t.TempDir(), "snap.db")
 	if err := st.Snapshot(path); err == nil {
@@ -79,5 +80,51 @@ func TestSnapshotFailureLeavesNoFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("partial snapshot left behind: %v", err)
+	}
+}
+
+// A snapshot leaves out the push relay secrets (in its rows and anywhere in
+// the file); the live store keeps them.
+func TestSnapshotScrubsRelaySecrets(t *testing.T) {
+	for _, sealed := range []bool{false, true} {
+		st, clk := newSQLiteTestStore(t)
+		if sealed {
+			st.SetSecretBox(testSecretBox(t, 4))
+		}
+		pending := putRelaySecrets(t, st, clk.Now())
+		stored := relaySecretColumns(t, st.db)
+		path := filepath.Join(t.TempDir(), "snap.db")
+		if err := st.Snapshot(path); err != nil {
+			t.Fatal(err)
+		}
+		cp, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := relaySecretColumns(t, cp.db); got[0] != "" || got[1] != "" || got[2] != "" {
+			t.Fatalf("sealed=%v: snapshot kept %q", sealed, got)
+		}
+		if p, ok, err := cp.RelayProofSigner(clk.Now()); err != nil || ok {
+			t.Fatalf("sealed=%v: snapshot kept a proof window: %+v, %v", sealed, p, err)
+		}
+		if rs, err := cp.RelayState(); err != nil || rs.Enrollment == nil || rs.Enrollment.AnalyzerID != "analyzer-a" {
+			t.Fatalf("sealed=%v: snapshot relay state %+v, %v", sealed, rs, err)
+		}
+		cp.Close()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range append(stored, "cred-analyzer-a", "pending-cred") {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("sealed=%v: snapshot file still holds %q", sealed, secret)
+			}
+		}
+		if got := relaySecretColumns(t, st.db); !reflect.DeepEqual(got, stored) {
+			t.Fatalf("sealed=%v: live store changed %q to %q", sealed, stored, got)
+		}
+		if got, ok, err := st.RelayPendingFor(pending.RelayOrigin); err != nil || !ok || !reflect.DeepEqual(got, pending) {
+			t.Fatalf("sealed=%v: live pending %+v, %v, %v", sealed, got, ok, err)
+		}
 	}
 }

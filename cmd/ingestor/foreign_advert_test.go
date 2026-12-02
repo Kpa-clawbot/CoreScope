@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -113,7 +114,10 @@ func TestHandleMessageAdvertInRegion_NotFlaggedForeign(t *testing.T) {
 }
 
 func TestUpsertNodeKeepsArchivedForeignAdvert(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testUpsertNodeKeepsArchivedForeignAdvert)
+}
+
+func testUpsertNodeKeepsArchivedForeignAdvert(t *testing.T, s *Store) {
 	now := time.Now().UTC()
 	old := now.AddDate(0, 0, -30).Format(time.RFC3339)
 	returned := now.Add(-time.Hour).Format(time.RFC3339)
@@ -200,6 +204,31 @@ func TestPreviouslyReturnedForeignNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	checkPreviouslyReturnedForeignNode(t, s, current)
+}
+
+// TestPreviouslyReturnedForeignNodePostgres: the same rows on Postgres, where
+// there is no file to reopen; retention runs on the open store.
+func TestPreviouslyReturnedForeignNodePostgres(t *testing.T) {
+	s := openPostgresTestStore(t, filepath.Join(t.TempDir(), "meshcore.db"))
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -30).Format(time.RFC3339)
+	current := now.Format(time.RFC3339)
+	for _, q := range [][]any{
+		{`INSERT INTO nodes (public_key, last_seen) VALUES ('bb01', ?), ('bb02', ?)`, current, old},
+		{`INSERT INTO inactive_nodes (public_key, foreign_advert) VALUES ('bb01', 1), ('bb02', 1)`},
+	} {
+		if _, err := s.db.Exec(q[0].(string), q[1:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPreviouslyReturnedForeignNode(t, s, current)
+}
+
+// checkPreviouslyReturnedForeignNode: bb02 (stale) is archived again with its
+// foreign flag, and an ordinary advert for either key keeps the flag.
+func checkPreviouslyReturnedForeignNode(t *testing.T, s *Store, current string) {
+	t.Helper()
 	if moved, err := s.MoveStaleNodes(7); err != nil || moved != 1 {
 		t.Fatalf("startup retention moved %d, want 1: %v", moved, err)
 	}

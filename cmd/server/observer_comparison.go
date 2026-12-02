@@ -183,7 +183,7 @@ func (s *Server) queryObserverComparison(ctx context.Context, ref string) (*obse
 	// values so extra receptions of one transmission cannot give it more weight.
 	query := `WITH received AS MATERIALIZED (
 		SELECT transmission_id AS tx, ` + receiver + ` AS receiver, AVG(snr) AS snr
-		FROM observations WHERE ` + window + ` AND direction IS NOT 'tx'
+		FROM observations WHERE ` + window + ` AND direction IS DISTINCT FROM 'tx'
 		GROUP BY transmission_id, ` + receiver + `
 	), baseline AS MATERIALIZED (
 		SELECT tx, snr FROM received WHERE receiver = (SELECT ` + key + ` FROM observers WHERE id=?)
@@ -195,7 +195,11 @@ func (s *Server) queryObserverComparison(ctx context.Context, ref string) (*obse
 	SELECT ob.id, COALESCE(NULLIF(ob.name,''),ob.id) AS label, COALESCE(t.total,0),
 		COALESCE(t.shared,0) AS shared_count, COALESCE(t.pairs,0), t.delta, COALESCE(ob.iata,'')
 	FROM observers ob LEFT JOIN totals t ON t.receiver=ob.` + key + `
-	WHERE COALESCE(ob.inactive,0)=0 ORDER BY shared_count DESC, label COLLATE NOCASE, ob.id`
+	WHERE COALESCE(ob.inactive,0)=0 ORDER BY shared_count DESC, ` + s.db.sqlFor("label COLLATE NOCASE",
+		// Postgres has no NOCASE, and an output alias cannot appear inside an
+		// ORDER BY expression. lower() of a COLLATE "C" text folds ASCII
+		// only, as NOCASE does.
+		"lower(COALESCE(NULLIF(ob.name,''),ob.id))") + `, ob.id`
 	rows, err := s.db.conn.QueryContext(ctx, query, append(args, ref)...)
 	if err != nil {
 		return nil, err

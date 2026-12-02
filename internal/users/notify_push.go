@@ -49,6 +49,10 @@ func (s *Store) StagePushBinding(analyzerID, installationID string, userID int64
 		return PushBinding{}, err
 	}
 	defer tx.Rollback()
+	// Serializes this user's stagings, so the device count below holds.
+	if err := s.lockUser(tx, userID); err != nil {
+		return PushBinding{}, err
+	}
 	if err := requireActivePushUser(tx, userID); err != nil {
 		return PushBinding{}, err
 	}
@@ -167,7 +171,8 @@ func (s *Store) ActivatePushBinding(binding PushBinding, subscriptionID string, 
 		(analyzer_id, installation_id, user_id, binding_id, proof_hash, subscription_id, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(analyzer_id, installation_id) DO UPDATE SET proof_hash = excluded.proof_hash, expires_at = excluded.expires_at
-		WHERE user_id = excluded.user_id AND binding_id = excluded.binding_id AND subscription_id = excluded.subscription_id`,
+		WHERE notification_push_bindings.user_id = excluded.user_id AND notification_push_bindings.binding_id = excluded.binding_id
+			AND notification_push_bindings.subscription_id = excluded.subscription_id`,
 		binding.AnalyzerID, binding.InstallationID, binding.UserID, binding.BindingID, binding.ProofHash, subscriptionID, unix(expiresAt))
 	if err := expectOne(res, err); err != nil {
 		return PushBinding{}, err
@@ -237,6 +242,10 @@ type NotifyOutbox struct {
 	// is enrolled with, fanned out to the users' device links.
 	PushAnalyzerID string
 	PushEvents     []PushEvent
+	// PushRelayRevision is the push_relay_state revision the tick staged
+	// PushEvents under; they are queued only if it is unchanged and the
+	// phase is RelayActive at commit (relay_state.go).
+	PushRelayRevision int64
 	// PushoverMessages: one rendered message per user, queued only for
 	// active users with Pushover on, and only while the user's sends in the
 	// last 24 hours plus their queued messages stay under
@@ -256,34 +265,49 @@ func (s *Store) ApplyNotifyChanges(drop []NotifyKey, states []NotifyState, out N
 		return err
 	}
 	defer tx.Rollback()
+	// Read first, so the relay row is always locked before the rows below
+	// (SetRelayState also locks it first).
+	queuePush := false
+	if len(out.PushEvents) > 0 {
+		if queuePush, err = s.pushRelayAccepts(tx, out.PushRelayRevision); err != nil {
+			return err
+		}
+	}
 	if err := deleteNotifyStates(tx, drop); err != nil {
 		return err
 	}
 	if err := writeNotifyStates(tx, states); err != nil {
 		return err
 	}
-	if len(out.PushEvents) > 0 {
-		if err := queuePushEvents(tx, out.PushAnalyzerID, s.now(), out.PushEvents); err != nil {
+	if queuePush {
+		if err := s.queuePushEvents(tx, out.PushAnalyzerID, s.now(), out.PushEvents); err != nil {
 			return err
 		}
 	}
 	if len(out.PushoverMessages) > 0 {
-		if err := queuePushoverMessages(tx, s.now(), out.PushoverMessages, out.PushoverPerUserPerDay); err != nil {
+		if err := s.queuePushoverMessages(tx, s.now(), out.PushoverMessages, out.PushoverPerUserPerDay); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// Push only supports the two watch event types which also have default
-// preferences. The email-enabled flag is intentionally absent.
-const pushWatchAllowed = `u.status = 'active'
+// pushWatchAllowed is the condition on a job or event e, its binding b,
+// user u and prefs p under which a push may go out. Push only supports the
+// two watch event types which also have default preferences. The
+// email-enabled flag is intentionally absent.
+func (s *Store) pushWatchAllowed() string {
+	return `u.status = 'active'
 	AND EXISTS (SELECT 1 FROM notification_watches w
 		WHERE w.user_id = b.user_id AND w.pubkey = e.node_pubkey AND w.created_at <= e.occurred_at)
-	AND (p.user_id IS NULL OR instr(',' || p.events || ',', ',' || e.event || ',') > 0)`
+	AND (p.user_id IS NULL OR ` + s.sqlInstr(`',' || p.events || ','`, `',' || e.event || ','`) + ` > 0)`
+}
 
-func queuePushEvents(tx *sql.Tx, analyzerID string, now time.Time, events []PushEvent) error {
-	stmt, err := tx.Prepare(`WITH e(user_id,event_id,event,kind,node_pubkey,node_name,occurred_at,expires_at) AS (VALUES (?,?,?,?,?,?,?,?))
+// The VALUES row casts its placeholders: Postgres would type them text.
+func (s *Store) queuePushEvents(tx *sql.Tx, analyzerID string, now time.Time, events []PushEvent) error {
+	stmt, err := tx.Prepare(`WITH e(user_id,event_id,event,kind,node_pubkey,node_name,occurred_at,expires_at) AS (VALUES (
+			CAST(? AS BIGINT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT),
+			CAST(? AS BIGINT), CAST(? AS BIGINT)))
 		INSERT INTO notification_push_jobs
 			(analyzer_id,operation,subscription_id,user_id,event_id,event,kind,node_pubkey,node_name,occurred_at,expires_at)
 		SELECT b.analyzer_id,'deliver',b.subscription_id,e.user_id,e.event_id,e.event,e.kind,e.node_pubkey,e.node_name,e.occurred_at,e.expires_at
@@ -291,7 +315,7 @@ func queuePushEvents(tx *sql.Tx, analyzerID string, now time.Time, events []Push
 		JOIN notification_push_bindings b ON b.user_id = e.user_id AND b.analyzer_id = ?
 		JOIN users u ON u.id = b.user_id
 		LEFT JOIN notification_prefs p ON p.user_id = b.user_id
-		WHERE b.expires_at > ? AND e.expires_at > ? AND e.event IN ('node.offline','node.battery') AND ` + pushWatchAllowed + `
+		WHERE b.expires_at > ? AND e.expires_at > ? AND e.event IN ('node.offline','node.battery') AND ` + s.pushWatchAllowed() + `
 		ON CONFLICT (analyzer_id, subscription_id, event_id) DO NOTHING`)
 	if err != nil {
 		return err
@@ -319,7 +343,19 @@ func (s *Store) PrunePushState(keepAnalyzerID string) (PushPruneCounts, error) {
 		return PushPruneCounts{}, err
 	}
 	defer tx.Rollback()
+	counts, err := prunePushStateTx(tx, keepAnalyzerID)
+	if err != nil {
+		return PushPruneCounts{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PushPruneCounts{}, err
+	}
+	return counts, nil
+}
 
+// prunePushStateTx is PrunePushState inside tx (SetRelayState runs it in
+// the transaction that changes the enrolled analyzer).
+func prunePushStateTx(tx *sql.Tx, keepAnalyzerID string) (PushPruneCounts, error) {
 	var counts PushPruneCounts
 	const predicate = ` WHERE ? = '' OR analyzer_id <> ?`
 	const deleteJobs = `DELETE FROM notification_push_jobs` + predicate
@@ -345,9 +381,6 @@ func (s *Store) PrunePushState(keepAnalyzerID string) (PushPruneCounts, error) {
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return PushPruneCounts{}, err
-	}
 	return counts, nil
 }
 
@@ -357,8 +390,17 @@ func (s *Store) DropPushDeliveries(analyzerID string) error {
 	return err
 }
 
+// JobLease is how long a job handed out by DuePushJobs or DuePushoverJobs
+// stays claimed: not due for any caller until then, unless its sender
+// completes or retries it first; a crashed sender's job is due again after
+// it. It must exceed a whole claimed batch sent one job after another (25
+// jobs x the 10 s client timeout = 250 s) plus a margin, or a slow but live
+// sender's later jobs would be handed out again (cmd/server pins this).
+const JobLease = 5 * time.Minute
+
 // DuePushJobs returns a bounded batch and prunes expired work, including jobs
 // for a previous analyzer enrollment that no configured dispatcher can send.
+// The returned jobs are claimed for JobLease (claimJobs).
 func (s *Store) DuePushJobs(analyzerID string, now time.Time, limit int) ([]PushJob, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -366,25 +408,59 @@ func (s *Store) DuePushJobs(analyzerID string, now time.Time, limit int) ([]Push
 	if err := s.prunePushWork(now); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT id, operation, subscription_id, event_id, kind, node_pubkey, node_name, occurred_at, expires_at, attempts
-		FROM notification_push_jobs WHERE analyzer_id = ? AND next_at <= ?
-		ORDER BY next_at, id LIMIT ?`, analyzerID, unix(now), limit)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, operation, subscription_id, event_id, kind, node_pubkey, node_name, occurred_at, expires_at, attempts
+		FROM notification_push_jobs WHERE analyzer_id = ? AND next_at <= ?
+		ORDER BY next_at, id LIMIT ?`+s.forUpdateSkipLocked(), analyzerID, unix(now), limit)
+	if err != nil {
+		return nil, err
+	}
 	var jobs []PushJob
+	var ids []int64
 	for rows.Next() {
 		var job PushJob
 		var occurredAt, expiresAt int64
 		if err := rows.Scan(&job.ID, &job.Operation, &job.SubscriptionID, &job.EventID, &job.Kind, &job.NodePubkey, &job.NodeName,
 			&occurredAt, &expiresAt, &job.Attempts); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		job.OccurredAt, job.ExpiresAt = fromUnix(occurredAt), fromUnix(expiresAt)
 		jobs = append(jobs, job)
+		ids = append(ids, job.ID)
 	}
-	return jobs, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := claimJobs(tx, `notification_push_jobs`, ids, now); err != nil {
+		return nil, err
+	}
+	return jobs, tx.Commit()
+}
+
+// claimJobs moves the selected jobs' next_at to now + JobLease, in the
+// transaction that selected (and on Postgres locked) them, so no other
+// caller gets them meanwhile.
+func claimJobs(tx *sql.Tx, table string, ids []int64, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`UPDATE ` + table + ` SET next_at = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, id := range ids {
+		if _, err := stmt.Exec(unix(now.Add(JobLease)), id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) prunePushWork(now time.Time) error {
@@ -416,7 +492,7 @@ func (s *Store) PushJobEligible(job PushJob, now time.Time) (bool, error) {
 			JOIN users u ON u.id = b.user_id
 			LEFT JOIN notification_prefs p ON p.user_id = b.user_id
 			WHERE b.analyzer_id = e.analyzer_id AND b.subscription_id = e.subscription_id AND b.user_id = e.user_id
-				AND b.expires_at > ? AND `+pushWatchAllowed+`
+				AND b.expires_at > ? AND `+s.pushWatchAllowed()+`
 		))
 	)`, job.ID, unix(now), unix(now)).Scan(&eligible)
 	return eligible, err

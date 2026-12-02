@@ -3,21 +3,16 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/meshcore-analyzer/users"
@@ -107,24 +102,19 @@ func relayProofMessage(relayOrigin string, challenge []byte) []byte {
 	return append([]byte(relayProofContext+"\n"+relayOrigin+"\n"), challenge...)
 }
 
-// relayProofSigner exists only while an enrollment request is in flight.
-type relayProofSigner struct {
-	key         ed25519.PrivateKey
-	relayOrigin string
-}
-
-// relayPendingPath names the pending enrollment file after the relay, so a
-// credential prepared for one relay is never offered to another.
-func relayPendingPath(dbPath, relayOrigin string) string {
-	sum := sha256.Sum256([]byte(relayOrigin))
-	return dbPath + ".push-relay-pending-" + hex.EncodeToString(sum[:8]) + ".json"
-}
-
+// relayEnrollmentFlow is this process's part of the enrollment flow; the
+// rest is in the accounts store, so the relay's proof callback reaches any
+// replica.
 type relayEnrollmentFlow struct {
+	// mu serializes push relay changes in this process (lockRelayChange).
 	mu        sync.Mutex
-	proofKey  atomic.Pointer[relayProofSigner]
 	transport http.RoundTripper // Override in tests.
 }
+
+// relayProofWindow is how long the enrollment proof answers: the relay
+// calls back while it handles the enrollment request, which the relay
+// client's timeout bounds; plus a second, as the store keeps whole seconds.
+const relayProofWindow = notifyRelayClientTimeout + time.Second
 
 type relayEnrollmentStatus struct {
 	State             string        `json:"state"`
@@ -206,19 +196,28 @@ func (a *authService) selfEnrollRelay(requested string) (origin string, platform
 	return origin, defaultRelayPlatforms, ""
 }
 
-func (s *Server) handlePushRelayEnrollmentStatus(w http.ResponseWriter, _ *http.Request, _ *users.User, _ *users.Session) {
+func (s *Server) handlePushRelayEnrollmentStatus(w http.ResponseWriter, _ *http.Request, actor *users.User, _ *users.Session) {
 	w.Header().Set("Cache-Control", "no-store")
+	if _, err := s.auth.reloadRelayState(); err != nil {
+		log.Printf("[notify] read push relay state for admin #%d: %v", actor.ID, err)
+		writeError(w, http.StatusServiceUnavailable, "Could not read the push relay state. Try again.")
+		return
+	}
 	writeJSON(w, s.auth.relayEnrollmentStatus())
 }
 
-// The signing key exists only while an authenticated admin request is enrolling.
-// Passing a relay challenge to this endpoint proves control of the public origin
-// to the relay that enrollment was sent to, and to no other.
+// handlePushRelayEnrollmentProof answers the relay's challenge while an
+// authenticated admin's Enable request is enrolling, on whichever replica
+// the relay reaches: the signing seed is in the accounts store for that
+// long (users.RelayProofSigner). Passing a relay challenge to this endpoint
+// proves control of the public origin to the relay that enrollment was sent
+// to, and to no other.
 func (s *Server) handlePushRelayEnrollmentProof(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	signer := s.auth.relayEnrollment.proofKey.Load()
-	if signer == nil {
-		writeError(w, http.StatusNotFound, "no enrollment in progress")
+	a := s.auth
+	// Unauthenticated: the per-IP limit and the query check come before
+	// any store access.
+	if !a.allow(w, r, a.relayProof) {
 		return
 	}
 	query := r.URL.Query()
@@ -232,67 +231,86 @@ func (s *Server) handlePushRelayEnrollmentProof(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "invalid enrollment challenge")
 		return
 	}
+	signer, ok, err := a.st.RelayProofSigner(a.now())
+	if err != nil {
+		log.Printf("[notify] read the push relay enrollment proof: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "enrollment proof unavailable")
+		return
+	}
+	if !ok || len(signer.ProofSeed) != ed25519.SeedSize {
+		writeError(w, http.StatusNotFound, "no enrollment in progress")
+		return
+	}
+	key := ed25519.NewKeyFromSeed(signer.ProofSeed)
 	writeJSON(w, struct {
 		Signature string `json:"signature"`
-	}{base64.RawURLEncoding.EncodeToString(ed25519.Sign(signer.key, relayProofMessage(signer.relayOrigin, challenge)))})
+	}{base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, relayProofMessage(signer.RelayOrigin, challenge)))})
 }
 
-type relayPendingEnrollment struct {
-	PublicOrigin     string `json:"public_origin"`
-	SenderCredential string `json:"sender_credential"`
-}
-
-func relayPendingCredential(path, publicOrigin string) (string, error) {
-	// Keep the same credential across retries and process restarts. The relay
-	// will return the original enrollment after verifying origin control again.
-	file, err := os.Open(path)
-	if err == nil {
-		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-			return "", errors.New("pending push relay enrollment file must be a private regular file")
-		}
-		data, err := io.ReadAll(io.LimitReader(file, 4097))
-		var pending relayPendingEnrollment
-		if err != nil || len(data) > 4096 || json.Unmarshal(data, &pending) != nil {
-			return "", errors.New("could not read pending push relay enrollment")
-		}
+// relayPendingFor returns the pending enrollment with relayOrigin, creating
+// it with a new sender credential if there is none. The credential is kept
+// across retries, restarts and replicas: the relay returns the original
+// enrollment after verifying origin control again.
+func (a *authService) relayPendingFor(relayOrigin, publicOrigin string) (users.RelayPending, error) {
+	pending, ok, err := a.st.RelayPendingFor(relayOrigin)
+	if err != nil {
+		return users.RelayPending{}, err
+	}
+	// A restored users backup keeps the row with its credential blanked:
+	// start over with a new one.
+	if ok && pending.SenderCredential != "" {
 		if pending.PublicOrigin != publicOrigin {
-			return "", errors.New("pending push relay enrollment belongs to a different public origin")
+			return users.RelayPending{}, errors.New("pending push relay enrollment belongs to a different public origin")
 		}
 		secret, err := base64.RawURLEncoding.Strict().DecodeString(pending.SenderCredential)
 		if err != nil || len(secret) != 32 {
-			return "", errors.New("invalid pending relay sender credential")
+			return users.RelayPending{}, errors.New("invalid pending relay sender credential")
 		}
-		return pending.SenderCredential, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return pending, nil
 	}
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
-		return "", err
+		return users.RelayPending{}, err
 	}
-	credential := base64.RawURLEncoding.EncodeToString(secret[:])
-	if err := writePrivateRelayJSON(path, relayPendingEnrollment{PublicOrigin: publicOrigin, SenderCredential: credential}); err != nil {
-		return "", err
+	pending = users.RelayPending{RelayOrigin: relayOrigin, PublicOrigin: publicOrigin,
+		SenderCredential: base64.RawURLEncoding.EncodeToString(secret[:]), CreatedAt: a.now()}
+	if err := a.st.PutRelayPending(pending); err != nil {
+		return users.RelayPending{}, err
 	}
-	return credential, nil
+	return pending, nil
 }
+
+// writeRelayLockError answers a failed lockRelayChange.
+func writeRelayLockError(w http.ResponseWriter, err error, busy string) {
+	if err != nil {
+		log.Printf("[notify] push relay change lock: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "Could not reach the accounts database. Try again.")
+		return
+	}
+	writeError(w, http.StatusConflict, busy)
+}
+
+// relayChangedMessage answers errRelayStateChanged.
+const relayChangedMessage = "The push relay settings were changed on another server meanwhile. Reload the page and try again."
 
 func (s *Server) handlePushRelayEnable(w http.ResponseWriter, r *http.Request, actor *users.User, _ *users.Session) {
 	w.Header().Set("Cache-Control", "no-store")
 	a := s.auth
-	flow := &a.relayEnrollment
-	if !flow.mu.TryLock() {
-		writeError(w, http.StatusConflict, "push relay enrollment is already running. Try again in a moment.")
+	release, locked, err := a.lockRelayChange(r.Context())
+	if !locked {
+		writeRelayLockError(w, err, "push relay enrollment is already running. Try again in a moment.")
 		return
 	}
-	defer flow.mu.Unlock()
+	defer release()
 	var body struct {
 		RelayOrigin string `json:"relayOrigin"`
 	}
 	if !decodeJSONMax(w, r, &body, 2048, http.StatusRequestEntityTooLarge) {
+		return
+	}
+	if _, err := a.reloadRelayState(); err != nil {
+		log.Printf("[notify] read push relay state: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "Could not read the push relay state. Try again.")
 		return
 	}
 	status := a.relayEnrollmentStatus()
@@ -312,30 +330,39 @@ func (s *Server) handlePushRelayEnable(w http.ResponseWriter, r *http.Request, a
 		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
-	path := relayPendingPath(a.set.dbPath, relayOrigin)
-	credential, err := relayPendingCredential(path, status.PublicOrigin)
+	pending, err := a.relayPendingFor(relayOrigin, status.PublicOrigin)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not prepare the server-side enrollment credential. Check the users database directory and public URL.")
+		writeRelayStoreError(w, "prepare the push relay enrollment credential", err,
+			"Could not prepare the server-side enrollment credential. Check the accounts database and public URL.")
 		return
 	}
+	credential := pending.SenderCredential
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not prepare analyzer verification.")
 		return
 	}
-	relay, err := newNotifyRelayClient(relayOrigin, flow.transport)
+	relay, err := newNotifyRelayClient(relayOrigin, a.relayEnrollment.transport)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not configure the push relay client.")
 		return
 	}
-	flow.proofKey.Store(&relayProofSigner{key: privateKey, relayOrigin: relayOrigin})
-	defer flow.proofKey.Store(nil)
+	// Open the proof route on every replica for this request only.
+	proof := pending
+	proof.ProofSeed, proof.ProofUntil = privateKey.Seed(), a.now().Add(relayProofWindow)
+	if err := a.st.PutRelayPending(proof); err != nil {
+		writeRelayStoreError(w, "open the push relay enrollment proof", err, "Could not prepare analyzer verification.")
+		return
+	}
 	req := notifyRelaySelfEnrollmentRequest{
 		Origin: status.PublicOrigin, PublicKey: base64.RawURLEncoding.EncodeToString(publicKey), SenderCredential: credential,
 	}
 	enrollment, err := relay.SelfEnroll(r.Context(), req)
 	// The relay has answered: the proof route closes before anything else.
-	flow.proofKey.Store(nil)
+	// Should that write fail, the window still ends at ProofUntil.
+	if cerr := a.st.PutRelayPending(pending); cerr != nil {
+		log.Printf("[notify] close the push relay enrollment proof: %v; it closes on its own within %s", cerr, relayProofWindow)
+	}
 	if err != nil {
 		writeRelayEnrollmentError(w, err)
 		return
@@ -346,16 +373,31 @@ func (s *Server) handlePushRelayEnable(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if err := a.activateRelayEnrollment(relayOrigin, platforms, enrollment.AnalyzerID, credential); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not save the enrollment. Check the users database directory and try Enable again.")
+		if errors.Is(err, errRelayStateChanged) {
+			writeError(w, http.StatusConflict, relayChangedMessage)
+			return
+		}
+		writeRelayStoreError(w, "save the push relay enrollment", err,
+			"Could not save the enrollment. Check the accounts database and try Enable again.")
 		return
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		// The file still contains the active credential, with owner-only access.
-		// Enrollment is already durable and usable.
-		log.Printf("[notify] could not remove the pending push relay enrollment file: %v", err)
+	if err := a.st.DeleteRelayPending(relayOrigin); err != nil {
+		// The row holds the active credential, sealed when a key is set.
+		// The enrollment is already stored and usable.
+		log.Printf("[notify] could not remove the pending push relay enrollment: %v", err)
 	}
 	a.audit(&actor.ID, "notify.push.enroll", nil, map[string]string{"relayOrigin": relayOrigin})
 	writeJSON(w, a.relayEnrollmentStatus())
+}
+
+// writeRelayStoreError logs a failed store call and answers msg, or the
+// missing encryption key when that is the cause.
+func writeRelayStoreError(w http.ResponseWriter, op string, err error, msg string) {
+	log.Printf("[notify] %s: %v", op, err)
+	if errors.Is(err, users.ErrRelayKeyRequired) {
+		msg = "Set userManagement.encryptionKey (or CORESCOPE_ACCOUNTS_KEY) on the server: the accounts database stores the push relay credential only encrypted."
+	}
+	writeError(w, http.StatusInternalServerError, msg)
 }
 
 func (s *Server) handlePushRelayPause(w http.ResponseWriter, r *http.Request, actor *users.User, _ *users.Session) {
@@ -372,11 +414,17 @@ func (s *Server) handlePushRelayPause(w http.ResponseWriter, r *http.Request, ac
 	}
 
 	a := s.auth
-	if !a.relayEnrollment.mu.TryLock() {
-		writeError(w, http.StatusConflict, "Another push relay change is in progress. Try again in a moment.")
+	release, locked, err := a.lockRelayChange(r.Context())
+	if !locked {
+		writeRelayLockError(w, err, "Another push relay change is in progress. Try again in a moment.")
 		return
 	}
-	defer a.relayEnrollment.mu.Unlock()
+	defer release()
+	if _, err := a.reloadRelayState(); err != nil {
+		log.Printf("[notify] read push relay state: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "Could not read the push relay state. Try again.")
+		return
+	}
 	wasPaused := a.relayDeliveryPaused()
 	if err := a.setRelayDeliveryPaused(*request.Paused); err != nil {
 		switch {
@@ -384,6 +432,8 @@ func (s *Server) handlePushRelayPause(w http.ResponseWriter, r *http.Request, ac
 			writeError(w, http.StatusConflict, "Connect a push relay before changing delivery.")
 		case errors.Is(err, errRelayDisconnectPending):
 			writeError(w, http.StatusConflict, "Finish disconnecting the push relay before changing delivery.")
+		case errors.Is(err, errRelayStateChanged):
+			writeError(w, http.StatusConflict, relayChangedMessage)
 		default:
 			log.Printf("[notify] save push delivery setting: %v", err)
 			writeError(w, http.StatusInternalServerError, "Could not change push delivery. Try again.")
@@ -403,11 +453,12 @@ func (s *Server) handlePushRelayPause(w http.ResponseWriter, r *http.Request, ac
 func (s *Server) handlePushRelayDisconnect(w http.ResponseWriter, r *http.Request, actor *users.User, _ *users.Session) {
 	w.Header().Set("Cache-Control", "no-store")
 	a := s.auth
-	if !a.relayEnrollment.mu.TryLock() {
-		writeError(w, http.StatusConflict, "Another push relay change is in progress. Try again in a moment.")
+	release, locked, err := a.lockRelayChange(r.Context())
+	if !locked {
+		writeRelayLockError(w, err, "Another push relay change is in progress. Try again in a moment.")
 		return
 	}
-	defer a.relayEnrollment.mu.Unlock()
+	defer release()
 
 	if err := a.disconnectRelayEnrollment(r.Context()); err != nil {
 		switch {
@@ -415,6 +466,8 @@ func (s *Server) handlePushRelayDisconnect(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, a.relayEnrollmentStatus())
 		case errors.Is(err, errRelayManualEnrollment):
 			writeError(w, http.StatusConflict, "Disconnect this relay using the manual server configuration.")
+		case errors.Is(err, errRelayStateChanged):
+			writeError(w, http.StatusConflict, relayChangedMessage)
 		case errors.Is(err, errRelayRevoke):
 			log.Printf("[notify] revoke push relay enrollment: %v", err)
 			writeError(w, http.StatusBadGateway, "Could not confirm revocation at the relay. Try Disconnect relay again.")
