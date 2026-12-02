@@ -276,13 +276,20 @@ test('unmount drops a response that arrives later', async () => {
 
 console.log('admin-notifications.js');
 
+const PUSHOVER = '/api/admin/notifications/pushover';
+// The relay tests route only the push relay; the Pushover card gets its own answer.
+function loadNotifications(routes, extra, pushover) {
+  return loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) =>
+    p === PUSHOVER ? (pushover ? pushover() : OK({ state: 'not_configured' })) : routes(p, body, method), extra);
+}
+
 const PRESETS = [{ id: 'nodescope', name: 'NodeScope', origin: 'https://push.nodescope.app', platforms: ['ios', 'android'], appUrl: 'https://nodescope.app' }];
 
 test('enrollment uses the admin API and only permits one in-flight Enable request', async () => {
   const endpoint = '/api/admin/notifications/push-relay';
   const calls = [];
   let finish;
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) => {
+  const env = loadNotifications((p, body, method) => {
     assert.strictEqual(p, endpoint);
     calls.push([method, body]);
     return method === 'GET' ? OK({ state: 'available', publicOrigin: XSS, presets: PRESETS })
@@ -315,7 +322,7 @@ test('enrollment uses the admin API and only permits one in-flight Enable reques
 
 test('a custom relay needs an origin and is sent trimmed', async () => {
   const posts = [];
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) => {
+  const env = loadNotifications((p, body, method) => {
     if (method === 'GET') return OK({ state: 'available', presets: PRESETS });
     posts.push(body);
     return { ok: false, status: 400, data: { error: 'nope' } };
@@ -343,7 +350,7 @@ test('a custom relay needs an origin and is sent trimmed', async () => {
 
 test('an origin locked in the server configuration offers no picker', async () => {
   const posts = [];
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) => {
+  const env = loadNotifications((p, body, method) => {
     if (method === 'GET') return OK({ state: 'available', relayOrigin: 'https://relay.example.org', originLocked: true });
     posts.push(body);
     return OK({ state: 'connected', relayOrigin: 'https://relay.example.org' });
@@ -359,7 +366,7 @@ test('an origin locked in the server configuration offers no picker', async () =
 });
 
 test('preset names and origins are escaped', async () => {
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', () =>
+  const env = loadNotifications(() =>
     OK({ state: 'available', presets: [{ name: XSS, origin: 'https://x.example.org/"><img src=x>' }] }));
   const container = env.dom.mk('c');
   env.ctx.CSAdminNotifications.mount(container);
@@ -368,7 +375,7 @@ test('preset names and origins are escaped', async () => {
 });
 
 test('an enrollment failure leaves Enable available and escapes the API error', async () => {
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) =>
+  const env = loadNotifications((p, body, method) =>
     method === 'GET' ? OK({ state: 'available', presets: PRESETS }) : { ok: false, status: 422, data: { error: XSS } });
   const container = env.dom.mk('c');
   env.ctx.CSAdminNotifications.mount(container);
@@ -382,7 +389,7 @@ test('an enrollment failure leaves Enable available and escapes the API error', 
 });
 
 test('a disabled notifier offers no Enable button', async () => {
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', () => OK({ state: 'notifications_disabled' }));
+  const env = loadNotifications(() => OK({ state: 'notifications_disabled' }));
   const container = env.dom.mk('c');
   env.ctx.CSAdminNotifications.mount(container);
   await tick();
@@ -393,7 +400,7 @@ test('a disabled notifier offers no Enable button', async () => {
 test('connected and manually configured destinations can pause and resume delivery', async () => {
   for (const state of ['connected', 'manual']) {
     const updates = [];
-    const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) => {
+    const env = loadNotifications((p, body, method) => {
       assert.strictEqual(p, '/api/admin/notifications/push-relay');
       if (method === 'GET') return OK({ state, analyzerId: 'an_test' });
       assert.strictEqual(method, 'PUT');
@@ -423,7 +430,7 @@ test('disconnect requires confirmation and returns a disconnected card', async (
   const methods = [];
   let accept = false;
   let confirmation;
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) => {
+  const env = loadNotifications((p, body, method) => {
     assert.strictEqual(p, '/api/admin/notifications/push-relay');
     assert.strictEqual(body, undefined);
     methods.push(method);
@@ -449,7 +456,7 @@ test('disconnect requires confirmation and returns a disconnected card', async (
 test('failed disconnect reloads the pending state and offers retry without Resume', async () => {
   const methods = [];
   let pending = false;
-  const env = loadTab('public/admin-notifications.js', '#/admin?tab=notifications', (p, body, method) => {
+  const env = loadNotifications((p, body, method) => {
     methods.push(method);
     if (method === 'GET') return OK({ state: 'connected', paused: pending, disconnectPending: pending });
     assert.strictEqual(method, 'DELETE');
@@ -471,6 +478,89 @@ test('failed disconnect reloads the pending state and offers retry without Resum
   await tick();
   assert.deepStrictEqual(methods, ['GET', 'DELETE', 'GET', 'DELETE']);
   assert(container.innerHTML.includes('>Enable</button>'), container.innerHTML);
+});
+
+test('Pushover card: configured status with escaped-safe numbers, no controls', async () => {
+  const calls = [];
+  const env = loadNotifications(() => OK({ state: 'connected', relayOrigin: 'https://push.nodescope.app' }), {}, () => {
+    calls.push('pushover');
+    return OK({ state: 'configured', connect: true, users: 3, queued: '<img>', sent30d: 12, maxPerMonth: 7500, lastSentAt: '<img src=x>' });
+  });
+  const container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  assert.deepStrictEqual(calls, ['pushover']);
+  const html = container.innerHTML;
+  assert(html.includes('id="adminPushRelayTitle"'), 'the relay card stays: ' + html);
+  assert(html.includes('<h3 id="adminPushoverTitle">Pushover</h3><span class="admin-notification-status is-connected">On</span>'), html);
+  assert(html.includes('<dt>Users</dt><dd>3</dd>'), html);
+  assert(html.includes('<dt>Sent (30 days)</dt><dd>12 of 7500</dd>'), html);
+  assert(html.includes('<dt>Waiting</dt><dd>0</dd>'), 'non-numbers render as 0: ' + html);
+  assert(!html.includes('Setup'), html);
+  assert(html.includes('<dt>Last sent</dt><dd>&lt;img src=x&gt;</dd>'), 'an unparsable time is shown escaped: ' + html);
+  assert(!html.includes('Near cap') && !html.includes('Cap reached'), html);
+  assert(!html.includes('<img'), html);
+  assert(!/<button[^>]*Pushover/.test(html), 'read-only: ' + html);
+});
+
+test('Pushover card: not configured names the setting; a failed load says so', async () => {
+  let env = loadNotifications(() => OK({ state: 'available', presets: PRESETS }), {}, () => OK({ state: 'not_configured' }));
+  let container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  assert(container.innerHTML.includes('>Not configured</span>'), container.innerHTML);
+  assert(container.innerHTML.includes('<code>CORESCOPE_PUSHOVER_TOKEN</code>'), container.innerHTML);
+  assert(container.innerHTML.includes('docs/user-guide/accounts.md'), container.innerHTML);
+  assert(!container.innerHTML.includes('<dt>Users</dt>'), container.innerHTML);
+  env = loadNotifications(() => OK({ state: 'available', presets: PRESETS }), {}, () => ({ ok: false, status: 500, data: {} }));
+  container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  assert(container.innerHTML.includes('Could not load the Pushover status.'), container.innerHTML);
+  assert(container.innerHTML.includes('id="adminEnablePushRelay"'), 'the relay card still works: ' + container.innerHTML);
+});
+
+test('Pushover card: near and at the monthly cap warn; no sends reads as none in 30 days', async () => {
+  const card = async (data) => {
+    const env = loadNotifications(() => OK({ state: 'connected' }), {}, () => OK(Object.assign({ state: 'configured', users: 1, queued: 0, maxPerMonth: 100 }, data)));
+    const container = env.dom.mk('c');
+    env.ctx.CSAdminNotifications.mount(container);
+    await tick();
+    return container.innerHTML;
+  };
+  let html = await card({ sent30d: 89 });
+  assert(html.includes('is-connected">On</span>'), html);
+  assert(html.includes('<dd>Not in the last 30 days</dd>'), html);
+  html = await card({ sent30d: 90, lastSentAt: '2026-12-01T10:00:00Z' });
+  assert(html.includes('is-paused">Near cap</span>'), html);
+  assert(html.includes('Over 90% of the monthly cap'), html);
+  html = await card({ sent30d: 100 });
+  assert(html.includes('is-paused">Cap reached</span>'), html);
+  assert(html.includes('new messages expire unsent'), html);
+  assert(html.includes('<dd>100 of 100</dd>'), html);
+});
+
+test('Pushover card is hidden when notifications are off (the relay card says so)', async () => {
+  const env = loadNotifications(() => OK({ state: 'notifications_disabled' }), {}, () => OK({ state: 'notifications_disabled' }));
+  const container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  assert(!container.innerHTML.includes('adminPushoverTitle'), container.innerHTML);
+  assert.strictEqual(container.innerHTML.split('Node notifications are disabled').length, 2, container.innerHTML);
+});
+
+test('a relay error survives the Pushover card loading afterwards', async () => {
+  let release;
+  const env = loadNotifications(() => ({ ok: false, status: 500, data: { error: 'relay down' } }), {},
+    () => new Promise((resolve) => { release = resolve; }));
+  const container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  assert(container.innerHTML.includes('relay down'), container.innerHTML);
+  release(OK({ state: 'configured', users: 1, queued: 0, sent30d: 0 }));
+  await tick();
+  assert(container.innerHTML.includes('relay down'), container.innerHTML);
+  assert(container.innerHTML.includes('<dt>Users</dt>'), container.innerHTML);
 });
 
 console.log('admin-overview.js');
