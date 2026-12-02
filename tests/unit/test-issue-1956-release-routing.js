@@ -186,7 +186,7 @@ function context(ref = 'refs/tags/v9.8.7', event = 'workflow_dispatch', inputs =
 // results itself needs no such step.
 function route(ctx, failedJob, ingestor = 'true') {
   const upstream = {};
-  for (const name of ['changes', 'go-test', 'race-test', 'musl-test', 'server-race-shard', 'server-race', 'e2e-shard', 'e2e-test', 'image-check', 'build-and-publish', 'release-artifacts', 'deploy', 'publish']) {
+  for (const name of ['changes', 'go-test', 'race-test', 'musl-test', 'server-race-shard', 'server-race', 'e2e-shard', 'e2e-test', 'image-check', 'build-and-publish', 'release-artifacts', 'publish']) {
     const job = block(deploy, name, 2);
     assert.ok(job, `missing ${name} job`);
     const needs = value(job, 'needs', 4).replace(/[\[\]\s]/g, '').split(',').filter(Boolean);
@@ -245,7 +245,6 @@ for (const [name, edge] of [['matching', 'a'.repeat(40)], ['missing', null], ['m
   assert.equal(jobs['go-test'].result, 'success', `${name}: release still requires Go validation`);
   assert.equal(jobs['server-race'].result, 'success', `${name}: the server race gate passes, so release artifacts can require it`);
   for (const job of ['server-race-shard', 'e2e-shard', 'e2e-test', 'image-check', 'build-and-publish']) assert.equal(jobs[job].result, matching ? 'skipped' : 'success', `${name}: ${job}`);
-  assert.equal(jobs.deploy.result, 'skipped');
   assert.equal(jobs.publish.result, 'skipped');
   console.log(`PASS ${name} edge: one artifact dispatch, correct image route`);
 }
@@ -297,6 +296,11 @@ for (const [ref, event] of [['refs/heads/master', 'push'], ['refs/heads/master',
 assert.equal(route(context(), 'go-test')['release-artifacts'].result, 'skipped', 'failed Go validation must block release');
 assert.equal(route(context(), 'server-race-shard')['release-artifacts'].result, 'skipped', 'a failed server race shard must block release');
 assert.ok(value(block(deploy, 'release-artifacts', 2), 'needs', 4).includes('server-race'), 'release artifacts require the server race gate');
+// The staging deploy ran on the owner's self-hosted runner, which stopped
+// picking up jobs in 2026-08 (#2014). The job is gone; nothing in the
+// pipeline may depend on a self-hosted runner again.
+assert.equal(block(deploy, 'deploy', 2), '', 'the staging deploy job is removed');
+assert.ok(!/runs-on:.*self-hosted/.test(deploy), 'no job runs on a self-hosted runner');
 const dispatchInput = block(deploy, 'images_published', 6);
 assert.equal(value(dispatchInput, 'type', 8), 'boolean', 'dispatch flag must retain boolean semantics');
 assert.equal(value(dispatchInput, 'default', 8), 'false', 'manual and fallback dispatches must build images by default');

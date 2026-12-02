@@ -35,8 +35,6 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   STAGING_COMPOSE_FILE: docker-compose.staging.yml
-  STAGING_SERVICE: staging-go
-  STAGING_CONTAINER: corescope-staging-go
 
 # Pipeline. The test jobs and the image build run side by side; only the GHCR
 # push waits for all of them:
@@ -44,12 +42,12 @@ env:
 #            ├─ race-test (ingestor changes only) ─┤
 #            ├─ musl-test (Go tests on Alpine) ────┤
 #            ├─ server-race-shard ×4 ── server-race (gate) ┤
-#            ├─ e2e-shard ×3 ×2 ── e2e-test (gate) ┼─ build-and-publish → deploy, publish
+#            ├─ e2e-shard ×3 ×2 ── e2e-test (gate) ┼─ build-and-publish → publish
 #            └─ image-check (two-arch build) ──────┘
 #   Every Go test job runs with a PostgreSQL service and CORESCOPE_TEST_PG_DSN
 #   set, so the Postgres tests run instead of skipping; the E2E shards run once
 #   per backend (sqlite, postgres).
-#   PRs stop after build-and-publish (no GHCR push). Master continues to deploy + badges.
+#   PRs stop after build-and-publish (no GHCR push). Master continues to badges.
 
 jobs:
   # ───────────────────────────────────────────────────────────────
@@ -1527,115 +1525,6 @@ jobs:
           files: |
             corescope-decrypt-linux-amd64
             corescope-decrypt-linux-arm64
-
-  # ───────────────────────────────────────────────────────────────
-  # 4b. Deploy Staging (master only)
-  # ───────────────────────────────────────────────────────────────
-  deploy:
-    name: "🚀 Deploy Staging"
-    # DISABLED. Re-enable by setting the repository variable
-    # ENABLE_STAGING_DEPLOY to 'true' (Settings > Secrets and variables >
-    # Actions > Variables). No code change needed.
-    #
-    # Why: this job runs on [self-hosted, meshcore-runner-2] and that runner
-    # has not picked up a job since at least 2026-08-31. It has no
-    # timeout-minutes, so it sat queued for 22+ hours, held its run open, and
-    # through the concurrency group ci-refs/heads/master caused GitHub to
-    # cancel every subsequent master push. The result was that master produced
-    # no completed pipeline result at all: 30+ runs cancelled or stuck while
-    # go-test, e2e-test and build-and-publish were passing inside them.
-    #
-    # timeout-minutes alone would unblock the queue but leave master
-    # permanently red on a job that cannot succeed while the runner is absent,
-    # so the deploy is gated instead. It is added here as well, so that if the
-    # variable is set while the runner is still missing the job fails in ten
-    # minutes rather than blocking the branch again.
-    if: |
-      vars.ENABLE_STAGING_DEPLOY == 'true'
-      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && github.ref == 'refs/heads/master'
-    needs: [build-and-publish]
-    runs-on: [self-hosted, meshcore-runner-2]
-    timeout-minutes: 10
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Pull latest image from GHCR
-        run: |
-          # Try to pull the edge image from GHCR and tag for docker-compose compatibility
-          if docker pull ghcr.io/kpa-clawbot/corescope:edge; then
-            docker tag ghcr.io/kpa-clawbot/corescope:edge corescope-go:latest
-            echo "Pulled and tagged GHCR edge image ✅"
-          else
-            echo "⚠️ GHCR pull failed — falling back to locally built image"
-          fi
-
-      - name: Deploy staging
-        run: |
-          # Force-remove the staging container regardless of how it was created
-          # (compose-managed OR manually created via docker run)
-          docker stop corescope-staging-go 2>/dev/null || true
-          docker rm -f corescope-staging-go 2>/dev/null || true
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging down --timeout 30 2>/dev/null || true
-
-          # Wait for container to be fully gone and OS to reclaim memory (3GB limit)
-          for i in $(seq 1 15); do
-            if ! docker ps -a --format '{{.Names}}' | grep -q 'corescope-staging-go'; then
-              break
-            fi
-            sleep 1
-          done
-          sleep 5  # extra pause for OS memory reclaim
-
-          # Ensure staging data dir exists (config.json lives here, no separate file mount)
-          STAGING_DATA="${STAGING_DATA_DIR:-$HOME/meshcore-staging-data}"
-          mkdir -p "$STAGING_DATA"
-
-          # If no config exists, copy the example (CI doesn't have a real prod config)
-          if [ ! -f "$STAGING_DATA/config.json" ]; then
-            echo "Staging config missing — copying config.example.json"
-            cp config.example.json "$STAGING_DATA/config.json" 2>/dev/null || true
-          fi
-
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging up -d staging-go
-
-      - name: Healthcheck staging container
-        run: |
-          for i in $(seq 1 120); do
-            HEALTH=$(docker inspect corescope-staging-go --format '{{.State.Health.Status}}' 2>/dev/null || echo "starting")
-            if [ "$HEALTH" = "healthy" ]; then
-              echo "Staging healthy after ${i}s"
-              break
-            fi
-            if [ "$i" -eq 120 ]; then
-              echo "Staging failed health check after 120s"
-              docker logs corescope-staging-go --tail 50
-              exit 1
-            fi
-            sleep 1
-          done
-
-      - name: Smoke test staging API
-        run: |
-          PORT="${STAGING_GO_HTTP_PORT:-80}"
-          if curl -sf "http://localhost:${PORT}/api/stats" | grep -q engine; then
-            echo "Staging verified — engine field present ✅"
-          else
-            echo "Staging /api/stats did not return engine field (port ${PORT})"
-            exit 1
-          fi
-
-      - name: Clean up old Docker images
-        if: always()
-        run: |
-          # Remove dangling images and images older than 24h (keeps current build)
-          echo "--- Docker disk usage before cleanup ---"
-          docker system df
-          docker image prune -af --filter "until=24h" 2>/dev/null || true
-          docker builder prune -f --keep-storage=1GB 2>/dev/null || true
-          echo "--- Docker disk usage after cleanup ---"
-          docker system df
 
   # ───────────────────────────────────────────────────────────────
   # 5. Publish Badges & Summary (master only)

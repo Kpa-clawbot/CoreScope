@@ -21,6 +21,7 @@
 - The server dropped observations with fractional scores on both backends.
 - The Docker image failed to build after the Postgres modules were added: the build stages lacked `internal/dbx`. `tests/unit/test-dockerfile-modules.js` now checks every stage.
 - The shared file queues (prune requests, multibyte snapshot) followed planted symlinks; they no longer do.
+- **Startup load on a busy mesh no longer goes quadratic** - the resolved-path index checked for duplicates by scanning a repeater's whole list of packets, so each packet through a busy repeater cost more than the last. It now checks the packet's own few hops: 200K packets through three repeaters index in 0.23 s instead of 14.8 s. Path queries for a node use the same check.
 
 ### Security
 - **Container boundary for the writer DSN.** With the Postgres Compose override the ingestor is its own non-root container and the main container (caddy, mosquitto, server) has only the read-only DSN (`DISABLE_INGESTOR=true`). Running both in one container on Postgres still works but is not recommended and logs a warning; there the server runs as a separate unprivileged user (`SERVER_RUN_AS_UID`, default 1001). The container selects Postgres only from its environment, never from `config.json`, and refuses a `config.json` that carries a `dsn`. The server's environment is an allow-list, and the files it writes live in `/app/data/shared` (share group 61001; the ingestor stats file is mode 0640 there).

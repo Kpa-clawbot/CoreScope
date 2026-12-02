@@ -77,7 +77,7 @@ func (s *Server) handleObserverComparison(w http.ResponseWriter, r *http.Request
 		w.Header().Set("Retry-After", strconv.Itoa(coldScanRetryAfterSeconds))
 		writeError(w, http.StatusTooManyRequests, err.Error())
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, err)
 	default:
 		writeJSON(w, fleet.visiblePeers(normalizeRegionCodes(q.Get("region")), s.cfg))
 	}

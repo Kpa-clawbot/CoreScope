@@ -173,6 +173,50 @@ console.log('\nTest 10: edge cases and output shape');
   assert(HopResolver.inferPath(['78'], {})[0].unlisted, 'companions never appear as hops');
 }
 
+console.log('\nTest 10b: a TRACE route may come back through a node (#2520)');
+{
+  // Firmware Packet::calculatePacketHash mixes path_len into a TRACE hash
+  // ("TRACE packets can revisit same node on return path"), so A → B → A is a
+  // real TRACE route. Every other packet visits a node once (Test 4).
+  const a = rpt('ac00' + '0'.repeat(60), 'A-ONLY', 40, -100);
+  const b = rpt('bc00' + '0'.repeat(60), 'B-14KM', 40.126, -100); // ~14 km north
+  HopResolver.init([a, b]);
+  HopResolver.setAffinity(null);
+  const obs = { observer: { lat: 39.95, lon: -100 } };
+
+  const flood = HopResolver.inferPath(['AC', 'BC', 'AC'], obs);
+  assert(flood.filter(e => pk(e) === a.public_key).length === 1, 'without allowRevisit, A takes one position');
+  assert(flood.some(e => e.unlisted && e.unreliable), 'and the other is unreliable, as before');
+
+  const trace = HopResolver.inferPath(['AC', 'BC', 'AC'], Object.assign({ allowRevisit: true }, obs));
+  assert(pk(trace[0]) === a.public_key && pk(trace[2]) === a.public_key,
+    'with allowRevisit both AC hops are A — got ' + trace.map(e => e.name).join(','));
+  assert(pk(trace[1]) === b.public_key, 'and the middle hop is B');
+  assert(trace.every(e => !e.unlisted && !e.unreliable), 'no hop is unlisted or unreliable');
+  assert(trace[0].confidence > 0.7 && trace[2].confidence > 0.7,
+    'both visits are confident — ' + trace[0].confidence.toFixed(2) + ', ' + trace[2].confidence.toFixed(2));
+  assert(trace[0].candidates.every(c => c.usedAt == null), 'and no candidate is marked as used elsewhere');
+
+  // A revisit costs nothing extra: geography still picks between nodes
+  // sharing the prefix, so a far-away AC does not win the return visit.
+  const far = rpt('ac11' + '0'.repeat(60), 'A-FAR', 42.7, -100); // ~300 km
+  HopResolver.init([a, b, far]);
+  const withFar = HopResolver.inferPath(['AC', 'BC', 'AC'], Object.assign({ allowRevisit: true }, obs));
+  assert(pk(withFar[0]) === a.public_key && pk(withFar[2]) === a.public_key,
+    'the nearby A beats a far AC on both visits — got ' + withFar.map(e => e.name).join(','));
+
+  // A radio does not hear its own transmission: a node is never its own next
+  // hop, but it may return after an unlisted hop.
+  HopResolver.init([a, b]);
+  const twice = HopResolver.inferPath(['AC', 'AC'], Object.assign({ allowRevisit: true }, obs));
+  assert(twice.filter(e => pk(e) === a.public_key).length === 1, 'A is not its own next hop');
+  const gap = HopResolver.inferPath(['AC', 'E9', 'AC'], Object.assign({ allowRevisit: true }, obs));
+  assert(pk(gap[0]) === a.public_key && gap[1].unlisted && pk(gap[2]) === a.public_key,
+    'A returns after an unlisted hop — got ' + gap.map(e => e.name || e.hop).join(','));
+  const gapFlood = HopResolver.inferPath(['AC', 'E9', 'AC'], obs);
+  assert(gapFlood.filter(e => pk(e) === a.public_key).length === 1, 'without allowRevisit it does not');
+}
+
 console.log('\nTest 11: performance — 64 hops × 16 candidates');
 {
   // A vm sandbox routes every global lookup (Math, Infinity) through an

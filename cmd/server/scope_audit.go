@@ -1169,7 +1169,7 @@ func (s *Server) handleScopeAudit(w http.ResponseWriter, r *http.Request) {
 		return resp, nil
 	})
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, v.(*ScopeAuditResponse))
@@ -1424,7 +1424,7 @@ func (s *Server) serveScopeTransport(w http.ResponseWriter, r *http.Request, win
 			return fresh, nil
 		})
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		resp = v.(*ScopeTransportResponse)
