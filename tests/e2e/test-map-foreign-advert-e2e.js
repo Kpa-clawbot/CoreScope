@@ -69,7 +69,7 @@ async function scenario(browser, width, theme) {
   page.setDefaultTimeout(10000);
   const errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
-  const nodes = keys.map((public_key, i) => ({
+  let nodes = keys.map((public_key, i) => ({
     public_key, name: i ? 'Fixture ' + i : 'Flagged <b>fixture</b>', role: 'repeater',
     lat: i === 3 ? 0 : 51 + i * 0.0001, lon: i === 3 ? 0 : 5 + i * 0.0001,
     last_seen: new Date().toISOString(), hash_size: 1, advert_count: i + 2,
@@ -77,7 +77,8 @@ async function scenario(browser, width, theme) {
     ...(i === 2 ? {} : { foreign: i !== 1 }),
   }));
   const recent = nodes[0].last_seen;
-  nodes[0].last_seen = new Date(Date.now() - 45 * 86400000).toISOString();
+  const old = new Date(Date.now() - 45 * 86400000).toISOString();
+  nodes[0].last_seen = old;
   const mapHash = '#/map?theme=' + theme;
   const sharedHash = mapHash + '&foreign=true';
   const west = 'West & River';
@@ -167,6 +168,27 @@ async function scenario(browser, width, theme) {
   });
   // The remaining marker, cluster and overlay scenarios use recently heard nodes.
   nodes[0].last_seen = recent;
+  await step(width + 'px ' + theme + ': the card maps and heats flags on either zero axis', async () => {
+    const original = nodes;
+    const positioned = [[51.48, 0], [0, -78.5], [51.48, 0.01]];
+    const coords = positioned.concat([[0, 0], [null, null], [null, 5]]);
+    nodes = coords.map(([lat, lon], i) => ({ ...original[0], public_key: (32 + i).toString(16).repeat(32),
+      name: 'Coordinate fixture ' + i, lat, lon, last_seen: i === 0 ? old : recent, foreign: true }));
+    try {
+      await page.goto('about:blank');
+      await page.goto(BASE + '/#/analytics?tab=nodes', { waitUntil: 'domcontentloaded', timeout: 30000 });
+      const card = page.locator('.analytics-stat-card', { hasText: 'Nodes with a past foreign advert' });
+      await card.getByText(String(coords.length), { exact: true }).waitFor();
+      await card.getByRole('link', { name: /map/i }).click();
+      await page.waitForSelector('#leaflet-map[data-loaded="true"]');
+      const labels = await page.getByRole('button', { name: /Foreign advert flag/ }).evaluateAll(els => els.map(el => el.title));
+      assert.deepEqual(labels.map(label => label.split(' (')[0]).sort(), nodes.slice(0, 3).map(n => n.name));
+      const heat = () => page.evaluate(() => window._meshcoreHeatLayer._latlngs.map(([lat, lon]) => [lat, lon]));
+      assert.deepEqual(await heat(), positioned, 'the historical heat layer uses the same positions as the markers');
+      await toggle(page, 'mcForeignOnly', false);
+      assert.deepEqual(await heat(), positioned, 'ordinary heat also excludes the missing-fix sentinel');
+    } finally { nodes = original; }
+  });
   if (width === 1280 && theme === 'light') {
     const card = page.locator('.analytics-stat-card').filter({ hasText: 'Nodes with a past foreign advert' });
     const link = card.getByRole('link', { name: /map/i });
@@ -353,7 +375,7 @@ async function scenario(browser, width, theme) {
       assert.deepEqual(await heatPoints(), [], 'an empty live result clears previously visible heat');
       assert.ok(await page.locator('#mcHeatmap').isChecked(), 'the heat preference survives an empty result');
       await toggle(page, 'mcForeignOnly', false);
-      assert.deepEqual((await heatPoints()).filter(([lat, lon]) => lat || lon), positioned, 'clearing restores ordinary weighted points');
+      assert.deepEqual(await heatPoints(), positioned, 'clearing restores ordinary weighted points');
       await toggle(page, 'mcForeignOnly', true);
       assert.deepEqual(await heatPoints(), [], 'enabling the filter clears unflagged heat');
     } finally {
