@@ -7715,7 +7715,8 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
   test('past foreign advert count uses all filtered node pages and no extra requests', async () => {
     const h = nodesHarness();
     h.selection.nodes = nodesFor(Array(501).fill('repeater'));
-    Object.assign(h.selection.nodes[0], { foreign: true, lat: 51, lon: 5, advert_count: 17 });
+    Object.assign(h.selection.nodes[0], { foreign: true, lat: 51, lon: 5, advert_count: 17,
+      last_seen: new Date(Date.now() - 45 * 86400000).toISOString() });
     h.selection.nodes[1].foreign = false;
     h.selection.nodes[2].foreign = 'true';
     h.selection.nodes[500].foreign = true; // No position or bulk-health entry.
@@ -7732,6 +7733,7 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
       const href = card.match(/href="(#\/map\?[^"]+)"/)[1].replace(/&amp;/g, '&');
       const params = new URLSearchParams(href.split('?')[1]);
       assert.equal(params.get('foreign'), 'true');
+      assert.equal(params.get('lastHeard'), 'all', 'the map covers the same historical window as the card');
       assert.equal(params.get('iata'), h.selection.region || null, 'the link carries the dashboard observer regions');
       const expectedArea = h.selection.area || (h.selection.region ? null : '__all__');
       assert.equal(params.get('area'), expectedArea, 'the link carries the dashboard area');

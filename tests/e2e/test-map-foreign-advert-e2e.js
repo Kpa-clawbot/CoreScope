@@ -76,6 +76,8 @@ async function scenario(browser, width, theme) {
     scope_config_state: 'full', multi_byte_status: 'confirmed',
     ...(i === 2 ? {} : { foreign: i !== 1 }),
   }));
+  const recent = nodes[0].last_seen;
+  nodes[0].last_seen = new Date(Date.now() - 45 * 86400000).toISOString();
   const mapHash = '#/map?theme=' + theme;
   const sharedHash = mapHash + '&foreign=true';
   const west = 'West & River';
@@ -100,8 +102,11 @@ async function scenario(browser, width, theme) {
     if (url.pathname === '/api/nodes') {
       const codes = url.searchParams.get('region')?.split(',');
       const area = url.searchParams.get('area');
-      const rows = nodes.filter((n, i) => (!codes || codes.includes(['OAK', 'SJC', 'SJC', 'SFO'][i])) &&
-        (!area || (area === west ? [1, 3].includes(i) : i === 2)));
+      const age = /^(\d+)([hd])$/.exec(url.searchParams.get('lastHeard'));
+      const since = age ? Date.now() - Number(age[1]) * (age[2] === 'd' ? 86400000 : 3600000) : -Infinity;
+      const rows = nodes.filter((n, i) => Date.parse(n.last_seen) > since &&
+        (!codes || codes.includes(['OAK', 'SJC', 'SJC', 'SFO'][i])) &&
+        (area === west ? [1, 3].includes(i) : area !== 'east' || i === 2));
       return json({ nodes: rows, total: rows.length, has_more: false, counts: { repeaters: rows.length } });
     }
     if (url.pathname === '/api/config/regions') return json({ SJC: 'South', SFO: 'North', OAK: 'East' });
@@ -130,7 +135,8 @@ async function scenario(browser, width, theme) {
     assert.equal(await card.count(), 1, 'the Nodes dashboard must show historical foreign adverts');
     assert.equal(await card.getByText('2', { exact: true }).count(), 1, 'count flagged nodes, including one without GPS');
     const link = card.getByRole('link', { name: /map/i });
-    assert.equal(await link.getAttribute('href'), '#/map?foreign=true&area=__all__');
+    const params = new URLSearchParams((await link.getAttribute('href')).split('?')[1]);
+    assert.equal(params.get('area'), '__all__');
     if (process.env.SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
       await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, 'foreign-card-' + width + '-' + theme + '.png'), fullPage: true });
@@ -139,8 +145,28 @@ async function scenario(browser, width, theme) {
     await link.press('Enter');
     await page.waitForSelector('#leaflet-map[data-loaded="true"]');
     assert.equal(await page.locator('#mcForeignOnly').isChecked(), true);
-    assert.equal(await page.getByRole('button', { name: /Foreign advert flag/ }).count(), 1, 'only one flagged node has a position');
+    const flagged = page.getByRole('button', { name: /Foreign advert flag/ });
+    assert.equal(await flagged.count(), 1, 'the mapped flag was last seen 45 days ago');
+    assert.equal(params.get('lastHeard'), 'all');
+    const time = page.getByLabel('Filter by last heard time');
+    assert.equal(await time.inputValue(), 'all');
+    const gear = page.getByRole('button', { name: 'Toggle map controls' });
+    if (await gear.getAttribute('aria-expanded') === 'false') await gear.click();
+    const section = page.getByRole('button', { name: /^Last Heard\b/i });
+    if (await section.getAttribute('aria-expanded') === 'false') await section.click();
+    await time.selectOption('7d');
+    await flagged.waitFor({ state: 'hidden' });
+    assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('lastHeard'), '7d');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#leaflet-map[data-loaded="true"]');
+    assert.equal(await time.inputValue(), '7d', 'the selected window survives a reload');
+    assert.equal(await flagged.count(), 0);
+    await revisitMap(page, () => page.goto(BASE + '/#/map?foreign=true', { waitUntil: 'domcontentloaded' }));
+    assert.equal(await time.inputValue(), '30d', 'an ordinary map starts at 30 days');
+    assert.equal(await flagged.count(), 0);
   });
+  // The remaining marker, cluster and overlay scenarios use recently heard nodes.
+  nodes[0].last_seen = recent;
   if (width === 1280 && theme === 'light') {
     const card = page.locator('.analytics-stat-card').filter({ hasText: 'Nodes with a past foreign advert' });
     const link = card.getByRole('link', { name: /map/i });
@@ -162,6 +188,20 @@ async function scenario(browser, width, theme) {
         const flagged = mapPage.getByRole('button', { name: /Foreign advert flag/ });
         assert.equal(await flagged.count(), 1, 'the recipient must see the globally positioned flag');
         assert.equal(await mapPage.evaluate(() => window.__mc_nodes.length), 4);
+        assert.equal(await mapPage.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
+        const areaQueries = [];
+        mapPage.on('request', req => {
+          const url = new URL(req.url());
+          if (url.pathname === '/api/nodes') areaQueries.push(url.searchParams.get('area'));
+        });
+        await mapPage.goto('about:blank');
+        await mapPage.goto(BASE + '/#/map?foreign=true&area=renamed', { waitUntil: 'domcontentloaded' });
+        await mapPage.waitForSelector('#leaflet-map[data-loaded="true"]');
+        const trigger = mapPage.locator('#mapAreaFilter .region-dropdown-trigger');
+        assert.match(await trigger.textContent(), /Area: All/);
+        assert.deepEqual(areaQueries, [null], 'the first and only list request uses the validated area');
+        assert.equal(new URLSearchParams(new URL(mapPage.url()).hash.split('?')[1]).get('area'), '__all__');
+        assert.equal(await flagged.count(), 1);
         assert.equal(await mapPage.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
         await mapPage.goto(BASE + '/#/map?foreign=true', { waitUntil: 'domcontentloaded' });
         await mapPage.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[2]);
