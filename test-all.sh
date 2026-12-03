@@ -187,6 +187,7 @@ node tests/unit/test-issue-2200-analytics-stale-load.js
 node tests/unit/test-issue-2218-node-analytics-stale-render.js
 node tests/unit/test-issue-2230-account-stale-render.js
 node tests/unit/test-live-anims.js
+node tests/unit/test-live-beacon-composited.js
 node tests/unit/test-live-dt-cap-1524.js
 node tests/unit/test-live-legend-helper.js
 node tests/unit/test-live-multibyte-filter.js
