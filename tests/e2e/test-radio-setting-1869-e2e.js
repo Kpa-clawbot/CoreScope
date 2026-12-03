@@ -81,6 +81,40 @@ async function run() {
     assert(/MHz · SF\d+ · BW [\d.]+ kHz · CR 4\/\d/.test(text), 'radio row: ' + text);
   });
 
+  await test('an observation selection uses its own radio, including older responses', async () => {
+    const hash = 'abcdef0987654321';
+    const obs = [
+      { id: 41, observer_id: 'fixture-a', radio: '869.525,62.5,7,5' },
+      { id: 42, observer_id: 'fixture-b' },
+      { id: 43, observer_id: null, radio: null }
+    ];
+    // Older responses kept radio only inside packet.observations. An explicit
+    // top-level value, including null, wins. Nested order is independent.
+    const packet = { ...sample, hash, radio: obs[0].radio, observations: [
+      { ...obs[2], radio: '868,125,7,5' },
+      { ...obs[1], radio: '915,125,9,5' },
+      { ...obs[0], radio: '866,125,7,5' }
+    ] };
+    let requests = 0;
+    await page.route('**/api/packets/' + hash, async route => {
+      requests++;
+      await route.fulfill({ json: { packet, observations: obs } });
+    });
+    await page.goto(BASE + '#/packets/' + hash + '?obs=41', { waitUntil: 'domcontentloaded' });
+    const radio = page.locator('[data-testid="detail-radio"]:visible');
+    await page.locator('.detail-obs-row[data-obs-id="41"]').first().waitFor();
+    assert((await radio.innerText()).startsWith('869.525 MHz'), 'explicit selected setting');
+    const before = requests;
+    await page.locator('.detail-obs-row[data-obs-id="42"]').first().click();
+    assert((await radio.innerText()).startsWith('915 MHz'), 'nested setting by observation ID');
+    await page.locator('.detail-obs-row[data-obs-id="43"]').first().click();
+    assert(await radio.count() === 0, 'unknown setting inherited a radio');
+    assert(requests === before, 'selecting stored observations fetched packet details again');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('.detail-obs-row.observation-current[data-obs-id="43"]').first().waitFor();
+    assert(await radio.count() === 0, 'unknown setting lost after reload');
+  });
+
   await test('observer page lists the radio history', async () => {
     const id = sample.observer_id;
     await page.route(new RegExp('/api/observers/' + id + '(\\?|$)'), async (route) => {
