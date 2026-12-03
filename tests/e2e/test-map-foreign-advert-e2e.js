@@ -78,6 +78,7 @@ async function scenario(browser, width, theme) {
   }));
   const mapHash = '#/map?theme=' + theme;
   const sharedHash = mapHash + '&foreign=true';
+  const west = 'West & River';
   let testingFilter = true;
   let includeObserver = true;
   let socket;
@@ -95,7 +96,15 @@ async function scenario(browser, width, theme) {
     const url = new URL(route.request().url());
     requests.push(url.pathname);
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
-    if (url.pathname === '/api/nodes') return json({ nodes, total: nodes.length, has_more: false, counts: { repeaters: nodes.length } });
+    if (url.pathname === '/api/nodes') {
+      const codes = url.searchParams.get('region')?.split(',');
+      const area = url.searchParams.get('area');
+      const rows = nodes.filter((n, i) => (!codes || codes.includes(['OAK', 'SJC', 'SJC', 'SFO'][i])) &&
+        (!area || (area === west ? [1, 3].includes(i) : i === 0)));
+      return json({ nodes: rows, total: rows.length, has_more: false, counts: { repeaters: rows.length } });
+    }
+    if (url.pathname === '/api/config/regions') return json({ SJC: 'South', SFO: 'North', OAK: 'East' });
+    if (url.pathname === '/api/config/areas') return json([{ key: west, label: 'West river' }, { key: 'east', label: 'East' }]);
     if (url.pathname === '/api/nodes/bulk-health') return json([]);
     // Let a WS advert exercise loadNodes immediately, without the normal list TTL.
     if (url.pathname === '/api/config/cache') return json({ nodeList: 0, observers: 0 });
@@ -130,6 +139,64 @@ async function scenario(browser, width, theme) {
     assert.equal(await page.locator('#mcForeignOnly').isChecked(), true);
     assert.equal(await page.getByRole('button', { name: /Foreign advert flag/ }).count(), 1, 'only one flagged node has a position');
   });
+  if (width === 1280 && theme === 'light') {
+    const card = page.locator('.analytics-stat-card').filter({ hasText: 'Nodes with a past foreign advert' });
+    const link = card.getByRole('link', { name: /map/i });
+    const dashboard = () => page.goto(BASE + '/#/analytics?tab=nodes', { waitUntil: 'domcontentloaded' });
+    const mapLoaded = () => page.waitForSelector('#leaflet-map[data-loaded="true"]');
+    const markers = page.getByRole('button', { name: /Foreign advert flag/ });
+    await step('a dashboard region with zero flags opens a map with zero flagged markers', async () => {
+      await dashboard();
+      await card.waitFor();
+      await page.evaluate(() => RegionFilter.setSelected(['SJC']));
+      await card.getByText('0', { exact: true }).waitFor();
+      await link.click();
+      await mapLoaded();
+      assert.equal(await markers.count(), 0, 'a zero-region drill-down must not show the global flagged marker');
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('iata'), 'SJC');
+    });
+    await step('shared observer regions and area survive a fresh load without changing saved map preferences', async () => {
+      await dashboard();
+      await card.waitFor();
+      await page.evaluate(() => RegionFilter.setSelected(['OAK', 'SFO']));
+      await page.locator('#analyticsAreaFilter .region-dropdown-trigger').click();
+      await page.locator('#analyticsAreaFilter [data-area="' + west + '"]').click();
+      await card.getByText('1', { exact: true }).waitFor(); // Only the unpositioned SFO node matches.
+      const href = await link.getAttribute('href');
+      const params = new URLSearchParams(href.split('?')[1]);
+      assert.equal(params.get('iata'), 'OAK,SFO');
+      assert.equal(params.get('area'), west);
+      await page.evaluate(() => {
+        localStorage.setItem('meshcore-region-filter', JSON.stringify(['SJC']));
+        localStorage.setItem('meshcore-area-filter', 'east');
+      });
+      await page.goto('about:blank');
+      const before = requests.filter(p => p === '/api/nodes').length;
+      await page.goto(BASE + '/' + href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await mapLoaded();
+      assert.equal(requests.filter(p => p === '/api/nodes').length - before, 1, 'one scoped node-list request on entry');
+      assert.deepEqual(await page.evaluate(() => window.__mc_nodes.map(n => n.public_key)), [keys[3]]);
+      assert.equal(await markers.count(), 0);
+      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('meshcore-region-filter'), localStorage.getItem('meshcore-area-filter')]), ['["SJC"]', 'east']);
+      const gear = page.getByRole('button', { name: 'Toggle map controls' });
+      if (await gear.getAttribute('aria-expanded') === 'false') await gear.click();
+      const area = page.locator('#mapAreaFilter .region-dropdown-trigger');
+      assert.match(await area.innerText(), /West river/);
+      await area.click();
+      await page.locator('#mapAreaFilter [data-area="__all__"]').click();
+      await page.waitForFunction(() => window.__mc_nodes.length === 2);
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('iata'), 'OAK,SFO');
+      assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
+      await page.getByRole('button', { name: 'Clear linked filters' }).click();
+      await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[0]);
+      assert.equal(new URL(page.url()).hash, '#/map?foreign=true', 'clearing the linked filters restores the map area preference');
+      await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[0]);
+      assert.equal(await page.locator('#mcForeignOnly').isChecked(), false);
+    });
+    await page.evaluate(() => { localStorage.removeItem('meshcore-region-filter'); localStorage.removeItem('meshcore-area-filter'); });
+    await page.goto('about:blank');
+  }
   await page.goto(BASE + '/' + sharedHash, { waitUntil: 'load' });
   await page.waitForSelector('#leaflet-map[data-loaded="true"]');
   // Initial theme application rebuilds the markers after its debounce.

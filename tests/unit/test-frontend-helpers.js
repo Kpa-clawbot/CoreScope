@@ -7650,8 +7650,8 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
     loadInCtx(ctx, 'public/app.js');
     const selection = { region: 'SJC', area: '', nodes: [] };
     const calls = [];
-    ctx.RegionFilter = { regionQueryString: () => selection.region ? '&region=' + selection.region : '' };
-    ctx.AreaFilter = { areaQueryString: () => selection.area ? '&area=' + selection.area : '' };
+    ctx.RegionFilter = { regionQueryString: () => selection.region ? '&region=' + encodeURIComponent(selection.region) : '' };
+    ctx.AreaFilter = { areaQueryString: () => selection.area ? '&area=' + encodeURIComponent(selection.area) : '' };
     ctx.fetch = async url => {
       calls.push(url);
       const parsed = new URL(url, 'http://localhost');
@@ -7729,12 +7729,16 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
       assert.ok(card, 'the Nodes tab must show the historical foreign-advert count');
       const value = card.match(/<div[^>]*>\s*(\d+)\s*<\/div>/);
       assert.strictEqual(value?.[1], String(expected), 'display the number of flagged nodes');
-      assert.ok(card.includes('href="#/map?foreign=true"'), 'the count links to the existing filtered map');
+      const href = card.match(/href="(#\/map\?[^"]+)"/)[1].replace(/&amp;/g, '&');
+      const params = new URLSearchParams(href.split('?')[1]);
+      assert.equal(params.get('foreign'), 'true');
+      assert.equal(params.get('iata'), h.selection.region || null, 'the link carries the dashboard observer regions');
+      assert.equal(params.get('area'), h.selection.area || null, 'the link carries the dashboard area');
       assert.strictEqual(h.calls.length - before, requests, 'only the paged nodes and bulk health are fetched');
     }
 
     await checkCount(2, 3);
-    Object.assign(h.selection, { region: 'SFO', area: 'empty', nodes: [] });
+    Object.assign(h.selection, { region: 'SFO,SJC', area: 'West & River', nodes: [] });
     await checkCount(0, 2);
   });
 
