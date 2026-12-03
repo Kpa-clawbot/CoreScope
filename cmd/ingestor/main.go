@@ -927,6 +927,11 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	}()
 
 	topic := m.Topic()
+	// Skip status/connection topics
+	if topic == "meshcore/status" || topic == "meshcore/events/connection" {
+		return
+	}
+
 	parts := strings.Split(topic, "/")
 
 	var msg map[string]interface{}
@@ -983,11 +988,6 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				handleClientNodeNames(store, tag, parts[2], msg)
 			}
 		}
-		return
-	}
-
-	// Skip status/connection topics
-	if topic == "meshcore/status" || topic == "meshcore/events/connection" {
 		return
 	}
 
