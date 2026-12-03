@@ -154,7 +154,7 @@ func BenchmarkObsDedupIndexBuild(b *testing.B) {
 	for _, count := range []int{obsIndexThreshold, 500} {
 		for _, traffic := range []string{"rx", "tx", "anonymous", "late-tx"} {
 			b.Run(fmt.Sprintf("%d/%s", count, traffic), func(b *testing.B) {
-				observations := make([]StoreObs, count)
+				observations := make([]StoreObs, count, count+1)
 				for i := range observations {
 					obs := &observations[i]
 					obs.ID, obs.PathJSON, obs.Direction = i+1, "[]", "rx"
@@ -166,9 +166,10 @@ func BenchmarkObsDedupIndexBuild(b *testing.B) {
 					}
 				}
 				if traffic == "late-tx" {
-					later := observations[0]
-					later.ID, later.Direction = count+1, "tx"
-					observations = append(observations, later)
+					observations = append(observations, StoreObs{
+						ID: count + 1, Direction: "tx",
+						ObserverID: observations[0].ObserverID, PathJSON: observations[0].PathJSON,
+					})
 				}
 				b.ReportAllocs()
 				for b.Loop() {
