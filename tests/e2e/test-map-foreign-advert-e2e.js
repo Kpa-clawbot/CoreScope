@@ -206,6 +206,7 @@ async function scenario(browser, width, theme) {
           }
           const before = lists.slice();
           release();
+          await probe.locator('#mapAreaFilter .region-dropdown-trigger').waitFor({ state: 'attached' });
           await loaded.waitFor();
           if (!expected) assert.ok(drew, hash + ' must draw markers while the area catalogue is pending');
           assert.deepEqual(before, expected ? [] : [null], hash + ' requests before the area catalogue');

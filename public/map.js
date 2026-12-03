@@ -922,7 +922,8 @@
       estimatedEl.checked = filters.estimated;
       estimatedEl.addEventListener('change', e => { filters.estimated = e.target.checked; localStorage.setItem('meshcore-map-estimated', e.target.checked); renderEstimated(); });
     }
-    const areasLoaded = await areasReady;
+    // All areas can draw immediately. Only a named linked or saved area needs validation.
+    const areasLoaded = (viewArea || AreaFilter.areaQueryString()) ? await areasReady : false;
     if (gen !== pageGen) return;
     const lastHeard = document.getElementById('mcLastHeard');
     lastHeard.value = urlParams.get('lastHeard') || '30d';
