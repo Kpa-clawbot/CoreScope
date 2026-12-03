@@ -1171,6 +1171,9 @@ console.log('\n=== live.js: drawn-path index (one animation per segment per pack
   const claimSegments = claimSegmentsRaw && ((rec, path) => Array.from(claimSegmentsRaw(rec, path)));
   const claimNode = ctx.window._liveClaimNode;
   const hp = (...keys) => keys.map((k) => ({ key: k, pos: [0, 0] }));
+  const node = (key) => ({ key, pos: [0, 0] });
+  // An unresolved hop placed between its path's known neighbours.
+  const ghost = (key, lat, lon) => ({ key, pos: [lat, lon], ghost: true });
 
   test('drawn-path helpers are exposed', () => {
     assert.strictEqual(typeof createIndex, 'function', '_liveCreateDrawnPathIndex must be exposed');
@@ -1205,9 +1208,27 @@ console.log('\n=== live.js: drawn-path index (one animation per segment per pack
 
     test('claimNode is true once per node per packet', () => {
       const rec = createIndex(30000, 10).get('h1', 1000);
-      assert.strictEqual(claimNode(rec, 'A'), true);
-      assert.strictEqual(claimNode(rec, 'A'), false);
-      assert.strictEqual(claimNode(rec, 'B'), true);
+      assert.strictEqual(claimNode(rec, node('A')), true);
+      assert.strictEqual(claimNode(rec, node('A')), false);
+      assert.strictEqual(claimNode(rec, node('B')), true);
+    });
+
+    // A ghost hop's position is interpolated between its own path's known
+    // neighbours, so the same unresolved prefix sits in a different place on
+    // each path. Each placement is its own segment end and its own marker.
+    test('a ghost hop between different neighbours is a different segment end', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      const A = node('A'), C = node('C'), D = node('D');
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 1), C]), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 2), D]), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 1), C]), [false, false]);
+    });
+
+    test('a ghost hop in a new place gets its own marker', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), true);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 2)), true);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), false);
     });
 
     test('a packet without a hash has no record (not deduplicated)', () => {

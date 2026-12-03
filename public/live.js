@@ -3466,7 +3466,7 @@
     // What earlier observations of this packet already drew on the map.
     var drawn = drawnPaths.get(first.hash, Date.now());
     function pulseOnce(hp) {
-      if (!drawn || claimNode(drawn, hp.key)) pulseNode(hp.key, hp.pos, typeName);
+      if (!drawn || claimNode(drawn, hp)) pulseNode(hp.key, hp.pos, typeName);
     }
 
     // --- Extract all unique paths from observations ---
@@ -3682,7 +3682,7 @@
       }
 
       const isGhost = hp.ghost;
-      const firstVisit = !drawn || claimNode(drawn, hp.key);
+      const firstVisit = !drawn || claimNode(drawn, hp);
 
       if (isGhost) {
         if (firstVisit && !nodeMarkers[hp.key]) {
@@ -4495,12 +4495,24 @@
     };
   }
 
+  // Where a hop is drawn, as a dedup key. A ghost hop (unresolved, or
+  // resolved without coordinates) is placed between its own path's known
+  // neighbours, so the same prefix lands in a different place on each path:
+  // its position is part of the key.
+  function hopDedupKey(hp) {
+    return hp.ghost ? hp.key + '@' + hp.pos[0].toFixed(5) + ',' + hp.pos[1].toFixed(5) : hp.key;
+  }
+
+  function segmentKey(hopPositions, i) {
+    return hopDedupKey(hopPositions[i]) + '>' + hopDedupKey(hopPositions[i + 1]);
+  }
+
   // Marks each segment of a path as drawn for the packet; returns, per
   // segment, whether it was new. Segments are directed (A>B is not B>A).
   function claimSegments(rec, hopPositions) {
     const isNew = [];
     for (let i = 0; i < hopPositions.length - 1; i++) {
-      const seg = hopPositions[i].key + '>' + hopPositions[i + 1].key;
+      const seg = segmentKey(hopPositions, i);
       const fresh = !rec.segs.has(seg);
       if (fresh) rec.segs.add(seg);
       isNew.push(fresh);
@@ -4509,7 +4521,8 @@
   }
 
   // True the first time a node is claimed for the packet.
-  function claimNode(rec, key) {
+  function claimNode(rec, hp) {
+    const key = hopDedupKey(hp);
     if (rec.nodes.has(key)) return false;
     rec.nodes.add(key);
     return true;
