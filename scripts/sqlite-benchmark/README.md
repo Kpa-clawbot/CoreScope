@@ -135,10 +135,12 @@ under the common seven-day retention, 2048 MiB store and 3072 MiB server limits.
 S/B coverage overrides are refused. Every application table undergoes ordered
 logical digest checks before and after replay, including the current
 `tx_rewrite_feed`, `key_backfill_state`, `key_backfill_done` and `client_node_names`
-tables (22 application tables on v3.15.0). The pinned baseline has 25, including
-`observer_radios`, `observation_radios` and `observer_neighbor_reports`. The
+tables (22 application tables on v3.15.0). The pinned baseline has 26, including
+`observer_radios`, `observation_radios`, `observer_neighbor_reports` and
+`catalog_keys`. The
 synthetic corpus retunes one observer's main radio, tags two observations on
 its auxiliary radio, and gives it a report naming a known synthetic neighbor.
+One unpromoted synthetic channel proposal exercises catalog evidence.
 The original 18 canonical tables remain required; additional tables are discovered from
 SQLite, and added, removed or changed column inventories fail validation.
 SQLite's internal bookkeeping tables are excluded. The source and recorded
@@ -156,6 +158,8 @@ checked, and cursor, fingerprint and rewritten-count values are unchanged.
 Client-name `observed_at` and `ingested_at` receipt times receive the same offset;
 the reported `repeater_clock` remains unchanged. Radio history bounds and neighbor
 `received_at` are freshened. The device-supplied neighbor `reported_at` stays fixed.
+The catalog worker sets both `first_seen` and `updated_at` from its local clock.
+Both move by the same offset while the proposal and its evidence counts stay fixed.
 Certain-liveness timestamps are derived from the freshened packet receipt times, with no additional persisted
 column to shift on this upstream revision.
 

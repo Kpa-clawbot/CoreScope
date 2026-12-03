@@ -80,8 +80,8 @@ func TestCoreScopeBenchmarkSmallCorpus(t *testing.T) {
 	if catalog {
 		var first, updated int64
 		if err := db.QueryRow(`SELECT first_seen,updated_at FROM catalog_keys
-			WHERE kind='channel' AND name='#bench-00' AND status='proposed' AND key_hex=? AND hits>=threshold AND threshold>0`,
-			deriveHashtagChannelKey("#bench-00")).Scan(&first, &updated); err != nil || first >= updated {
+			WHERE kind='channel' AND name='#bench-proposal' AND status='proposed' AND key_hex=? AND hits>=threshold AND threshold>0`,
+			deriveHashtagChannelKey("#bench-proposal")).Scan(&first, &updated); err != nil || first >= updated {
 			t.Fatalf("missing synthetic catalog evidence and its two receipt times: first=%d updated=%d err=%v", first, updated, err)
 		}
 	}
@@ -372,9 +372,10 @@ func benchPrepare(c benchConfig) error {
 	// Seed the optional schema supplied by this application's own migrations.
 	// Give one observer a main-radio retune, sparse auxiliary-radio tags, and
 	// a known neighbor. Other observers still exercise the absent-data paths.
-	var radios, reports bool
+	var radios, reports, catalog bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_radios'),
-		EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_neighbor_reports')`).Scan(&radios, &reports); err != nil {
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_neighbor_reports'),
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_keys')`).Scan(&radios, &reports, &catalog); err != nil {
 		return err
 	}
 	if radios {
@@ -396,6 +397,12 @@ func benchPrepare(c benchConfig) error {
 	if reports {
 		if err := exec(`INSERT INTO observer_neighbor_reports(observer_id,received_at,reported_at,neighbor_count,neighbors_json)
 			VALUES(?,?,?,1,json_array(json_object('pubkey',?,'snr',6.5)))`, f.public[0], stamp, stamp, f.public[1]); err != nil {
+			return err
+		}
+	}
+	if catalog {
+		if err := exec(`INSERT INTO catalog_keys(kind,name,key_hex,status,hits,threshold,window_n,candidates,first_seen,updated_at)
+			VALUES('channel','#bench-proposal',?,'proposed',4,3,100,1,?,?)`, deriveHashtagChannelKey("#bench-proposal"), c.Epoch-60, c.Epoch-7); err != nil {
 			return err
 		}
 	}

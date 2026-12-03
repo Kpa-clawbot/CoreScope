@@ -43,6 +43,7 @@ TABLES = ["nodes", "inactive_nodes", "observers", "transmissions", "observations
 # These are operational receipt/creation times, not packet timestamps. Full
 # pre-run parity includes them; only post-replay logical parity excludes them.
 VOLATILE = {"transmissions": {"created_at"}, "observers": {"last_seen", "last_packet_at", "first_seen"}, "_async_migrations": {"started_at", "ended_at"}, "scope_match_totals": {"updated_unix", "since_unix"}}
+TABLE_RECEIPTS = {"scope_match_totals": {"since_unix", "updated_unix"}, "catalog_keys": {"updated_at"}}
 TEXT_TIMES = {"first_seen", "last_seen", "created_at", "last_packet_at", "clock_last_naive_at", "configured_scope_at", "timestamp", "dropped_at", "rx_at", "ingested_at", "sampled_at", "observed_at", "received_at", "started_at", "ended_at", "done_at"}
 
 
@@ -65,8 +66,9 @@ def freshen(path, delta):
             table = entry["name"]
             columns = list(db.execute(f"PRAGMA table_info({quote_identifier(table)})"))
             updates = []
+            extra_receipts = TABLE_RECEIPTS.get(table, ())
             for _, name, kind, *_ in columns:
-                if name not in TEXT_TIMES and not (table == "scope_match_totals" and name in ("since_unix", "updated_unix")):
+                if name not in TEXT_TIMES and name not in extra_receipts:
                     continue
                 if kind.upper() in ("INTEGER", "INT", "BIGINT"):
                     updates.append(f'"{name}"="{name}"+{int(delta)}')
