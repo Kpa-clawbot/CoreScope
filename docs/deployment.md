@@ -32,6 +32,26 @@ The Dockerfile uses BuildKit features (`# syntax=` and `RUN --mount`). BuildKit 
 
 CoreScope runs well on Raspberry Pi 4/5 (ARM64). The Go server uses ~300 MB RAM for 56K+ packets.
 
+### Cold-start memory
+
+With a 512 MiB packet-store budget, the target for peak resident memory (RSS) was 665.6 MiB, or 1.3 times the budget. All three starts at 1.5 million observations stayed below it. At 7.3 million observations all three exceeded it, even though both databases held the same 500,000 transmissions. More receivers recorded each transmission in the larger fixture. [Cold-load target (#836)](https://github.com/Kpa-clawbot/CoreScope/issues/836)
+
+| Observations in SQLite | Eligible transmissions | Transmissions in memory | Observations in memory | Peak server RSS (MiB) | Peak cgroup memory (MiB) |
+|---:|---:|---:|---:|---:|---:|
+| 150,000 | 50,000 | 50,000 | 150,000 | 334.5–400.7 | 348.3–498.4 |
+| 1,500,000 | 500,000 | 86,480 | 259,440 | 556.5–593.3 | 619.2–1,024.0 |
+| 7,300,000 | 500,000 | 86,480 | 1,097,200 | **981.5–1,009.1** | 971.0–997.9 |
+
+Each range covers three fresh server processes on Linux/amd64 with Go 1.27.2. All nine completed without a cgroup out-of-memory event. The cgroup v2 limit was 1 GiB with swap disabled. Only the server ran in it, with `GOMAXPROCS=2` and `GOMEMLIMIT=850MiB`. For an all-in-one deployment, measure the server, ingestor and any broker or proxy together with the site's receiver mix.
+
+Two of the 1.5-million-observation runs reached the cgroup limit. Its `memory.peak` includes file cache charged to that group. A cached page can count toward process RSS while another cgroup owns the charge. The OS file cache was uncontrolled across starts. [Linux cgroup memory accounting](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-ownership)
+
+#### Reproducing the measurement
+
+1. For each of the first two rows, run the benchmark ingestor's `TestCoreScopeBenchmark` with `mode=prepare` in the JSON file named by `CORESCOPE_BENCH_CONFIG`. Set corpus `S`, seed `20261008`, 2,000 nodes, 32 observers, four days, the table's SQLite row counts and an epoch set to generation time. Five of the 32 configured observers recorded these observations. [Fixture generator from #2152 at `86c58385`](https://github.com/Kpa-clawbot/CoreScope/blob/86c58385f6f007b510e4db179769e105c07eddc0/scripts/sqlite-benchmark/overlays/sqlite_adapter_test.go#L229), [build and invocation](https://github.com/Kpa-clawbot/CoreScope/blob/86c58385f6f007b510e4db179769e105c07eddc0/scripts/sqlite-benchmark/run.py#L833-L862)
+2. For the largest fixture, start with a copy of the 1.5-million-observation database. Copy the original observation rows three times, adding 5, 10 and 15 respectively to `observer_idx`. Copy the first 1,300,000 original rows by ID once more with an offset of 20. Give each copy a new ID and direction `rx`, preserving its transmission, timestamp and path. Refresh the per-observer packet counts. This yields 25 active observers.
+3. In `packetStore`, set `maxMemoryMB=512`, `retentionHours=168` and `hotStartupHours=0`. All transmissions in these fixtures qualified by `last_seen`. Start the server in a fresh cgroup for each run. From launch, sample `VmHWM` in `/proc/<pid>/status` and keep the highest reading until `/api/perf` reports `packetStore.backgroundLoadComplete=true` and `packetStore.backgroundLoadFailed=false`. HTTP can be ready earlier. At completion record the store's `inMemory` and `totalObservations` and the cgroup's `memory.peak` and `memory.events`. [Server loader at `2df9ac7a`](https://github.com/Kpa-clawbot/CoreScope/blob/2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d/cmd/server/chunked_load.go#L286)
+
 ---
 
 ## Deployment modes
@@ -1187,7 +1207,7 @@ The in-memory packet store grows with retained packets. Configure retention limi
 }
 ```
 
-`packetStore.maxMemoryMB` bounds the store **and the caches that belong to it** — the decoded-packet cache and per-packet index entries, not just the stored rows. It is enforced in two places: the startup load stops at the budget, and the store evicts oldest-first when it exceeds it. Leaving it unset means no limit. Actual usage is on `/api/perf` as `packetStore.trackedMB`, next to `maxMB`.
+`packetStore.maxMemoryMB` sets a budget for stored packets, the decoded-packet cache and per-packet index entries. The startup loader estimates how many transmissions fit. A transmission heard by many observers can take more memory than that estimate allows. During live ingestion the store evicts oldest-first when it exceeds its budget. Leaving the value unset means no store budget. Compare `packetStore.trackedMB` with `maxMB` on `/api/perf`. See [Cold-start memory](#cold-start-memory) for measured process and cgroup peaks.
 
 ### Database locked errors
 
