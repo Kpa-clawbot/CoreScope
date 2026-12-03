@@ -4414,6 +4414,14 @@
   // packets[] stores all observations for replay.
   const feedDedup = new Map();
   const DEDUP_WINDOW = 30000;
+  const FEED_MAX_ITEMS = 25;
+
+  // #1207: keep the newest FEED_MAX_ITEMS rows, but never evict the
+  // empty-state placeholder.
+  function trimFeed(feed) {
+    const items = feed.querySelectorAll('.live-feed-item');
+    for (let i = items.length - 1; i >= FEED_MAX_ITEMS; i--) feed.removeChild(items[i]);
+  }
 
   function addFeedItem(icon, typeName, payload, hops, color, pkt) {
     const feedPanel = document.getElementById('liveFeed');
@@ -4440,13 +4448,17 @@
           if (ref) ref.after(badge); else entry.element.appendChild(badge);
         }
         badge.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + entry.count;
-        // Flash + move to top
-        entry.element.classList.remove('live-feed-enter');
-        void entry.element.offsetWidth; // force reflow
-        entry.element.classList.add('live-feed-enter');
-        requestAnimationFrame(() => requestAnimationFrame(() => entry.element.classList.remove('live-feed-enter')));
-        // Re-add to DOM top (works even if it was trimmed out)
-        feed.prepend(entry.element);
+        // Update the row where it is. A busy packet is heard dozens of times
+        // over several seconds; hiding the row again (live-feed-enter is
+        // opacity 0) and moving it to the top on every observation made the
+        // feed flicker and forced a layout each time. Only a row already
+        // trimmed out of the feed comes back, at the top, as a new arrival.
+        if (!entry.element.isConnected) {
+          entry.element.classList.add('live-feed-enter');
+          feed.prepend(entry.element);
+          requestAnimationFrame(() => requestAnimationFrame(() => entry.element.classList.remove('live-feed-enter')));
+          trimFeed(feed);
+        }
         // Update timestamp to latest observation (#701)
         var _dedupTimeSpan = entry.element.querySelector('.feed-time');
         if (_dedupTimeSpan) {
@@ -4495,11 +4507,7 @@
     item.addEventListener('click', () => showFeedCard(item, pkt, color));
     feed.prepend(item);
     requestAnimationFrame(() => requestAnimationFrame(() => item.classList.remove('live-feed-enter')));
-    // #1207: trim to 25 items, but never evict the empty-state placeholder.
-    while (feed.querySelectorAll('.live-feed-item').length > 25) {
-      var _items = feed.querySelectorAll('.live-feed-item');
-      feed.removeChild(_items[_items.length - 1]);
-    }
+    trimFeed(feed);
 
     // Register
     if (hash) {
