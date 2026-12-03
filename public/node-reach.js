@@ -83,6 +83,15 @@
       '<td class="nq-n">' + dist + '</td></tr>';
   }
 
+  function farthestLinkDistanceKm(links) {
+    var farthest = null;
+    for (var i = 0; i < links.length; i++) {
+      var km = links[i].distance_km;
+      if (Number.isFinite(km) && km >= 0 && (farthest === null || km > farthest)) farthest = km;
+    }
+    return farthest;
+  }
+
   function dayBtn(d, cur, label) {
     var on = d === cur;
     return '<button data-days="' + d + '" aria-pressed="' + (on ? 'true' : 'false') + '"' +
@@ -283,8 +292,10 @@
           ((b.we_hear + b.they_hear) - (a.we_hear + a.they_hear));
       });
       document.getElementById('nqRows').innerHTML = list.map(function (l, i) { return linkRow(i + 1, l); }).join('');
+      var farthest = farthestLinkDistanceKm(list);
       document.getElementById('nqCount').textContent =
-        'showing ' + list.length + ' of ' + d.links.length + ' (' + twoWay.length + ' two-way)';
+        'showing ' + list.length + ' of ' + d.links.length + ' (' + twoWay.length + ' two-way)' +
+        (farthest === null ? '' : ' · Farthest direct link shown: ' + formatDistance(farthest) + ' (reported positions)');
       var noGps = list.filter(function (l) { return l.lat == null || l.lon == null; }).length;
       document.getElementById('nqNoGps').textContent =
         noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map.' : '';
@@ -339,7 +350,10 @@
     // #1865: exposed so the helper tests can assert what the scope line RENDERS
     // rather than grepping this file, the same reason map.js exposes its label
     // builder (#1356/#1933).
-    window.__meshcoreReachInternals = { scopeLineHtml: scopeLineHtml, rankValueHtml: rankValueHtml, reachRetryDelayMs: reachRetryDelayMs };
+    window.__meshcoreReachInternals = {
+      scopeLineHtml: scopeLineHtml, rankValueHtml: rankValueHtml,
+      reachRetryDelayMs: reachRetryDelayMs, farthestLinkDistanceKm: farthestLinkDistanceKm
+    };
   }
 
   registerPage('node-reach', { init: init, destroy: destroy });
