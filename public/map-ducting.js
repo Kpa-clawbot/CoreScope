@@ -11,7 +11,8 @@
  * Data: GET /api/ducting (hourly
  * forecast, one array entry per `times` entry, see cmd/server/ducting_types.go).
  *
- *   window.MC_createDuctingLayer(opts) -> L.Layer
+ *   window.MC_ductingLink() -> the current picker map's URL selection, or null
+ *   window.MC_createDuctingLayer(opts, link?) -> L.Layer
  *       Fetches /api/ducting when added to a map, refreshes every 30 min while
  *       on it (every minute until it has data), draws the field as one canvas
  *       image overlay, the LoRa outlines and the forecast-area edge as
@@ -164,6 +165,41 @@
       if (times[i] <= nowSec) best = i; else break;
     }
     return best;
+  }
+
+  // One visit to a map with a picker. An explicit overlay in the incoming
+  // link overrides the saved preference for this map only; an ordinary
+  // visit keeps using the shared preference, even after updating its URL.
+  function ductingLink() {
+    function page(route) { return route === 'tools/planner' ? 'planner' : route; }
+    var url = window.URLState;
+    if (!url || !window.location || !window.history) return null;
+    var initial = url.parseHash(window.location.hash);
+    var route = page(initial.route);
+    if (route !== 'map' && route !== 'live' && route !== 'planner') return null;
+    var overlays = initial.params.overlays;
+    var raw = initial.params.duct_t;
+    var hour = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    var link = {
+      on: overlays == null ? null : overlays.split(',').indexOf('ducting') >= 0,
+      hour: Number.isSafeInteger(hour) && hour % HOUR_S === 0 ? hour : null,
+      write: function (on, pickedHour) {
+        var hash = window.location.hash;
+        var current = url.parseHash(hash);
+        if (page(current.route) !== route) return;
+        if (link.on !== null) link.on = on;
+        link.hour = pickedHour;
+        var ids = (current.params.overlays || '').split(',').filter(function (id) {
+          return id && id !== 'ducting' && id !== 'none';
+        });
+        if (on) ids.push('ducting');
+        var next = url.updateHashParams({ overlays: ids.join(',') || 'none', duct_t: pickedHour }, hash);
+        if (next !== hash) {
+          try { window.history.replaceState(window.history.state, '', next); } catch (_) { /* history unavailable */ }
+        }
+      }
+    };
+    return link;
   }
 
   function fmtTime(sec) {
@@ -949,6 +985,7 @@
     return L.Layer.extend({
       initialize: function (opts) {
         L.setOptions(this, opts || {});
+        this._link = this.options.ductLink;
         this._mcDuct = true;
         this._gen = 0;
         this._cells = [];
@@ -961,6 +998,10 @@
 
       onAdd: function (map) {
         this._map = map;
+        if (this._link) {
+          this._shown = this._link.hour;
+          this._userPicked = this._shown != null;
+        }
         var gen = ++this._gen;
         this._cells = [];
         this._edge = this._lora = null;
@@ -1569,10 +1610,7 @@
           return;
         }
         var i = ductTimelineIndexAt(lay.xs, x);
-        if (i >= 0 && i !== this._idx) {
-          this._userPicked = true;
-          this._setIndex(i, true);
-        }
+        if (i >= 0 && i !== this._idx) this._pick(i, true);
       },
 
       _tlIdleLater: function () {
@@ -1637,12 +1675,13 @@
       },
 
       // A time picked by the user (click, key, button).
-      _pick: function (i) {
+      _pick: function (i, fromScroll) {
         var d = this._data;
         if (!d || !(i >= 0) || i >= d.times.length) return;
         this._userPicked = true;
+        if (this._link) this._link.write(true, d.times[i]);
         if (i === this._idx) this._tlScrollTo(i, true);
-        else this._setIndex(i, false, true);
+        else this._setIndex(i, fromScroll, !fromScroll);
       },
 
       _step: function (delta) {
@@ -1657,6 +1696,7 @@
         if (!d || !d.times.length) return;
         var i = ductTimeIndex(d.times, Date.now() / 1000);
         this._userPicked = false;
+        if (this._link) this._link.write(true, null);
         if (i === this._idx) this._tlScrollTo(i, true);
         else this._setIndex(i, false, true);
       },
@@ -2000,7 +2040,10 @@
         if (this._userPicked) {
           var keep = prevTime != null ? d.times.indexOf(prevTime) : -1;
           if (keep >= 0) idx = keep;
-          else this._userPicked = false;   // that hour is gone: follow the clock again
+          else {
+            this._userPicked = false;   // that hour is gone: follow the clock again
+            if (this._link) this._link.write(true, null);
+          }
         }
         this._tlBuild();
         this._renderLegend();
@@ -2144,10 +2187,11 @@
   }
 
   var LayerClass = null;
-  window.MC_createDuctingLayer = function (opts) {
+  window.MC_ductingLink = ductingLink;
+  window.MC_createDuctingLayer = function (opts, link) {
     if (typeof L === 'undefined' || !L.Layer) return null;
     if (!LayerClass) LayerClass = makeLayerClass();
-    return new LayerClass(opts);
+    return new LayerClass(link ? Object.assign({}, opts, { ductLink: link }) : opts);
   };
   window.MC_ductTimeIndex = ductTimeIndex;
   window.MC_ductPopupContent = popupContent;
