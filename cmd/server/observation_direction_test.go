@@ -35,11 +35,17 @@ func TestStoredObservationDirections(t *testing.T) {
 						VALUES (1, ?, ?, ?, 5)`, hash, txRaw, at.Format(time.RFC3339))
 
 					const rxSNR = -8.0
-					replay := func(direction string) {
+					replay := func(direction string, additional bool) {
 						t.Helper()
 						raw, snr, when := txRaw, any(nil), at
 						if direction == "rx" {
 							raw, snr, when = rxRaw, rxSNR, at.Add(time.Second)
+						}
+						if additional {
+							when = when.Add(2 * time.Second)
+							if direction == "rx" {
+								snr = -10.0
+							}
 						}
 						var timestamp any = when.Unix()
 						if schema == "v2" {
@@ -52,26 +58,29 @@ func TestStoredObservationDirections(t *testing.T) {
 					if first == "tx" {
 						second = "rx"
 					}
-					replay(first)
+					replay(first, false)
 					s := NewPacketStore(db, nil)
 					extra := 0
 					if mode == "late-indexed" {
 						// Promote the existing observation to the lookup map before the
-						// other direction arrives. Legacy unspecified directions and RX
-						// share the existing receive-eligible class on another path.
+						// other direction arrives. A named observer's unspecified
+						// directions and RX share its receive-eligible class.
 						mustExec(t, db, `WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<?)
 							INSERT INTO observations (transmission_id, `+column+`, direction, path_json, timestamp)
 							SELECT 1, ?, 'rx', json_array(printf('%04x', n)), ? FROM copies`, obsIndexThreshold, observer, at.Unix())
 						mustExec(t, db, `INSERT INTO observations (transmission_id, `+column+`, direction, path_json, timestamp)
 							VALUES (1, ?1, NULL, '["aa"]', ?2), (1, ?1, '', '["aa"]', ?2), (1, ?1, 'rx', '["aa"]', ?2)`, observer, at.Unix())
 						extra = obsIndexThreshold + 1
+						if schema == "v3" {
+							extra += 2 // all three anonymous IDs remain independent
+						}
 					}
 					if mode == "late" || mode == "late-indexed" {
 						s.IngestNewFromDB(0, 10)
 					}
 					cursor := db.GetMaxObservationID()
-					replay(second)
-					replay(second)
+					replay(second, false)
+					replay(second, true)
 					var err error
 					switch mode {
 					case "load":
@@ -95,10 +104,18 @@ func TestStoredObservationDirections(t *testing.T) {
 					server.RegisterRoutes(router)
 					var detail PacketDetailResponse
 					getJSON(t, router, "/api/packets/"+hash, &detail)
-					if detail.ObservationCount != extra+2 || len(detail.Observations) != extra+2 {
-						t.Fatalf("stored TX and RX should survive same-direction replay; got %d observations, want %d", detail.ObservationCount, extra+2)
+					wantReports, wantObservers := 2, 1
+					if schema == "v3" {
+						wantReports, wantObservers = 3, 0
+					}
+					if detail.ObservationCount != extra+wantReports || len(detail.Observations) != extra+wantReports {
+						t.Fatalf("got %d observations, want %d", detail.ObservationCount, extra+wantReports)
+					}
+					if got := s.byHash[hash].UniqueObserverCount; got != wantObservers {
+						t.Errorf("distinct observers = %d, want %d", got, wantObservers)
 					}
 					seen := make(map[any]bool)
+					ids := make(map[int]bool)
 					for _, obs := range detail.Observations {
 						if obs.PathJSON != "[]" {
 							continue
@@ -107,15 +124,25 @@ func TestStoredObservationDirections(t *testing.T) {
 						if obs.Direction == "rx" {
 							raw, snr, when = rxRaw, rxSNR, at.Add(time.Second)
 						}
+						if obs.ID == cursor+2 {
+							when = when.Add(2 * time.Second)
+							if obs.Direction == "rx" {
+								snr = -10.0
+							}
+						}
 						stamp, err := time.Parse(time.RFC3339Nano, fmt.Sprint(obs.Timestamp))
 						if err != nil || !stamp.Equal(when) || obs.RawHex != raw || obs.SNR != snr || obs.ObserverID != observer ||
 							(obs.ID == 1) != (obs.Direction == first) {
 							t.Errorf("wrong observation identity, frame, timestamp or signal: %#v", obs)
 						}
 						seen[obs.Direction] = true
+						ids[obs.ID] = true
 					}
 					if !seen["rx"] || !seen["tx"] {
 						t.Errorf("reported directions %v", seen)
+					}
+					if len(ids) != wantReports || !ids[1] || schema == "v3" && !(ids[cursor+1] && ids[cursor+2]) {
+						t.Errorf("observation IDs %v", ids)
 					}
 				})
 			}
