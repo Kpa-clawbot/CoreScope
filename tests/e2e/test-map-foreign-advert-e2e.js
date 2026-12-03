@@ -157,7 +157,7 @@ async function scenario(browser, width, theme) {
     await time.selectOption('7d');
     await flagged.waitFor({ state: 'hidden' });
     assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('lastHeard'), '7d');
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForSelector('#leaflet-map[data-loaded="true"]');
     assert.equal(await time.inputValue(), '7d', 'the selected window survives a reload');
     assert.equal(await flagged.count(), 0);
@@ -173,6 +173,46 @@ async function scenario(browser, width, theme) {
     const dashboard = () => page.goto(BASE + '/#/analytics?tab=nodes', { waitUntil: 'domcontentloaded' });
     const mapLoaded = () => page.waitForSelector('#leaflet-map[data-loaded="true"]');
     const markers = page.getByRole('button', { name: /Foreign advert flag/ });
+    await step('All areas draws immediately while a named selection waits for the catalogue', async () => {
+      for (const [hash, saved, expected] of [
+        ['#/map', null, null], ['#/map?area=__all__', 'east', null],
+        ['#/map?area=' + encodeURIComponent(west), 'east', west], ['#/map', 'east', 'east'],
+      ]) {
+        const probe = await browser.newPage({ storageState: { cookies: [], origins: [{ origin: new URL(BASE).origin,
+          localStorage: saved ? [{ name: 'meshcore-area-filter', value: saved }] : [],
+        }] } });
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        const lists = [];
+        await probe.route('**/api/**', async route => {
+          const url = new URL(route.request().url());
+          if (url.pathname === '/api/config/areas') await held;
+          if (url.pathname === '/api/nodes') lists.push(url.searchParams.get('area'));
+          await serveApi(route);
+        });
+        try {
+          const catalogue = probe.waitForRequest(req => new URL(req.url()).pathname === '/api/config/areas');
+          await probe.goto(BASE + '/' + hash, { waitUntil: 'domcontentloaded' });
+          await catalogue;
+          await probe.waitForFunction(() => !!window.__mc_map);
+          const loaded = probe.locator('#leaflet-map[data-loaded="true"]');
+          let drew = false;
+          if (!expected) {
+            try {
+              await loaded.waitFor({ timeout: 5000 });
+              drew = await probe.locator('.leaflet-marker-icon').count() > 0;
+            }
+            catch (e) { if (e.name !== 'TimeoutError') throw e; }
+          }
+          const before = lists.slice();
+          release();
+          await loaded.waitFor();
+          if (!expected) assert.ok(drew, hash + ' must draw markers while the area catalogue is pending');
+          assert.deepEqual(before, expected ? [] : [null], hash + ' requests before the area catalogue');
+          assert.deepEqual(lists, [expected], hash + ' makes exactly one correctly scoped list request');
+        } finally { release(); await probe.close(); }
+      }
+    });
     await step('an All-areas dashboard link keeps its positioned flag for a recipient who saved East', async () => {
       await dashboard();
       await card.getByText('2', { exact: true }).waitFor();
