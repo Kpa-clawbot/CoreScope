@@ -152,18 +152,32 @@ func TestStoredObservationDirections(t *testing.T) {
 
 func BenchmarkObsDedupIndexBuild(b *testing.B) {
 	for _, count := range []int{obsIndexThreshold, 500} {
-		b.Run(fmt.Sprint(count), func(b *testing.B) {
-			observations := make([]StoreObs, count)
-			for i := range observations {
-				observations[i] = StoreObs{ObserverID: fmt.Sprintf("%064x", i), PathJSON: "[]", Direction: "rx"}
-			}
-			b.ReportAllocs()
-			for b.Loop() {
-				var tx StoreTx
+		for _, traffic := range []string{"rx", "tx", "anonymous", "late-tx"} {
+			b.Run(fmt.Sprintf("%d/%s", count, traffic), func(b *testing.B) {
+				observations := make([]StoreObs, count)
 				for i := range observations {
-					tx.addObservation(&observations[i])
+					obs := &observations[i]
+					obs.ID, obs.PathJSON, obs.Direction = i+1, "[]", "rx"
+					if traffic != "anonymous" {
+						obs.ObserverID = fmt.Sprintf("%064x", i)
+					}
+					if traffic == "tx" {
+						obs.Direction = "tx"
+					}
 				}
-			}
-		})
+				if traffic == "late-tx" {
+					later := observations[0]
+					later.ID, later.Direction = count+1, "tx"
+					observations = append(observations, later)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					var tx StoreTx
+					for i := range observations {
+						tx.addObservation(&observations[i])
+					}
+				}
+			})
+		}
 	}
 }

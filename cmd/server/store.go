@@ -69,8 +69,7 @@ type StoreTx struct {
 	parsedDecoded       map[string]interface{} // cached json.Unmarshal of DecodedJSON
 	// Dedup maps, built only once a transmission passes obsIndexThreshold
 	// observations (see obs_dedup.go); nil below it.
-	obsKeys     map[obsDedupKey]*StoreObs
-	observerSet map[string]struct{} // distinct observer IDs (for UniqueObserverCount)
+	obsIndex *observationIndex
 	// accountedBytes is what trackedBytes was last charged for this tx
 	// (observations excluded). See rechargeTx.
 	accountedBytes int64
@@ -79,7 +78,9 @@ type StoreTx struct {
 // isOwnTransmission reports whether the observation is the observer's own
 // radio transmitting (direction "tx" from the MQTT bridge) rather than a
 // reception. Aggregates of who heard whom must skip it (#667).
-func (o *StoreObs) isOwnTransmission() bool { return o.Direction == "tx" }
+func (o *StoreObs) isOwnTransmission() bool { return isObserverTX(o.Direction) }
+
+func isObserverTX(direction string) bool { return direction == "tx" }
 
 // StoreObs is a lean in-memory observation (no duplication of transmission fields).
 type StoreObs struct {
@@ -1077,7 +1078,7 @@ func (s *PacketStore) Load() error {
 
 			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
 			// Dedup the observation, but retain a later eligible frame's evidence.
-			if obs := tx.mergeObservationEvidence(obsIDStr, obsPJ, n); obs != nil {
+			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				s.noteCertainRelays(tx, obs, relayPM)
 				continue
@@ -1408,7 +1409,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 			obsPJ := nullStrVal(pathJSON)
 
 			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
-			if obs := tx.mergeObservationEvidence(obsIDStr, obsPJ, n); obs != nil {
+			if obs := tx.mergeObservationEvidence(localByObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				continue
 			}
@@ -3258,7 +3259,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		}
 		if r.obsID != nil {
 			oid := *r.obsID
-			if obs := tx.mergeObservationEvidence(r.observerID, r.pathJSON, r.relayHopHexLen); obs != nil {
+			if obs := tx.mergeObservationEvidence(s.byObsID, oid, r.observerID, r.pathJSON, r.direction, r.relayHopHexLen); obs != nil {
 				obs.mergeAdvertReception(oid, r.reception)
 				s.noteCertainRelays(tx, obs, cachedPM)
 				continue
@@ -3588,7 +3589,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			continue // transmission not yet in store
 		}
 
-		if obs := tx.mergeObservationEvidence(r.observerID, r.pathJSON, r.relayHopHexLen); obs != nil {
+		if obs := tx.mergeObservationEvidence(s.byObsID, r.obsID, r.observerID, r.pathJSON, r.direction, r.relayHopHexLen); obs != nil {
 			obs.mergeAdvertReception(r.obsID, r.reception)
 			s.noteCertainRelays(tx, obs, pm)
 			continue
