@@ -93,7 +93,7 @@ async function scenario(browser, width, theme) {
   await page.route('https://*.basemaps.cartocdn.com/**', route => route.fulfill({
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"/>',
   }));
-  await page.route('**/api/**', route => {
+  function serveApi(route) {
     const url = new URL(route.request().url());
     requests.push(url.pathname);
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -101,7 +101,7 @@ async function scenario(browser, width, theme) {
       const codes = url.searchParams.get('region')?.split(',');
       const area = url.searchParams.get('area');
       const rows = nodes.filter((n, i) => (!codes || codes.includes(['OAK', 'SJC', 'SJC', 'SFO'][i])) &&
-        (!area || (area === west ? [1, 3].includes(i) : i === 0)));
+        (!area || (area === west ? [1, 3].includes(i) : i === 2)));
       return json({ nodes: rows, total: rows.length, has_more: false, counts: { repeaters: rows.length } });
     }
     if (url.pathname === '/api/config/regions') return json({ SJC: 'South', SFO: 'North', OAK: 'East' });
@@ -120,7 +120,8 @@ async function scenario(browser, width, theme) {
     }] });
     if (url.pathname === '/api/config/map') return json({ center: [51, 5], zoom: 16 });
     return json({});
-  });
+  }
+  await page.route('**/api/**', serveApi);
   await page.goto(BASE + '/#/analytics?tab=nodes&theme=' + theme, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForFunction(() => window.fixtureThemeReady);
   await step(width + 'px ' + theme + ': analytics counts both flagged nodes and opens the positioned one on the map', async () => {
@@ -129,7 +130,7 @@ async function scenario(browser, width, theme) {
     assert.equal(await card.count(), 1, 'the Nodes dashboard must show historical foreign adverts');
     assert.equal(await card.getByText('2', { exact: true }).count(), 1, 'count flagged nodes, including one without GPS');
     const link = card.getByRole('link', { name: /map/i });
-    assert.equal(await link.getAttribute('href'), '#/map?foreign=true');
+    assert.equal(await link.getAttribute('href'), '#/map?foreign=true&area=__all__');
     if (process.env.SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
       await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, 'foreign-card-' + width + '-' + theme + '.png'), fullPage: true });
@@ -146,6 +147,27 @@ async function scenario(browser, width, theme) {
     const dashboard = () => page.goto(BASE + '/#/analytics?tab=nodes', { waitUntil: 'domcontentloaded' });
     const mapLoaded = () => page.waitForSelector('#leaflet-map[data-loaded="true"]');
     const markers = page.getByRole('button', { name: /Foreign advert flag/ });
+    await step('an All-areas dashboard link keeps its positioned flag for a recipient who saved East', async () => {
+      await dashboard();
+      await card.getByText('2', { exact: true }).waitFor();
+      const href = await link.getAttribute('href');
+      const recipient = await browser.newContext({ storageState: { cookies: [], origins: [{ origin: new URL(BASE).origin,
+        localStorage: [{ name: 'meshcore-area-filter', value: 'east' }, { name: 'meshcore-map-clustering', value: 'false' }],
+      }] } });
+      try {
+        const mapPage = await recipient.newPage();
+        await mapPage.route('**/api/**', serveApi);
+        await mapPage.goto(BASE + '/' + href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await mapPage.waitForSelector('#leaflet-map[data-loaded="true"]');
+        const flagged = mapPage.getByRole('button', { name: /Foreign advert flag/ });
+        assert.equal(await flagged.count(), 1, 'the recipient must see the globally positioned flag');
+        assert.equal(await mapPage.evaluate(() => window.__mc_nodes.length), 4);
+        assert.equal(await mapPage.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
+        await mapPage.goto(BASE + '/#/map?foreign=true', { waitUntil: 'domcontentloaded' });
+        await mapPage.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[2]);
+        assert.equal(await flagged.count(), 0, 'a legacy bare link still uses the saved East area');
+      } finally { await recipient.close(); }
+    });
     await step('a dashboard region with zero flags opens a map with zero flagged markers', async () => {
       await dashboard();
       await card.waitFor();
@@ -189,7 +211,7 @@ async function scenario(browser, width, theme) {
       assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('iata'), 'OAK,SFO');
       assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
       await page.getByRole('button', { name: 'Clear linked filters' }).click();
-      await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[0]);
+      await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[2]);
       assert.equal(new URL(page.url()).hash, '#/map?foreign=true', 'clearing the linked filters restores the map area preference');
       await page.goto(BASE + '/#/map?foreign=true&area=' + encodeURIComponent(west), { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => window.__mc_nodes?.length === 2);
@@ -203,7 +225,7 @@ async function scenario(browser, width, theme) {
       assert.equal(await page.evaluate(() => window.__mc_nodes.length), 4, 'All areas survives reloading an area-only link');
       assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
       await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[0]);
+      await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[2]);
       assert.equal(await page.locator('#mcForeignOnly').isChecked(), false);
     });
     await page.evaluate(() => { localStorage.removeItem('meshcore-region-filter'); localStorage.removeItem('meshcore-area-filter'); });

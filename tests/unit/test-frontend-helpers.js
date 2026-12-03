@@ -7733,12 +7733,15 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
       const params = new URLSearchParams(href.split('?')[1]);
       assert.equal(params.get('foreign'), 'true');
       assert.equal(params.get('iata'), h.selection.region || null, 'the link carries the dashboard observer regions');
-      assert.equal(params.get('area'), h.selection.area || null, 'the link carries the dashboard area');
+      const expectedArea = h.selection.area || (h.selection.region ? null : '__all__');
+      assert.equal(params.get('area'), expectedArea, 'the link carries the dashboard area');
       assert.strictEqual(h.calls.length - before, requests, 'only the paged nodes and bulk health are fetched');
     }
 
     await checkCount(2, 3);
     Object.assign(h.selection, { region: 'SFO,SJC', area: 'West & River', nodes: [] });
+    await checkCount(0, 2);
+    Object.assign(h.selection, { region: '', area: '' });
     await checkCount(0, 2);
   });
 
