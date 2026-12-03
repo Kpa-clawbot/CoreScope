@@ -11,12 +11,22 @@ This first slice has portable control and native overlay checks. A reviewed,
 committed harness must pass the Linux A/A pilot before a candidate matrix.
 No new B performance result or L capacity result is claimed here.
 
-The automatic S smoke pins its baseline to upstream
-`2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d`, with the PR head as candidate
-and harness. Since this PR changes only benchmark tooling, that is a contemporary
-A/A qualification. Explicit baseline, candidate and harness selections remain
-independent for requested runs. Inactive historical request markers do not
-select a comparison or override the automatic smoke.
+The automatic S smoke uses the exact PR head for both application builds and the
+harness. This A/A run qualifies the PR's code even if its base branch has moved.
+Update the PR branch and rerun to qualify a newer upstream revision.
+
+Checking the primary or diagnostic request in the PR description selects a
+comparison. Its baseline defaults to the base commit recorded in that PR event.
+Its candidate and harness default to the PR head. Manual dispatch defaults to
+baseline `2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d` and uses the dispatch
+commit for candidate and harness. Both request methods accept independent
+baseline, candidate and harness overrides. The manifest labels matching
+production source hashes as A/A and different hashes as a before/after comparison.
+Incompatible table or column layouts fail validation.
+
+Unchecked markers leave automatic smoke at its defaults. Editing unrelated
+description text skips measurement and keeps the `benchmark` check name
+available for the last measured result on that commit.
 
 ## Sources and prerequisites
 
@@ -135,7 +145,7 @@ under the common seven-day retention, 2048 MiB store and 3072 MiB server limits.
 S/B coverage overrides are refused. Every application table undergoes ordered
 logical digest checks before and after replay, including the current
 `tx_rewrite_feed`, `key_backfill_state`, `key_backfill_done` and `client_node_names`
-tables (22 application tables on v3.15.0). The pinned baseline has 26, including
+tables (22 application tables on v3.15.0). The pinned dispatch baseline has 26, including
 `observer_radios`, `observation_radios`, `observer_neighbor_reports` and
 `catalog_keys`. The
 synthetic corpus retunes one observer's main radio, tags two observations on

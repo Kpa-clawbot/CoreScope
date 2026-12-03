@@ -150,17 +150,40 @@ if (process.platform === 'win32' && !process.env.BASH_PATH) {
   const found = path.resolve(git.stdout.trim(), '../../../bin/bash.exe');
   if (fs.existsSync(found)) bash = found;
 }
-function sourceGuard({ checkout = H, matches = true, candidate = B } = {}) {
-  const stub = `git(){ case "$1" in rev-parse) if [ "$2" = HEAD ]; then printf '%s\\n' "$ACTUAL_HEAD"; else printf '%s\\n' "\${2%\\^\\{commit\\}}"; fi;; fetch) return 0;; diff) [ "$MATCHES" = true ];; *) return 99;; esac; }\n`;
+function sourceGuard({ checkout = H, matches = true, candidate = B, forkHasBaseline = true } = {}) {
+  const stub = `
+    git() {
+      case "$1" in
+        rev-parse)
+          if [ "$2" = HEAD ]; then echo "$ACTUAL_HEAD"; else
+            [ "$2" != "$BASELINE_SHA^{commit}" ] || [ "$HAS_BASELINE" = true ] || return 1
+            echo "\${2%\\^\\{commit\\}}"
+          fi ;;
+        cat-file) [ "$HAS_BASELINE" = true ] ;;
+        fetch)
+          if [[ "$HAS_BASELINE" = false && " $* " == *" $BASELINE_SHA "* ]]; then
+            [[ " $* " == *" $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git "* ]] || return 1
+            HAS_BASELINE=true
+          fi ;;
+        diff) [ "$MATCHES" = true ] ;;
+        *) return 99 ;;
+      esac
+    }
+  `;
   return spawnSync(bash, ['--noprofile', '--norc'], { input: stub + guard, encoding: 'utf8', env: { ...process.env,
     BASELINE_SHA: A, CANDIDATE_SHA: candidate, HARNESS_SHA: H, EVENT_SHA: 'd'.repeat(40), WORKFLOW_SHA: 'e'.repeat(40),
-    ACTUAL_HEAD: checkout, MATCHES: String(matches), GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'example/project' } });
+    ACTUAL_HEAD: checkout, MATCHES: String(matches), HAS_BASELINE: String(forkHasBaseline),
+    GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'example/project' } });
 }
 const goodGuard = sourceGuard();
 assert.equal(goodGuard.status, 0, goodGuard.stderr);
 assert.notEqual(sourceGuard({ checkout: A }).status, 0, 'wrong harness checkout accepted');
 assert.notEqual(sourceGuard({ matches: false }).status, 0, 'mismatched workflow accepted');
 assert.notEqual(sourceGuard({ candidate: 'master' }).status, 0, 'mutable candidate accepted by execution guard');
+test('the exact comparison baseline can exist only on the upstream repository', () => {
+  const result = sourceGuard({ forkHasBaseline: false });
+  assert.equal(result.status, 0, result.stderr);
+});
 console.log('PASS actual shell guard rejects mismatched source and mutable refs');
 
 const run = value(step('Run bounded smoke and selected profile'), 'run', 8);

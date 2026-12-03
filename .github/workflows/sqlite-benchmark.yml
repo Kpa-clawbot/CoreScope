@@ -6,7 +6,8 @@ name: Native SQLite benchmark
 # sqlite-baseline-sha: <40 lowercase hex characters>
 # sqlite-candidate-sha: <40 lowercase hex characters>
 # sqlite-harness-sha: <40 lowercase hex characters>
-# Defaults are the reviewed baseline below and the PR head for candidate/harness.
+# Automatic PR smoke uses the PR head for all three refs. Requested comparisons
+# default to the event's PR base and head. Manual dispatch keeps the baseline pin.
 on:
   pull_request:
     branches: [master]
@@ -96,9 +97,11 @@ jobs:
                   event = json.load(source)
               refs = {}
               if os.environ['EVENT_NAME'] == 'pull_request':
-                  selected = body_request(event['pull_request'].get('body'))
+                  pr = event['pull_request']
+                  selected = body_request(pr.get('body'))
                   profile = selected[0] if selected else 'smoke'
                   refs = selected[1] if selected else {}
+                  baseline = pr['base']['sha'] if selected else os.environ['EVENT_SHA']
                   if event['action'] == 'edited':
                       change = event.get('changes', {}).get('body')
                       try:
@@ -109,13 +112,13 @@ jobs:
                           profile = 'off'
               elif os.environ['EVENT_NAME'] == 'workflow_dispatch':
                   profile = os.environ['INPUT_PROFILE'] or 'smoke'
+                  baseline = '2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d'
                   if profile not in ('smoke', 'primary', 'diagnostic'):
                       raise ValueError('Unknown SQLite benchmark profile')
                   refs = {name: os.environ['INPUT_' + name.upper()] for name in ('baseline', 'candidate', 'harness')}
               else:
                   raise ValueError('Unsupported benchmark event')
-              defaults = {'baseline': '2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d',
-                          'candidate': os.environ['EVENT_SHA'], 'harness': os.environ['EVENT_SHA']}
+              defaults = {'baseline': baseline, 'candidate': os.environ['EVENT_SHA'], 'harness': os.environ['EVENT_SHA']}
               values = {'profile': profile}
               for name, default in defaults.items():
                   sha = refs.get(name) or default
@@ -133,8 +136,9 @@ jobs:
               sys.exit(str(error))
           PY
 
-  benchmark:
+  measure:
     needs: [request]
+    name: ${{ needs.request.outputs.profile != 'off' && needs.request.outputs.profile != '' && 'benchmark' || 'benchmark (no measurement)' }}
     if: needs.request.outputs.profile != 'off' && needs.request.outputs.profile != ''
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ needs.request.outputs.profile == 'smoke' && 30 || 180 }}
@@ -177,8 +181,13 @@ jobs:
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'All source refs must be full lowercase commit SHAs' >&2; exit 1; }
           done
           test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
-          git fetch --no-tags origin "$BASELINE_SHA" "$CANDIDATE_SHA" "$HARNESS_SHA" "$EVENT_SHA"
-          git fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$WORKFLOW_SHA"
+          upstream="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags origin "$CANDIDATE_SHA" "$HARNESS_SHA" "$EVENT_SHA"
+          git fetch --no-tags --depth=1 "$upstream" "$WORKFLOW_SHA"
+          # An advancing PR base may exist only in the upstream repository.
+          if ! git cat-file -e "$BASELINE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$BASELINE_SHA" || git fetch --no-tags "$upstream" "$BASELINE_SHA"
+          fi
           for sha in "$BASELINE_SHA" "$CANDIDATE_SHA" "$HARNESS_SHA" "$EVENT_SHA" "$WORKFLOW_SHA"; do
             test "$(git rev-parse "$sha^{commit}")" = "$sha"
           done
