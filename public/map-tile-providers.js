@@ -1659,8 +1659,16 @@
       _ensureHillshade();
       var want = {};
       _readOverlays().forEach(function (id) { want[id] = true; });
-      if (_hasOverlay('ducting') && ductLink && ductLink.on !== null) {
-        if (ductLink.on) want.ducting = true; else delete want.ducting;
+      if (_hasOverlay('ducting') && ductLink) {
+        if (ductLink.on === null) {
+          // Ordinary visits follow the saved choice on restore and on later
+          // storage events. Their copyable URL must follow the same choice.
+          ductLink.write(!!want.ducting, want.ducting ? ductLink.hour : null);
+        } else if (ductLink.on) {
+          want.ducting = true;
+        } else {
+          delete want.ducting;
+        }
       }
       busy = true;
       try {
