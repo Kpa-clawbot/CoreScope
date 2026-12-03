@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const workflow = fs.readFileSync(path.join(root, '.github/workflows/sqlite-benchmark.yml'), 'utf8').replace(/\r/g, '');
@@ -46,19 +48,22 @@ assert(parser, 'missing executable Python request parser');
 assert(parser.includes('GITHUB_EVENT_PATH'), 'PR body must be parsed from the raw event, not inserted into shell source');
 assert(!parser.includes('${{'), 'request parser must not interpolate untrusted expressions');
 const A = 'a'.repeat(40), B = 'b'.repeat(40), H = 'c'.repeat(40);
-const baseline = '2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d';
+const dispatchBaseline = '2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d';
+const prBase = 'd'.repeat(40), head = 'e'.repeat(40);
 const checked = '- [x] Run SQLite benchmark (primary)';
 const body = `${checked}\nsqlite-baseline-sha: ${A}\nsqlite-candidate-sha: ${B}\nsqlite-harness-sha: ${H}`;
-function request(text = '', { action = 'synchronize', previous, changes, event = 'pull_request', inputs = {} } = {}) {
+function request(text = '', { action = 'synchronize', previous, changes, event = 'pull_request', base = prBase, inputs = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-ci-request-'));
   const eventFile = path.join(dir, 'event.json'), output = path.join(dir, 'output');
-  fs.writeFileSync(eventFile, JSON.stringify({ action, pull_request: { body: text },
-    changes: changes || (previous === undefined ? {} : { body: { from: previous } }) }));
+  fs.writeFileSync(eventFile, JSON.stringify(event === 'pull_request' ? {
+    action, pull_request: { body: text, base: { sha: base }, head: { sha: head } },
+    changes: changes || (previous === undefined ? {} : { body: { from: previous } }),
+  } : { inputs }));
   fs.writeFileSync(output, '');
   try {
     const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', parser], {
       encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: output,
-        EVENT_NAME: event, EVENT_SHA: H, SOURCE_REPOSITORY: 'contributor/project',
+        EVENT_NAME: event, EVENT_SHA: head, SOURCE_REPOSITORY: 'contributor/project',
         INPUT_PROFILE: inputs.profile || '', INPUT_BASELINE: inputs.baseline || '',
         INPUT_CANDIDATE: inputs.candidate || '', INPUT_HARNESS: inputs.harness || '' },
     });
@@ -69,13 +74,31 @@ function request(text = '', { action = 'synchronize', previous, changes, event =
 }
 const smoke = request();
 assert.equal(smoke.status, 0, smoke.error);
-assert.deepEqual(smoke.values, { profile: 'smoke', baseline_sha: baseline, candidate_sha: H, harness_sha: H, repository: 'contributor/project' });
+test('automatic S qualifies the PR head against itself even after the base advances', () => {
+  assert.deepEqual(smoke.values, { profile: 'smoke', baseline_sha: head, candidate_sha: head, harness_sha: head, repository: 'contributor/project' });
+  assert.deepEqual(request('', { base: B }).values, smoke.values);
+});
 const unchecked = request(body.replace('[x]', '[ ]'));
 assert.equal(unchecked.status, 0, unchecked.error);
 assert.deepEqual(unchecked.values, smoke.values, 'inactive historical comparison markers changed the smoke qualification');
 const dispatchedSmoke = request('', { event: 'workflow_dispatch' });
 assert.equal(dispatchedSmoke.status, 0, dispatchedSmoke.error);
-assert.deepEqual(dispatchedSmoke.values, smoke.values, 'dispatch defaults differ from automatic smoke qualification');
+assert.deepEqual(dispatchedSmoke.values, { profile: 'smoke', baseline_sha: dispatchBaseline, candidate_sha: head, harness_sha: head, repository: 'contributor/project' });
+test('requested comparisons follow the event base and preserve each independent override', () => {
+  for (const profile of ['primary', 'diagnostic']) {
+    const selected = checked.replace('primary', profile);
+    const expected = { profile, baseline_sha: prBase, candidate_sha: head, harness_sha: head, repository: 'contributor/project' };
+    assert.deepEqual(request(selected).values, expected);
+    assert.deepEqual(request(selected, { base: B }).values, { ...expected, baseline_sha: B });
+    for (const [name, sha] of Object.entries({ baseline: A, candidate: B, harness: H })) {
+      assert.deepEqual(request(selected + '\nsqlite-' + name + '-sha: ' + sha).values,
+        { ...expected, [name + '_sha']: sha });
+      assert.deepEqual(request('', { event: 'workflow_dispatch', inputs: { profile, [name]: sha } }).values,
+        { ...expected, baseline_sha: dispatchBaseline, [name + '_sha']: sha });
+    }
+  }
+  assert.notEqual(request(checked, { base: 'master' }).status, 0, 'mutable PR base accepted as a default');
+});
 const primary = request(body);
 assert.equal(primary.status, 0, primary.error);
 assert.deepEqual(primary.values, { profile: 'primary', baseline_sha: A, candidate_sha: B, harness_sha: H, repository: 'contributor/project' });
@@ -99,6 +122,21 @@ for (const profile of ['smoke', 'primary', 'diagnostic']) {
 }
 assert.notEqual(request('', { event: 'workflow_dispatch', inputs: { profile: 'primary;echo unsafe' } }).status, 0);
 console.log('PASS raw PR requests, edit gating, immutable independent refs, and explicit profiles');
+
+test('only real measurements publish the benchmark check name', () => {
+  const job = block(workflow, 'jobs', 0).split(/(?=^  [\w-]+:$)/m)
+    .find(part => part.includes('      - name: Run bounded smoke and selected profile\n'));
+  const id = job.trimStart().split(':')[0];
+  const label = value(job, 'name', 4) || id;
+  const expression = label.match(/^\$\{\{ (.*) \}\}$/);
+  for (const [profile, measured] of [['smoke', true], ['primary', true], ['diagnostic', true], ['off', false], ['', false]]) {
+    const context = { needs: { request: { outputs: { profile } } } };
+    const name = expression ? vm.runInNewContext(expression[1], context) : label;
+    assert.equal(Boolean(vm.runInNewContext(value(job, 'if', 4), context)), measured);
+    assert.equal(name, measured ? 'benchmark' : 'benchmark (no measurement)', 'check name for profile ' + JSON.stringify(profile));
+  }
+  assert.notEqual(id, 'benchmark', 'the fallback job ID would mask the last measured check');
+});
 
 const checkout = step('Checkout the exact harness');
 assert.equal(value(checkout, 'persist-credentials', 10), 'false');
