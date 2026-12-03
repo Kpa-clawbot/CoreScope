@@ -3236,6 +3236,8 @@
   window._liveCreateDrawnPathIndex = createDrawnPathIndex;
   window._liveClaimSegments = claimSegments;
   window._liveClaimNode = claimNode;
+  window._liveFinishedLead = finishedLead;
+  window._liveMarkSegmentDrawn = markSegmentDrawn;
   window._liveVcrSpeedCycle = vcrSpeedCycle;
   window._liveSpeedLabel = speedLabel;
   window._liveVcrPause = vcrPause;
@@ -3653,7 +3655,8 @@
     if (isNew && isNew.indexOf(true) === -1) return;
     activeAnims++;
     document.getElementById('liveAnimCount').textContent = activeAnims;
-    let hopIndex = 0;
+    // Skip the leading segments another observation has finished drawing.
+    let hopIndex = isNew ? finishedLead(drawn, hopPositions, isNew) : 0;
 
     function nextHop() {
       if (hopIndex >= hopPositions.length) {
@@ -3709,7 +3712,10 @@
         // takes its time, so the rest of the path keeps its timing, but it is
         // not drawn again.
         const alreadyDrawn = !!isNew && !isNew[hopIndex];
-        drawAnimatedLine(hp.pos, nextPos, lineColor, () => { hopIndex++; nextHop(); }, lineOpacity, rawHex, pktMeta?.hash, alreadyDrawn);
+        drawAnimatedLine(hp.pos, nextPos, lineColor, () => {
+          if (isNew && !alreadyDrawn) markSegmentDrawn(drawn, hopPositions, hopIndex);
+          hopIndex++; nextHop();
+        }, lineOpacity, rawHex, pktMeta?.hash, alreadyDrawn);
       } else {
         if (!isGhost && firstVisit) pulseNode(hp.key, hp.pos, typeName);
         hopIndex++; nextHop();
@@ -4484,7 +4490,8 @@
         let rec = byHash.get(hash);
         if (rec && now - rec.ts >= windowMs) { byHash.delete(hash); rec = null; }
         if (!rec) {
-          rec = { ts: now, segs: new Set(), nodes: new Set() };
+          // segs: segment key -> true once its drawing has finished.
+          rec = { ts: now, segs: new Map(), nodes: new Set() };
           byHash.set(hash, rec);
           evict(now);
         }
@@ -4514,10 +4521,26 @@
     for (let i = 0; i < hopPositions.length - 1; i++) {
       const seg = segmentKey(hopPositions, i);
       const fresh = !rec.segs.has(seg);
-      if (fresh) rec.segs.add(seg);
+      if (fresh) rec.segs.set(seg, false);
       isNew.push(fresh);
     }
     return isNew;
+  }
+
+  // Segment i of the path has finished drawing.
+  function markSegmentDrawn(rec, hopPositions, i) {
+    rec.segs.set(segmentKey(hopPositions, i), true);
+  }
+
+  // How many of the path's first segments an earlier observation has already
+  // drawn to the end. The path can start after them: the earlier dot has
+  // passed that point. A segment still drawing is not counted, so a path
+  // delivered alongside the earlier one (Realistic mode, replay) keeps its
+  // timing.
+  function finishedLead(rec, hopPositions, isNew) {
+    let n = 0;
+    while (n < isNew.length && !isNew[n] && rec.segs.get(segmentKey(hopPositions, n)) === true) n++;
+    return n;
   }
 
   // True the first time a node is claimed for the packet.

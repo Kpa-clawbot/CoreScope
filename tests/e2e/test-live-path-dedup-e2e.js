@@ -12,9 +12,11 @@
  * animates each distinct segment once and drops nothing. It also prints frame
  * timings for the PR's perf evidence.
  *
- * Animation progress is capped per frame (ANIM_MAX_DT_MS), so a very slow
- * headless browser stretches every segment. At 300 ms spacing the
- * deduplicated paths stay well under MAX_CONCURRENT_ANIMS even there.
+ * Animation progress is capped per frame (ANIM_MAX_DT_MS = 100 ms), so below
+ * 10 fps every segment is stretched and paths overlap longer. At 10 fps or
+ * more, 300 ms spacing keeps about 7 paths running at once, well under
+ * MAX_CONCURRENT_ANIMS (20), so the test then also asserts nothing was
+ * dropped; on a slower runner it only checks that no segment ran twice.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node tests/e2e/test-live-path-dedup-e2e.js
@@ -114,6 +116,7 @@ async function run() {
       frames.sort((x, y) => x - y);
       return {
         frames: frames.length,
+        median: frames[Math.floor(frames.length / 2)],
         p95: frames[Math.floor(frames.length * 0.95)],
         worst: frames[frames.length - 1],
         over50: frames.filter((d) => d > 50).length,
@@ -123,9 +126,13 @@ async function run() {
     const started = stats.segmentsStarted - stats0.segmentsStarted;
     const dropped = stats.pathsDropped - stats0.pathsDropped;
     console.log(`     segments animated: ${started}, paths dropped at the cap: ${dropped}`);
-    console.log(`     frames: ${result.frames}, p95 ${result.p95.toFixed(1)} ms, worst ${result.worst.toFixed(1)} ms, over 50 ms: ${result.over50}`);
+    console.log(`     frames: ${result.frames}, median ${result.median.toFixed(1)} ms, p95 ${result.p95.toFixed(1)} ms, worst ${result.worst.toFixed(1)} ms, over 50 ms: ${result.over50}`);
     assert(started <= segments.size,
       `${started} segment animations for ${segments.size} distinct segments: some were animated more than once`);
+    if (result.median > 100) {
+      console.log(`     below 10 fps: not asserting on drops (${dropped}) or full coverage`);
+      return;
+    }
     assert(dropped === 0, `${dropped} paths were dropped at MAX_CONCURRENT_ANIMS`);
     assert(started === segments.size, `expected ${segments.size} segment animations, got ${started}`);
   });
@@ -156,6 +163,43 @@ async function run() {
     console.log(`     segments drawing at once: ${r.atOnce}, after both paths finished: ${r.total}`);
     assert(r.atOnce === 1, `expected only the shared first segment to start at once, got ${r.atOnce}`);
     assert(r.total === 3, `expected 3 distinct segments drawn (0>1, 1>2, 1>3), got ${r.total}`);
+  });
+
+  await test('a later observation starts at its first new segment once the shared hops have finished', async () => {
+    // 0 > 1 > 2 is drawn to the end, then 0 > 1 > 3 arrives (Realistic off,
+    // the default). The dot already passed node 1, so 1 > 3 starts at once
+    // instead of waiting out 0 > 1 again, and the path holds no slot for it.
+    const r = await page.evaluate(async (n) => {
+      const ws = window.__capturedWS.filter((w) => w.onmessage && w.readyState === 1).pop();
+      const send = (i, full) => {
+        const hops = full.map((k) => k.slice(0, 2));
+        ws.onmessage({ data: JSON.stringify({ type: 'packet', data: {
+          id: 'dedup-late-' + i, hash: 'e2e0dedup0000003', raw: '1500' + hops.join(''),
+          timestamp: new Date().toISOString(), path_json: JSON.stringify(hops), resolved_path: JSON.stringify(full),
+          decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { text: 'late' }, path: { hops } },
+          observer_name: 'late-' + i,
+        } }) });
+      };
+      const seams = window._liveTestSeams;
+      const idle = async () => {
+        const t0 = performance.now();
+        while (seams.getAnimCount() > 0 && performance.now() - t0 < 15000) await new Promise((res) => setTimeout(res, 50));
+        return seams.getAnimCount() === 0;
+      };
+      if (!(await idle())) return { error: 'animations never settled before the test' };
+      send(0, [n[0], n[4], n[5]]);
+      if (!(await idle())) return { error: 'the first path never finished' };
+      const s0 = seams.getAnimStats().segmentsStarted;
+      const t0 = performance.now();
+      send(1, [n[0], n[4], n[6]]);
+      const atOnce = seams.getAnimStats().segmentsStarted - s0;
+      await idle();
+      return { atOnce, ms: performance.now() - t0, total: seams.getAnimStats().segmentsStarted - s0 };
+    }, nodes);
+    assert(!r.error, r.error);
+    console.log(`     new segment started at once: ${r.atOnce}, path finished in ${Math.round(r.ms)} ms`);
+    assert(r.atOnce === 1, `expected 1 > 3 to start at once, ${r.atOnce} segments started`);
+    assert(r.total === 1, `expected only the new segment to be drawn, got ${r.total}`);
   });
 
   await browser.close();

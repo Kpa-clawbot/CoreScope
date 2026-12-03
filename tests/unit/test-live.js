@@ -1170,6 +1170,8 @@ console.log('\n=== live.js: drawn-path index (one animation per segment per pack
   // Array prototype, which deepStrictEqual rejects.
   const claimSegments = claimSegmentsRaw && ((rec, path) => Array.from(claimSegmentsRaw(rec, path)));
   const claimNode = ctx.window._liveClaimNode;
+  const finishedLeadRaw = ctx.window._liveFinishedLead;
+  const markDrawn = ctx.window._liveMarkSegmentDrawn;
   const hp = (...keys) => keys.map((k) => ({ key: k, pos: [0, 0] }));
   const node = (key) => ({ key, pos: [0, 0] });
   // An unresolved hop placed between its path's known neighbours.
@@ -1179,6 +1181,8 @@ console.log('\n=== live.js: drawn-path index (one animation per segment per pack
     assert.strictEqual(typeof createIndex, 'function', '_liveCreateDrawnPathIndex must be exposed');
     assert.strictEqual(typeof claimSegmentsRaw, 'function', '_liveClaimSegments must be exposed');
     assert.strictEqual(typeof claimNode, 'function', '_liveClaimNode must be exposed');
+    assert.strictEqual(typeof finishedLeadRaw, 'function', '_liveFinishedLead must be exposed');
+    assert.strictEqual(typeof markDrawn, 'function', '_liveMarkSegmentDrawn must be exposed');
   });
 
   if (createIndex && claimSegments && claimNode) {
@@ -1230,6 +1234,32 @@ console.log('\n=== live.js: drawn-path index (one animation per segment per pack
       assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 2)), true);
       assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), false);
     });
+
+    // A later observation whose first segments were already drawn, and have
+    // finished drawing, starts at its first new segment; while the earlier
+    // drawing is still running it waits, so the paths stay in step.
+    if (finishedLeadRaw && markDrawn) {
+      const finishedLead = (rec, path) => finishedLeadRaw(rec, path, claimSegmentsRaw(rec, path));
+      test('finishedLead counts the leading segments already drawn to the end', () => {
+        const rec = createIndex(30000, 10).get('h1', 1000);
+        const first = hp('A', 'B', 'C');
+        claimSegments(rec, first);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'D')), 0, 'nothing finished yet');
+        markDrawn(rec, first, 0);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'E')), 1, 'A>B finished, B>C still drawing');
+        markDrawn(rec, first, 1);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'F')), 2);
+      });
+
+      test('finishedLead stops at the first new segment', () => {
+        const rec = createIndex(30000, 10).get('h1', 1000);
+        const first = hp('A', 'B', 'C');
+        claimSegments(rec, first);
+        markDrawn(rec, first, 0); markDrawn(rec, first, 1);
+        assert.strictEqual(finishedLead(rec, hp('X', 'B', 'C')), 0, 'X>B is new');
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'Y', 'C')), 1, 'B>Y is new');
+      });
+    }
 
     test('a packet without a hash has no record (not deduplicated)', () => {
       const idx = createIndex(30000, 10);
