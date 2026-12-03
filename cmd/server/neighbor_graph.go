@@ -326,20 +326,12 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 		if !hopsTransmitted && !emptyHeardOrigin {
 			continue
 		}
-		isAdvert := tx.PayloadType != nil && *tx.PayloadType == PayloadADVERT
-		isAnonReq := tx.PayloadType != nil && *tx.PayloadType == PayloadANON_REQ
-		// #1777: ANON_REQ's ephemeralPubKey is a full Ed25519 pubkey — the
-		// same trust level as ADVERT's pubKey — so it can seed an
-		// originator↔path[0] edge exactly like ADVERT. Other non-ADVERT
-		// types (REQ/RESP/PATH/TXT) only carry a 1-byte truncated hash of
-		// the originator in src/dst, which is deliberately excluded here
-		// (would manufacture false edges at ~1/256 collision odds).
-		hasFullOriginator := isAdvert || isAnonReq
-		fromNode := extractFromNode(tx)
-		// Pre-compute lowered originator once per tx (not per observation).
+		// Only ADVERT and ANON_REQ carry a full originator key (#1777).
+		// Other packets can contribute the observer's last hop without
+		// decoding their payload.
 		fromLower := ""
-		if fromNode != "" {
-			fromLower = cachedToLower(lowerCache, fromNode)
+		if *tx.PayloadType == PayloadADVERT || *tx.PayloadType == PayloadANON_REQ {
+			fromLower = cachedToLower(lowerCache, extractFromNode(tx))
 		}
 
 		for _, obs := range p.observations {
@@ -351,7 +343,7 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 
 			if len(path) == 0 {
 				// Zero-hop
-				if emptyHeardOrigin && hasFullOriginator && fromLower != "" {
+				if emptyHeardOrigin && fromLower != "" {
 					if fromLower != observerPK { // self-edge guard
 						g.upsertEdge(fromLower, observerPK, "", observerPK, obs.SNR, parseTimestamp(obs.Timestamp))
 					}
@@ -365,7 +357,7 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			// Edge 1: originator ↔ path[0] — ADVERT and ANON_REQ only (#1777).
 			// No SNR: the observer measured its reception of path[last], not
 			// the originator's link to path[0].
-			if hasFullOriginator && fromLower != "" {
+			if fromLower != "" {
 				firstHop := cachedToLower(lowerCache, path[0])
 				if fromLower != firstHop { // self-edge guard (shouldn't happen but spec says check)
 					if packetpath.MeetsPathTrust(len(path[0])/2, opts.PathTrust) {
