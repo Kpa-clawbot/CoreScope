@@ -42,7 +42,7 @@ type StoreTx struct {
 	FirstSeen   string
 	RouteType   *int
 	PayloadType *int
-	DecodedJSON string
+	DecodedJSON string // After publication, hold store.mu for direct reads. ParsedDecoded returns cached fields without that lock.
 	// ScopeName is the transmission's region scope name (transmissions.scope_name,
 	// #899). nil means the row is not transport-scoped (SQL NULL), or the schema
 	// has no such column (db.hasScopeName=false); a pointer to "" means
