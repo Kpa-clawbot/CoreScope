@@ -228,7 +228,9 @@
   }
 
   function isMappableNode(n, foreignOnly) {
-    return !!(n.lat && n.lon) && (!foreignOnly || n.foreign === true);
+    return !!n && Number.isFinite(n.lat) && Number.isFinite(n.lon) &&
+      Math.abs(n.lat) <= 90 && Math.abs(n.lon) <= 180 &&
+      (n.lat !== 0 || n.lon !== 0) && (!foreignOnly || n.foreign === true);
   }
 
   // nodePassesMapFilters is the marker filter _renderMarkersInner runs over
@@ -289,7 +291,7 @@
       return e;
     }
     (list || []).forEach(function (n) {
-      if (!n || !n.lat || !n.lon) return;
+      if (!isMappableNode(n, false)) return;
       var seen = new Set();
       var declared = new Set();
       (Array.isArray(n.declared_regions) ? n.declared_regions : []).forEach(function (r) {
@@ -2356,7 +2358,7 @@
 
   function buildPopup(node) {
     const key = node.public_key ? truncate(node.public_key, 16) : '—';
-    const loc = (node.lat && node.lon) ? `${node.lat.toFixed(5)}, ${node.lon.toFixed(5)}` : '—';
+    const loc = `${node.lat.toFixed(5)}, ${node.lon.toFixed(5)}`;
     const lastAdvert = node.last_seen ? timeAgo(node.last_seen) : '—';
     const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS[node.role] || '#4b5563'};color:#fff;">${(node.role || 'unknown').toUpperCase()}</span>`;
     // Check if this node is also an observer (combined repeater+observer)
@@ -2595,7 +2597,7 @@
     const points = [];
     if (on && map) {
       for (const n of nodes) {
-        if (filters.foreignOnly ? isMappableNode(n, true) : n.lat != null && n.lon != null) {
+        if (isMappableNode(n, filters.foreignOnly)) {
           points.push([n.lat, n.lon, n.advert_count || 1]);
         }
       }
