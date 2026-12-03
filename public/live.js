@@ -48,10 +48,15 @@
   let nodeData = {};
   let packetCount = 0;
   let activeAnims = 0;
+  // Totals for tests and perf checks: hop segments animated, and paths
+  // skipped because MAX_CONCURRENT_ANIMS were already running.
+  const animStats = { segmentsStarted: 0, pathsDropped: 0 };
   const MAX_CONCURRENT_ANIMS = 20;
   // Perf caps for the animation overlay (see updateAnimCanvas / renderAnimations).
   const ANIM_MAX_DPR = 1.5;       // cap backing-store pixels on hi-DPI displays
   const ANIM_MIN_FRAME_MS = 15;   // don't redraw faster than ~60fps (high-refresh guard)
+  const SEGMENT_MS = 660;          // one hop segment on the canvas engine
+  const MATRIX_SEGMENT_MS = 1100;  // one hop segment in matrix mode
   let _lastAnimFrame = 0;
   let nodeActivity = {};
   let recentPaths = [];
@@ -449,6 +454,7 @@
     VCR.scrubEnd = null;
     VCR.dragPct = null;
     VCR.scrubTs = null;
+    drawnPaths.clear();
     vcrSetMode('LIVE');
     // Reload all nodes (no time filter)
     clearNodeMarkers();
@@ -567,6 +573,8 @@
 
   function startReplay() {
     stopReplay();
+    // Replay redraws packets the live map may have drawn moments ago.
+    drawnPaths.clear();
 
     // Pre-aggregate VCR buffer by hash so each tick renders a full tree
     const hashGroups = new Map();
@@ -3220,6 +3228,9 @@
   window._liveSetNodeFilter = setNodeFilter;
   window._liveFormatLiveTimestampHtml = formatLiveTimestampHtml;
   window._liveResolveHopPositions = resolveHopPositions;
+  window._liveCreateDrawnPathIndex = createDrawnPathIndex;
+  window._liveClaimSegments = claimSegments;
+  window._liveClaimNode = claimNode;
   window._liveVcrSpeedCycle = vcrSpeedCycle;
   window._liveSpeedLabel = speedLabel;
   window._liveVcrPause = vcrPause;
@@ -3240,7 +3251,8 @@
     getPathCount: () => (typeof recentPaths !== 'undefined' ? recentPaths.length : 0),
     wake: wakeCanvasEngine,
     getPulses: () => activePulses,
-    triggerPulse: pulseNode
+    triggerPulse: pulseNode,
+    getAnimStats: () => Object.assign({}, animStats)
   };
 
   async function replayRecent() {
@@ -3446,6 +3458,12 @@
       setTimeout(function() { addRainDrop(rp, variedHops); }, i * 150);
     });
 
+    // What earlier observations of this packet already drew on the map.
+    var drawn = drawnPaths.get(first.hash, Date.now());
+    function pulseOnce(hp) {
+      if (!drawn || claimNode(drawn, hp.key)) pulseNode(hp.key, hp.pos, typeName);
+    }
+
     // --- Extract all unique paths from observations ---
     // Prefer path_json (per-observer unique path) over decoded.path.hops (same for all)
     var allPaths = [];
@@ -3467,7 +3485,7 @@
       if (hopPositions.length >= 2) {
         allPaths.push({ hopPositions: hopPositions, raw: qpkt.raw || first.raw });
       } else if (hopPositions.length === 1) {
-        pulseNode(hopPositions[0].key, hopPositions[0].pos, typeName);
+        pulseOnce(hopPositions[0]);
       }
     }
 
@@ -3478,7 +3496,7 @@
       if (fallbackPositions.length >= 2) {
         allPaths.push({ hopPositions: fallbackPositions, raw: first.raw });
       } else if (fallbackPositions.length === 1) {
-        pulseNode(fallbackPositions[0].key, fallbackPositions[0].pos, typeName);
+        pulseOnce(fallbackPositions[0]);
       }
     }
 
@@ -3503,15 +3521,15 @@
         var completedPositions = allPaths[ai].hopPositions.slice(0, hopsCompleted + 1);
         var remainingPositions = allPaths[ai].hopPositions.slice(hopsCompleted);
         if (completedPositions.length >= 2) {
-          animatePath(completedPositions, typeName, color, allPaths[ai].raw, onHop, pktMeta);
+          animatePath(completedPositions, typeName, color, allPaths[ai].raw, onHop, pktMeta, drawn);
         } else if (completedPositions.length === 1) {
-          pulseNode(completedPositions[0].key, completedPositions[0].pos, typeName);
+          pulseOnce(completedPositions[0]);
         }
         if (remainingPositions.length >= 2) {
           drawDashedPath(remainingPositions, color);
         }
       } else {
-        animatePath(allPaths[ai].hopPositions, typeName, color, allPaths[ai].raw, onHop, pktMeta);
+        animatePath(allPaths[ai].hopPositions, typeName, color, allPaths[ai].raw, onHop, pktMeta, drawn);
       }
     }
   }
@@ -3620,9 +3638,14 @@
     return raw.filter(h => h.pos != null);
   }
 
-  function animatePath(hopPositions, typeName, color, rawHex, onHop, pktMeta) {
+  // drawn: the packet's drawnPaths record, or null to animate everything.
+  function animatePath(hopPositions, typeName, color, rawHex, onHop, pktMeta, drawn) {
     if (!animLayer || !pathsLayer) return;
-    if (activeAnims >= MAX_CONCURRENT_ANIMS) return;
+    if (activeAnims >= MAX_CONCURRENT_ANIMS) { animStats.pathsDropped++; return; }
+    // Claim only once the path will run, so a dropped path's segments can
+    // still be drawn by a later observation.
+    const isNew = drawn ? claimSegments(drawn, hopPositions) : null;
+    if (isNew && isNew.indexOf(true) === -1) return;
     activeAnims++;
     document.getElementById('liveAnimCount').textContent = activeAnims;
     let hopIndex = 0;
@@ -3654,9 +3677,10 @@
       }
 
       const isGhost = hp.ghost;
+      const firstVisit = !drawn || claimNode(drawn, hp.key);
 
       if (isGhost) {
-        if (!nodeMarkers[hp.key]) {
+        if (firstVisit && !nodeMarkers[hp.key]) {
           const ghost = L.circleMarker(hp.pos, {
             radius: 3, fillColor: '#94a3b8', fillOpacity: 0.35, color: '#94a3b8', weight: 1, opacity: 0.5,
           }).addTo(animLayer);
@@ -3667,7 +3691,7 @@
             requestAnimationFrame(renderAnimations);
           }
         }
-      } else {
+      } else if (firstVisit) {
         pulseNode(hp.key, hp.pos, typeName);
       }
 
@@ -3676,9 +3700,13 @@
         const nextGhost = hopPositions[hopIndex + 1].ghost;
         const lineColor = (isGhost || nextGhost) ? '#94a3b8' : color;
         const lineOpacity = (isGhost || nextGhost) ? 0.3 : undefined;
-        drawAnimatedLine(hp.pos, nextPos, lineColor, () => { hopIndex++; nextHop(); }, lineOpacity, rawHex, pktMeta?.hash);
+        // A segment an earlier observation of this packet already drew still
+        // takes its time, so the rest of the path keeps its timing, but it is
+        // not drawn again.
+        const alreadyDrawn = !!isNew && !isNew[hopIndex];
+        drawAnimatedLine(hp.pos, nextPos, lineColor, () => { hopIndex++; nextHop(); }, lineOpacity, rawHex, pktMeta?.hash, alreadyDrawn);
       } else {
-        if (!isGhost) pulseNode(hp.key, hp.pos, typeName);
+        if (!isGhost && firstVisit) pulseNode(hp.key, hp.pos, typeName);
         hopIndex++; nextHop();
       }
     }
@@ -3917,7 +3945,7 @@
 
     const matrixGreen = '#00ff41';
     const TRAIL_LEN = Math.min(6, bytes.length);
-    const DURATION_MS = VCR.mode === 'REPLAY' ? 1100 / VCR.speed : 1100;
+    const DURATION_MS = VCR.mode === 'REPLAY' ? MATRIX_SEGMENT_MS / VCR.speed : MATRIX_SEGMENT_MS;
     const CHAR_INTERVAL = 0.06; // spawn a char every 6% of progress
     const charMarkers = [];
     let nextCharAt = CHAR_INTERVAL;
@@ -4121,7 +4149,7 @@
 
       // Advance progress only if we are not paused
       if (!isPaused) {
-        anim.progress += scaledDt / 660;
+        anim.progress += scaledDt / (anim.durationMs || SEGMENT_MS);
       }
 
       const t = Math.min(1, anim.progress);
@@ -4144,7 +4172,7 @@
       const cull = (fromPt.x < 0 && toPt.x < 0) || (fromPt.x > W && toPt.x > W) ||
         (fromPt.y < 0 && toPt.y < 0) || (fromPt.y > H && toPt.y > H);
 
-      if (!cull) {
+      if (!cull && !anim.hidden) {
         const currentX = fromPt.x + (toPt.x - fromPt.x) * t;
         const currentY = fromPt.y + (toPt.y - fromPt.y) * t;
 
@@ -4186,7 +4214,7 @@
 
       // Handle completion
       if (t >= 1) {
-        createFadingLeafletLine(anim);
+        if (!anim.hidden) createFadingLeafletLine(anim);
         if (anim.onComplete) anim.onComplete();
         activeAnimations.splice(i, 1);
       }
@@ -4271,13 +4299,25 @@
     }
   }
 
-  function drawAnimatedLine(from, to, color, onComplete, overrideOpacity, rawHex, hash) {
+  // hidden: run the segment's time on the animation clock without drawing it.
+  function drawAnimatedLine(from, to, color, onComplete, overrideOpacity, rawHex, hash, hidden) {
     // GUARD: Prevent stale callbacks from pushing to a destroyed map
     if (!map || !animCtx) {
       if (onComplete) onComplete();
       return;
     }
 
+    if (hidden) {
+      activeAnimations.push({
+        from: from, to: to, progress: 0, lastTick: null, hidden: true,
+        durationMs: matrixMode ? MATRIX_SEGMENT_MS : SEGMENT_MS,
+        onComplete: onComplete
+      });
+      wakeCanvasEngine();
+      return;
+    }
+
+    animStats.segmentsStarted++;
     if (matrixMode) return drawMatrixLine(from, to, color, onComplete, rawHex);
 
     const mainOpacity = overrideOpacity ?? 0.8;
@@ -4415,6 +4455,62 @@
   const feedDedup = new Map();
   const DEDUP_WINDOW = 30000;
   const FEED_MAX_ITEMS = 25;
+
+  // Per-packet memory of what the live map already animated: hop segments
+  // and pulsed nodes. A busy packet arrives as one WS message per observation
+  // (dozens, over several seconds), and most of their paths share their first
+  // hops. Only what a new observation adds is animated. Records expire with
+  // the feed's DEDUP_WINDOW; the index keeps at most DRAWN_MAX_PACKETS.
+  const DRAWN_MAX_PACKETS = 200;
+
+  function createDrawnPathIndex(windowMs, maxPackets) {
+    const byHash = new Map(); // insertion order = creation order, oldest first
+    function evict(now) {
+      for (const [hash, rec] of byHash) {
+        if (byHash.size <= maxPackets && now - rec.ts < windowMs) break;
+        byHash.delete(hash);
+      }
+    }
+    return {
+      // The record for one packet, created on first use. Null without a hash:
+      // such packets cannot be matched, so nothing is deduplicated for them.
+      get(hash, now) {
+        if (!hash) return null;
+        let rec = byHash.get(hash);
+        if (rec && now - rec.ts >= windowMs) { byHash.delete(hash); rec = null; }
+        if (!rec) {
+          rec = { ts: now, segs: new Set(), nodes: new Set() };
+          byHash.set(hash, rec);
+          evict(now);
+        }
+        return rec;
+      },
+      size: () => byHash.size,
+      clear: () => byHash.clear(),
+    };
+  }
+
+  // Marks each segment of a path as drawn for the packet; returns, per
+  // segment, whether it was new. Segments are directed (A>B is not B>A).
+  function claimSegments(rec, hopPositions) {
+    const isNew = [];
+    for (let i = 0; i < hopPositions.length - 1; i++) {
+      const seg = hopPositions[i].key + '>' + hopPositions[i + 1].key;
+      const fresh = !rec.segs.has(seg);
+      if (fresh) rec.segs.add(seg);
+      isNew.push(fresh);
+    }
+    return isNew;
+  }
+
+  // True the first time a node is claimed for the packet.
+  function claimNode(rec, key) {
+    if (rec.nodes.has(key)) return false;
+    rec.nodes.add(key);
+    return true;
+  }
+
+  const drawnPaths = createDrawnPathIndex(DEDUP_WINDOW, DRAWN_MAX_PACKETS);
 
   // #1207: keep the newest FEED_MAX_ITEMS rows, but never evict the
   // empty-state placeholder.
@@ -4665,6 +4761,7 @@
     packetCount = 0; activeAnims = 0;
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
+    drawnPaths.clear();
     VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0;
   }
 

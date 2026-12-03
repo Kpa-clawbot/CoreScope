@@ -860,7 +860,7 @@ console.log('\n=== live.js: source-level safety checks ===');
   });
 
   test('animatePath guards MAX_CONCURRENT_ANIMS', () => {
-    assert.ok(src.includes('if (activeAnims >= MAX_CONCURRENT_ANIMS) return;'),
+    assert.ok(src.includes('if (activeAnims >= MAX_CONCURRENT_ANIMS) { animStats.pathsDropped++; return; }'),
       'animatePath must respect concurrent animation limit');
   });
 
@@ -1155,6 +1155,99 @@ console.log('\n=== live.js: clickable paths ===');
     // FIFO: the 2 oldest (addedAt now-5100 and now-5000) were shifted off; now-4900 is oldest remaining
     assert.strictEqual(clickablePaths[0].addedAt, now - 49 * 100, 'oldest remaining should have addedAt = now-4900');
   });
+}
+
+// ===== Drawn-path index: each segment of a packet is animated once =====
+// A packet heard by dozens of observers arrives as dozens of WS messages,
+// most of them sharing the first hops of their paths. The live map must only
+// animate what a new observation adds.
+console.log('\n=== live.js: drawn-path index (one animation per segment per packet) ===');
+{
+  const ctx = makeLiveSandbox();
+  const createIndex = ctx.window._liveCreateDrawnPathIndex;
+  const claimSegmentsRaw = ctx.window._liveClaimSegments;
+  // Copy into this realm: arrays made inside the vm sandbox have another
+  // Array prototype, which deepStrictEqual rejects.
+  const claimSegments = claimSegmentsRaw && ((rec, path) => Array.from(claimSegmentsRaw(rec, path)));
+  const claimNode = ctx.window._liveClaimNode;
+  const hp = (...keys) => keys.map((k) => ({ key: k, pos: [0, 0] }));
+
+  test('drawn-path helpers are exposed', () => {
+    assert.strictEqual(typeof createIndex, 'function', '_liveCreateDrawnPathIndex must be exposed');
+    assert.strictEqual(typeof claimSegmentsRaw, 'function', '_liveClaimSegments must be exposed');
+    assert.strictEqual(typeof claimNode, 'function', '_liveClaimNode must be exposed');
+  });
+
+  if (createIndex && claimSegments && claimNode) {
+    test('same path twice: the second observation adds no segment', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'C')), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'C')), [false, false]);
+    });
+
+    test('a path sharing the first hops only adds its tail', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      claimSegments(rec, hp('A', 'B', 'C'));
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'D', 'E')), [false, true, true]);
+    });
+
+    test('segments are directed: B>A is not A>B', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      claimSegments(rec, hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(rec, hp('B', 'A')), [true]);
+    });
+
+    test('different packets keep separate records', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(idx.get('h2', 1000), hp('A', 'B')), [true]);
+    });
+
+    test('claimNode is true once per node per packet', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.strictEqual(claimNode(rec, 'A'), true);
+      assert.strictEqual(claimNode(rec, 'A'), false);
+      assert.strictEqual(claimNode(rec, 'B'), true);
+    });
+
+    test('a packet without a hash has no record (not deduplicated)', () => {
+      const idx = createIndex(30000, 10);
+      assert.strictEqual(idx.get(null, 1000), null);
+      assert.strictEqual(idx.get('', 1000), null);
+      assert.strictEqual(idx.size(), 0);
+    });
+
+    test('a record expires after the window', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1000 + 29999), hp('A', 'B')), [false]);
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1000 + 30000), hp('A', 'B')), [true]);
+    });
+
+    test('expired records are evicted when new ones arrive', () => {
+      const idx = createIndex(30000, 10);
+      idx.get('old1', 0); idx.get('old2', 10);
+      idx.get('new', 40000);
+      assert.strictEqual(idx.size(), 1);
+    });
+
+    test('the index holds at most maxPackets records, evicting the oldest', () => {
+      const idx = createIndex(30000, 3);
+      for (let i = 0; i < 5; i++) claimSegments(idx.get('h' + i, 1000 + i), hp('A', 'B'));
+      assert.strictEqual(idx.size(), 3);
+      // h0 was evicted, so its segment is new again; h4 is still remembered.
+      assert.deepStrictEqual(claimSegments(idx.get('h4', 1010), hp('A', 'B')), [false]);
+      assert.deepStrictEqual(claimSegments(idx.get('h0', 1010), hp('A', 'B')), [true]);
+    });
+
+    test('clear() forgets every packet', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      idx.clear();
+      assert.strictEqual(idx.size(), 0);
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1001), hp('A', 'B')), [true]);
+    });
+  }
 }
 
 // ===== SUMMARY =====
