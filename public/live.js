@@ -55,6 +55,11 @@
   // Perf caps for the animation overlay (see updateAnimCanvas / renderAnimations).
   const ANIM_MAX_DPR = 1.5;       // cap backing-store pixels on hi-DPI displays
   const ANIM_MIN_FRAME_MS = 15;   // don't redraw faster than ~60fps (high-refresh guard)
+  // Largest step the animation clock takes in one frame (#1524). A stall or
+  // a tab waking up must not fast-forward animations; a steady low frame rate
+  // (a browser without a GPU draws this page at ~10 fps) must still run them
+  // at real speed. 100 ms covers frame rates down to 10 fps.
+  const ANIM_MAX_DT_MS = 100;
   const SEGMENT_MS = 660;          // one hop segment on the canvas engine
   const MATRIX_SEGMENT_MS = 1100;  // one hop segment in matrix mode
   let _lastAnimFrame = 0;
@@ -4036,7 +4041,7 @@
   function tickDt(obj, fieldName, now) {
     if (obj[fieldName] === null) obj[fieldName] = now;
     const rawDt = now - obj[fieldName];
-    const dt = Math.min(rawDt, 32);
+    const dt = Math.min(rawDt, ANIM_MAX_DT_MS);
     obj[fieldName] = now;
     const speed = VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1;
     return dt * speed;
@@ -4069,7 +4074,7 @@
     const isPaused = VCR.mode === 'PAUSED' || VCR.speed === 0;
 
     // High-refresh guard: cap redraw at ~60fps. Progress is time-based
-    // (tickDt reads each object's own elapsed delta, itself capped at 32ms),
+    // (tickDt reads each object's own elapsed delta, capped at ANIM_MAX_DT_MS),
     // so skipping a frame preserves motion exactly — this only stops 120/144Hz
     // displays from doing 2-2.4x the per-frame work for no visible benefit.
     // Skip only while running; paused frames fall through to the sleep path below.

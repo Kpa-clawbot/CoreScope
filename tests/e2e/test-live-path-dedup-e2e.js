@@ -12,10 +12,9 @@
  * animates each distinct segment once and drops nothing. It also prints frame
  * timings for the PR's perf evidence.
  *
- * Animation progress is capped at 32 ms per frame, so a slow headless browser
- * (CI renders this map at about 8 fps) stretches every segment. At 300 ms
- * spacing the deduplicated paths stay well under MAX_CONCURRENT_ANIMS even
- * there; undeduplicated ones do not.
+ * Animation progress is capped per frame (ANIM_MAX_DT_MS), so a very slow
+ * headless browser stretches every segment. At 300 ms spacing the
+ * deduplicated paths stay well under MAX_CONCURRENT_ANIMS even there.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node tests/e2e/test-live-path-dedup-e2e.js
