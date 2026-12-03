@@ -192,30 +192,33 @@ func TestPacketDetailRadioByObservationID(t *testing.T) {
 	mustExec(t, srv.db, `INSERT INTO observation_radios (observation_id,radio_id) VALUES (2,'secondary')`)
 	refreshRadioHistory(srv.db.conn, true)
 
-	check := func(want map[int]string) {
+	type observationEvidence struct{ radioJSON, direction string }
+	check := func(want map[int]observationEvidence) {
 		t.Helper()
 		var body struct {
 			Observations []struct {
-				ID    int             `json:"id"`
-				Radio json.RawMessage `json:"radio"`
+				ID        int             `json:"id"`
+				Radio     json.RawMessage `json:"radio"`
+				Direction string          `json:"direction"`
 			} `json:"observations"`
 		}
 		getJSON(t, router, "/api/packets/abc123def4567890", &body)
-		got := make(map[int]string)
+		got := make(map[int]observationEvidence)
 		for _, obs := range body.Observations {
-			got[obs.ID] = string(obs.Radio) // distinguish explicit null from a missing field
+			got[obs.ID] = observationEvidence{string(obs.Radio), obs.Direction} // distinguish explicit radio null from a missing field
 		}
 		if !maps.Equal(got, want) {
-			t.Errorf("observation radio JSON by ID = %v, want %v", got, want)
+			t.Errorf("observation radio and direction by ID = %v, want %v", got, want)
 		}
 	}
-	want := map[int]string{1: `"` + first + `"`, 2: `"` + second + `"`}
+	want := map[int]observationEvidence{1: {radioJSON: `"` + first + `"`}, 2: {radioJSON: `"` + second + `"`}}
 	check(want)
 	last := srv.db.GetMaxObservationID()
 	mustExec(t, srv.db, `INSERT INTO observations (id, transmission_id, direction, path_json, timestamp)
-		VALUES (?, 1, 'rx', '[]', strftime('%s','now'))`, last+1)
+		VALUES (?, 1, 'rx', '[]', strftime('%s','now')), (?, 1, 'tx', '[]', strftime('%s','now'))`, last+1, last+2)
 	srv.store.IngestNewObservations(last, 10)
-	want[last+1] = "null"
+	want[last+1] = observationEvidence{"null", "rx"}
+	want[last+2] = observationEvidence{"null", "tx"}
 	check(want)
 	srv.store = NewPacketStore(srv.db, nil)
 	if err := srv.store.Load(); err != nil {
