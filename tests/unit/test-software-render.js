@@ -95,9 +95,13 @@ if (typeof isSoftware === 'function') {
 if (typeof mark === 'function') {
   function doc(context) {
     const classes = new Set();
+    const attrs = {};
     return {
-      classes,
-      documentElement: { classList: { toggle(c, on) { if (on) classes.add(c); else classes.delete(c); } } },
+      classes, attrs,
+      documentElement: {
+        classList: { toggle(c, on) { if (on) classes.add(c); else classes.delete(c); } },
+        setAttribute(n, v) { attrs[n] = v; },
+      },
       createElement: () => ({ getContext: () => context }),
     };
   }
@@ -107,11 +111,13 @@ if (typeof mark === 'function') {
     assert.strictEqual(mark(d), true);
     assert.ok(d.classes.has('cs-software-render'));
     assert.strictEqual(g.lost.called, true, 'the probe context should be released');
+    assert.strictEqual(d.attrs['data-render-probe'], 'software', 'the probe should record its result');
   });
   test('markSoftwareRendering leaves the class off on a GPU', () => {
     const d = doc(gl('Apple M2'));
     assert.strictEqual(mark(d), false);
     assert.ok(!d.classes.has('cs-software-render'));
+    assert.strictEqual(d.attrs['data-render-probe'], 'gpu', 'the probe should record its result');
   });
   test('markSoftwareRendering treats a throwing getContext as software', () => {
     const d = doc(null);
@@ -131,7 +137,7 @@ if (typeof schedule === 'function') {
   test('the idle-time probe has a deadline of at most 2 s', () => {
     let opts = null, fn = null;
     const win = { requestIdleCallback(f, o) { fn = f; opts = o; } };
-    const d = { documentElement: { classList: { toggle() {} } }, createElement: () => ({ getContext: () => null }) };
+    const d = { documentElement: { classList: { toggle() {} }, setAttribute() {} }, createElement: () => ({ getContext: () => null }) };
     schedule(win, d);
     assert.ok(fn, 'requestIdleCallback should be used when available');
     assert.ok(opts && opts.timeout > 0 && opts.timeout <= 2000, `timeout should be set and <= 2000 ms, got ${JSON.stringify(opts)}`);
@@ -141,7 +147,7 @@ if (typeof schedule === 'function') {
     const classes = new Set();
     const win = {};
     ctx.setTimeout = (f, ms) => { fn = f; delay = ms; return 0; };
-    const d = { documentElement: { classList: { toggle(c, on) { if (on) classes.add(c); } } }, createElement: () => ({ getContext: () => null }) };
+    const d = { documentElement: { classList: { toggle(c, on) { if (on) classes.add(c); } }, setAttribute() {} }, createElement: () => ({ getContext: () => null }) };
     schedule(win, d);
     assert.ok(fn && delay <= 2000, `expected a timer of at most 2000 ms, got ${delay}`);
     fn();

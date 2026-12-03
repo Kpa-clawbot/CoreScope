@@ -25,8 +25,13 @@ function assert(cond, msg) { if (!cond) throw new Error(msg || 'Assertion failed
 // Every Live panel that blurs the map behind it.
 const PANELS = ['.live-header', '.live-feed', '.live-legend', '.vcr-bar'];
 
-async function openLive(browser, renderer) {
+async function openLive(browser, renderer, storage) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  if (storage) {
+    await context.addInitScript((storage) => {
+      for (const [k, v] of Object.entries(storage)) localStorage.setItem(k, v);
+    }, storage);
+  }
   await context.addInitScript((renderer) => {
     const real = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
@@ -43,13 +48,19 @@ async function openLive(browser, renderer) {
   const page = await context.newPage();
   await page.goto(`${BASE}/#/live`, { waitUntil: 'networkidle' });
   await page.waitForSelector('.live-feed');
-  await page.waitForTimeout(500); // the probe runs at idle time
+  // The probe runs at idle time (at most 2 s after load) and records its
+  // result; wait for it, or a GPU case would pass before the probe ran.
+  await page.waitForFunction(() => document.documentElement.hasAttribute('data-render-probe'), null, { timeout: 5000 });
   return { context, page };
 }
 
 async function panelStyles(page) {
   return page.evaluate((sels) => {
-    const out = { cls: document.documentElement.classList.contains('cs-software-render'), panels: {} };
+    const out = {
+      cls: document.documentElement.classList.contains('cs-software-render'),
+      probe: document.documentElement.getAttribute('data-render-probe'),
+      panels: {},
+    };
     for (const s of sels) {
       const el = document.querySelector(s);
       if (!el) { out.panels[s] = null; continue; }
@@ -73,6 +84,7 @@ async function run() {
       const { context, page } = await openLive(browser, renderer);
       const r = await panelStyles(page);
       await context.close();
+      assert(r.probe === 'software', `the probe should report software, reported ${r.probe}`);
       assert(r.cls, 'html.cs-software-render should be set');
       for (const [sel, st] of Object.entries(r.panels)) {
         assert(st, `${sel} not found`);
@@ -88,11 +100,24 @@ async function run() {
     const { context, page } = await openLive(browser, 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)');
     const r = await panelStyles(page);
     await context.close();
+    assert(r.probe === 'gpu', `the probe should report a GPU, reported ${r.probe}`);
     assert(!r.cls, 'html.cs-software-render should not be set');
     for (const [sel, st] of Object.entries(r.panels)) {
       assert(st, `${sel} not found`);
       assert(/blur\(/.test(st.backdrop), `${sel} should keep its blur, has ${st.backdrop}`);
     }
+  });
+
+  await test('Matrix mode keeps its own zoom buttons without the blur', async () => {
+    const { context, page } = await openLive(browser, null, { 'live-matrix-mode': 'true' });
+    await page.waitForSelector('.matrix-theme .leaflet-control-zoom a');
+    const r = await page.evaluate(() => {
+      const cs = getComputedStyle(document.querySelector('.leaflet-control-zoom a'));
+      return { bg: cs.backgroundColor, backdrop: cs.backdropFilter };
+    });
+    await context.close();
+    assert(r.bg === 'rgb(10, 10, 10)', `Matrix zoom buttons should keep their background, have ${r.bg}`);
+    assert(r.backdrop === 'none', `zoom buttons should drop the blur, have ${r.backdrop}`);
   });
 
   await browser.close();

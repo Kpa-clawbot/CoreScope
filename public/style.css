@@ -2843,9 +2843,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   line-height: 44px !important;
   font-size: 20px !important;
 }
-/* No blur without a GPU (see html.cs-software-render in live.css). */
-html.cs-software-render .leaflet-control-zoom a:not(:hover) {
-  backdrop-filter: none;
+/* No blur without a GPU (see html.cs-software-render in live.css). Matrix
+   mode keeps its own opaque button colours. */
+html.cs-software-render .leaflet-control-zoom a { backdrop-filter: none; }
+html.cs-software-render .leaflet-container:not(.matrix-theme) .leaflet-control-zoom a:not(:hover) {
   background: var(--surface-1) !important;
 }
 .leaflet-control-zoom a:hover {

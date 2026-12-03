@@ -644,7 +644,8 @@ function isSoftwareRenderer(gl) {
 
 // Sets html.cs-software-render when the browser renders in software, so
 // stylesheets can drop costly effects there. Probes WebGL once and frees the
-// probe context. Returns whether the class was set.
+// probe context. Records the result in html[data-render-probe] ('software' or
+// 'gpu') so tests can wait for the probe. Returns whether the class was set.
 function markSoftwareRendering(doc) {
   var gl = null;
   try { gl = doc.createElement('canvas').getContext('webgl'); } catch (e) { gl = null; }
@@ -654,6 +655,7 @@ function markSoftwareRendering(doc) {
     if (lose) lose.loseContext();
   }
   doc.documentElement.classList.toggle('cs-software-render', soft);
+  doc.documentElement.setAttribute('data-render-probe', soft ? 'software' : 'gpu');
   return soft;
 }
 
