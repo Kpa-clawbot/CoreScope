@@ -43,14 +43,18 @@
     return _areas;
   }
 
-  function getSelected() { return _selected; }
-  function getAreaParam() { return _selected || ''; }
-  function areaQueryString() { return _selected ? '&area=' + encodeURIComponent(_selected) : ''; }
+  function getSelected() { return _container && _container._viewArea !== undefined ? _container._viewArea : _selected; }
+  function getAreaParam() { return getSelected() || ''; }
+  function areaQueryString() {
+    var area = getAreaParam();
+    return area ? '&area=' + encodeURIComponent(area) : '';
+  }
 
   function triggerLabel() {
-    if (!_selected) return 'Area: All ▾';
-    var area = _areas.find(function (a) { return a.key === _selected; });
-    return 'Area: ' + (area ? area.label : _selected) + ' ▾';
+    var selected = getSelected();
+    if (!selected) return 'Area: All ▾';
+    var area = _areas.find(function (a) { return a.key === selected; });
+    return 'Area: ' + (area ? area.label : selected) + ' ▾';
   }
 
   // Drops the outside-click listener a render() put on document. It closes
@@ -73,13 +77,13 @@
     release(container);
 
     var html = '<div class="region-dropdown-wrap" role="group" aria-label="Area filter">';
-    html += '<button class="region-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false">' +
-      triggerLabel() + '</button>';
+    html += '<button class="region-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false"></button>';
     html += '<div class="region-dropdown-menu area-dropdown-menu" role="listbox" aria-label="Select area" hidden>';
-    html += '<button class="region-dropdown-item area-dropdown-item' + (!_selected ? ' area-item-active' : '') +
+    var selected = getSelected();
+    html += '<button class="region-dropdown-item area-dropdown-item' + (!selected ? ' area-item-active' : '') +
       '" data-area="__all__">All</button>';
     _areas.forEach(function (a) {
-      var active = _selected === a.key;
+      var active = selected === a.key;
       html += '<button class="region-dropdown-item area-dropdown-item' + (active ? ' area-item-active' : '') +
         '" data-area="' + a.key + '">' + a.label + '</button>';
     });
@@ -87,6 +91,7 @@
     container.innerHTML = html;
 
     var trigger = container.querySelector('.region-dropdown-trigger');
+    trigger.textContent = triggerLabel();
     var menu = container.querySelector('.area-dropdown-menu');
 
     trigger.onclick = function (e) {
@@ -99,10 +104,14 @@
     menu.onclick = function (e) {
       var btn = e.target.closest('[data-area]');
       if (!btn) return;
-      _selected = (btn.dataset.area === '__all__') ? null : btn.dataset.area;
-      saveToStorage();
+      var next = (btn.dataset.area === '__all__') ? null : btn.dataset.area;
+      if (container._viewArea !== undefined) container._viewArea = next;
+      else {
+        _selected = next;
+        saveToStorage();
+      }
       render(container);
-      _listeners.forEach(function (fn) { fn(_selected); });
+      _listeners.forEach(function (fn) { fn(next); });
     };
 
     function onDocClick(e) {
@@ -120,8 +129,10 @@
   function onChange(fn) { _listeners.push(fn); return fn; }
   function offChange(fn) { _listeners = _listeners.filter(function (f) { return f !== fn; }); }
 
-  async function initFilter(container) {
+  // A shared map can supply a view-local area (null means All) without changing the saved selection.
+  async function initFilter(container, viewArea) {
     if (_container && _container !== container) release(_container);
+    container._viewArea = viewArea;
     _container = container;
     await fetchAreas();
     // The page may have been torn down (destroy) while areas were loading.

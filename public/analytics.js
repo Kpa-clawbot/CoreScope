@@ -2540,6 +2540,10 @@
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + AreaFilter.areaQueryString();
+      const selected = new URLSearchParams(rq);
+      const mapQuery = new URLSearchParams({ foreign: 'true' });
+      if (selected.has('region')) mapQuery.set('iata', selected.get('region'));
+      if (selected.has('area')) mapQuery.set('area', selected.get('area'));
       const [nodesResp, bulkHealth] = await Promise.all([
         fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF })
@@ -2607,7 +2611,7 @@
             <div class="analytics-stat-card" style="flex:1;min-width:120px;padding:16px;border-radius:8px">
               <div style="font-size:28px;font-weight:700">${foreignNodes}</div>
               <div class="stat-label">Nodes with a past foreign advert</div>
-              <div class="stat-detail"><a class="analytics-link" href="#/map?foreign=true">Map flagged nodes with a location</a></div>
+              <div class="stat-detail"><a class="analytics-link" href="#/map?${esc(mapQuery.toString())}">Map flagged nodes with a location</a></div>
             </div>
           </div>
 

@@ -28,6 +28,8 @@
   // Bumped by init() and destroy(): an init() whose await outlives its page
   // sees a different value and stops before touching the next page's DOM.
   let pageGen = 0;
+  // Observer IATAs from a dashboard link are separate from the map's saved RF region scope.
+  let linkedIata = '';
   // AreaFilter subscription, removed in destroy() so visits don't accumulate listeners.
   let _areaChangeHandler = null;
   let topRoutesAccentCache = ''; // cached --accent, invalidated on theme-refresh
@@ -526,6 +528,10 @@
 
   async function init(container) {
     const gen = ++pageGen;
+    const urlParams = new URLSearchParams(location.hash.split('?')[1] || '');
+    linkedIata = urlParams.get('iata') || '';
+    const linkedArea = urlParams.get('area');
+    const linkedFilters = !!linkedIata || linkedArea !== null;
     container.innerHTML = `
       <div id="map-wrap" style="position:relative;width:100%;height:100%;display:flex;">
         <div id="leaflet-map" style="flex:1 1 0%;height:100%;"></div>
@@ -574,6 +580,7 @@
             <label for="mcEstimated" title="Repeaters that never sent an advert, placed from where mobile companions heard them. Dashed circle = uncertainty. Hidden when filtering for past foreign adverts or excluding repeaters. Independent of area, region and last-heard filters."><input type="checkbox" id="mcEstimated"> Estimated positions <span class="mc-est-legend" aria-hidden="true">≈</span></label>
             <label id="mcGeoFilterLabel" for="mcGeoFilter" style="display:none"><input type="checkbox" id="mcGeoFilter"> Mesh live area</label>
           </fieldset>
+          ${linkedFilters ? '<div><span id="mcLinkedNodeSelection"></span> <button type="button" id="mcClearLinkedFilters" class="btn btn-sm">Clear linked filters</button></div>' : ''}
           <div id="mapAreaFilter"></div>
           <fieldset class="mc-section">
             <legend class="mc-label">Status</legend>
@@ -647,7 +654,6 @@
     let initZoom = defaultZoom;
     // Check URL query params first (from packet detail links). #1709: shared
     // parseViewportHash helper validates lat/lon together + clamps zoom.
-    const urlParams = new URLSearchParams(location.hash.split('?')[1] || '');
     const vp = (typeof parseViewportHash === 'function')
       ? parseViewportHash(location.hash) : null;
     if (vp) {
@@ -915,9 +921,23 @@
     }
     document.getElementById('mcLastHeard').addEventListener('change', e => { filters.lastHeard = e.target.value; loadNodes(); });
 
-    AreaFilter.init(document.getElementById('mapAreaFilter'));
+    if (linkedFilters) {
+      document.getElementById('mcLinkedNodeSelection').textContent = linkedIata ? 'Observer IATA · ' + linkedIata.split(',').join(', ') : 'Linked node area';
+      document.getElementById('mcClearLinkedFilters').onclick = () => {
+        location.hash = URLState.updateHashParams({ iata: null, area: null }, location.hash);
+      };
+    }
+    const viewArea = linkedArea && linkedArea !== '__all__' ? linkedArea : null;
+    AreaFilter.init(document.getElementById('mapAreaFilter'), linkedFilters ? viewArea : undefined);
     if (_areaChangeHandler) AreaFilter.offChange(_areaChangeHandler);
-    _areaChangeHandler = AreaFilter.onChange(function () { loadNodes(); });
+    _areaChangeHandler = AreaFilter.onChange(function (area) {
+      if (linkedFilters) {
+        // An area-only view must keep All explicit when a different area is saved.
+        const nextArea = area || (linkedIata ? null : '__all__');
+        history.replaceState(history.state, '', URLState.updateHashParams({ area: nextArea }, location.hash));
+      }
+      loadNodes();
+    });
 
     // Status filter buttons
     document.querySelectorAll('#mcStatusFilter .btn').forEach(btn => {
@@ -1754,15 +1774,16 @@
       REGION_NAMES = regions;
 
       const aqs = AreaFilter.areaQueryString();
+      const iataQuery = linkedIata ? '&region=' + encodeURIComponent(linkedIata) : '';
       // Paginate past the server's per-request node cap (listLimits.nodesMax)
       // so actively-relaying repeaters that last advertised hours ago still
       // appear instead of being truncated by the top-N window. See fetchAllNodes.
-      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${aqs}`, { ttl: CLIENT_TTL.nodeList });
+      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${iataQuery}${aqs}`, { ttl: CLIENT_TTL.nodeList });
       if (map !== loadingMap) return;
 
       // Load observers for jump buttons + map markers
       const obsData = await api('/observers', { ttl: CLIENT_TTL.observers });
-      if (map !== loadingMap) return;
+      if (map !== loadingMap || aqs !== AreaFilter.areaQueryString()) return;
       nodes = data.nodes || [];
       observers = obsData.observers || [];
       buildRoleChecks(data.counts || {});

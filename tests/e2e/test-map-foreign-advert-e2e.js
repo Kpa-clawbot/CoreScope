@@ -84,6 +84,7 @@ async function scenario(browser, width, theme) {
   let socket;
   await page.routeWebSocket('**', ws => { socket = ws; });
   await page.addInitScript(() => {
+    if (location.protocol === 'about:') return;
     localStorage.setItem('meshcore-map-clustering', 'false');
     localStorage.setItem('meshcore-map-heatmap', 'true');
     window.addEventListener('theme-refresh', () => { window.fixtureThemeReady = true; });
@@ -131,7 +132,7 @@ async function scenario(browser, width, theme) {
     assert.equal(await link.getAttribute('href'), '#/map?foreign=true');
     if (process.env.SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
-      await card.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, 'foreign-card-' + width + '-' + theme + '.png') });
+      await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, 'foreign-card-' + width + '-' + theme + '.png'), fullPage: true });
     }
     await link.focus();
     await link.press('Enter');
@@ -190,6 +191,17 @@ async function scenario(browser, width, theme) {
       await page.getByRole('button', { name: 'Clear linked filters' }).click();
       await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[0]);
       assert.equal(new URL(page.url()).hash, '#/map?foreign=true', 'clearing the linked filters restores the map area preference');
+      await page.goto(BASE + '/#/map?foreign=true&area=' + encodeURIComponent(west), { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window.__mc_nodes?.length === 2);
+      assert.deepEqual(await page.evaluate(() => window.__mc_nodes.map(n => n.public_key)), [keys[1], keys[3]]);
+      if (await gear.getAttribute('aria-expanded') === 'false') await gear.click();
+      await area.click();
+      await page.locator('#mapAreaFilter [data-area="__all__"]').click();
+      await page.waitForFunction(() => window.__mc_nodes.length === 4);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      await mapLoaded();
+      assert.equal(await page.evaluate(() => window.__mc_nodes.length), 4, 'All areas survives reloading an area-only link');
+      assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-area-filter')), 'east');
       await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(key => window.__mc_nodes?.length === 1 && window.__mc_nodes[0].public_key === key, keys[0]);
       assert.equal(await page.locator('#mcForeignOnly').isChecked(), false);
