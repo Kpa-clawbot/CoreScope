@@ -2544,6 +2544,7 @@
       const mapQuery = new URLSearchParams({ foreign: 'true' });
       if (selected.has('region')) mapQuery.set('iata', selected.get('region'));
       if (selected.has('area')) mapQuery.set('area', selected.get('area'));
+      else if (!selected.has('region')) mapQuery.set('area', '__all__');
       const [nodesResp, bulkHealth] = await Promise.all([
         fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF })
