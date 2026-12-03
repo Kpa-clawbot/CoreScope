@@ -7,7 +7,7 @@
   var _selected = null;  // selected area key string, or null = all
   var _listeners = [];
   var _container = null;
-  var _loaded = false;
+  var _areasRequest = null;
 
   function loadFromStorage() {
     try {
@@ -27,20 +27,20 @@
 
   _selected = loadFromStorage();
 
-  async function fetchAreas() {
-    if (_loaded) return _areas;
-    try {
-      var data = await CSApi.fetch('/api/config/areas').then(function (r) { return r.json(); });
-      _areas = Array.isArray(data) ? data : [];
-      _loaded = true;
-      if (_selected && !_areas.some(function (a) { return a.key === _selected; })) {
-        _selected = null;
-        saveToStorage();
-      }
-    } catch (e) {
-      _areas = [];
+  function fetchAreas() {
+    if (!_areasRequest) {
+      _areasRequest = CSApi.fetch('/api/config/areas')
+        .then(function (r) { return r.ok === false ? null : r.json(); })
+        .then(function (data) {
+          if (!Array.isArray(data)) throw new Error('Invalid area catalogue');
+          _areas = data;
+          return true;
+        }).catch(function () {
+          _areasRequest = null; // Let the next view retry.
+          return false;
+        });
     }
-    return _areas;
+    return _areasRequest;
   }
 
   function getSelected() { return _container && _container._viewArea !== undefined ? _container._viewArea : _selected; }
@@ -132,12 +132,29 @@
   // A shared map can supply a view-local area (null means All) without changing the saved selection.
   async function initFilter(container, viewArea) {
     if (_container && _container !== container) release(_container);
-    container._viewArea = viewArea;
+    // A linked area takes effect only after it has been found in the catalogue.
+    container._viewArea = viewArea === undefined ? undefined : null;
     _container = container;
-    await fetchAreas();
+    var loaded = await fetchAreas();
     // The page may have been torn down (destroy) while areas were loading.
-    if (_container !== container) return;
+    if (_container !== container) return false;
+    if (!loaded) {
+      release(container);
+      container.style.display = '';
+      container.textContent = viewArea === undefined ? 'Area filter unavailable.' : 'Area filter unavailable. Showing all areas.';
+      return false;
+    }
+    var key = viewArea === undefined ? _selected : viewArea;
+    if (key && !_areas.some(function (a) { return a.key === key; })) {
+      if (viewArea === undefined) {
+        _selected = null;
+        saveToStorage();
+      }
+    } else {
+      container._viewArea = viewArea;
+    }
     render(container);
+    return true;
   }
 
   /** Release the document listener and references held for `container`

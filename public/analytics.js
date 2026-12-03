@@ -2541,7 +2541,7 @@
     try {
       const rq = RegionFilter.regionQueryString() + AreaFilter.areaQueryString();
       const selected = new URLSearchParams(rq);
-      const mapQuery = new URLSearchParams({ foreign: 'true' });
+      const mapQuery = new URLSearchParams({ foreign: 'true', lastHeard: 'all' });
       if (selected.has('region')) mapQuery.set('iata', selected.get('region'));
       if (selected.has('area')) mapQuery.set('area', selected.get('area'));
       else if (!selected.has('region')) mapQuery.set('area', '__all__');

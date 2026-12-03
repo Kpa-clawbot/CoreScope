@@ -632,6 +632,7 @@
               <option value="24h">24 hours</option>
               <option value="7d">7 days</option>
               <option value="30d" selected>30 days</option>
+              <option value="all">All time</option>
             </select>
           </fieldset>
           <fieldset class="mc-section">
@@ -641,6 +642,8 @@
         </div>
       </div>`;
 
+    const viewArea = linkedArea && linkedArea !== '__all__' ? linkedArea : null;
+    const areasReady = AreaFilter.init(document.getElementById('mapAreaFilter'), linkedFilters ? viewArea : undefined);
     // Init Leaflet — restore saved position or use configurable defaults (#115)
     let defaultCenter = [37.6, -122.1];
     let defaultZoom = 9;
@@ -919,23 +922,36 @@
       estimatedEl.checked = filters.estimated;
       estimatedEl.addEventListener('change', e => { filters.estimated = e.target.checked; localStorage.setItem('meshcore-map-estimated', e.target.checked); renderEstimated(); });
     }
-    document.getElementById('mcLastHeard').addEventListener('change', e => { filters.lastHeard = e.target.value; loadNodes(); });
+    const areasLoaded = await areasReady;
+    if (gen !== pageGen) return;
+    const lastHeard = document.getElementById('mcLastHeard');
+    lastHeard.value = urlParams.get('lastHeard') || '30d';
+    if (!lastHeard.value) lastHeard.value = '30d'; // An unsupported value selects no option.
+    filters.lastHeard = lastHeard.value;
+    lastHeard.addEventListener('change', () => {
+      filters.lastHeard = lastHeard.value;
+      history.replaceState(history.state, '', URLState.updateHashParams({ lastHeard: filters.lastHeard === '30d' ? null : filters.lastHeard }, location.hash));
+      loadNodes();
+    });
 
-    if (linkedFilters) {
-      document.getElementById('mcLinkedNodeSelection').textContent = linkedIata ? 'Observer IATA · ' + linkedIata.split(',').join(', ') : 'Linked node area';
-      document.getElementById('mcClearLinkedFilters').onclick = () => {
-        location.hash = URLState.updateHashParams({ iata: null, area: null }, location.hash);
-      };
+    function updateLinkedArea(area) {
+      // An area-only view must keep All explicit when a different area is saved.
+      const nextArea = area || (linkedIata ? null : '__all__');
+      history.replaceState(history.state, '', URLState.updateHashParams({ area: nextArea }, location.hash));
     }
-    const viewArea = linkedArea && linkedArea !== '__all__' ? linkedArea : null;
-    AreaFilter.init(document.getElementById('mapAreaFilter'), linkedFilters ? viewArea : undefined);
+    if (linkedFilters) {
+      document.getElementById('mcLinkedNodeSelection').textContent = linkedIata ? 'Observer IATA · ' + linkedIata.split(',').join(', ') : 'Linked filters';
+      document.getElementById('mcClearLinkedFilters').onclick = () => {
+        location.hash = URLState.updateHashParams({ iata: null, area: null, lastHeard: null }, location.hash);
+      };
+      if (areasLoaded) {
+        const area = AreaFilter.getSelected();
+        if (area !== viewArea) updateLinkedArea(area);
+      }
+    }
     if (_areaChangeHandler) AreaFilter.offChange(_areaChangeHandler);
     _areaChangeHandler = AreaFilter.onChange(function (area) {
-      if (linkedFilters) {
-        // An area-only view must keep All explicit when a different area is saved.
-        const nextArea = area || (linkedIata ? null : '__all__');
-        history.replaceState(history.state, '', URLState.updateHashParams({ area: nextArea }, location.hash));
-      }
+      if (linkedFilters) updateLinkedArea(area);
       loadNodes();
     });
 
@@ -1775,15 +1791,17 @@
 
       const aqs = AreaFilter.areaQueryString();
       const iataQuery = linkedIata ? '&region=' + encodeURIComponent(linkedIata) : '';
+      const lastHeard = filters.lastHeard;
+      const timeQuery = lastHeard === 'all' ? '' : '&lastHeard=' + lastHeard;
       // Paginate past the server's per-request node cap (listLimits.nodesMax)
       // so actively-relaying repeaters that last advertised hours ago still
       // appear instead of being truncated by the top-N window. See fetchAllNodes.
-      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${iataQuery}${aqs}`, { ttl: CLIENT_TTL.nodeList });
+      const data = await fetchAllNodes(timeQuery + iataQuery + aqs, { ttl: CLIENT_TTL.nodeList });
       if (map !== loadingMap) return;
 
       // Load observers for jump buttons + map markers
       const obsData = await api('/observers', { ttl: CLIENT_TTL.observers });
-      if (map !== loadingMap || aqs !== AreaFilter.areaQueryString()) return;
+      if (map !== loadingMap || aqs !== AreaFilter.areaQueryString() || lastHeard !== filters.lastHeard) return;
       nodes = data.nodes || [];
       observers = obsData.observers || [];
       buildRoleChecks(data.counts || {});
