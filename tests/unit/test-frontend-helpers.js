@@ -7817,6 +7817,18 @@ console.log('\n=== node-reach.js: scopeLineHtml (#1865) ===');
   loadInCtx(ctx, 'public/node-reach.js');
   const scopeLineHtml = ctx.__meshcoreReachInternals.scopeLineHtml;
 
+  test('the farthest shown link uses a known distance, including zero', () => {
+    const farthest = ctx.__meshcoreReachInternals.farthestLinkDistanceKm;
+    assert.strictEqual(farthest([{ distance_km: 5 }, { distance_km: null }, { distance_km: 8 }, { distance_km: 3 }]), 8);
+    assert.strictEqual(farthest([{ distance_km: null }, { distance_km: 0 }]), 0);
+  });
+
+  test('an empty list or links with no valid distance have no farthest distance', () => {
+    const farthest = ctx.__meshcoreReachInternals.farthestLinkDistanceKm;
+    assert.strictEqual(farthest([]), null);
+    assert.strictEqual(farthest([{}, { distance_km: null }, { distance_km: -1 }, { distance_km: Infinity }]), null);
+  });
+
   test('no scope data at all renders nothing', () => {
     assert.strictEqual(scopeLineHtml({}), '');
   });

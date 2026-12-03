@@ -10,7 +10,7 @@ async function getJson(page, url) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   const page = await browser.newPage();
 
   // A repeater is most likely to have reach data (it relays).
@@ -89,7 +89,7 @@ async function getJson(page, url) {
     await p.route((url) => new URL(url).pathname === reachPath, async (route) => {
       seen.n++;
       seen.at.push(Date.now());
-      const a = await answer(seen.n);
+      const a = await answer(seen.n, route.request().url());
       if (a === 'pass') return route.continue();
       return route.fulfill(a);
     });
@@ -97,6 +97,44 @@ async function getJson(page, url) {
   }
   const busy = { status: 429, headers: { 'Retry-After': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify({ error: 'reach is busy computing other reports', retryAfter: 1 }) };
+
+  // Keep the distance summary in step with the displayed directions and window.
+  const links = [
+    { we_hear: 1, they_hear: 1, distance_km: 0 },
+    { we_hear: 1, they_hear: 0, distance_km: 16.0934 },
+    { we_hear: 0, they_hear: 1, distance_km: 32.1868 },
+    { we_hear: 1, they_hear: 0, distance_km: null },
+  ].map((l, i) => ({ ...l, pubkey: String(i + 1).repeat(64), name: 'Neighbour ' + i,
+    bidir: l.we_hear > 0 && l.they_hear > 0, bottleneck: Math.min(l.we_hear, l.they_hear) }));
+  await withReachRoute((_, url) => {
+    const days = Number(new URL(url).searchParams.get('days'));
+    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: ['ABCD'],
+      links: days === 1 ? [links[3]] : links, window: { days } } };
+  }, async (p, seen) => {
+    await p.addInitScript(() => localStorage.setItem('meshcore-distance-unit', 'mi'));
+    await p.goto(BASE + '/#/nodes/' + pk + '/reach');
+    const summary = p.locator('#nqCount');
+    async function expectDistance(distance) {
+      const value = await summary.textContent();
+      if (distance === null ? value.includes('Farthest') : !value.includes('Farthest direct link shown: ' + distance)) {
+        throw new Error('unexpected distance summary: ' + value);
+      }
+    }
+    await expectDistance('0 ft');
+    await p.check('#nqIncoming');
+    await expectDistance('10.0 mi');
+    await p.check('#nqOutgoing');
+    await expectDistance('20.0 mi');
+    await p.uncheck('#nqOutgoing');
+    await expectDistance('10.0 mi');
+    if (seen.n !== 1) throw new Error('direction filters fetched another report');
+    await p.click('#nqDays button[data-days="1"]');
+    await p.waitForSelector('#nqDays button[data-days="1"][aria-pressed="true"]');
+    await expectDistance(null);
+    await p.check('#nqIncoming');
+    await expectDistance(null);
+    if (seen.n !== 2) throw new Error('window change expected one new report');
+  });
 
   await withReachRoute((n) => (n <= 2 ? busy : 'pass'), async (p, seen) => {
     await p.goto(BASE + '/#/nodes/' + pk + '/reach');
