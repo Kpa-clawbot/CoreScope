@@ -1508,3 +1508,20 @@ input.live-node-filter-input:focus {
 .leaflet-zoom-anim .leaflet-liveAnimPane-pane {
   display: none !important;
 }
+
+/* Software-rendered browsers (html.cs-software-render, set by app.js when
+   there is no GPU): a backdrop blur over the animated map is recomputed on
+   every frame there. These panels are already 92-96% opaque, so they drop
+   the blur and go fully opaque instead. */
+html.cs-software-render .live-header,
+html.cs-software-render .live-node-detail,
+html.cs-software-render .live-feed,
+html.cs-software-render .live-legend,
+html.cs-software-render .vcr-scope-more-menu,
+html.cs-software-render .feed-detail-card,
+html.cs-software-render .feed-show-btn,
+html.cs-software-render .vcr-bar,
+html.cs-software-render .legend-toggle-btn {
+  backdrop-filter: none;
+  background: var(--surface-1);
+}

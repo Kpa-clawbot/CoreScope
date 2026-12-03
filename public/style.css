@@ -2843,6 +2843,11 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   line-height: 44px !important;
   font-size: 20px !important;
 }
+/* No blur without a GPU (see html.cs-software-render in live.css). */
+html.cs-software-render .leaflet-control-zoom a:not(:hover) {
+  backdrop-filter: none;
+  background: var(--surface-1) !important;
+}
 .leaflet-control-zoom a:hover {
   background: rgba(59, 130, 246, 0.2) !important;
 }
