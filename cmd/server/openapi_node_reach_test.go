@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -93,6 +95,57 @@ func checkReachSchema(t *testing.T, schema map[string]any, typ reflect.Type, pat
 				t.Errorf("%s.%s: required list disagrees with JSON tag", path, key)
 			}
 			checkReachSchema(t, asMap(t, props[key], key), field.Type, path+"."+key)
+		}
+	}
+}
+
+// A unique one-byte token is evidence in the wire report, not just a
+// descriptive prefix. When another repeater shares it, that evidence drops.
+func TestNodeReachDocumentedTokens(t *testing.T) {
+	db, pk := newReachIntegrationDB(t, `["AA","01"]`)
+	defer db.Close()
+	cfg := &Config{}
+	read := func() NodeReachResponse {
+		t.Helper()
+		server := NewServer(db, cfg, NewHub())
+		server.store = newTestStoreWithDB(t, db, cfg)
+		rr := serveReach(server, "/api/nodes/"+pk+"/reach")
+		var report NodeReachResponse
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &report) != nil {
+			t.Fatalf("reach status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		return report
+	}
+	unique := read()
+	if !slices.Equal(unique.ReliableTokens, []string{"01", "01FA", "01FA00"}) || unique.Importance.RelayObservations != 1 {
+		t.Fatalf("unique target: tokens=%v relay observations=%d", unique.ReliableTokens, unique.Importance.RelayObservations)
+	}
+	if !slices.ContainsFunc(unique.Links, func(link NodeReachLink) bool { return link.Pubkey == pk64("aabb") && link.WeHear == 1 }) {
+		t.Fatalf("unique one-byte link missing: %#v", unique.Links)
+	}
+	mustExec(t, db, `INSERT INTO nodes(public_key,name,role) VALUES(?,'Collision','repeater')`, pk64("01bb"))
+	colliding := read()
+	if slices.Contains(colliding.ReliableTokens, "01") || colliding.Importance.RelayObservations != 0 || len(colliding.Links) != 0 {
+		t.Fatalf("ambiguous one-byte evidence: %#v", colliding)
+	}
+
+	spec := fetchSpec(t)
+	components := asMap(t, asMap(t, spec["components"], "components")["schemas"], "schemas")
+	props := asMap(t, asMap(t, components["NodeReachResponse"], "NodeReachResponse")["properties"], "properties")
+	item := asMap(t, asMap(t, props["reliable_tokens"], "reliable_tokens")["items"], "token")
+	pattern, _ := item["pattern"].(string)
+	if pattern == "" {
+		t.Fatal("token items must document the supported uppercase hex widths")
+	}
+	allowed := regexp.MustCompile(pattern)
+	for _, token := range unique.ReliableTokens {
+		if !allowed.MatchString(token) {
+			t.Errorf("schema excludes observed token %q", token)
+		}
+	}
+	for _, token := range []string{"", "f", "01f", "zz", "01FA0000"} {
+		if allowed.MatchString(token) {
+			t.Errorf("schema accepts invalid token %q", token)
 		}
 	}
 }
