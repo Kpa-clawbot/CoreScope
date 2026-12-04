@@ -20,7 +20,9 @@ comparison. Its baseline defaults to the base commit recorded in that PR event.
 Its candidate and harness default to the PR head. Manual dispatch defaults to
 baseline `2df9ac7a70bcc6757c5caaf5e5ddafcad7374e2d` and uses the dispatch
 commit for candidate and harness. Both request methods accept independent
-baseline, candidate and harness overrides. The manifest labels matching
+baseline, candidate and harness overrides. Each commit can come from the PR fork
+or the upstream repository. The job verifies the event workflow before running
+the selected harness. The manifest labels matching
 production source hashes as A/A and different hashes as a before/after comparison.
 Incompatible table or column layouts fail validation.
 
@@ -42,7 +44,7 @@ available for the last measured result on that commit.
   memory guard requires 8 GiB before preparation: the 6 GiB measured envelope
   plus coordinator/generator and host headroom. Nominal installed RAM is not
   evidence that this much is available.
-- Primary and diagnostic runs require an owned cgroup-v2 subtree with `cpu`,
+- All L runs, and all primary and diagnostic profiles, require an owned cgroup-v2 subtree with `cpu`,
   `memory` and `io` delegated. The coordinator belongs in a sibling of the
   measured child. Every measured application child enters the common
   **3-CPU / 6-GiB** envelope before execution. Required counters and effective
@@ -157,7 +159,9 @@ SQLite's internal bookkeeping tables are excluded. The source and recorded
 input must remain unchanged. Operational receipt times alone are excluded from post-run parity.
 The harness never rewrites production sources or issues its own schema migrations.
 
-The same manifest covers both restored copies and is checked again after replay.
+Each pair keeps its own immutable, freshened input until both legs pass validation.
+The controller records and rechecks the SHA-256 in `corpus-offset.json` before
+removing that pair’s database. The canonical source is verified again at the end.
 Index-only candidate changes are allowed; table/column drift within either leg
 or between candidates is unsupported and fails. Use separate A/A runs for
 the v3.15.0 and current application schemas. The manifest records each observer
@@ -222,6 +226,7 @@ The public bundle includes:
 | `paired-summary.json` | Per-pair candidate/baseline ratios, without pooling requests or dividing by nonpositive baselines |
 | `startup*.json`, `*validation*.json`, `retention*.json` | Loaded-count, durable-effect, full-table parity and retention checks |
 | `resources.csv`, `processes.csv`, `resource-final.json` | Cgroup CPU/memory/I/O, RSS/PSS, database/WAL bytes; native peak reset per leg |
+| `summary-resources.csv` | Per-phase sampled memory maximum and the per-leg kernel high-water mark observed through that phase. The kernel peak is blank when the counter is unavailable. |
 | `db-pool.json`, `profiles/*-top.txt`, `profile-capture.json` | Pool wait deltas and separately labeled diagnostic profiles |
 | `failure-*.json`, `resource-error.json` | Bounded sanitized failures; arbitrary logs remain private |
 

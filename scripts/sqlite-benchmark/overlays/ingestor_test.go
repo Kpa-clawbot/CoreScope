@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
@@ -302,6 +303,13 @@ func TestCoreScopeBenchmarkEventStream(t *testing.T) {
 	}
 }
 
+type benchQueryPlan struct {
+	SQL     string          `json:"sql"`
+	Args    []any           `json:"args"`
+	Plan    []benchPlanStep `json:"plan"`
+	Context string          `json:"context"`
+}
+
 func TestCoreScopeBenchmark(t *testing.T) {
 	c := benchRead(t)
 	if runtime.GOOS != "linux" {
@@ -324,13 +332,20 @@ func TestCoreScopeBenchmark(t *testing.T) {
 	defer s.Close()
 	s.WaitForAsyncMigrations()
 	if c.Mode == "replay" {
-		profiles := benchProfileWindow(c)
-		pool := benchPoolWindow(t, c, s.db)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		profiles := benchProfileWindow(ctx, c)
+		pool := benchPoolWindow(ctx, c, s.db)
 		defer func() {
+			if t.Failed() {
+				cancel()
+			}
 			if err := <-profiles; err != nil {
 				t.Error(err)
 			}
-			<-pool
+			if err := <-pool; err != nil {
+				t.Error(err)
+			}
 		}()
 	}
 	settings, err := benchSettings(s)
@@ -363,7 +378,10 @@ func TestCoreScopeBenchmark(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			benchJSON(t, filepath.Join(c.Output, "plans", query.name+".json"), map[string]any{"sql": query.sql, "args": query.args, "plan": plan, "context": "separate diagnostic after replay and retention; excluded from headline timings"})
+			benchJSON(t, filepath.Join(c.Output, "plans", query.name+".json"), benchQueryPlan{
+				SQL: query.sql, Args: query.args, Plan: plan,
+				Context: "separate diagnostic after replay and retention; excluded from headline timings",
+			})
 		}
 	default:
 		t.Fatal("unsupported benchmark mode")
@@ -439,6 +457,20 @@ func benchMakeEvents(t *testing.T, c benchConfig) {
 	}
 }
 
+type benchIngestValidation struct {
+	Verified              bool                           `json:"verified"`
+	Scheduled             int                            `json:"scheduled"`
+	Completed             int64                          `json:"completed"`
+	DroppedSchedules      int64                          `json:"dropped_schedules"`
+	ExpectedTransmissions int64                          `json:"expected_transmissions"`
+	ActualTransmissions   int64                          `json:"actual_transmissions"`
+	ExpectedObservations  int64                          `json:"expected_observations"`
+	ActualObservations    int64                          `json:"actual_observations"`
+	WriteErrors           int64                          `json:"write_errors"`
+	WriterWaitHold        map[string]WriterStatsSnapshot `json:"writer_wait_hold"`
+	FinishedNS            int64                          `json:"finished_ns"`
+}
+
 func benchReplay(t *testing.T, c benchConfig, s *Store) {
 	var initialTx, initialObs int64
 	if err := s.db.QueryRow(`SELECT count(*) FROM transmissions`).Scan(&initialTx); err != nil {
@@ -460,7 +492,7 @@ func benchReplay(t *testing.T, c benchConfig, s *Store) {
 	if err := os.WriteFile(filepath.Join(c.Output, "replay-ready"), []byte("ready"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	start, err := benchStart(c)
+	start, err := benchStart(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +594,12 @@ func benchReplay(t *testing.T, c benchConfig, s *Store) {
 		t.Fatal(err)
 	}
 	verified := dropped == 0 && successful == int64(events) && producerError == nil && firstError == nil && s.Stats.WriteErrors.Load() == 0 && actualTx == initialTx+newTx-retention.Transmissions && actualObs == initialObs+newObs-retention.Observations
-	benchJSON(t, filepath.Join(c.Output, "ingest-validation.json"), map[string]any{"verified": verified, "scheduled": events, "completed": successful, "dropped_schedules": dropped, "expected_transmissions": initialTx + newTx - retention.Transmissions, "actual_transmissions": actualTx, "expected_observations": initialObs + newObs - retention.Observations, "actual_observations": actualObs, "write_errors": s.Stats.WriteErrors.Load(), "writer_wait_hold": s.WriterStatsSnapshot(), "finished_ns": benchMono()})
+	benchJSON(t, filepath.Join(c.Output, "ingest-validation.json"), benchIngestValidation{
+		Verified: verified, Scheduled: events, Completed: successful, DroppedSchedules: dropped,
+		ExpectedTransmissions: initialTx + newTx - retention.Transmissions, ActualTransmissions: actualTx,
+		ExpectedObservations: initialObs + newObs - retention.Observations, ActualObservations: actualObs,
+		WriteErrors: s.Stats.WriteErrors.Load(), WriterWaitHold: s.WriterStatsSnapshot(), FinishedNS: benchMono(),
+	})
 	if !verified {
 		t.Fatalf("durable ingest effects did not match: dropped=%d completed=%d/%d tx=%d/%d obs=%d/%d first error=%v", dropped, successful, events, actualTx, initialTx+newTx-retention.Transmissions, actualObs, initialObs+newObs-retention.Observations, firstError)
 	}
@@ -600,6 +637,24 @@ func benchRetention(t *testing.T, c benchConfig, s *Store) {
 	}
 }
 
+type benchHandlerResult struct {
+	Verified         bool    `json:"verified"`
+	SamplesNS        []int64 `json:"samples_ns"`
+	NewTransmissions int64   `json:"new_transmissions"`
+	Classification   string  `json:"classification"`
+}
+
+type benchMQTTEnvelope struct {
+	RSSI   float64 `json:"RSSI"`
+	SNR    float64 `json:"SNR"`
+	Origin string  `json:"origin"`
+	Raw    string  `json:"raw"`
+}
+
+func benchEnvelope(raw string) ([]byte, error) {
+	return json.Marshal(benchMQTTEnvelope{RSSI: -95.5, SNR: 6.5, Origin: "Synthetic bench", Raw: raw})
+}
+
 func benchHandler(t *testing.T, c benchConfig, s *Store, f *benchFixture) {
 	var before, after int64
 	if err := s.db.QueryRow(`SELECT count(*) FROM transmissions`).Scan(&before); err != nil {
@@ -611,7 +666,7 @@ func benchHandler(t *testing.T, c benchConfig, s *Store, f *benchFixture) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		payload, err := json.Marshal(map[string]any{"raw": p.RawHex, "origin": "Synthetic bench", "SNR": 6.5, "RSSI": -95.5})
+		payload, err := benchEnvelope(p.RawHex)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +679,10 @@ func benchHandler(t *testing.T, c benchConfig, s *Store, f *benchFixture) {
 		t.Fatal(err)
 	}
 	valid := after-before == 200 && s.Stats.WriteErrors.Load() == 0
-	benchJSON(t, filepath.Join(c.Output, "handler.json"), map[string]any{"verified": valid, "samples_ns": samples, "new_transmissions": after - before, "classification": "separate 200-envelope mechanism control; not mixed-load throughput"})
+	benchJSON(t, filepath.Join(c.Output, "handler.json"), benchHandlerResult{
+		Verified: valid, SamplesNS: samples, NewTransmissions: after - before,
+		Classification: "separate 200-envelope mechanism control; not mixed-load throughput",
+	})
 	if !valid {
 		t.Fatal("real MQTT handler dropped valid synthetic envelopes")
 	}

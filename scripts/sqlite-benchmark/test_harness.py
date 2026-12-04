@@ -45,7 +45,9 @@ class HarnessTests(unittest.TestCase):
     def test_large_smoke_rejects_missing_limit_before_host_preflight(self):
         with mock.patch.dict(bench.os.environ, clear=True), self.assertRaisesRegex(ValueError, "delegated|cgroup"):
             bench.main(["--baseline-sha", "1" * 40, "--candidate-sha", "2" * 40, "--harness-sha", "3" * 40,
-                        "--corpus", "L", "--profile", "smoke", "--pairs", "1", "--output", "corescope-bench-test"])
+                        "--corpus", "L", "--profile", "smoke", "--pairs", "1",
+                        "--expected-loaded-transmissions", "100000", "--expected-loaded-observations", "1600000",
+                        "--output", "corescope-bench-test"])
 
     def test_early_manifest_failure_releases_owned_budget(self):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as patches:
@@ -91,8 +93,8 @@ class HarnessTests(unittest.TestCase):
             with (root / "summary-resources.csv").open() as stream:
                 rows = {row["phase"]: row for row in csv.DictReader(stream)}
             self.assertEqual(rows["mixed"]["sampled_cgroup_memory_max_bytes"], "18")
-            self.assertEqual(rows["mixed"]["cgroup_high_water_bytes"], "41")
-            self.assertEqual(rows["startup"]["cgroup_high_water_bytes"], "30")
+            self.assertEqual(rows["mixed"]["observed_cgroup_memory_peak_bytes"], "41")
+            self.assertEqual(rows["startup"]["observed_cgroup_memory_peak_bytes"], "30")
 
     def test_pair_sources_retire_only_after_both_legs_and_provenance_match(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,10 +102,16 @@ class HarnessTests(unittest.TestCase):
             runtime = root / ".runtime"
             runtime.mkdir()
             canonical = runtime / "corpus.sqlite"
-            canonical.write_bytes(b"canonical")
+            with bench.closing(bench.sqlite3.connect(canonical)) as db:
+                db.execute("CREATE TABLE observations(received INTEGER)")
+            canonical_hash = bench.sha256(canonical)
             for pair in range(5):
                 source = runtime / f"pair-{pair:02d}.sqlite"
-                source.write_bytes(bytes([pair]))
+                bench.shutil.copy2(canonical, source)
+                with bench.closing(bench.sqlite3.connect(source)) as db:
+                    db.execute("INSERT INTO observations VALUES(?)", (pair,))
+                    db.commit()
+                paired_bytes = source.read_bytes()
                 original = bench.sha256(source)
                 record = root / f"pair-{pair:02d}" / "corpus-offset.json"
                 bench.write_json(record, {"sha256": original})
@@ -116,11 +124,11 @@ class HarnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "source database changed"):
                     bench.verify_completed_pair(root, pair, events, bench.sha256(events))
                 self.assertTrue(source.exists())
-                source.write_bytes(bytes([pair]))
+                source.write_bytes(paired_bytes)
                 bench.verify_completed_pair(root, pair, events, bench.sha256(events))
-                self.assertEqual(json.loads(record.read_text())["sha256"], original)
+                self.assertEqual(json.loads(record.read_text()), {"sha256": original, "verified_sha256": original})
                 self.assertFalse(list(runtime.glob("pair-*.sqlite")))
-                self.assertEqual(canonical.read_bytes(), b"canonical")
+                self.assertEqual(bench.sha256(canonical), canonical_hash)
 
     def test_default_common_rate_and_emitted_worker_configs(self):
         parse = bench.argparse.ArgumentParser.parse_args

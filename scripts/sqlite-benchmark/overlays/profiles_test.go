@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -55,7 +57,26 @@ func benchBeginProfiles(directory string) (func() error, error) {
 	}, nil
 }
 
-func benchProfileWindow(c benchConfig) <-chan error {
+// The controller may abandon a worker before its measurement window ends.
+func benchWaitUntil(ctx context.Context, until int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	delay := time.Duration(until - benchMono())
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func benchProfileWindow(ctx context.Context, c benchConfig) <-chan error {
 	done := make(chan error, 1)
 	if c.ProfileDir == "" {
 		done <- nil
@@ -63,17 +84,19 @@ func benchProfileWindow(c benchConfig) <-chan error {
 		return done
 	}
 	go func() {
-		start, err := benchStart(c)
+		start, err := benchStart(ctx, c)
 		var began, stopRequested int64
 		if err == nil {
-			benchSleep(start + int64(c.Warmup)*int64(time.Second))
+			err = benchWaitUntil(ctx, start+int64(c.Warmup)*int64(time.Second))
+		}
+		if err == nil {
 			var finish func() error
 			finish, err = benchBeginProfiles(c.ProfileDir)
 			if err == nil {
 				began = benchMono()
-				benchSleep(start + int64(c.Warmup+c.Seconds)*int64(time.Second))
+				err = benchWaitUntil(ctx, start+int64(c.Warmup+c.Seconds)*int64(time.Second))
 				stopRequested = benchMono()
-				err = finish()
+				err = errors.Join(err, finish())
 			}
 		}
 		result := struct {
@@ -100,18 +123,23 @@ func benchProfileWindow(c benchConfig) <-chan error {
 
 // database/sql exposes cumulative pool counters. Report their window deltas,
 // separately from request and writer-lock distributions; never subtract p95s.
-func benchPoolWindow(t *testing.T, c benchConfig, db *sql.DB) <-chan struct{} {
-	done := make(chan struct{})
+func benchPoolWindow(ctx context.Context, c benchConfig, db *sql.DB) <-chan error {
+	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		start, err := benchStart(c)
+		start, err := benchStart(ctx, c)
+		if err == nil {
+			err = benchWaitUntil(ctx, start+int64(c.Warmup)*int64(time.Second))
+		}
 		if err != nil {
-			t.Error(err)
+			done <- err
 			return
 		}
-		benchSleep(start + int64(c.Warmup)*int64(time.Second))
 		before, first := db.Stats(), benchMono()
-		benchSleep(start + int64(c.Warmup+c.Seconds)*int64(time.Second))
+		if err := benchWaitUntil(ctx, start+int64(c.Warmup+c.Seconds)*int64(time.Second)); err != nil {
+			done <- err
+			return
+		}
 		after, last := db.Stats(), benchMono()
 		result := struct {
 			Scope        string `json:"scope"`
@@ -121,7 +149,7 @@ func benchPoolWindow(t *testing.T, c benchConfig, db *sql.DB) <-chan struct{} {
 			WaitDuration int64  `json:"wait_duration_ns_delta"`
 			MaxOpen      int    `json:"max_open_connections"`
 		}{"ingestor database/sql pool", first, last, after.WaitCount - before.WaitCount, int64(after.WaitDuration - before.WaitDuration), after.MaxOpenConnections}
-		benchJSON(t, filepath.Join(c.Output, "db-pool.json"), result)
+		done <- benchWriteJSON(filepath.Join(c.Output, "db-pool.json"), result)
 	}()
 	return done
 }
@@ -145,7 +173,7 @@ func TestCoreScopeBenchmarkControlProfilesWritePrivateFiles(t *testing.T) {
 			t.Fatalf("missing %s profile: %v", kind, err)
 		}
 	}
-	if err := <-benchProfileWindow(benchConfig{}); err != nil {
+	if err := <-benchProfileWindow(t.Context(), benchConfig{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -160,7 +188,7 @@ func TestCoreScopeBenchmarkControlLateStart(t *testing.T) {
 			time.Sleep(3 * time.Minute)
 			written <- os.WriteFile(startFile, []byte(`{"mono_ns":42}`), 0600)
 		}()
-		start, err := benchStart(benchConfig{StartFile: startFile})
+		start, err := benchStart(t.Context(), benchConfig{StartFile: startFile})
 		if err != nil || start != 42 {
 			t.Errorf("late coordinator barrier: start=%d err=%v", start, err)
 		}
@@ -168,4 +196,38 @@ func TestCoreScopeBenchmarkControlLateStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestCoreScopeBenchmarkControlBarrierCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := benchWaitUntil(ctx, int64(time.Hour)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled measurement window: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "not-published")
+	if _, err := benchStart(ctx, benchConfig{StartFile: path}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled barrier: %v", err)
+	}
+	if _, err := benchStart(t.Context(), benchConfig{StartFile: t.TempDir()}); err == nil || os.IsNotExist(err) {
+		t.Fatalf("permanent read error: %v", err)
+	}
+}
+
+func TestCoreScopeBenchmarkControlPoolWriteErrorReachesCaller(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pool samples require the Linux measurement clock")
+	}
+	root := t.TempDir()
+	config := benchConfig{StartFile: filepath.Join(root, "start.json"), Output: filepath.Join(root, "missing")}
+	if err := os.WriteFile(config.StartFile, []byte(`{"mono_ns":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := <-benchPoolWindow(t.Context(), config, db); !os.IsNotExist(err) {
+		t.Fatalf("pool window error = %v, want missing output directory", err)
+	}
 }

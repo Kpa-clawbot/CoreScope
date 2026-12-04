@@ -203,6 +203,10 @@ class SQLiteControls(unittest.TestCase):
                 run.mkdir(parents=True)
                 for filename in ("startup.json", "startup-hot1.json"):
                     bench.write_json(run / filename, {"health": {"loadedTx": 10, "loadedObs": 30}})
+            source = root / ".runtime/pair-00.sqlite"
+            source.parent.mkdir()
+            source.write_bytes(b"immutable corpus")
+            bench.write_json(root / "pair-00/corpus-offset.json", {"sha256": bench.sha256(source)})
             bench.verify_completed_pair(root, 0, events, digest)
             changed = root / "pair-00/candidate/startup-hot1.json"
             bench.write_json(changed, {"health": {"loadedTx": 10, "loadedObs": 29}})

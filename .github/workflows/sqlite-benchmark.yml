@@ -163,11 +163,11 @@ jobs:
           echo "SMOKE_OUTPUT=$RUNNER_TEMP/corescope-bench-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-smoke" >> "$GITHUB_ENV"
           echo "BENCH_OUTPUT=$RUNNER_TEMP/corescope-bench-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$PROFILE" >> "$GITHUB_ENV"
 
-      - name: Checkout the exact harness
+      - name: Checkout the event source
         uses: actions/checkout@v5
         with:
           repository: ${{ needs.request.outputs.repository }}
-          ref: ${{ needs.request.outputs.harness_sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -180,17 +180,19 @@ jobs:
           for sha in "$BASELINE_SHA" "$CANDIDATE_SHA" "$HARNESS_SHA" "$EVENT_SHA" "$WORKFLOW_SHA"; do
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'All source refs must be full lowercase commit SHAs' >&2; exit 1; }
           done
-          test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
+          test "$(git rev-parse HEAD)" = "$EVENT_SHA"
           upstream="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          git fetch --no-tags origin "$CANDIDATE_SHA" "$HARNESS_SHA" "$EVENT_SHA"
           git fetch --no-tags --depth=1 "$upstream" "$WORKFLOW_SHA"
-          # An advancing PR base may exist only in the upstream repository.
-          if ! git cat-file -e "$BASELINE_SHA^{commit}" 2>/dev/null; then
-            git fetch --no-tags origin "$BASELINE_SHA" || git fetch --no-tags "$upstream" "$BASELINE_SHA"
-          fi
+          for sha in "$BASELINE_SHA" "$CANDIDATE_SHA" "$HARNESS_SHA"; do
+            if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$sha" || git fetch --no-tags "$upstream" "$sha"
+            fi
+          done
           for sha in "$BASELINE_SHA" "$CANDIDATE_SHA" "$HARNESS_SHA" "$EVENT_SHA" "$WORKFLOW_SHA"; do
             test "$(git rev-parse "$sha^{commit}")" = "$sha"
           done
+          git checkout --detach "$HARNESS_SHA"
+          test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
           # A PR executes its merge workflow, but measures independent exact
           # application/harness refs. Refuse workflow changes introduced by the merge.
           git diff --quiet "$WORKFLOW_SHA" "$EVENT_SHA" -- \

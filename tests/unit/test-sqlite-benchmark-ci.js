@@ -138,7 +138,7 @@ test('only real measurements publish the benchmark check name', () => {
   assert.notEqual(id, 'benchmark', 'the fallback job ID would mask the last measured check');
 });
 
-const checkout = step('Checkout the exact harness');
+const checkout = step('Checkout the event source');
 assert.equal(value(checkout, 'persist-credentials', 10), 'false');
 assert.equal(value(checkout, 'fetch-depth', 10), '0');
 const guard = value(step('Verify exact refs and workflow source'), 'run', 8);
@@ -187,10 +187,11 @@ test('fork and upstream can each supply independent exact source refs', () => {
     const badWorkflow = publish('upstream', 'different', true);
     const remoteURL = require('node:url').pathToFileURL(base).href;
     let attempts = 0;
-    function runGuard(refs, expectedWorkflow = workflowSha) {
+    function runGuard(refs, expectedWorkflow = workflowSha, wrongCheckout = false) {
       const local = path.join(base, 'checkout-' + ++attempts);
       git(base, 'clone', '-q', '--no-local', '--single-branch', '--branch', 'event', 'fork.git', local);
       git(local, 'checkout', '-q', '--detach', event);
+      if (wrongCheckout) git(local, 'commit', '-q', '--allow-empty', '-m', 'unexpected checkout');
       const result = spawnSync(bash, ['--noprofile', '--norc'], { cwd: local, input: guard,
         encoding: 'utf8', env: { ...process.env, BASELINE_SHA: refs[0], CANDIDATE_SHA: refs[1],
           HARNESS_SHA: refs[2], EVENT_SHA: event, WORKFLOW_SHA: expectedWorkflow,
@@ -205,6 +206,7 @@ test('fork and upstream can each supply independent exact source refs', () => {
       const result = runGuard(refs);
       assert.equal(result.status, 0, result.stderr);
     }
+    assert.notEqual(runGuard(fork, workflowSha, true).status, 0, 'wrong event checkout accepted');
     assert.notEqual(runGuard(fork, badWorkflow).status, 0, 'mismatched workflow accepted');
     assert.notEqual(runGuard([fork[0], 'master', fork[2]]).status, 0, 'mutable candidate accepted');
     assert.notEqual(runGuard([fork[0], '0'.repeat(40), fork[2]]).status, 0, 'unavailable candidate accepted');

@@ -20,15 +20,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type benchCorpusInfo struct {
-	Node      string `json:"node"`
-	PathsNode string `json:"paths_node"`
-	Dense     string `json:"dense_observer"`
-	Sparse    string `json:"sparse_observer"`
-	NewPacket string `json:"new_packet"`
-	OldPacket string `json:"old_packet"`
-}
-
 func benchInfo(c benchConfig) (benchCorpusInfo, error) {
 	var info benchCorpusInfo
 	b, e := os.ReadFile(c.CorpusInfo)
@@ -63,7 +54,7 @@ func TestCoreScopeBenchmarkServer(t *testing.T) {
 	if err := os.Setenv("ENABLE_PPROF", "false"); err != nil {
 		t.Fatal(err)
 	}
-	benchProfileWindow(c)
+	benchProfileWindow(t.Context(), c)
 	os.Args = append([]string{os.Args[0]}, c.ServerArgs...)
 	main()
 }
@@ -252,6 +243,21 @@ func benchArrayCount(v any) int {
 	return 0
 }
 
+type benchWebSocketObservation struct {
+	Hash       string `json:"hash"`
+	ID         int64  `json:"id"`
+	ReceivedNS int64  `json:"received_ns"`
+	Bytes      int    `json:"bytes"`
+}
+
+type benchClientValidation struct {
+	Verified              bool    `json:"verified"`
+	ErrorsIncludingWarmup int64   `json:"errors_including_warmup"`
+	MeasuredErrors        int64   `json:"measured_errors"`
+	WebSocketError        *string `json:"websocket_error"`
+	FinishedNS            int64   `json:"finished_ns"`
+}
+
 func benchClient(t *testing.T, c benchConfig) {
 	info, e := benchInfo(c)
 	if e != nil {
@@ -294,7 +300,7 @@ func benchClient(t *testing.T, c benchConfig) {
 				return
 			}
 			if frame.Type == "packet" && frame.Data.Hash != "" {
-				if err := messages.Encode(map[string]any{"hash": frame.Data.Hash, "id": frame.Data.ID, "received_ns": benchMono(), "bytes": len(raw)}); err != nil {
+				if err := messages.Encode(benchWebSocketObservation{Hash: frame.Data.Hash, ID: frame.Data.ID, ReceivedNS: benchMono(), Bytes: len(raw)}); err != nil {
 					value := err.Error()
 					wsErr.Store(&value)
 					return
@@ -305,7 +311,7 @@ func benchClient(t *testing.T, c benchConfig) {
 	if e := os.WriteFile(filepath.Join(c.Output, "client-ready"), []byte("ready"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	start, e := benchStart(c)
+	start, e := benchStart(t.Context(), c)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -400,7 +406,10 @@ func benchClient(t *testing.T, c benchConfig) {
 	closing.Store(true)
 	conn.Close()
 	<-wsDone
-	benchJSON(t, filepath.Join(c.Output, "client-validation.json"), map[string]any{"verified": allErrors == 0 && wsErr.Load() == nil, "errors_including_warmup": allErrors, "measured_errors": measuredErrors, "websocket_error": wsErr.Load(), "finished_ns": benchMono()})
+	benchJSON(t, filepath.Join(c.Output, "client-validation.json"), benchClientValidation{
+		Verified: allErrors == 0 && wsErr.Load() == nil, ErrorsIncludingWarmup: allErrors,
+		MeasuredErrors: measuredErrors, WebSocketError: wsErr.Load(), FinishedNS: benchMono(),
+	})
 	if allErrors > 0 {
 		t.Fatalf("%d HTTP requests failed validation, including warmup", allErrors)
 	}

@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +17,26 @@ type benchShape struct {
 	Observers     int `json:"observers"`
 	Days          int `json:"days"`
 }
+type benchCorpusInfo struct {
+	Transmissions        int    `json:"transmissions"`
+	Observations         int64  `json:"observations"`
+	TransmissionsByDay   []int  `json:"transmissions_by_day"`
+	Nodes                int    `json:"nodes"`
+	Observers            int    `json:"observers"`
+	Channels             int    `json:"channels"`
+	RXRows               int    `json:"rx_rows"`
+	Dense                string `json:"dense_observer"`
+	Sparse               string `json:"sparse_observer"`
+	Node                 string `json:"node"`
+	PathsNode            string `json:"paths_node"`
+	PathsFirstOrderCount int    `json:"paths_first_order_count"`
+	PathsLastOrderCount  int    `json:"paths_last_order_count"`
+	NewPacket            string `json:"new_packet"`
+	OldPacket            string `json:"old_packet"`
+	Epoch                int64  `json:"epoch"`
+	ProtocolSource       string `json:"protocol_source"`
+}
+
 type benchConfig struct {
 	ProfileDir string     `json:"profile_dir"`
 	ServerArgs []string   `json:"server_args"`
@@ -61,14 +81,18 @@ func benchRead(t *testing.T) benchConfig {
 	}
 	return c
 }
+func benchWriteJSON(path string, value any) error {
+	b, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0600)
+}
+
 func benchJSON(t *testing.T, path string, value any) {
 	t.Helper()
-	b, e := json.MarshalIndent(value, "", "  ")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = os.WriteFile(path, append(b, '\n'), 0600); e != nil {
-		t.Fatal(e)
+	if err := benchWriteJSON(path, value); err != nil {
+		t.Fatal(err)
 	}
 }
 func benchOutput(t *testing.T, c benchConfig, name string) *os.File {
@@ -80,20 +104,29 @@ func benchOutput(t *testing.T, c benchConfig, name string) *os.File {
 	t.Cleanup(func() { f.Close() })
 	return f
 }
-func benchStart(c benchConfig) (int64, error) {
-	for i := 0; i < 2400; i++ {
-		if b, e := os.ReadFile(c.StartFile); e == nil {
+func benchStart(ctx context.Context, c benchConfig) (int64, error) {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		b, err := os.ReadFile(c.StartFile)
+		if err == nil {
 			var start struct {
 				Mono int64 `json:"mono_ns"`
 			}
-			if e = json.Unmarshal(b, &start); e != nil {
-				return 0, e
+			if err := json.Unmarshal(b, &start); err != nil {
+				return 0, err
 			}
 			return start.Mono, nil
 		}
-		time.Sleep(50 * time.Millisecond)
+		if !os.IsNotExist(err) {
+			return 0, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-tick.C:
+		}
 	}
-	return 0, fmt.Errorf("benchmark start barrier timed out")
 }
 func benchSleep(until int64) {
 	if delay := until - benchMono(); delay > 0 {

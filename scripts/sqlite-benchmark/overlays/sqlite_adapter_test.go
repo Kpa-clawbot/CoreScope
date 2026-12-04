@@ -100,7 +100,10 @@ func TestCoreScopeBenchmarkSmallCorpus(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	body, _ := json.Marshal(map[string]any{"raw": packet.RawHex, "origin": "Synthetic bench", "SNR": 6.5, "RSSI": -95.5})
+	body, err := benchEnvelope(packet.RawHex)
+	if err != nil {
+		t.Fatal(err)
+	}
 	handleMessage(store, "bench", MQTTSource{Name: "bench"}, &mockMessage{topic: "meshcore/AAA/" + f.public[0] + "/packets", payload: body}, f.channels, nil, &Config{})
 	var inserted int
 	if e := store.db.QueryRow(`SELECT count(*) FROM transmissions WHERE hash=?`, packet.Hash).Scan(&inserted); e != nil {
@@ -154,10 +157,7 @@ func assertBenchPathCoverage(t *testing.T, c benchConfig, db *sql.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var info struct {
-		Node      string `json:"node"`
-		PathsNode string `json:"paths_node"`
-	}
+	var info benchCorpusInfo
 	if err := json.Unmarshal(data, &info); err != nil {
 		t.Fatal(err)
 	}
@@ -199,20 +199,21 @@ func benchSettings(s *Store) (map[string]string, error) {
 	return out, nil
 }
 
-func benchExplain(s *Store, query string, args ...any) (any, error) {
+type benchPlanStep struct {
+	ID     int    `json:"id"`
+	Parent int    `json:"parent"`
+	Detail string `json:"detail"`
+}
+
+func benchExplain(s *Store, query string, args ...any) ([]benchPlanStep, error) {
 	rows, e := s.db.Query("EXPLAIN QUERY PLAN "+query, args...)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
-	type step struct {
-		ID     int    `json:"id"`
-		Parent int    `json:"parent"`
-		Detail string `json:"detail"`
-	}
-	var result []step
+	var result []benchPlanStep
 	for rows.Next() {
-		var item step
+		var item benchPlanStep
 		var unused int
 		if e := rows.Scan(&item.ID, &item.Parent, &unused, &item.Detail); e != nil {
 			return nil, e
@@ -475,12 +476,14 @@ func benchPrepare(c benchConfig) error {
 	if pathsNode == "" {
 		return fmt.Errorf("corpus has no retained repeater paths under both observation tie orders")
 	}
-	summary := map[string]any{"transmissions": c.Shape.Transmissions, "observations": observationCount, "transmissions_by_day": countsByDay, "nodes": c.Shape.Nodes, "observers": c.Shape.Observers, "channels": 20, "rx_rows": c.Shape.Transmissions, "dense_observer": f.public[0], "sparse_observer": f.public[c.Shape.Observers-1], "node": f.public[0], "paths_node": pathsNode, "paths_first_order_count": firstPaths[pathsNode], "paths_last_order_count": lastPaths[pathsNode], "new_packet": newest, "old_packet": oldest, "epoch": c.Epoch, "protocol_source": "meshcore-dev/MeshCore@a366955cb2f67b8e6842d4f00d2b6a554dddd88a"}
-	b, e := json.MarshalIndent(summary, "", "  ")
-	if e != nil {
-		return e
-	}
-	return os.WriteFile(filepath.Join(c.Output, "corpus.json"), b, 0600)
+	return benchWriteJSON(filepath.Join(c.Output, "corpus.json"), benchCorpusInfo{
+		Transmissions: c.Shape.Transmissions, Observations: observationCount, TransmissionsByDay: countsByDay,
+		Nodes: c.Shape.Nodes, Observers: c.Shape.Observers, Channels: 20, RXRows: c.Shape.Transmissions,
+		Dense: f.public[0], Sparse: f.public[c.Shape.Observers-1], Node: f.public[0], PathsNode: pathsNode,
+		PathsFirstOrderCount: firstPaths[pathsNode], PathsLastOrderCount: lastPaths[pathsNode],
+		NewPacket: newest, OldPacket: oldest, Epoch: c.Epoch,
+		ProtocolSource: "meshcore-dev/MeshCore@a366955cb2f67b8e6842d4f00d2b6a554dddd88a",
+	})
 }
 
 var _ *sql.DB // database/sql remains the same application boundary on both sides.

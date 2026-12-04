@@ -161,7 +161,9 @@ def check_revisions(baseline, candidate):
         raise ValueError("baseline and candidate must be complete lowercase 40-character commit SHAs")
 
 
-def validate_profile(profile, pairs, cgroup):
+def validate_profile(profile, pairs, cgroup, corpus="S"):
+    if corpus == "L" and not cgroup:
+        raise ValueError("corpus L requires a delegated CPU/memory cgroup")
     if profile == "primary" and (pairs != 5 or not cgroup):
         raise ValueError("primary requires five paired runs and a delegated CPU/memory cgroup")
     if profile == "diagnostic" and (pairs != 1 or not cgroup):
@@ -316,9 +318,10 @@ class Budget:
     def __init__(self, parent, required):
         self.path = None
         self._memory_peak_file = None
-        self.required = required
         self.info = {"enforced": False, "cpu_limit": None, "memory_limit_bytes": None}
         if not parent:
+            if required:
+                raise ValueError("the selected corpus or profile requires a delegated cgroup")
             return
         parent = Path(parent).resolve()
         if not str(parent).startswith("/sys/fs/cgroup/") or parent == Path("/sys/fs/cgroup"):
@@ -663,7 +666,7 @@ def wait_file(path, processes, seconds=120):
             return
         if any(p.poll() is not None for p in processes):
             for proc in processes:
-                if proc.poll() is not None and getattr(proc, "bench_log", None):
+                if proc.poll() not in (None, 0) and getattr(proc, "bench_log", None):
                     record_failure(proc.bench_log.name, proc.returncode)
             raise RuntimeError("benchmark worker exited before the start barrier")
         time.sleep(.05)
@@ -744,6 +747,7 @@ def startup(server, base_url, output, expected, launched_ns, hot_hours, retained
 
 
 def verify_completed_pair(output, pair, events, event_hash):
+    """Seal the pair’s input evidence before releasing its full SQLite copy."""
     if sha256(events) != event_hash:
         raise RuntimeError("paired event stream changed during replay")
     for filename in ("startup.json", "startup-hot1.json"):
@@ -753,6 +757,15 @@ def verify_completed_pair(output, pair, events, event_hash):
             coverage.append((health["loadedTx"], health["loadedObs"]))
         if coverage[0] != coverage[1]:
             raise RuntimeError("startup memory coverage differs between paired revisions")
+    source = output / ".runtime" / f"pair-{pair:02d}.sqlite"
+    receipt = output / f"pair-{pair:02d}" / "corpus-offset.json"
+    record = json.loads(receipt.read_text())
+    digest = sha256(source)
+    if digest != record["sha256"]:
+        raise RuntimeError("paired source database changed during measurement")
+    record["verified_sha256"] = digest
+    write_json(receipt, record)
+    source.unlink()
 
 
 def summarize(output):
@@ -811,7 +824,15 @@ def summarize(output):
             for row in csv.DictReader(stream):groups.setdefault(row["phase"],[]).append(row)
         for phase,samples in groups.items():
             def numbers(key):return [int(r[key]) for r in samples if str(r.get(key,"")).isdigit()]
-            resource_rows.append(dict(pair=path.parts[-3],variant=path.parts[-2],phase=phase,samples=len(samples),observed_cgroup_memory_peak_bytes=max(numbers("cgroup_memory_bytes"),default=None),observed_pss_peak_bytes=max(numbers("pss_bytes"),default=None),observed_storage_peak_bytes=max(numbers("storage_bytes"),default=None),observed_wal_peak_bytes=max(numbers("wal_bytes"),default=None),minimum_filesystem_free_bytes=min(numbers("filesystem_free_bytes"),default=None)))
+            resource_rows.append(dict(
+                pair=path.parts[-3], variant=path.parts[-2], phase=phase, samples=len(samples),
+                sampled_cgroup_memory_max_bytes=max(numbers("cgroup_memory_bytes"), default=None),
+                observed_cgroup_memory_peak_bytes=max(numbers("cgroup_memory_peak_bytes"), default=None),
+                observed_pss_peak_bytes=max(numbers("pss_bytes"), default=None),
+                observed_storage_peak_bytes=max(numbers("storage_bytes"), default=None),
+                observed_wal_peak_bytes=max(numbers("wal_bytes"), default=None),
+                minimum_filesystem_free_bytes=min(numbers("filesystem_free_bytes"), default=None),
+            ))
     if resource_rows:
         with open(output/"summary-resources.csv","w",newline="") as stream:
             writer=csv.DictWriter(stream,fieldnames=list(resource_rows[0]));writer.writeheader();writer.writerows(resource_rows)
@@ -957,7 +978,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     check_revisions(args.baseline_sha, args.candidate_sha)
     check_revisions(args.harness_sha, args.harness_sha)
-    validate_profile(args.profile, args.pairs, args.cgroup)
+    validate_profile(args.profile, args.pairs, args.cgroup, args.corpus)
     declared = declared_coverage(args.corpus, args.expected_loaded_transmissions, args.expected_loaded_observations)
     warmup = args.warmup if args.warmup is not None else (2 if args.profile == "smoke" else 60)
     seconds = args.seconds if args.seconds is not None else (10 if args.profile == "smoke" else 180)
@@ -982,7 +1003,6 @@ def main(argv=None):
     runtime, logs, binaries = output / ".runtime", output / "logs", output / ".runtime/binaries"
     for path in (runtime, logs, binaries):
         path.mkdir(exist_ok=True)
-    budget = Budget(args.cgroup, args.profile in ("primary", "diagnostic") or args.corpus == "L")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CORESCOPE_", "PG", "PPROF_")) and k not in ("DB_PATH", "MQTT_BROKER", "MQTT_TOPIC", "GOFLAGS", "ENABLE_PPROF")}
     env.update(CGO_ENABLED="1", GOMAXPROCS="3", GOMEMLIMIT="512MiB", GOTOOLCHAIN="local", GOFLAGS="", ENABLE_PPROF="false")
     server = None
@@ -990,12 +1010,14 @@ def main(argv=None):
                     harness_source_sha=args.harness_sha, harness_sha256=harness_hash, harness_text_normalization="UTF-8 with LF line endings",
                     profile=args.profile, seed=args.seed, corpus=args.corpus, shape=corpus(args.corpus), firmware_reference=FIRMWARE,
                     host=dict(system=platform.system(), kernel=platform.release(), architecture=platform.machine(), cpus=os.cpu_count(), ram_bytes=os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")),
-                    go_version=go_version, compiler=command(["cc", "--version"]).splitlines()[0], resource_budget=budget.info, capacity_guards=guards,
+                    go_version=go_version, compiler=command(["cc", "--version"]).splitlines()[0], capacity_guards=guards,
                     cache_policy=dict(startup="new process, OS cache warm", mixed="application warmup before measured requests", sql="channel application cache explicitly cleared; OS cache warm"),
                     workload=dict(warmup_seconds=warmup, measured_seconds=seconds, ingest_rate=args.ingest_rate, http_rate=args.http_rate, queue_limit=1024, http_concurrency=64, server_memory_mib=SERVER_MEMORY_MIB, ingestor_memory_mib=512, packet_store_mib=PACKET_STORE_MIB, retention_hours=168),
                     declared_loaded_counts=declared, profiling=args.profile == "diagnostic", comparison_eligible=False, order=pair_order(args.pairs))
-    write_json(output / "manifest.json", manifest)
+    budget = Budget(args.cgroup, args.profile in ("primary", "diagnostic") or args.corpus == "L")
     try:
+        manifest["resource_budget"] = budget.info
+        write_json(output / "manifest.json", manifest)
         try:
             budget.preflight()
         except OSError as error:
@@ -1024,7 +1046,7 @@ def main(argv=None):
         manifest.update(epoch=epoch, canonical_file_sha256=sha256(canonical), table_manifest=tables)
         manifest["binary_sha256"] = {p.name: sha256(p) for p in binaries.iterdir() if p.is_file() and not p.name.endswith(".json")}
         write_json(output / "manifest.json", manifest)
-        after_by_pair, paired_sources = {}, {}
+        after_by_pair, source_hashes = {}, {}
         for pair, variant in pair_order(args.pairs):
             budget.reset()
             run_dir = output / f"pair-{pair:02d}" / variant
@@ -1035,17 +1057,18 @@ def main(argv=None):
             state_dir = config_dir / "state"
             state_dir.mkdir(parents=True)
             sqlite_path = config_dir / "telemetry.sqlite"
-            if pair not in paired_sources:
-                pair_source = runtime / f"pair-{pair:02d}.sqlite"
+            pair_source = runtime / f"pair-{pair:02d}.sqlite"
+            if pair not in source_hashes:
                 shutil.copy2(canonical, pair_source)
                 delta = int(time.time()) - epoch
                 freshen(pair_source, delta)
                 paired_validation = validate(pair_source, tables)
-                paired_sources[pair] = pair_source, delta, paired_validation
-                write_json(output / f"pair-{pair:02d}" / "corpus-offset.json", dict(receipt_epoch_offset_seconds=delta, wire_epoch_unchanged=epoch, sha256=sha256(pair_source), validation=paired_validation))
-            pair_source, delta, paired_validation = paired_sources[pair]
+                source_hashes[pair] = sha256(pair_source)
+                write_json(output / f"pair-{pair:02d}" / "corpus-offset.json", dict(receipt_epoch_offset_seconds=delta, wire_epoch_unchanged=epoch, sha256=source_hashes[pair], validation=paired_validation))
             source_record = json.loads((output / f"pair-{pair:02d}" / "corpus-offset.json").read_text())
-            if sha256(pair_source) != source_record["sha256"]:
+            delta = source_record["receipt_epoch_offset_seconds"]
+            paired_validation = source_record["validation"]
+            if source_hashes[pair] != source_record["sha256"] or sha256(pair_source) != source_hashes[pair]:
                 raise RuntimeError("paired source database changed before restore")
             command(["cp", "--reflink=never", pair_source, sqlite_path], budget=budget, log=run_dir / "restore-copy.log")
             config = dict(base_config, control_dir=str(config_dir / "controls"), events_file=str(runtime / f"pair-{pair:02d}-events.jsonl"), epoch=epoch + delta, wire_epoch=epoch, output=str(run_dir), sqlite=str(sqlite_path), state_dir=str(state_dir), warmup=warmup, seconds=seconds, start_file=str(run_dir / "start.json"))
@@ -1126,9 +1149,9 @@ def main(argv=None):
                 finish(worker(binaries / (variant + "-ingestor.test"), config, "handler", run_env, run_dir / "handler.log", budget), timeout=180)
                 after_by_pair.setdefault(pair, {})[variant] = comparable_post
                 if len(after_by_pair[pair]) == 2:
+                    if after_by_pair[pair]["baseline"] != after_by_pair[pair]["candidate"]:
+                        raise RuntimeError("post-replay logical parity differs between revisions")
                     verify_completed_pair(output, pair, Path(config["events_file"]), event_hash)
-                if len(after_by_pair[pair]) == 2 and after_by_pair[pair]["baseline"] != after_by_pair[pair]["candidate"]:
-                    raise RuntimeError("post-replay logical parity differs between revisions")
             remove_working_directory(config_dir, runtime)
         for variant, root in roots.items():
             manifest[variant + "_production_hash_after"] = production_hash(root)
@@ -1136,9 +1159,9 @@ def main(argv=None):
                 raise RuntimeError("production sources changed during measurement")
         if sha256(canonical) != manifest["canonical_file_sha256"]:
             raise RuntimeError("canonical source database changed during measurement")
-        for pair, (pair_source, _, _) in paired_sources.items():
+        for pair, original_hash in source_hashes.items():
             source_record = json.loads((output / f"pair-{pair:02d}" / "corpus-offset.json").read_text())
-            if sha256(pair_source) != source_record["sha256"]:
+            if source_record.get("verified_sha256") != original_hash or source_record["sha256"] != original_hash:
                 raise RuntimeError("paired source database changed during measurement")
         manifest["source_databases_unchanged"] = True
         if verify_harness(args.repo.resolve(), args.harness_sha) != harness_hash:
