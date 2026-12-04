@@ -128,7 +128,7 @@
       '<h2 class="nq-title">' + nodeName + ' — Reach</h2>' +
       '<div class="nq-sub">' + escapeHtml(n.role || 'Unknown role') + ' · two-way RF link reach</div>' +
       scopeLineHtml(n) +
-      '<div class="nq-note">Reliable by design: built only from unique <b>2–3 byte</b> path-hash (multibyte) matches. 1-byte hops collide between nodes and are excluded, so the links shown are trustworthy. Link distances use reported positions.</div>' +
+      '<div class="nq-note">Reach uses path prefixes of 1, 2 or 3 bytes. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
       '</div></div>';
