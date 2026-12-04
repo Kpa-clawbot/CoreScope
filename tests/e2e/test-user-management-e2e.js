@@ -698,6 +698,54 @@ async function until(fn, label) {
     assert(notesBox.maxHeight !== 'none' && notesBox.overflowY === 'auto', 'long notes are not capped: ' + JSON.stringify(notesBox));
   });
 
+
+  await step('repeater info: a delayed theme redraw preserves the active field and text selection', async () => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const theme = url => url.pathname === '/api/config/theme';
+    await userA.route(theme, async route => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    const notes = userA.locator(riSel + ' [name="notes"]');
+    async function redraw(field) {
+      const oldField = await field.elementHandle();
+      await userA.evaluate(() => window.dispatchEvent(new Event('theme-changed')));
+      await userA.waitForFunction(old => !old.isConnected, oldField);
+      await field.waitFor();
+    }
+    try {
+      await userA.reload({ waitUntil: 'domcontentloaded' });
+      await userA.click(riSel + ' [data-ri-edit]');
+      await notes.fill('field observations');
+      await notes.evaluate(n => n.setSelectionRange(6, 18, 'backward'));
+      const oldNotes = await notes.elementHandle();
+      release();
+      await userA.waitForFunction(old => !old.isConnected, oldNotes);
+      await notes.waitFor();
+      const selection = await notes.evaluate(n => [n === document.activeElement, n.selectionStart, n.selectionEnd, n.selectionDirection]);
+      await userA.keyboard.insertText('report');
+      assert(await notes.inputValue() === 'field report', 'typed text did not replace the selected notes after redraw');
+      assert(JSON.stringify(selection) === JSON.stringify([true, 6, 18, 'backward']), 'restored notes selection: ' + JSON.stringify(selection));
+      for (const name of ['heightM', 'status']) {
+        const field = userA.locator(riSel + ' [name="' + name + '"]');
+        await field.focus();
+        await redraw(field);
+        assert(await field.evaluate(n => document.activeElement === n), name + ' lost focus on redraw');
+      }
+      const outside = userA.locator('#accountToggle');
+      await outside.focus();
+      await redraw(notes);
+      assert(await outside.evaluate(n => document.activeElement === n), 'redraw stole focus from another control');
+    } finally {
+      release();
+      await userA.unroute(theme);
+      const cancel = userA.locator(riSel + ' [data-ri-cancel]');
+      if (await cancel.isVisible()) await cancel.click();
+    }
+  });
+
   await step('repeater info: A claims after the confirm and the button turns into Unclaim', async () => {
     await userA.click(riSel + ' [data-ri-claim]');
     await userA.click(riSel + ' [data-ri-confirm]');
