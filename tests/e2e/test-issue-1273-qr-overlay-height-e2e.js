@@ -33,9 +33,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 async function pickPubkey(page) {
   await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
   return await page.evaluate(async () => {
-    const r = await fetch('/api/nodes?limit=20');
+    const r = await fetch('/api/nodes?limit=1000');
     const d = await r.json();
-    return (d.nodes || [])[0] && (d.nodes || [])[0].public_key;
+    return (d.nodes || []).find(n => n.lat != null && n.lon != null)?.public_key;
   });
 }
 
@@ -87,7 +87,7 @@ async function measureOverlay(page, pubkey) {
   const probe = await ctxBoot.newPage();
   const pubkey = await pickPubkey(probe);
   await ctxBoot.close();
-  assert(pubkey, 'No pubkey returned from /api/nodes');
+  assert(pubkey, 'The fixture needs a positioned node for the map overlay');
   console.log('  → probe pubkey: ' + pubkey.slice(0, 12) + '…');
 
   // ── Mobile 375x800 ──
@@ -103,6 +103,29 @@ async function measureOverlay(page, pubkey) {
       `wrap height ${d.wrapH}px must be \u2264 visible QR ${d.qrVisibleH}px + caption ${d.capH}px + 32px (delta ${d.wrapH - d.qrVisibleH - d.capH}px)`);
   });
   await m.close();
+
+  await step('#2555: an unpositioned node keeps View packets tappable beside the QR code', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 900 }, hasTouch: true, isMobile: true });
+    try {
+      const page = await ctx.newPage();
+      await page.route(url => url.pathname === '/api/nodes/' + pubkey, async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        await route.fulfill({ response, json: { ...data, node: { ...data.node, lat: null, lon: null } } });
+      });
+      const qr = await measureOverlay(page, pubkey);
+      assert(qr.qrVisibleH > 0, 'the standalone QR code must remain visible');
+      assert(await page.locator('.node-top-row .node-map-wrap').count() === 0, 'the fixture must have no map');
+      const link = page.getByRole('link', { name: 'View packets', exact: true });
+      await link.scrollIntoViewIfNeeded();
+      const box = await link.boundingBox();
+      assert(box && box.width > 0 && box.height > 0, 'View packets must be visible');
+      await page.touchscreen.tap(box.x + box.width * 0.92, box.y + box.height / 2);
+      await page.waitForURL(url => url.hash.startsWith('#/packets?'), { timeout: 4000 });
+      assert(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('node') === pubkey,
+        'touching the right edge must open packets for this node');
+    } finally { await ctx.close(); }
+  });
 
   // ── Desktop 1280x800 (regression guard) ──
   const dctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
