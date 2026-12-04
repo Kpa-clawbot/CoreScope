@@ -116,11 +116,15 @@ async function getJson(page, url) {
     const summary = p.locator('#nqCount');
     async function expectDistance(distance) {
       const value = await summary.textContent();
-      if (distance === null ? value.includes('Farthest') : !value.includes('Farthest direct link shown: ' + distance)) {
+      if (distance === null ? value.includes('Farthest') : !value.endsWith(' · Farthest shown: ' + distance)) {
         throw new Error('unexpected distance summary: ' + value);
       }
     }
     await expectDistance('0 ft');
+    const explanation = p.locator('.nq-note');
+    if (!(await explanation.isVisible()) || !/reported positions/i.test(await explanation.innerText())) {
+      throw new Error('the distance source should be readable without hovering');
+    }
     await p.check('#nqIncoming');
     await expectDistance('10.0 mi');
     await p.check('#nqOutgoing');
