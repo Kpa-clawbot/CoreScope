@@ -3572,11 +3572,11 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
     line-height: 0;
     margin: 0;
   }
-  .node-top-row .node-qr-wrap .node-qr svg { max-width: 72px; height: auto; }
+  .node-top-row .node-map-wrap + .node-qr-wrap .node-qr svg { max-width: 72px; height: auto; }
   /* Hide the redundant pubkey caption inside the overlay QR — it's already
      shown in the card above and would push the overlay too large. */
-  .node-top-row .node-qr-wrap .mono { display: none; }
-  [data-theme="dark"] .node-top-row .node-qr-wrap {
+  .node-top-row .node-map-wrap + .node-qr-wrap .mono { display: none; }
+  [data-theme="dark"] .node-top-row .node-map-wrap + .node-qr-wrap {
     background: var(--card-bg-translucent-dark, rgba(255, 255, 255, 0.4));
   }
 }
