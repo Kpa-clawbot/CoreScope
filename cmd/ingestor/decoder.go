@@ -634,6 +634,9 @@ func decodeGrpData(buf []byte, channelKeys map[string]string) Payload {
 			if err != nil {
 				continue
 			}
+			// Same casing rule as GRP_TXT, so a channel's pictures and
+			// messages share one channel_hash ("public" → "Public").
+			name = normalizeChannelName(name)
 			// Inner: data_type(uint16 LE) + data_len(1) + blob (firmware:382-385).
 			if len(plain) < 3 {
 				return Payload{
@@ -659,8 +662,8 @@ func decodeGrpData(buf []byte, channelKeys map[string]string) Payload {
 					Error:            "inner data_len exceeds buffer",
 				}
 			}
-			blob := hex.EncodeToString(plain[3 : 3+dataLen])
-			return Payload{
+			blob := plain[3 : 3+dataLen]
+			p := Payload{
 				Type:             "GRP_DATA",
 				Channel:          name,
 				ChannelHash:      channelHash,
@@ -668,8 +671,10 @@ func decodeGrpData(buf []byte, channelKeys map[string]string) Payload {
 				DecryptionStatus: "decrypted",
 				DataType:         &dataType,
 				DataLen:          &dataLen,
-				DecryptedBlob:    blob,
+				DecryptedBlob:    hex.EncodeToString(blob),
 			}
+			setMcoImageText(&p, blob)
+			return p
 		}
 		return Payload{
 			Type:             "GRP_DATA",

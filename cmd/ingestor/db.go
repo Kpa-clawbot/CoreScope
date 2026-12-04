@@ -256,6 +256,14 @@ func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (_ *Store, err 
 		log.Printf("[migration/async] scheduling %s failed: %v", contentHashMigrationName, err)
 	}
 
+	// MCOimg pictures sent as channel data (GRP_DATA) and stored before
+	// mcoimg.go: give them the channel text/sender new ones get at decode.
+	// PREFLIGHT: async=true reason="rewrites decoded_json/channel_hash of GRP_DATA picture rows only; 500-row id-cursor reads, one writerMu transaction per batch"
+	if err := s.RunAsyncMigration(context.Background(), mcoImageBackfillName,
+		func(ctx context.Context, _ *sql.DB) error { return s.backfillMcoImageText(ctx) }); err != nil {
+		log.Printf("[migration/async] scheduling %s failed: %v", mcoImageBackfillName, err)
+	}
+
 	// A missing/failed completion lookup leaves preservation enabled. This
 	// lifecycle state is restored on restart, independently of main's startup.
 	var evidenceStatus string
@@ -2744,6 +2752,10 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID,
 		} else if decoded.Payload.Type == "GRP_TXT" && decoded.Payload.ChannelHashHex != "" {
 			pd.ChannelHash = "enc_" + decoded.Payload.ChannelHashHex
 		}
+	} else if decoded.Header.PayloadType == PayloadGRP_DATA && isMcoImageData(&decoded.Payload) {
+		// MCOimg pictures sent as channel data show in their channel's
+		// conversation (mcoimg.go); other GRP_DATA keeps channel_hash NULL.
+		pd.ChannelHash = decoded.Payload.Channel
 	}
 
 	if decoded.TransportCodes != nil {
