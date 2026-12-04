@@ -958,8 +958,11 @@
 
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
+    if (!body) return;
+    const currentView = () => directNode === pubkey && document.getElementById('nodeFullBody') === body;
     try {
       const nodeData = await fetchNodeDetail(pubkey);
+      if (!currentView()) return;
       const healthData = nodeData.healthData;
       const n = nodeData.node;
       const adverts = (nodeData.recentAdverts || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -986,6 +989,7 @@
       const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
 
       removeDetailMap(body);
+      window.CSRepeaterInfo?.captureFocus?.(body, 'node-repeater-info', n.public_key);
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
@@ -1214,6 +1218,7 @@
         CSApi.fetch('/api/debug/affinity?node=' + encodeURIComponent(n.public_key), { headers: { 'X-API-Key': apiKey } })
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
           .then(function (data) {
+            if (!currentView()) return;
             var el = document.getElementById('affinityDebugContent');
             if (!el) return;
             var html = '';
@@ -1291,6 +1296,7 @@
             el.innerHTML = html;
           })
           .catch(function (err) {
+            if (!currentView()) return;
             var el = document.getElementById('affinityDebugContent');
             if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
           });
@@ -1298,6 +1304,7 @@
 
       // Fetch paths through this node (full-screen view)
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
+        if (!currentView()) return;
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
         if (!pathData || !pathData.paths || !pathData.paths.length) {
@@ -1336,11 +1343,13 @@
           });
         }
       }).catch(() => {
+        if (!currentView()) return;
         const el = document.getElementById('fullPathsContent');
         if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
       });
 
     } catch (e) {
+      if (!currentView()) return;
       // #1150: surface a real error state in BOTH the back-row title and the body
       // when /api/nodes/{pubkey} returns 404 (or any failure). Otherwise the title
       // stays "Loading…" forever and there's no link back to the Nodes list.
@@ -1350,8 +1359,8 @@
       // Checked before the title changes, so it never flashes "not found".
       if (is404 && window.ReportedNodes) {
         const rep = await window.ReportedNodes.load();
+        if (!currentView()) return;
         const hit = window.ReportedNodes.find(rep.nodes, pubkey);
-        if (document.getElementById('nodeFullBody') !== body) return;
         if (hit) {
           const t = document.querySelector('.node-full-title');
           if (t) t.textContent = (hit.name || hit.pubkey.slice(0, 12)) + ' (self-reported)';
@@ -2086,6 +2095,7 @@
     history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
     renderRows();
     const panel = document.getElementById('nodesRight');
+    window.CSRepeaterInfo?.captureFocus?.(panel, 'node-repeater-info-pane', pubkey);
     panel.classList.remove('empty');
     removeDetailMap();
     panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
@@ -2120,6 +2130,7 @@
     const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
 
     removeDetailMap(panel);
+    window.CSRepeaterInfo?.captureFocus?.(panel, 'node-repeater-info-pane', n.public_key);
     panel.innerHTML = `
       <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       <div class="node-detail">
