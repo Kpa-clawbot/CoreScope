@@ -238,3 +238,61 @@ func TestCoreScopeBenchmarkControlPoolWriteErrorReachesCaller(t *testing.T) {
 		t.Fatalf("pool window error = %v, want missing output directory", err)
 	}
 }
+
+func TestCoreScopeBenchmarkControlProfileMarker(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("profile completion records include the Linux measurement clock")
+	}
+	t.Run("publish complete document", func(t *testing.T) {
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "done.json")
+		previous := `{"complete":false,"error":"previous capture"}`
+		if err := os.WriteFile(marker, []byte(previous), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// A reader of the previous inode must never see the next document's writes.
+		snapshot := filepath.Join(t.TempDir(), "previous.json")
+		if err := os.Link(marker, snapshot); err != nil {
+			t.Fatal(err)
+		}
+		start := filepath.Join(t.TempDir(), "start.json")
+		if err := os.WriteFile(start, []byte(`{"mono_ns":1}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-benchProfileWindow(t.Context(), benchConfig{StartFile: start, ProfileDir: dir}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(snapshot)
+		if err != nil || string(data) != previous {
+			t.Fatalf("previous document changed during publication: %s, %v", data, err)
+		}
+		data, err = os.ReadFile(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var published struct {
+			Complete bool  `json:"complete"`
+			Finished int64 `json:"finished_ns"`
+		}
+		if err := json.Unmarshal(data, &published); err != nil || !published.Complete || published.Finished <= 0 {
+			t.Fatalf("invalid completion record: %s, %v", data, err)
+		}
+	})
+	t.Run("capture and publication errors", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "done.json"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := <-benchProfileWindow(ctx, benchConfig{StartFile: filepath.Join(dir, "missing"), ProfileDir: dir})
+		var publication *os.LinkError
+		if !errors.Is(err, context.Canceled) || !errors.As(err, &publication) {
+			t.Errorf("expected cancellation and publication error: %v", err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "done.json" {
+			t.Errorf("left scratch files after failed publication: %v, %v", entries, err)
+		}
+	})
+}
