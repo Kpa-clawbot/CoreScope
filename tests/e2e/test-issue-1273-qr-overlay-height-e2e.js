@@ -115,6 +115,8 @@ async function measureOverlay(page, pubkey) {
       });
       const qr = await measureOverlay(page, pubkey);
       assert(qr.qrVisibleH > 0, 'the standalone QR code must remain visible');
+      // The startup theme response can replace the detail before the tap.
+      await page.waitForFunction(() => window.SITE_CONFIG?.timestamps && _themeRefreshTimer === null);
       assert(await page.locator('.node-top-row .node-map-wrap').count() === 0, 'the fixture must have no map');
       const link = page.getByRole('link', { name: 'View packets', exact: true });
       await link.scrollIntoViewIfNeeded();

@@ -3557,7 +3557,7 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
      keeps the side-by-side flex layout untouched. */
   .node-top-row { position: relative; }
   .node-top-row .node-map-wrap { flex: 1 1 100%; }
-  .node-top-row .node-qr-wrap {
+  .node-top-row .node-map-wrap + .node-qr-wrap {
     position: absolute;
     bottom: 8px;
     right: 8px;
