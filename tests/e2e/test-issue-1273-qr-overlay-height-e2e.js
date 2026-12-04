@@ -97,6 +97,7 @@ async function measureOverlay(page, pubkey) {
     const d = await measureOverlay(mp, pubkey);
     console.log('    mobile measurements: ' + JSON.stringify(d));
     assert(d.qrVisibleH > 0, 'QR svg has zero visible square (not rendered)');
+    assert(d.qrVisibleH === 72 && d.capH === 0, 'the map overlay keeps its compact code without a duplicate caption');
     assert(d.position === 'absolute',
       'mobile overlay must remain position:absolute, got ' + d.position);
     assert(d.wrapH <= d.qrVisibleH + d.capH + 32,
@@ -114,7 +115,8 @@ async function measureOverlay(page, pubkey) {
         await route.fulfill({ response, json: { ...data, node: { ...data.node, lat: null, lon: null } } });
       });
       const qr = await measureOverlay(page, pubkey);
-      assert(qr.qrVisibleH > 0, 'the standalone QR code must remain visible');
+      assert(qr.qrVisibleH > 72, 'the standalone QR must use its normal size, got ' + qr.qrVisibleH);
+      assert(qr.capH > 0, 'the standalone QR must show its public-key caption');
       // The startup theme response can replace the detail before the tap.
       await page.waitForFunction(() => window.SITE_CONFIG?.timestamps && _themeRefreshTimer === null);
       assert(await page.locator('.node-top-row .node-map-wrap').count() === 0, 'the fixture must have no map');
