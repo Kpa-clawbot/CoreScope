@@ -16,6 +16,7 @@
       "tests/e2e/test-channel-issue-1111-e2e.js",
       "tests/e2e/test-channel-modal-e2e.js",
       "tests/e2e/test-channel-qr-e2e.js",
+      "tests/e2e/test-mco-image-e2e.js",
       "tests/e2e/test-channels-add-modal-e2e.js",
       "tests/e2e/test-channels-list-render-e2e.js",
       "tests/e2e/test-channels-selection-flow-e2e.js",

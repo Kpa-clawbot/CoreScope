@@ -412,6 +412,11 @@
     return str.length > len ? str.slice(0, len) + '…' : str;
   }
 
+  // MCOimg chat images (im:, im3:): drawn by mco-image.js, '[Image]' in previews.
+  function messagePreview(text) {
+    return window.CSMcoImage ? window.CSMcoImage.previewText(text) : text;
+  }
+
   function formatSecondsAgo(sec) {
     if (sec < 0) sec = 0;
     if (sec < 60) return sec + 's ago';
@@ -1814,7 +1819,7 @@
     // server-known activity, not actually-decrypted messages.
     let preview;
     if (ch.lastSender && ch.lastMessage) {
-      preview = `${ch.lastSender}: ${truncate(ch.lastMessage, 28)}`;
+      preview = `${ch.lastSender}: ${truncate(messagePreview(ch.lastMessage), 28)}`;
     } else if (isEncrypted && !isUserAdded) {
       preview = `0x${formatHashHex(ch.hash)}`;
     } else if (typeof ch.messageCount === 'number' && ch.messageCount > 0) {
@@ -1902,7 +1907,7 @@
       : '';
     let preview = '';
     if (ch.lastSender && ch.lastMessage) {
-      preview = ch.lastSender + ': ' + ch.lastMessage;
+      preview = ch.lastSender + ': ' + messagePreview(ch.lastMessage);
     } else if (isEncrypted && !isUserAdded) {
       preview = '0x' + formatHashHex(ch.hash);
     } else if (typeof ch.messageCount === 'number' && ch.messageCount > 0) {
@@ -2363,7 +2368,10 @@
         replyTarget = replyMatch[1];
         rawBody = rawBody.slice(replyMatch[0].length);
       }
-      let displayText = highlightMentions(rawBody);
+      const mco = window.CSMcoImage;
+      let displayText = mco && mco.detect(rawBody)
+        ? mco.placeholderHtml(rawBody, escapeHtml)
+        : highlightMentions(rawBody);
       if (replyTarget) {
         displayText = '<span class="ch-reply-target" style="color:' + senderColor + '">@' +
           escapeHtml(replyTarget) + '</span> ' + displayText;
@@ -2398,6 +2406,14 @@
         </div>
       </div>`;
     }).join('');
+
+    // Swap image placeholders for their drawings. Drawing makes messages
+    // taller, so keep a view that was pinned to the bottom pinned there.
+    if (window.CSMcoImage) {
+      window.CSMcoImage.hydrate(msgEl).then(function (drawn) {
+        if (drawn && autoScroll) scrollToBottom();
+      });
+    }
   }
 
   function scrollToBottom() {

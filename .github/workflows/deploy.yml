@@ -563,6 +563,9 @@ jobs:
       - name: Seed deterministic Path Inspector routes (#2060)
         run: sqlite3 test-fixtures/e2e-fixture.db < test-fixtures/path-inspector.sql
 
+      - name: Seed MCOimg chat images (#mcoimg-e2e channel)
+        run: sqlite3 test-fixtures/e2e-fixture.db < test-fixtures/mcoimg/e2e-seed.sql
+
       - name: Start Go server with fixture DB
         run: |
           fuser -k 13581/tcp 2>/dev/null || true
@@ -804,6 +807,7 @@ jobs:
           suite 3 test-audio-lab-1297-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-channel-decrypt-e2e.js BASE_URL=$B
           suite 2 test-channel-qr-e2e.js BASE_URL=$B
+          suite 1 test-mco-image-e2e.js BASE_URL=$B
           suite 3 test-channel-color-picker-e2e.js BASE_URL=$B
           suite 1 test-customize-theme-e2e.js BASE_URL=$B
           suite 3 test-customize-branding-e2e.js BASE_URL=$B
