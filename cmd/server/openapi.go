@@ -217,6 +217,8 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "days", Description: "Lookback window in days (default 7, clamped 1-365)", Type: "integer"},
 			}},
+		"GET /api/nodes/{pubkey}/reach": {Summary: "Get observed node reach", Description: "Directional links and direct observers for a 64-character hex public key. The observation scan is capped at 200,000 matching receptions and excludes TX reports. Neighbor degree and rank use all-time edges. Returns 400 for a malformed key, 404 for an unknown or hidden node, 429 with Retry-After when a cold report must be retried, or 500 when report computation fails.", Tag: "nodes",
+			QueryParams: []paramMeta{{Name: "days", Type: "integer", Description: "Lookback in days. Missing or non-integer values use 7. Parsed integers are clamped to 1–30."}}, Response: schemaRef("NodeReachResponse")},
 		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
 
 		"GET /api/nodes/clock-skew": {Summary: "Fleet clock-skew summaries", Description: "Returns an array of clock-skew summaries for nodes with available data, enriched with nodeName/nodeRole when known. Fleet rows omit samples, recentHashEvidence and calibrationSummary; use the single-node endpoint for that detail. Returns an empty array when no store or no clock-skew data is available.", Tag: "nodes", Response: schemaRef("FleetClockSkewResponse"),
@@ -312,6 +314,7 @@ func routeDescriptions() map[string]routeMeta {
 // would otherwise be nested untyped map literals (AGENTS.md).
 type openAPISchema struct {
 	Type                 string                   `json:"type"`
+	Format               string                   `json:"format,omitempty"`
 	Description          string                   `json:"description,omitempty"`
 	Nullable             bool                     `json:"nullable,omitempty"`
 	Enum                 []string                 `json:"enum,omitempty"`
@@ -610,6 +613,49 @@ func componentSchemas() map[string]interface{} {
 				"ambiguous":      map[string]interface{}{"type": "boolean"},
 				"unresolved":     map[string]interface{}{"type": "boolean"},
 				"candidates":     map[string]interface{}{"type": "array", "items": schemaRef("CandidateEntry")},
+			},
+		},
+		"NodeReachResponse": openAPISchema{
+			Type: "object", Required: []string{"node", "window", "reliable_tokens", "importance", "direct_observers", "links"},
+			Properties: map[string]openAPISchema{
+				"node": {
+					Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "first_seen"},
+					Properties: map[string]openAPISchema{
+						"pubkey": {Type: "string"}, "name": {Type: "string"}, "role": {Type: "string"},
+						"lat": {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
+						"first_seen":          {Type: "string", Description: "Empty when unknown."},
+						"default_scope":       {Type: "string", Description: "Scope inferred from observed adverts, when available."},
+						"configured_scope":    {Type: "string", Description: "Confirmed scope read back from the node, when available."},
+						"configured_scope_at": {Type: "string", Description: "Time of the confirmed scope reading, when available."},
+					},
+				},
+				"window": {Type: "object", Required: []string{"days", "since"}, Properties: map[string]openAPISchema{
+					"days":  {Type: "integer", Description: "Lookback after clamping to 1–30 days."},
+					"since": {Type: "string", Format: "date-time", Description: "Inclusive UTC cutoff used to select observations. Retained history and the scan cap can limit the evidence available."},
+				}},
+				"reliable_tokens": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Sorted, unique 2- or 3-byte path prefixes that identify this node."},
+				"importance": {Type: "object", Required: []string{"neighbor_degree", "degree_rank", "nodes_with_edges", "relay_observations", "bidirectional_links", "direct_observers"}, Properties: map[string]openAPISchema{
+					"neighbor_degree":     {Type: "integer", Description: "All-time neighbor degree."},
+					"degree_rank":         {Type: "integer", Description: "All-time degree rank. Ties share a rank and zero means unranked."},
+					"nodes_with_edges":    {Type: "integer", Description: "Size of the ranked population."},
+					"relay_observations":  {Type: "integer", Description: "Eligible observations in the window with this node in the path."},
+					"bidirectional_links": {Type: "integer"}, "direct_observers": {Type: "integer"},
+				}},
+				"direct_observers": {Type: "array", Items: &openAPISchema{Type: "object", Required: []string{"pubkey", "name", "count", "avg_snr", "lat", "lon", "distance_km"}, Properties: map[string]openAPISchema{
+					"pubkey": {Type: "string"}, "name": {Type: "string"}, "count": {Type: "integer"},
+					"avg_snr": {Type: "number", Nullable: true, Description: "Mean reported SNR in dB, or null without a reading."},
+					"lat":     {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
+					"distance_km": {Type: "number", Nullable: true, Description: "Distance between reported positions, or null if either is missing."},
+				}}},
+				"links": {Type: "array", Items: &openAPISchema{Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "we_hear", "they_hear", "bottleneck", "bidir", "distance_km"}, Properties: map[string]openAPISchema{
+					"pubkey": {Type: "string"}, "name": {Type: "string"}, "role": {Type: "string"},
+					"lat": {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
+					"we_hear":     {Type: "integer", Description: "Observations from the neighbor to this node."},
+					"they_hear":   {Type: "integer", Description: "Observations from this node to the neighbor."},
+					"bottleneck":  {Type: "integer", Description: "The smaller directional count."},
+					"bidir":       {Type: "boolean", Description: "Both directions have observations."},
+					"distance_km": {Type: "number", Nullable: true, Description: "Distance between reported positions, or null if either is missing."},
+				}}},
 			},
 		},
 		"NodeNeighborsResponse": map[string]interface{}{
