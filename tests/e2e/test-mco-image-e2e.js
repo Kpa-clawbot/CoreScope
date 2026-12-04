@@ -5,6 +5,8 @@
  * #mcoimg-e2e holds a plain message, a 48x22 im3 image, a 16x12 legacy im:
  * image, a damaged im3 that must stay text, and a 4x4 im3 picture sent as
  * channel data (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it).
+ * Also checks the Packets detail pane, which draws pictures and summarises
+ * them as "Sender: [Image]".
  *
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-mco-image-e2e.js
  */
@@ -30,7 +32,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(10000);
   const pageErrors = [];
-  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('pageerror', (e) => pageErrors.push(e.stack || e.message));
 
   console.log('\n=== MCOimg chat images E2E against ' + BASE + ' ===');
 
@@ -168,6 +170,43 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     ]);
     const after = await page.evaluate(() => document.querySelectorAll('.ch-msg').length);
     assert(after === before, 'messages ' + before + ' -> ' + after);
+  });
+
+  // Packets view: the detail pane draws the picture; its one-line summary
+  // reads "Sender: [Image]" (seed hashes from test-fixtures/mcoimg/e2e-seed.sql).
+  async function packetDetail(hash) {
+    await page.goto(BASE + '/#/packets/' + hash, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.detail-message .mco-image:not([data-mco-state="pending"])', { timeout: 15000 });
+    return page.evaluate(() => {
+      const holder = document.querySelector('.detail-message .mco-image');
+      const canvas = holder && holder.querySelector('canvas');
+      const summary = document.querySelector('.detail-summary');
+      return {
+        state: holder && holder.getAttribute('data-mco-state'),
+        w: canvas && canvas.width, h: canvas && canvas.height,
+        message: (document.querySelector('.detail-message') || {}).textContent || '',
+        summary: summary ? summary.textContent : null,
+      };
+    });
+  }
+
+  await step('packet detail draws a GRP_TXT picture and summarises it as [Image]', async () => {
+    const d = await packetDetail('177931f8e8a9d2f1'); // Alice, im3 48x22
+    assert(d.state === 'drawn' && d.w === 48 && d.h === 22, JSON.stringify(d));
+    assert(/Alice:/.test(d.message) && !/im3:/.test(d.message), 'message ' + d.message);
+    assert(d.summary && d.summary.includes('Alice: [Image]') && !d.summary.includes('im3:'), 'summary ' + d.summary);
+  });
+
+  await step('packet detail draws a GRP_DATA picture, summary shows its label not hex', async () => {
+    const d = await packetDetail('dae53f4b69aab527'); // Frank, GRP_DATA im3 4x4
+    assert(d.state === 'drawn' && d.w === 4 && d.h === 4, JSON.stringify(d));
+    assert(d.summary && d.summary.includes('Frank: [Image]') && d.summary.includes('type=0x0120'), 'summary ' + d.summary);
+  });
+
+  await step('packet detail keeps a damaged picture as text', async () => {
+    const d = await packetDetail('09a93fdeede3be70'); // Carol, damaged im3
+    assert(d.state === 'failed' && d.w == null, JSON.stringify(d));
+    assert(d.message.includes('im3:g/5Wzzzzzzzz'), 'message ' + d.message);
   });
 
   await step('no page errors', async () => {

@@ -156,6 +156,25 @@ test('previewText: images become [Image], even when the preview was truncated', 
 
 // ── Decoding guards ─────────────────────────────────────────────────────────
 
+test('findImage: bare images and "Sender: image" texts, nothing else', () => {
+  const M = real.M;
+  const bare = M.findImage('  ' + SAMPLE.text + ' ');
+  check(bare && bare.sender === '' && bare.image === SAMPLE.text, 'bare ' + JSON.stringify(bare));
+  const withSender = M.findImage('Alice: ' + SAMPLE.text);
+  check(withSender && withSender.sender === 'Alice' && withSender.image === SAMPLE.text, 'sender ' + JSON.stringify(withSender));
+  check(M.findImage('Alice: look at ' + SAMPLE.text) === null, 'image inside a sentence');
+  check(M.findImage('x'.repeat(50) + ': ' + SAMPLE.text) === null, 'sender of 50+ chars is not a sender');
+  check(M.findImage('Alice: hello') === null && M.findImage('') === null && M.findImage(null) === null, 'plain/empty');
+});
+
+test('labelText: "Sender: [Image]" or "[Image]"; other text unchanged', () => {
+  const M = real.M;
+  check(M.labelText('Alice: ' + SAMPLE.text) === 'Alice: [Image]', 'with sender');
+  check(M.labelText(SAMPLE.text) === '[Image]', 'bare');
+  check(M.labelText('Alice: hello') === 'Alice: hello', 'plain text');
+  check(M.labelText(undefined) === undefined, 'non-string passes through');
+});
+
 test('decode: damaged payloads and look-alike chat return null', () => {
   const { M, codecs } = real;
   check(M.decode('im3:' + SAMPLE.text.slice(4, 8) + 'zzzzzzzz', codecs) === null, 'damaged im3');

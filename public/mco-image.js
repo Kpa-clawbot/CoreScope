@@ -62,6 +62,37 @@
     return detect(text.replace(/…$/, '')) ? '[Image]' : text;
   }
 
+  // "Sender: message", split as channels.js and the server split it.
+  var SENDER_SEPARATOR = ': ';
+  var SENDER_MAX_CHARS = 50;
+
+  /**
+   * Find an image in a stored message text, which may carry its sender
+   * ("Alice: im3:…"). Returns { sender, image } (sender '' when none) or null.
+   * No decoding.
+   */
+  function findImage(text) {
+    if (typeof text !== 'string') return null;
+    if (detect(text)) return { sender: '', image: text.trim() };
+    var idx = text.indexOf(SENDER_SEPARATOR);
+    if (idx > 0 && idx < SENDER_MAX_CHARS) {
+      var body = text.slice(idx + SENDER_SEPARATOR.length);
+      if (detect(body)) return { sender: text.slice(0, idx), image: body.trim() };
+    }
+    return null;
+  }
+
+  /**
+   * Label for a whole message text in one-line views (packet list, live
+   * feed): "Alice: [Image]" or "[Image]"; any other text is returned as is.
+   * Call it before truncating.
+   */
+  function labelText(text) {
+    var hit = findImage(text);
+    if (!hit) return text;
+    return hit.sender ? hit.sender + SENDER_SEPARATOR + '[Image]' : '[Image]';
+  }
+
   /**
    * Palette-indexed image → RGBA bytes. `palettes` is the MCOImg global (for
    * getPalette and the DynamicGlobal512 table); colours are 0xAARRGGBB.
@@ -254,6 +285,8 @@
   root.CSMcoImage = {
     detect: detect,
     previewText: previewText,
+    findImage: findImage,
+    labelText: labelText,
     decode: decode,
     toRgba: toRgba,
     displaySize: displaySize,

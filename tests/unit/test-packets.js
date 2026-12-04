@@ -104,7 +104,7 @@ function loadInCtx(ctx, file) {
   }
 }
 
-function loadPacketsSandbox() {
+function loadPacketsSandbox(opts) {
   const ctx = makeSandbox();
   // Load dependencies first
   loadInCtx(ctx, 'public/payload-labels.js');
@@ -121,6 +121,7 @@ function loadPacketsSandbox() {
       _showFromBtn: function() {}
     };
   `, ctx);
+  if (opts && opts.mcoImage) loadInCtx(ctx, 'public/mco-image.js');
   loadInCtx(ctx, 'public/packets.js');
   return ctx;
 }
@@ -198,6 +199,47 @@ console.log('\n=== packets.js: sectionRow / fieldRow ===');
   test('fieldRow handles empty description', () => {
     const result = api.fieldRow(5, 'Test', 'val', '');
     assert(result.includes('text-muted'));
+  });
+}
+
+console.log('\n=== packets.js: MCOimg pictures in previews ===');
+{
+  const api = loadPacketsSandbox({ mcoImage: true })._packetsTestAPI;
+  const IMG = 'im3:g/5WjAL`NA'; // 4x2 v3 fixture (test-fixtures/mcoimg)
+
+  test('CHAN picture previews as "Sender: [Image]", not Base91', () => {
+    const result = api.getDetailPreview({ type: 'CHAN', text: 'Alice: ' + IMG, channel: '#pics' });
+    assert(result.includes('Alice: [Image]'), result);
+    assert(!result.includes('im3:'), result);
+    assert(result.includes('#pics'));
+  });
+
+  test('CHAN text that only mentions im3: is unchanged', () => {
+    const result = api.getDetailPreview({ type: 'CHAN', text: 'Alice: try ' + IMG });
+    assert(result.includes('try im3:'), result);
+  });
+
+  test('GRP_DATA picture previews its channel and label instead of the blob', () => {
+    const result = api.getDetailPreview({
+      type: 'GRP_DATA', channelHash: 171, channelHashHex: 'AB', channel: '#pics',
+      decryptionStatus: 'decrypted', dataType: 288, dataLen: 14,
+      decryptedBlob: '05416c696365137a018d0042be01', text: 'Alice: ' + IMG, sender: 'Alice',
+    });
+    assert(result.includes('Ch 0xAB') && result.includes('type=0x0120'), result);
+    assert(result.includes('Alice: [Image]') && result.includes('#pics'), result);
+    assert(!result.includes('<code>'), result);
+  });
+
+  test('GRP_DATA that is not a picture still shows type, length and blob', () => {
+    const result = api.getDetailPreview({
+      type: 'GRP_DATA', channelHash: 171, channelHashHex: 'AB',
+      decryptionStatus: 'decrypted', dataType: 4660, dataLen: 2, decryptedBlob: '0102',
+    });
+    assert(result.includes('type=0x1234 len=2') && result.includes('<code>0102</code>'), result);
+  });
+
+  test('bare companion text that is a picture previews as [Image]', () => {
+    assert.strictEqual(api.getDetailPreview({ text: IMG }), '[Image]');
   });
 }
 

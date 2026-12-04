@@ -2955,7 +2955,7 @@
       }
 
       // Create feed item directly with correct count
-      const text = payload.text || payload.name || '';
+      const text = feedText(payload.text || payload.name || '');
       const preview = text ? ' ' + (text.length > 35 ? text.slice(0, 35) + '…' : text) : '';
       const hopStr = longestHops.length ? `<span class="feed-hops">${longestHops.length}⇢</span>` : '';
       const obsBadge = group.count > 1 ? `<span class="badge badge-obs" style="font-size:10px;margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${group.count}</span>` : '';
@@ -4374,8 +4374,14 @@
     return '<span class="feed-color-dot" data-channel="' + escapeHtml(channel) + '" style="display:inline-block;width:18px;height:18px;border-radius:50%;' + style + ';cursor:pointer;vertical-align:middle;margin-left:4px;flex-shrink:0" title="Set color for ' + escapeHtml(channel) + '"></span>';
   }
 
+  // MCOimg chat pictures (public/mco-image.js) read "Sender: [Image]" in the
+  // feed instead of their Base91 text. Applied before truncating.
+  function feedText(text) {
+    return (window.CSMcoImage && typeof text === 'string') ? window.CSMcoImage.labelText(text) : text;
+  }
+
   function addFeedItemDOM(icon, typeName, payload, hops, color, pkt, feed) {
-    const text = payload.text || payload.name || '';
+    const text = feedText(payload.text || payload.name || '');
     const preview = text ? ' ' + (text.length > 35 ? text.slice(0, 35) + '…' : text) : '';
     const hopStr = hops.length ? `<span class="feed-hops">${hops.length}⇢</span>` : '';
     const obsBadge = pkt.observation_count > 1 ? `<span class="badge badge-obs" style="font-size:10px;margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${pkt.observation_count}</span>` : '';
@@ -4462,7 +4468,7 @@
     }
 
     // Create new feed item
-    const text = payload.text || payload.name || '';
+    const text = feedText(payload.text || payload.name || '');
     const preview = text ? ' ' + (text.length > 35 ? text.slice(0, 35) + '…' : text) : '';
     const hopStr = hops.length ? `<span class="feed-hops">${hops.length}⇢</span>` : '';
     const obsBadge = incomingObs > 1 ? `<span class="badge badge-obs" style="font-size:10px;margin-left:4px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${incomingObs}</span>` : '';
@@ -4521,7 +4527,7 @@
     const payload = decoded.payload || {};
     const hops = decoded.path?.hops || [];
     const typeName = header.payloadTypeName || 'UNKNOWN';
-    const text = payload.text || '';
+    const text = feedText(payload.text || '');
     const sender = payload.name || payload.sender || payload.senderName || '';
     const channel = payload.channelName || (payload.channelHash != null ? 'Ch ' + payload.channelHash : '');
     const snr = pkt.SNR ?? pkt.snr ?? null;
