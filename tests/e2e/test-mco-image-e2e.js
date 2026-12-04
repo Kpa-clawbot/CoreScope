@@ -3,7 +3,8 @@
  *
  * Needs the fixture server with test-fixtures/mcoimg/e2e-seed.sql applied:
  * #mcoimg-e2e holds a plain message, a 48x22 im3 image, a 16x12 legacy im:
- * image, a damaged im3 that must stay text, and a 4x4 im3 picture sent as
+ * image, a damaged im3 that must stay text, a 128x128 im4 drawing with the
+ * text "Привет, mesh", and a 4x4 im3 picture sent as
  * channel data (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it).
  * Also checks the Packets detail pane, which draws pictures and summarises
  * them as "Sender: [Image]".
@@ -42,15 +43,16 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const state = await page.evaluate(() => ({
       helper: typeof window.CSMcoImage,
       codec: typeof window.MCOImgV3,
+      v4: typeof window.MCOImgV4,
       scripts: document.querySelectorAll('script[src*="mcoimg"]').length,
     }));
     assert(state.helper === 'object', 'mco-image.js not loaded');
-    assert(state.codec === 'undefined' && state.scripts === 0, 'codec loaded without images: ' + JSON.stringify(state));
+    assert(state.codec === 'undefined' && state.v4 === 'undefined' && state.scripts === 0, 'codec loaded without images: ' + JSON.stringify(state));
   });
 
   await page.goto(CHANNEL_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
-    () => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 3 &&
+    () => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 4 &&
       document.querySelectorAll('.mco-image[data-mco-state="failed"]').length === 1,
     null, { timeout: 15000 });
 
@@ -58,9 +60,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const holder = m.querySelector('.mco-image');
     const canvas = m.querySelector('canvas.mco-image-canvas');
     let opaque = 0;
+    const colors = new Set();
     if (canvas) {
       const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) opaque++;
+      for (let i = 3; i < d.length; i += 4) {
+        if (d[i] > 0) { opaque++; colors.add((d[i - 3] << 16) | (d[i - 2] << 8) | d[i - 1]); }
+      }
     }
     const box = canvas ? canvas.getBoundingClientRect() : null;
     return {
@@ -69,7 +74,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       text: (m.querySelector('.ch-msg-bubble') || {}).textContent,
       w: canvas && canvas.width, h: canvas && canvas.height,
       cssW: box && Math.round(box.width), cssH: box && Math.round(box.height),
-      opaque, role: canvas && canvas.getAttribute('role'), label: canvas && canvas.getAttribute('aria-label'),
+      opaque, colors: colors.size, vector: !!canvas && canvas.classList.contains('mco-image-vector'),
+      role: canvas && canvas.getAttribute('role'), label: canvas && canvas.getAttribute('aria-label'),
     };
   }));
   const by = (s) => images.find((i) => i.sender === s) || {};
@@ -94,6 +100,15 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(f.opaque === 16, 'opaque pixels ' + f.opaque);
   });
 
+  await step('im4 drawing is painted as vectors at 256 px (it has text), with its text as label', async () => {
+    const h = by('Heidi');
+    assert(h.state === 'drawn' && h.vector, JSON.stringify(h));
+    const dpr = await page.evaluate(() => Math.min(Math.max(window.devicePixelRatio || 1, 1), 3));
+    assert(h.cssW === 256 && h.cssH === 256 && h.w === Math.round(256 * dpr), 'size ' + h.cssW + 'x' + h.cssH + ' backing ' + h.w);
+    assert(h.opaque > 0 && h.colors >= 3, 'painted pixels ' + h.opaque + ', colours ' + h.colors);
+    assert(h.label === 'Drawing, 128 by 128, text: Привет, mesh', 'label ' + h.label);
+  });
+
   await step('drawn images are labelled for screen readers', async () => {
     const a = by('Alice');
     assert(a.role === 'img' && /48 by 22/.test(a.label || ''), a.role + ' / ' + a.label);
@@ -116,20 +131,20 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const p = row && row.querySelector('.ch-item-preview, .ch-row-preview');
       return p ? p.textContent : null;
     });
-    assert(preview && preview.includes('[Image]') && !preview.includes('im3:'), 'preview ' + JSON.stringify(preview));
+    assert(preview && preview.includes('[Image]') && !/im[34]?:/.test(preview), 'preview ' + JSON.stringify(preview));
   });
 
   await step('codecs were loaded once each, from the vendor folder', async () => {
     const srcs = await page.evaluate(() =>
       Array.from(document.querySelectorAll('script[src*="mcoimg"]')).map((s) => s.getAttribute('src')));
-    assert(srcs.length === 2 && srcs.every((s) => /^vendor\/mcoimg-[0-9a-f]+\//.test(s)), srcs.join(', '));
+    assert(srcs.length === 3 && srcs.every((s) => /^vendor\/mcoimg-(v4-meshmonitor-)?[0-9a-f]+\//.test(s)), srcs.join(', '));
   });
 
   await step('re-rendering keeps images drawn (cache hit, no extra loads)', async () => {
     await page.evaluate(() => window._channelsRefreshMessagesForTest && window._channelsRefreshMessagesForTest());
-    await page.waitForFunction(() => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 3);
+    await page.waitForFunction(() => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 4);
     const n = await page.evaluate(() => document.querySelectorAll('script[src*="mcoimg"]').length);
-    assert(n === 2, 'scripts after re-render: ' + n);
+    assert(n === 3, 'scripts after re-render: ' + n);
   });
 
   // The live feed sends every packet as a 'packet' frame; a GRP_DATA picture
@@ -201,6 +216,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const d = await packetDetail('dae53f4b69aab527'); // Frank, GRP_DATA im3 4x4
     assert(d.state === 'drawn' && d.w === 4 && d.h === 4, JSON.stringify(d));
     assert(d.summary && d.summary.includes('Frank: [Image]') && d.summary.includes('type=0x0120'), 'summary ' + d.summary);
+  });
+
+  await step('packet detail draws an im4 drawing', async () => {
+    const d = await packetDetail('4ce1bccfc88bf7f3'); // Heidi, im4 128x128
+    assert(d.state === 'drawn' && d.w >= 256, JSON.stringify(d));
+    assert(d.summary && d.summary.includes('Heidi: [Image]'), 'summary ' + d.summary);
   });
 
   await step('packet detail keeps a damaged picture as text', async () => {

@@ -2024,6 +2024,8 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   image-rendering: crisp-edges; image-rendering: pixelated;
   border-radius: 4px;
 }
+/* im4 drawings are painted at device resolution: smooth, not pixelated. */
+.mco-image-canvas.mco-image-vector { image-rendering: auto; }
 .ch-encrypted-text { font-size: 11px; color: var(--text-muted); }
 .ch-msg-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 .ch-analyze-link { color: var(--link-color); text-decoration: none; margin-left: 8px; }

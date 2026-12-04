@@ -135,7 +135,8 @@ test('detect: strict, whole-message, case-sensitive prefixes', () => {
   check(M.detect('IM3:' + p) === null, 'uppercase prefix');
   check(M.detect('hey im3:' + p) === null, 'text before the image');
   check(M.detect('im3:' + p + ' nice') === null, 'text after the image (space is not Base91)');
-  check(M.detect('im4:' + p) === null, 'im4 stays text in this milestone');
+  check(M.detect('im4:' + p).format === 'im4', 'im4 (decoded by the v4 vendor file)');
+  check(M.detect('IM4:' + p) === null, 'uppercase im4 prefix');
   check(M.detect('im1:' + p) === null && M.detect('im2:' + p) === null, 'no im1:/im2: prefixes exist');
   check(M.detect('im3:abcd') === null, 'payload under 5 chars');
   check(M.detect("im3:abc-def") === null && M.detect("im3:abc'def") === null && M.detect('im3:abc\\def') === null,

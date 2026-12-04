@@ -1,15 +1,16 @@
 /**
- * MCOimg chat images (im: and im3:) — detect, decode, draw.
+ * MCOimg chat images (im:, im3:, im4:) — detect, decode, draw.
  *
- * MCOimg packs a small palette image into one chat message as a prefix plus
- * Base91 text:
- *   im:   legacy v0/v1/v2 (version in the top two bits of the first byte)
- *   im3:  v3
- * im4: (vector drawings) is not handled here and stays plain text.
+ * MCOimg packs a small image into one chat message as a prefix plus Base91
+ * text:
+ *   im:   legacy v0/v1/v2 palette image (version in the top two bits)
+ *   im3:  v3 palette image
+ *   im4:  v4 drawing (figures, text, raster layers), drawn as vectors
  *
- * The decoders are vendored unmodified in vendor/mcoimg-612357d/ (MIT, see its
- * README) and are only loaded once a message actually matches, so pages
- * without images download nothing extra.
+ * The decoders are vendored unmodified: vendor/mcoimg-612357d/ (im:, im3:;
+ * MIT) and vendor/mcoimg-v4-meshmonitor-75899c7/ (im4:; BSD-3 and MIT), see
+ * their READMEs. Each is only loaded once a message of its format appears,
+ * so pages without images download nothing extra.
  *
  * Safety: detection is strict (whole message, case-sensitive prefix, Base91
  * characters only, length cap) and runs before any decoding. Decoded images
@@ -21,14 +22,20 @@
 
   var MCO_VENDOR_DIR = 'vendor/mcoimg-612357d/';
   var VENDOR_FILES = ['mcoimg-codec.global.js', 'mcoimg-v3-codec.global.js'];
+  var V4_VENDOR_DIR = 'vendor/mcoimg-v4-meshmonitor-75899c7/';
+  var V4_VENDOR_FILES = ['mcoimg-v4.global.js'];
 
+  var PREFIX_V4 = 'im4:';
   var PREFIX_V3 = 'im3:';
   var PREFIX_LEGACY = 'im:';
   var MAX_TEXT_LENGTH = 512;      // whole trimmed message, prefix included
   var MIN_PAYLOAD_CHARS = 5;      // shortest valid payloads are 4–5 bytes
-  var MAX_DIMENSION = 256;        // both codecs reject larger, checked again here
+  var MAX_DIMENSION = 256;        // all codecs reject larger, checked again here
   var MAX_PIXELS = 65536;
   var DISPLAY_MAX_PX = 192;       // longest side on screen
+  var DISPLAY_TEXT_MAX_PX = 256;  // im4 drawings with text, so captions stay readable
+  var MAX_DEVICE_SCALE = 3;       // im4 draws at device resolution, up to 3x
+  var ARIA_CAPTION_MAX = 300;
   var CACHE_MAX_ENTRIES = 64;
   var CACHE_MAX_PIXELS = 1048576; // ~4 MB of RGBA across all cached images
   var DYNAMIC_PROFILE_MIN = 9;    // profiles 9..15 index the shared 512-colour table
@@ -38,17 +45,18 @@
 
   /**
    * Is this message exactly one MCOimg image this module can draw?
-   * Returns { format: 'im3' | 'im', payload } or null. No decoding.
+   * Returns { format: 'im4' | 'im3' | 'im', payload, text } or null. No decoding.
    */
   function detect(text) {
     if (typeof text !== 'string') return null;
     var t = text.trim();
     if (t.length > MAX_TEXT_LENGTH) return null;
-    var format;
-    if (t.indexOf(PREFIX_V3) === 0) format = 'im3';
-    else if (t.indexOf(PREFIX_LEGACY) === 0) format = 'im';
+    var format, prefix;
+    if (t.indexOf(PREFIX_V4) === 0) { format = 'im4'; prefix = PREFIX_V4; }
+    else if (t.indexOf(PREFIX_V3) === 0) { format = 'im3'; prefix = PREFIX_V3; }
+    else if (t.indexOf(PREFIX_LEGACY) === 0) { format = 'im'; prefix = PREFIX_LEGACY; }
     else return null;
-    var payload = t.slice(format === 'im3' ? PREFIX_V3.length : PREFIX_LEGACY.length);
+    var payload = t.slice(prefix.length);
     if (payload.length < MIN_PAYLOAD_CHARS || !BASE91_RE.test(payload)) return null;
     return { format: format, payload: payload, text: t };
   }
@@ -148,16 +156,40 @@
     cachePixels = 0;
   }
 
+  function withinCaps(w, h) {
+    return w >= 1 && h >= 1 && w <= MAX_DIMENSION && h <= MAX_DIMENSION && w * h <= MAX_PIXELS;
+  }
+
   /**
-   * Decode one message with already-loaded codecs ({ MCOImg, MCOImgV3 }).
-   * Returns { format, width, height, rgba } or null (not an image, damaged,
-   * or over the size caps). Results, failures included, are cached by text.
+   * im4 drawing → { format: 'im4', width, height, document, captions } or
+   * null. The decoder enforces its own complexity limits (figures, path
+   * points, text, raster layers) and throws on anything damaged, newer or
+   * too large.
+   */
+  function decodeV4(text, v4) {
+    try {
+      var doc = v4.decodeV4Text(text).document;
+      if (!doc || !withinCaps(doc.width, doc.height)) return null;
+      return { format: 'im4', width: doc.width, height: doc.height, document: doc, captions: v4.collectV4Captions(doc) };
+    } catch (e) {
+      return null;              // damaged, unsupported or too complex: caller keeps the text
+    }
+  }
+
+  /**
+   * Decode one message with already-loaded codecs ({ MCOImg, MCOImgV3 } for
+   * im:/im3:, { MCOImgV4 } for im4:). Returns { format, width, height, rgba }
+   * (im4: { format, width, height, document, captions }) or null (not an
+   * image, damaged, or over the size caps). Results, failures included, are
+   * cached by text.
    */
   function decode(text, codecs) {
     var hit = detect(text);
-    if (!hit || !codecs || !codecs.MCOImg) return null;
+    if (!hit || !codecs) return null;
+    if (hit.format === 'im4' ? !codecs.MCOImgV4 : !codecs.MCOImg) return null;
     var cached = cacheGet(hit.text);
     if (cached !== undefined) return cached;
+    if (hit.format === 'im4') return cachePut(hit.text, decodeV4(hit.text, codecs.MCOImgV4));
 
     var result = null;
     try {
@@ -169,8 +201,7 @@
         image = new codecs.MCOImg.MCOImageCodec().decode(hit.text);
       }
       var w = image.width, h = image.height;
-      if (w >= 1 && h >= 1 && w <= MAX_DIMENSION && h <= MAX_DIMENSION &&
-          w * h <= MAX_PIXELS && image.pixels.length === w * h) {
+      if (withinCaps(w, h) && image.pixels.length === w * h) {
         result = { format: hit.format, width: w, height: h, rgba: toRgba(image, codecs.MCOImg) };
       }
     } catch (e) {
@@ -179,52 +210,62 @@
     return cachePut(hit.text, result);
   }
 
-  /** On-screen size: whole-number upscale for small images, longest side ≤ 192 px. */
-  function displaySize(width, height) {
+  /**
+   * On-screen size: whole-number upscale for small images, longest side at
+   * most maxPx (default 192 px).
+   */
+  function displaySize(width, height, maxPx) {
+    maxPx = maxPx || DISPLAY_MAX_PX;
     var longest = Math.max(width, height);
-    var scale = longest > DISPLAY_MAX_PX ? DISPLAY_MAX_PX / longest
-      : Math.max(1, Math.floor(DISPLAY_MAX_PX / longest));
+    var scale = longest > maxPx ? maxPx / longest
+      : Math.max(1, Math.floor(maxPx / longest));
     return { width: Math.round(width * scale), height: Math.round(height * scale) };
   }
 
   // --- Loading the vendored codecs ----------------------------------------
-  var loadPromise = null;
 
-  function loadedCodecs(win) {
-    return win.MCOImg && win.MCOImgV3 ? { MCOImg: win.MCOImg, MCOImgV3: win.MCOImgV3 } : null;
-  }
-
-  /**
-   * Load both codec files once (in order) and resolve with { MCOImg, MCOImgV3 },
-   * or null if they cannot be loaded. Later calls share the same promise;
-   * a failed load is retried on the next call.
-   */
-  function loadCodecs(doc, win) {
-    doc = doc || root.document;
-    win = win || root;
-    var ready = loadedCodecs(win);
-    if (ready) return Promise.resolve(ready);
-    if (loadPromise) return loadPromise;
-    loadPromise = VENDOR_FILES.reduce(function (chain, file) {
-      return chain.then(function () {
-        return new Promise(function (resolve, reject) {
-          var s = doc.createElement('script');
-          s.src = MCO_VENDOR_DIR + file;
-          s.async = false;
-          s.onload = resolve;
-          s.onerror = function () { reject(new Error('Failed to load ' + s.src)); };
-          doc.head.appendChild(s);
+  // Load `files` from `dir` once, in order, then resolve with ready(win), or
+  // null if they cannot be loaded. Calls share one promise per set; a failed
+  // load is retried on the next call.
+  function scriptLoader(dir, files, ready) {
+    var promise = null;
+    return function (doc, win) {
+      doc = doc || root.document;
+      win = win || root;
+      var codecs = ready(win);
+      if (codecs) return Promise.resolve(codecs);
+      if (promise) return promise;
+      promise = files.reduce(function (chain, file) {
+        return chain.then(function () {
+          return new Promise(function (resolve, reject) {
+            var s = doc.createElement('script');
+            s.src = dir + file;
+            s.async = false;
+            s.onload = resolve;
+            s.onerror = function () { reject(new Error('Failed to load ' + s.src)); };
+            doc.head.appendChild(s);
+          });
         });
+      }, Promise.resolve()).then(function () {
+        return ready(win);
+      }).catch(function (err) {
+        console.warn('[mco-image] codec unavailable:', err.message);
+        promise = null;
+        return null;
       });
-    }, Promise.resolve()).then(function () {
-      return loadedCodecs(win);
-    }).catch(function (err) {
-      console.warn('[mco-image] codec unavailable:', err.message);
-      loadPromise = null;
-      return null;
-    });
-    return loadPromise;
+      return promise;
+    };
   }
+
+  /** im:/im3: codecs → { MCOImg, MCOImgV3 } or null. */
+  var loadCodecs = scriptLoader(MCO_VENDOR_DIR, VENDOR_FILES, function (win) {
+    return win.MCOImg && win.MCOImgV3 ? { MCOImg: win.MCOImg, MCOImgV3: win.MCOImgV3 } : null;
+  });
+
+  /** im4: decoder → { MCOImgV4 } or null. */
+  var loadV4Codec = scriptLoader(V4_VENDOR_DIR, V4_VENDOR_FILES, function (win) {
+    return win.MCOImgV4 ? { MCOImgV4: win.MCOImgV4 } : null;
+  });
 
   // --- DOM -----------------------------------------------------------------
 
@@ -234,6 +275,45 @@
    */
   function placeholderHtml(text, escapeHtml) {
     return '<span class="mco-image" data-mco-state="pending">' + escapeHtml(text) + '</span>';
+  }
+
+  function captionLabel(captions) {
+    var text = captions.join('; ');
+    return text.length > ARIA_CAPTION_MAX ? text.slice(0, ARIA_CAPTION_MAX) + '…' : text;
+  }
+
+  // im4: vectors drawn at device resolution, fitted to the display size.
+  function paintV4(el, decoded, doc, win, v4) {
+    var w = decoded.width, h = decoded.height;
+    var hasText = decoded.captions.length > 0;
+    var size = displaySize(w, h, hasText ? DISPLAY_TEXT_MAX_PX : DISPLAY_MAX_PX);
+    var dpr = Math.min(Math.max((win && win.devicePixelRatio) || 1, 1), MAX_DEVICE_SCALE);
+    var canvas = doc.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(size.width * dpr));
+    canvas.height = Math.max(1, Math.round(size.width * dpr * h / w));
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    canvas.className = 'mco-image-canvas mco-image-vector';
+    canvas.style.width = size.width + 'px';   // height follows (CSS height: auto)
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', 'Drawing, ' + w + ' by ' + h +
+      (hasText ? ', text: ' + captionLabel(decoded.captions) : ''));
+    var original = el.textContent;
+    el.textContent = '';
+    el.appendChild(canvas);       // attached first: the font comes from the page
+    try {
+      var style = win && win.getComputedStyle ? win.getComputedStyle(canvas) : null;
+      v4.paintMcoImageV4(ctx, decoded.document, {
+        pixelWidth: canvas.width,
+        pixelHeight: canvas.height,
+        fontFamily: (style && style.fontFamily) || 'sans-serif',
+      });
+    } catch (e) {
+      el.textContent = original;  // keep the text, as for any failed image
+      return false;
+    }
+    el.title = 'im4 drawing, ' + w + '×' + h;
+    return true;
   }
 
   function paint(el, decoded, doc) {
@@ -264,17 +344,32 @@
   function hydrate(container, deps) {
     deps = deps || {};
     var doc = deps.document || root.document;
+    var win = deps.window || root;
     if (!container) return Promise.resolve(0);
     var pending = container.querySelectorAll('.mco-image[data-mco-state="pending"]');
     if (!pending.length) return Promise.resolve(0);
-    var load = deps.loadCodecs || loadCodecs;
-    return load(doc).then(function (codecs) {
+    // Load only the codecs the pending images need.
+    var needV4 = false, needBase = false;
+    for (var j = 0; j < pending.length; j++) {
+      var hit = detect(pending[j].textContent);
+      if (hit && hit.format === 'im4') needV4 = true; else needBase = true;
+    }
+    var loadBase = deps.loadCodecs || loadCodecs;
+    var loadV4 = deps.loadV4Codec || loadV4Codec;
+    return Promise.all([
+      needBase ? loadBase(doc) : null,
+      needV4 ? loadV4(doc) : null,
+    ]).then(function (loaded) {
+      var codecs = Object.assign({}, loaded[0] || {}, loaded[1] || {});
       var drawn = 0;
       for (var i = 0; i < pending.length; i++) {
         var el = pending[i];
         if (!el.isConnected) continue;      // re-rendered while loading
-        var decoded = codecs ? decode(el.textContent, codecs) : null;
-        var ok = decoded ? paint(el, decoded, doc) : false;
+        var decoded = decode(el.textContent, codecs);
+        var ok = false;
+        if (decoded) {
+          ok = decoded.format === 'im4' ? paintV4(el, decoded, doc, win, codecs.MCOImgV4) : paint(el, decoded, doc);
+        }
         el.setAttribute('data-mco-state', ok ? 'drawn' : 'failed');
         if (ok) drawn++;
       }
@@ -293,14 +388,18 @@
     placeholderHtml: placeholderHtml,
     hydrate: hydrate,
     loadCodecs: loadCodecs,
+    loadV4Codec: loadV4Codec,
     clearCache: clearCache,
     VENDOR_DIR: MCO_VENDOR_DIR,
     VENDOR_FILES: VENDOR_FILES,
+    V4_VENDOR_DIR: V4_VENDOR_DIR,
+    V4_VENDOR_FILES: V4_VENDOR_FILES,
     limits: {
       MAX_TEXT_LENGTH: MAX_TEXT_LENGTH,
       MAX_DIMENSION: MAX_DIMENSION,
       MAX_PIXELS: MAX_PIXELS,
       DISPLAY_MAX_PX: DISPLAY_MAX_PX,
+      DISPLAY_TEXT_MAX_PX: DISPLAY_TEXT_MAX_PX,
       CACHE_MAX_ENTRIES: CACHE_MAX_ENTRIES,
       CACHE_MAX_PIXELS: CACHE_MAX_PIXELS,
     },

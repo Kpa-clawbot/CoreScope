@@ -82,6 +82,44 @@ func TestBase91EncodeMatchesV2Fixtures(t *testing.T) {
 	}
 }
 
+// The v4 fixtures (generated from the Dart reference codec) carry each body's
+// bytes: a binary v4 picture (0x14|body) must become exactly their im4: text,
+// which the frontend's vendored v4 decoder reads.
+func TestMcoImageTextMatchesV4Fixtures(t *testing.T) {
+	var f struct {
+		Entries []struct {
+			Name    string  `json:"name"`
+			BodyHex *string `json:"bodyHex"`
+			Text    string  `json:"text"`
+		} `json:"entries"`
+	}
+	raw, err := os.ReadFile("../../test-fixtures/mcoimg/v4-reference-fixtures.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, e := range f.Entries {
+		if e.BodyHex == nil || *e.BodyHex == "" || !strings.HasPrefix(e.Text, "im4:") {
+			continue
+		}
+		body, err := hex.DecodeString(*e.BodyHex)
+		if err != nil {
+			t.Fatalf("%s: %v", e.Name, err)
+		}
+		sender, text, ok := mcoImageText(mcoImageAppDataType, mcoEnvelope("Heidi", append([]byte{mcoImageV4Subtype}, body...)))
+		if !ok || sender != "Heidi" || text != e.Text {
+			t.Errorf("%s: (%q, %q, %v), want text %q", e.Name, sender, text, ok, e.Text)
+		}
+		checked++
+	}
+	if checked < 50 {
+		t.Fatalf("only %d v4 fixtures with a body", checked)
+	}
+}
+
 func TestMcoImageTextEnvelopes(t *testing.T) {
 	v3 := loadMcoFixtures(t, "v3-js-decoder-fixtures.json").Fixtures[0]
 	v3Payload := mustB64(t, v3.AppPayloadBase64)
