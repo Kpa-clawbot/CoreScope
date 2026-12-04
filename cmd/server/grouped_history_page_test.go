@@ -117,6 +117,25 @@ func TestGroupedHistoryMixedTimestampValidity(t *testing.T) {
 		t.Fatalf("valid timestamp or fallback lost: %#v", page.Packets)
 	}
 }
+
+// SQLite can format a numeric epoch stored as a BLOB, but MAX sorts it
+// after every numeric value, even when that reception was much older.
+func TestGroupedHistoryImportedTimestampStorageClasses(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	mustExec(t, db, `INSERT INTO transmissions(id,hash,raw_hex,first_seen) VALUES
+		(1,'mixed','aa','2000-01-01T00:00:00Z'),(2,'numeric','bb','2000-01-01T00:00:00Z');
+		INSERT INTO observations(transmission_id,timestamp) VALUES
+		(1,1700000000),(1,CAST('1000000000' AS BLOB)),(2,1200000000)`)
+	page, err := db.QueryGroupedPackets(PacketQuery{Limit: 2})
+	if err != nil || page.Total != 2 || len(page.Packets) != 2 {
+		t.Fatalf("imported timestamp history: %#v / %v", page, err)
+	}
+	if page.Packets[0]["hash"] != "mixed" || page.Packets[0]["latest"] != "2023-11-14T22:13:20.000Z" {
+		t.Fatalf("expected the 2023 reception first, got %#v", page.Packets)
+	}
+}
+
 func seedGroupedHistory(t testing.TB, db *DB, groups, fanout int) {
 	t.Helper()
 	exec := func(query string, args ...any) {
