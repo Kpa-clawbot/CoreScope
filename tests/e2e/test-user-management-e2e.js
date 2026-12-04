@@ -711,7 +711,11 @@ async function until(fn, label) {
     const notes = userA.locator(riSel + ' [name="notes"]');
     async function redraw(field) {
       const oldField = await field.elementHandle();
-      await userA.evaluate(() => window.dispatchEvent(new Event('theme-changed')));
+      // More than one refresh can be in flight while the node page loads.
+      await userA.evaluate(() => {
+        window.dispatchEvent(new Event('timestamp-mode-changed'));
+        window.dispatchEvent(new Event('timestamp-mode-changed'));
+      });
       await userA.waitForFunction(old => !old.isConnected, oldField);
       await field.waitFor();
     }

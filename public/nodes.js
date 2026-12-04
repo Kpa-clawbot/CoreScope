@@ -986,6 +986,7 @@
       const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
 
       removeDetailMap(body);
+      window.CSRepeaterInfo?.captureFocus?.(body, 'node-repeater-info', pubkey);
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
@@ -2086,6 +2087,7 @@
     history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
     renderRows();
     const panel = document.getElementById('nodesRight');
+    window.CSRepeaterInfo?.captureFocus?.(panel, 'node-repeater-info-pane', pubkey);
     panel.classList.remove('empty');
     removeDetailMap();
     panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
@@ -2120,6 +2122,7 @@
     const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
 
     removeDetailMap(panel);
+    window.CSRepeaterInfo?.captureFocus?.(panel, 'node-repeater-info-pane', n.public_key);
     panel.innerHTML = `
       <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       <div class="node-detail">

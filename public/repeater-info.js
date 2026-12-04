@@ -139,6 +139,31 @@
     if (m) m.textContent = text;
   }
 
+  // The new section may be mounted after another redraw has already removed
+  // the old controls. Carry the focused field on the same node's open draft.
+  function captureFocus(container, slot, pubkey) {
+    var draft = drafts[slot];
+    if (!draft || !container || !container.isConnected) return;
+    if (draft.pk !== String(pubkey).toLowerCase()) { delete draft.focus; return; }
+    var field = container.ownerDocument.activeElement;
+    if (!field || field === container.ownerDocument.body) return;
+    var form = field.closest('[data-ri-form]');
+    draft.focus = form && form.parentElement.id === slot && container.contains(form) && field.name
+      ? { name: field.name, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection }
+      : null;
+  }
+
+  function restoreFocus(el, draft) {
+    if (!draft.focus || !el.isConnected) return;
+    var saved = draft.focus;
+    delete draft.focus;
+    if (el.ownerDocument.activeElement !== el.ownerDocument.body) return;
+    var field = el.querySelector('[data-ri-form]').elements.namedItem(saved.name);
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    if (saved.start != null) field.setSelectionRange(saved.start, saved.end, saved.direction);
+  }
+
   function mount(el, node) {
     if (!el || !node || node.role !== 'repeater') return Promise.resolve();
     var auth = window.CSAuth;
@@ -157,7 +182,12 @@
 
     function keep() {
       var form = el.querySelector('[data-ri-form]');
-      if (form) drafts[slot] = { pk: pk, values: rawForm(form), rev: editRev, theirs: editTheirs };
+      if (!form) return;
+      var draft = drafts[slot];
+      if (!draft || draft.pk !== pk) draft = drafts[slot] = { pk: pk };
+      draft.values = rawForm(form);
+      draft.rev = editRev;
+      draft.theirs = editTheirs;
     }
     // shown is the mode on screen, or '' while nothing is (the view before
     // the GET answered).
@@ -243,7 +273,12 @@
       // An open draft comes back at once, in the same task as the re-render:
       // waiting for the GET would empty the section for a round trip.
       var d = drafts[slot];
-      if (d && d.pk === pk) { editRev = d.rev; show('edit', d.values, d.theirs); el.hidden = false; }
+      if (d && d.pk === pk) {
+        editRev = d.rev;
+        show('edit', d.values, d.theirs);
+        el.hidden = false;
+        restoreFocus(el, d);
+      }
       return auth.request('GET', base + '/info').then(function (r) {
         // A section the node page already replaced must not touch the draft
         // its successor owns.
@@ -258,5 +293,5 @@
     });
   }
 
-  window.CSRepeaterInfo = { mount: mount, _test: { viewHtml: viewHtml, formHtml: formHtml, readForm: readForm, formError: formError } };
+  window.CSRepeaterInfo = { mount: mount, captureFocus: captureFocus, _test: { viewHtml: viewHtml, formHtml: formHtml, readForm: readForm, formError: formError } };
 })();
