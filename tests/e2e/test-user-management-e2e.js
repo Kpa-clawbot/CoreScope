@@ -699,7 +699,7 @@ async function until(fn, label) {
   });
 
 
-  await step('repeater info: a delayed theme redraw preserves the active field and text selection', async () => {
+  async function checkEditorRedraw(routeKey) {
     let release;
     const held = new Promise(resolve => { release = resolve; });
     const theme = url => url.pathname === '/api/config/theme';
@@ -720,7 +720,8 @@ async function until(fn, label) {
       await field.waitFor();
     }
     try {
-      await userA.reload({ waitUntil: 'domcontentloaded' });
+      await userA.goto('about:blank');
+      await userA.goto(BASE + '/#/nodes/' + routeKey, { waitUntil: 'domcontentloaded' });
       await userA.click(riSel + ' [data-ri-edit]');
       await notes.fill('field observations');
       await notes.evaluate(n => n.setSelectionRange(6, 18, 'backward'));
@@ -748,7 +749,49 @@ async function until(fn, label) {
       const cancel = userA.locator(riSel + ' [data-ri-cancel]');
       if (await cancel.isVisible()) await cancel.click();
     }
-  });
+  }
+  for (const routeKey of [rpk, rpk.slice(0, 8)]) {
+    await step('repeater info: delayed redraw preserves focus on a ' + routeKey.length + '-character link',
+      () => checkEditorRedraw(routeKey));
+  }
+
+  for (const status of [200, 503]) {
+    await step('repeater info: late ' + status + ' leaves the current editor and selection alone', async () => {
+      const page = await userA.context().newPage();
+      let release;
+      const hold = new Promise(resolve => { release = resolve; });
+      try {
+        const nodes = (await (await page.request.get(BASE + '/api/nodes?role=repeater&limit=2')).json()).nodes;
+        assert(nodes.length >= 2, 'fixture needs two repeaters');
+        const [first, current] = nodes.map(n => n.public_key);
+        const firstDetail = '/api/nodes/' + first;
+        await page.route(url => url.pathname === firstDetail, async route => {
+          const response = await route.fetch();
+          await hold;
+          await route.fulfill(status === 200 ? { response } : { status, json: { error: 'Unavailable' } });
+        });
+        const requested = page.waitForRequest(req => new URL(req.url()).pathname === firstDetail);
+        await page.goto(BASE + '/#/nodes/' + first, { waitUntil: 'domcontentloaded' });
+        await requested;
+        await page.goto(BASE + '/#/nodes/' + current, { waitUntil: 'domcontentloaded' });
+        await page.click(riSel + ' [data-ri-edit]');
+        const field = page.locator(riSel + ' [name="notes"]');
+        await field.fill('current note');
+        await field.evaluate(n => n.setSelectionRange(0, 7, 'forward'));
+        const title = await page.locator('.node-full-title').textContent();
+        // Join the real requests already in flight and let their render continuations run.
+        const settled = page.evaluate(async path => {
+          await Promise.allSettled([api(path, { ttl: CLIENT_TTL.nodeDetail }), api(path + '/health', { ttl: CLIENT_TTL.nodeDetail })]);
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }, firstDetail);
+        release();
+        await settled;
+        assert(await page.locator('.node-full-title').textContent() === title, 'the earlier node replaced the current title');
+        assert(await field.evaluate(n => n === document.activeElement && n.value === 'current note' &&
+          n.selectionStart === 0 && n.selectionEnd === 7), 'the earlier node replaced the current editor');
+      } finally { release(); await page.close(); }
+    });
+  }
 
   await step('repeater info: A claims after the confirm and the button turns into Unclaim', async () => {
     await userA.click(riSel + ' [data-ri-claim]');
