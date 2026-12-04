@@ -183,12 +183,19 @@ func TestCoreScopeBenchmarkControlProfilesWritePrivateFiles(t *testing.T) {
 func TestCoreScopeBenchmarkControlLateStart(t *testing.T) {
 	startFile := filepath.Join(t.TempDir(), "start.json")
 	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
 		written := make(chan error, 1)
 		go func() {
 			time.Sleep(3 * time.Minute)
-			written <- os.WriteFile(startFile, []byte(`{"mono_ns":42}`), 0600)
+			// run.py publishes the completed JSON document with an atomic rename.
+			err := os.WriteFile(startFile+".tmp", []byte(`{"mono_ns":42}`), 0600)
+			if err == nil {
+				err = os.Rename(startFile+".tmp", startFile)
+			}
+			written <- err
 		}()
-		start, err := benchStart(t.Context(), benchConfig{StartFile: startFile})
+		start, err := benchStart(ctx, benchConfig{StartFile: startFile})
 		if err != nil || start != 42 {
 			t.Errorf("late coordinator barrier: start=%d err=%v", start, err)
 		}
