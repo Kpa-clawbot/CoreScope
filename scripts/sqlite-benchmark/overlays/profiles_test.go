@@ -76,6 +76,29 @@ func benchWaitUntil(ctx context.Context, until int64) error {
 	}
 }
 
+// The controller uses the presence of done.json as its completion barrier.
+func benchPublishProfileMarker(dir string, result any) error {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dir, ".done-*.tmp")
+	if err != nil {
+		return err
+	}
+	_, writeErr := temp.Write(data)
+	if err = errors.Join(writeErr, temp.Close()); err == nil {
+		err = os.Rename(temp.Name(), filepath.Join(dir, "done.json"))
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(temp.Name()))
+	}
+	return nil
+}
+
 func benchProfileWindow(ctx context.Context, c benchConfig) <-chan error {
 	done := make(chan error, 1)
 	if c.ProfileDir == "" {
@@ -111,11 +134,7 @@ func benchProfileWindow(ctx context.Context, c benchConfig) <-chan error {
 		if err != nil {
 			result.Error = err.Error()
 		}
-		data, _ := json.Marshal(result)
-		if writeErr := os.WriteFile(filepath.Join(c.ProfileDir, "done.json"), data, 0600); err == nil {
-			err = writeErr
-		}
-		done <- err
+		done <- errors.Join(err, benchPublishProfileMarker(c.ProfileDir, result))
 		close(done)
 	}()
 	return done
