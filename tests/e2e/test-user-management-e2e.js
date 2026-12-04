@@ -724,14 +724,24 @@ async function until(fn, label) {
       await userA.goto(BASE + '/#/nodes/' + routeKey, { waitUntil: 'domcontentloaded' });
       await userA.click(riSel + ' [data-ri-edit]');
       await notes.fill('field observations');
-      await notes.evaluate(n => n.setSelectionRange(6, 18, 'backward'));
-      const oldNotes = await notes.elementHandle();
+      // Select the current DOM field in one browser task. A locator handle can
+      // already be detached by another startup render before its evaluation.
+      const pendingRedraw = await userA.evaluateHandle(sel => {
+        const field = document.querySelector(sel + ' [name="notes"]');
+        field.focus();
+        field.setSelectionRange(6, 18, 'backward');
+        const refreshed = new Promise(resolve => window.addEventListener('theme-refresh', () => resolve(), { once: true }));
+        return { field, refreshed };
+      }, riSel);
+      const response = userA.waitForResponse(r => theme(new URL(r.url())));
       release();
-      await userA.waitForFunction(old => !old.isConnected, oldNotes);
+      await response;
+      await pendingRedraw.evaluate(state => state.refreshed);
+      await userA.waitForFunction(state => !state.field.isConnected && _themeRefreshTimer === null, pendingRedraw);
       await notes.waitFor();
       const selection = await notes.evaluate(n => [n === document.activeElement, n.selectionStart, n.selectionEnd, n.selectionDirection]);
       await userA.keyboard.insertText('report');
-      assert(await notes.inputValue() === 'field report', 'typed text did not replace the selected notes after redraw');
+      assert(await notes.inputValue() === 'field report', 'typed text did not replace the selected notes after redraw: ' + JSON.stringify(selection));
       assert(JSON.stringify(selection) === JSON.stringify([true, 6, 18, 'backward']), 'restored notes selection: ' + JSON.stringify(selection));
       for (const name of ['heightM', 'status']) {
         const field = userA.locator(riSel + ' [name="' + name + '"]');
@@ -751,11 +761,11 @@ async function until(fn, label) {
     }
   }
   for (const routeKey of [rpk, rpk.slice(0, 8)]) {
-    await step('repeater info: delayed redraw preserves focus on a ' + routeKey.length + '-character link',
+    await step('repeater info: delayed redraw preserves focus (link length ' + routeKey.length + ')',
       () => checkEditorRedraw(routeKey));
   }
 
-  for (const status of [200, 503]) {
+  for (const status of [200, 500]) {
     await step('repeater info: late ' + status + ' leaves the current editor and selection alone', async () => {
       const page = await userA.context().newPage();
       let release;
@@ -764,20 +774,21 @@ async function until(fn, label) {
         const nodes = (await (await page.request.get(BASE + '/api/nodes?role=repeater&limit=2')).json()).nodes;
         assert(nodes.length >= 2, 'fixture needs two repeaters');
         const [first, current] = nodes.map(n => n.public_key);
-        const firstDetail = '/api/nodes/' + first;
-        await page.route(url => url.pathname === firstDetail, async route => {
+        const firstDetail = '/nodes/' + first;
+        await page.route(url => url.pathname === '/api' + firstDetail, async route => {
           const response = await route.fetch();
           await hold;
           await route.fulfill(status === 200 ? { response } : { status, json: { error: 'Unavailable' } });
         });
-        const requested = page.waitForRequest(req => new URL(req.url()).pathname === firstDetail);
+        const requested = page.waitForRequest(req => new URL(req.url()).pathname === '/api' + firstDetail);
         await page.goto(BASE + '/#/nodes/' + first, { waitUntil: 'domcontentloaded' });
         await requested;
         await page.goto(BASE + '/#/nodes/' + current, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => window.SITE_CONFIG?.timestamps && _themeRefreshTimer === null);
         await page.click(riSel + ' [data-ri-edit]');
         const field = page.locator(riSel + ' [name="notes"]');
         await field.fill('current note');
-        await field.evaluate(n => n.setSelectionRange(0, 7, 'forward'));
+        await field.evaluate(n => { n.focus(); n.setSelectionRange(0, 7, 'forward'); });
         const title = await page.locator('.node-full-title').textContent();
         // Join the real requests already in flight and let their render continuations run.
         const settled = page.evaluate(async path => {
