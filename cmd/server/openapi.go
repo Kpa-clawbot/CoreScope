@@ -315,6 +315,7 @@ func routeDescriptions() map[string]routeMeta {
 type openAPISchema struct {
 	Type                 string                   `json:"type"`
 	Format               string                   `json:"format,omitempty"`
+	Pattern              string                   `json:"pattern,omitempty"`
 	Description          string                   `json:"description,omitempty"`
 	Nullable             bool                     `json:"nullable,omitempty"`
 	Enum                 []string                 `json:"enum,omitempty"`
@@ -633,7 +634,7 @@ func componentSchemas() map[string]interface{} {
 					"days":  {Type: "integer", Description: "Lookback after clamping to 1–30 days."},
 					"since": {Type: "string", Format: "date-time", Description: "Inclusive UTC cutoff used to select observations. Retained history and the scan cap can limit the evidence available."},
 				}},
-				"reliable_tokens": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Sorted, unique 2- or 3-byte path prefixes that identify this node."},
+				"reliable_tokens": {Type: "array", Items: &openAPISchema{Type: "string", Pattern: "^([0-9A-F]{2}){1,3}$"}, Description: "Sorted 1-, 2- or 3-byte uppercase hex prefixes that resolve uniquely to this node among relay-capable nodes."},
 				"importance": {Type: "object", Required: []string{"neighbor_degree", "degree_rank", "nodes_with_edges", "relay_observations", "bidirectional_links", "direct_observers"}, Properties: map[string]openAPISchema{
 					"neighbor_degree":     {Type: "integer", Description: "All-time neighbor degree."},
 					"degree_rank":         {Type: "integer", Description: "All-time degree rank. Ties share a rank and zero means unranked."},
@@ -650,8 +651,8 @@ func componentSchemas() map[string]interface{} {
 				"links": {Type: "array", Items: &openAPISchema{Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "we_hear", "they_hear", "bottleneck", "bidir", "distance_km"}, Properties: map[string]openAPISchema{
 					"pubkey": {Type: "string"}, "name": {Type: "string"}, "role": {Type: "string"},
 					"lat": {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
-					"we_hear":     {Type: "integer", Description: "Observations from the neighbor to this node."},
-					"they_hear":   {Type: "integer", Description: "Observations from this node to the neighbor."},
+					"we_hear":     {Type: "integer", Description: "Attributed incoming hop occurrences from this neighbor to the node."},
+					"they_hear":   {Type: "integer", Description: "Attributed outgoing hop occurrences from the node to this neighbor."},
 					"bottleneck":  {Type: "integer", Description: "The smaller directional count."},
 					"bidir":       {Type: "boolean", Description: "Both directions have observations."},
 					"distance_km": {Type: "number", Nullable: true, Description: "Distance between reported positions, or null if either is missing."},
