@@ -3,7 +3,8 @@
  *
  * Needs the fixture server with test-fixtures/mcoimg/e2e-seed.sql applied:
  * #mcoimg-e2e holds a plain message, a 48x22 im3 image, a 16x12 legacy im:
- * image and a damaged im3 that must stay text.
+ * image, a damaged im3 that must stay text, and a 4x4 im3 picture sent as
+ * channel data (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it).
  *
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-mco-image-e2e.js
  */
@@ -47,7 +48,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   await page.goto(CHANNEL_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
-    () => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 2 &&
+    () => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 3 &&
       document.querySelectorAll('.mco-image[data-mco-state="failed"]').length === 1,
     null, { timeout: 15000 });
 
@@ -85,6 +86,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(b.cssW === 192 && b.cssH === 144, 'shown at ' + b.cssW + 'x' + b.cssH);
   });
 
+  await step('picture sent as channel data (GRP_DATA) is drawn (4x4)', async () => {
+    const f = by('Frank');
+    assert(f.state === 'drawn' && f.w === 4 && f.h === 4, JSON.stringify(f));
+    assert(f.opaque === 16, 'opaque pixels ' + f.opaque);
+  });
+
   await step('drawn images are labelled for screen readers', async () => {
     const a = by('Alice');
     assert(a.role === 'img' && /48 by 22/.test(a.label || ''), a.role + ' / ' + a.label);
@@ -118,9 +125,49 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   await step('re-rendering keeps images drawn (cache hit, no extra loads)', async () => {
     await page.evaluate(() => window._channelsRefreshMessagesForTest && window._channelsRefreshMessagesForTest());
-    await page.waitForFunction(() => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 2);
+    await page.waitForFunction(() => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 3);
     const n = await page.evaluate(() => document.querySelectorAll('script[src*="mcoimg"]').length);
     assert(n === 2, 'scripts after re-render: ' + n);
+  });
+
+  // The live feed sends every packet as a 'packet' frame; a GRP_DATA picture
+  // carries the same payload.text a GRP_TXT image does.
+  const livePacket = (hash, payload) => ({
+    type: 'packet',
+    data: { hash, id: 'pkt-' + hash, decoded: { header: { payloadTypeName: 'GRP_DATA' }, payload } },
+  });
+
+  let picText = null;
+  await step('the channel messages API lists the GRP_DATA picture as sender + im3 text', async () => {
+    const res = await page.request.get(BASE + '/api/channels/' + encodeURIComponent('#mcoimg-e2e') + '/messages');
+    assert(res.ok(), 'HTTP ' + res.status());
+    const frank = ((await res.json()).messages || []).find((m) => m.sender === 'Frank');
+    assert(frank && /^im3:/.test(frank.text), JSON.stringify(frank));
+    picText = frank.text;
+  });
+
+  await step('a live GRP_DATA picture joins the open conversation and is drawn', async () => {
+    assert(picText, 'no picture text from the API');
+    await page.evaluate(([pkt]) => window._channelsProcessWSBatchForTest([pkt], []),
+      [livePacket('mcoimg-live-1', {
+        type: 'GRP_DATA', channel: '#mcoimg-e2e', decryptionStatus: 'decrypted',
+        dataType: 288, sender: 'Grace', text: 'Grace: ' + picText,
+      })]);
+    await page.waitForFunction(() => {
+      const el = Array.from(document.querySelectorAll('.ch-msg')).find((m) =>
+        (m.querySelector('.ch-msg-sender') || {}).textContent === 'Grace');
+      return el && el.querySelector('.mco-image[data-mco-state="drawn"] canvas');
+    });
+  });
+
+  await step('live channel data that is not a picture stays out of the conversation', async () => {
+    const before = await page.evaluate(() => document.querySelectorAll('.ch-msg').length);
+    await page.evaluate(([a, b]) => window._channelsProcessWSBatchForTest([a, b], []), [
+      livePacket('mcoimg-live-2', { type: 'GRP_DATA', channel: '#mcoimg-e2e', decryptionStatus: 'decrypted', dataType: 4660, decryptedBlob: '0102' }),
+      livePacket('mcoimg-live-3', { type: 'GRP_DATA', channelHashHex: 'AB', decryptionStatus: 'no_key', text: 'Mallory: im3:g/5WjAL`NA' }),
+    ]);
+    const after = await page.evaluate(() => document.querySelectorAll('.ch-msg').length);
+    assert(after === before, 'messages ' + before + ' -> ' + after);
   });
 
   await step('no page errors', async () => {

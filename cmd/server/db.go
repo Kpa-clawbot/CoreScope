@@ -2265,7 +2265,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 
 	// 1) Total count (after region filter, before pagination).
 	countSQL := `SELECT COUNT(*) FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter
+		WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)` + regionFilter
 	countArgs := []interface{}{channelHash}
 	countArgs = append(countArgs, regionArgs...)
 	var total int
@@ -2295,14 +2295,14 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	pageSQL := `SELECT t.id,
 		COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
 		FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5
+		WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)
 		ORDER BY latest_obs_epoch DESC, t.id DESC
 		LIMIT ? OFFSET ?`
 	if len(regionCodes) > 0 {
 		pageSQL = `SELECT t.id,
 			COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
 			FROM transmissions t
-			WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter + `
+			WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)` + regionFilter + `
 			ORDER BY latest_obs_epoch DESC, t.id DESC
 			LIMIT ? OFFSET ?`
 	}

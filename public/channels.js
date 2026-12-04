@@ -1475,7 +1475,14 @@
 
     function processWSBatch(msgs, selectedRegions) {
       var dominated = msgs.filter(function (m) {
-        return m.type === 'message' || (m.type === 'packet' && m.data?.decoded?.header?.payloadTypeName === 'GRP_TXT');
+        if (m.type === 'message') return true;
+        if (m.type !== 'packet') return false;
+        var typeName = m.data?.decoded?.header?.payloadTypeName;
+        // GRP_DATA: an MCOimg picture sent as channel data, which the
+        // ingestor gives the text/sender of a chat image (mcoimg.go). Other
+        // channel data has no text and stays out of the conversation.
+        return typeName === 'GRP_TXT' ||
+          (typeName === 'GRP_DATA' && m.data?.decoded?.payload?.decryptionStatus === 'decrypted' && !!m.data?.decoded?.payload?.text);
       });
       if (!dominated.length) return;
 
