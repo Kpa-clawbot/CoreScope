@@ -109,6 +109,9 @@ func TestKnownObserverDirectionsKeepTheirOwnEvidence(t *testing.T) {
 				if n == 0 && (id != firstID || dir != first) {
 					t.Errorf("first report changed: id=%d direction=%q", id, dir)
 				}
+				if n == 1 && (id == firstID || dir != other) {
+					t.Errorf("second report did not keep its own ID and direction: id=%d direction=%q", id, dir)
+				}
 				switch dir {
 				case "tx":
 					if raw != "0e01aa01020304" || snr.Valid || radio.Valid {

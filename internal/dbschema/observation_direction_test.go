@@ -1,6 +1,11 @@
 package dbschema
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	sqlite3 "github.com/mattn/go-sqlite3"
+)
 
 func TestObservationDirectionIndexUpgrade(t *testing.T) {
 	db := observationsDB(t)
@@ -8,6 +13,36 @@ func TestObservationDirectionIndexUpgrade(t *testing.T) {
 		INSERT INTO observations(id,transmission_id,observer_idx,path_json,direction,raw_hex,timestamp)
 		VALUES (7,1,2,'[]','tx','old',123)`); err != nil {
 		t.Fatal(err)
+	}
+	// Deny the new index after the old index was dropped. The next start
+	// must see the committed old key and original row, and retry the swap.
+	blockCreate := func(block bool) {
+		t.Helper()
+		conn, err := db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.Raw(func(driver any) error {
+			driver.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(op int, _, _, _ string) int {
+				if block && op == sqlite3.SQLITE_CREATE_INDEX {
+					return sqlite3.SQLITE_DENY
+				}
+				return sqlite3.SQLITE_OK
+			})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const insert = `INSERT INTO observations(transmission_id,observer_idx,path_json,direction) VALUES(1,2,'[]',?)`
+	blockCreate(true)
+	if err := ensureObservationsDedupIndex(db, t.Logf); err == nil {
+		t.Fatal("upgrade succeeded with CREATE INDEX denied")
+	}
+	blockCreate(false)
+	if _, err := db.Exec(insert, "rx"); !isConstraintViolation(err) {
+		t.Fatalf("rollback lost original unique index: %v", err)
 	}
 	if err := ensureObservationsDedupIndex(db, t.Logf); err != nil {
 		t.Fatal(err)
@@ -22,7 +57,6 @@ func TestObservationDirectionIndexUpgrade(t *testing.T) {
 	if err := db.QueryRow("PRAGMA schema_version").Scan(&after); err != nil || before != after {
 		t.Fatalf("repeated startup changed the schema: %d -> %d, %v", before, after, err)
 	}
-	const insert = `INSERT INTO observations(transmission_id,observer_idx,path_json,direction) VALUES(1,2,'[]',?)`
 	if _, err := db.Exec(insert, "rx"); err != nil {
 		t.Fatalf("upgraded index rejected opposite direction: %v", err)
 	}
