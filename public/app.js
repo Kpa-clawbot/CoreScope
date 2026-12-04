@@ -1194,6 +1194,66 @@ function debouncedOnWS(fn, ms) {
   return handler; // caller stores this to pass to offWS() in destroy
 }
 
+/* Throttled background refresher — for "something changed, re-fetch eventually" triggers
+ * such as ADVERT packets on the WebSocket feed. Each refresh can be large (the Map page
+ * re-fetches every node: ~1 MB on a busy mesh), and adverts arrive every few seconds, so
+ * reacting to each one made a single open tab pull several GB a day.
+ *
+ * Unlike createVisibleThrottle() (which drops calls that come too soon), a request is never
+ * lost: it runs at the end of the interval, or when a hidden tab becomes visible again, so
+ * the last advert of a burst still shows up.
+ *
+ *  - request(): ask for a refresh. Requests are merged; refresh() runs at most once per
+ *    minIntervalMs (counted from the last run, or from creation — the page has just loaded).
+ *  - Hidden tab (document.hidden): nothing is fetched; the request is remembered and
+ *    onVisible() runs it once the tab is shown again (call it from 'visibilitychange').
+ *  - Never overlaps: a request during a running refresh is queued behind it.
+ *  - cancel(): drop any pending request (page destroy).
+ *
+ * opts: minIntervalMs (default 5 min), and for tests: now, isHidden, setTimeout, clearTimeout.
+ */
+function createThrottledRefresher(refresh, opts) {
+  opts = opts || {};
+  const minMs = typeof opts.minIntervalMs === 'number' ? opts.minIntervalMs : 5 * 60 * 1000;
+  const now = opts.now || function () { return Date.now(); };
+  const isHidden = opts.isHidden || function () { return typeof document !== 'undefined' && document.hidden === true; };
+  const setT = opts.setTimeout || setTimeout;
+  const clearT = opts.clearTimeout || clearTimeout;
+  let lastRun = now();
+  let timer = null;
+  let dirty = false;
+  let running = false;
+  let cancelled = false;
+
+  function run() {
+    timer = null;
+    if (cancelled || !dirty) return;
+    if (isHidden()) return;            // stays dirty; onVisible() picks it up
+    dirty = false;
+    running = true;
+    lastRun = now();
+    let p;
+    try { p = Promise.resolve(refresh()); } catch (e) { p = Promise.reject(e); }
+    return p.catch(function (e) { console.warn('[refresh] failed:', e); })
+      .then(function () {
+        running = false;
+        if (dirty && !cancelled) schedule();
+      });
+  }
+
+  function schedule() {
+    if (timer || running || cancelled || isHidden()) return;
+    timer = setT(run, Math.max(0, lastRun + minMs - now()));
+  }
+
+  return {
+    request: function () { if (cancelled) return; dirty = true; schedule(); },
+    onVisible: function () { if (dirty) schedule(); },
+    cancel: function () { cancelled = true; dirty = false; if (timer) clearT(timer); timer = null; },
+    _state: function () { return { dirty: dirty, running: running, scheduled: !!timer, lastRun: lastRun }; },
+  };
+}
+
 // --- Router ---
 const pages = {};
 

@@ -351,6 +351,7 @@ async function makePage(opts) {
     escapeHtml: (s) => (s == null ? '' : String(s)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
     timeAgo: () => 'now', truncate: (s) => s,
     onWS: () => {}, offWS: () => {}, debouncedOnWS: (fn) => fn,
+    createThrottledRefresher: () => ({ request() {}, onVisible() {}, cancel() {} }),
     localStorage: { getItem: k => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = String(v); }, removeItem: k => { delete stored[k]; } },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
