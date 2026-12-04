@@ -108,7 +108,7 @@ async function getJson(page, url) {
     bidir: l.we_hear > 0 && l.they_hear > 0, bottleneck: Math.min(l.we_hear, l.they_hear) }));
   await withReachRoute((_, url) => {
     const days = Number(new URL(url).searchParams.get('days'));
-    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: ['ABCD'],
+    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: [pk.slice(0, 2).toUpperCase()],
       links: days === 1 ? [links[3]] : links, window: { days } } };
   }, async (p, seen) => {
     await p.addInitScript(() => localStorage.setItem('meshcore-distance-unit', 'mi'));
@@ -122,7 +122,11 @@ async function getJson(page, url) {
     }
     await expectDistance('0 ft');
     const explanation = p.locator('.nq-note');
-    if (!(await explanation.isVisible()) || !/reported positions/i.test(await explanation.innerText())) {
+    const note = await explanation.innerText();
+    if (!note.includes('1, 2 or 3 bytes') || !note.includes('single known relay')) {
+      throw new Error('the Reach explanation must include unique one-byte matches: ' + note);
+    }
+    if (!(await explanation.isVisible()) || !/reported positions/i.test(note)) {
       throw new Error('the distance source should be readable without hovering');
     }
     await p.check('#nqIncoming');
