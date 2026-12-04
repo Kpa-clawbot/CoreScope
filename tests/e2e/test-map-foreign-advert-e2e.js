@@ -189,6 +189,50 @@ async function scenario(browser, width, theme) {
       assert.deepEqual(await heat(), positioned, 'ordinary heat also excludes the missing-fix sentinel');
     } finally { nodes = original; }
   });
+  if (theme === 'light') {
+    const nav = await browser.newPage({ viewport: { width, height: 900 } });
+    const rows = [[51.48, 0], [0, -78.5], [0, 0], [91, 20]].map(([lat, lon], i) => ({
+      ...nodes[i], lat, lon, observer_id: i === 0 ? 'axis-rx' : null,
+    }));
+    const receivers = [
+      { id: 'axis-rx', iata: 'AAA', lat: 10, lon: 10 },
+      { id: 'equator-rx', iata: 'BBB', lat: 0, lon: -20 },
+      { id: 'unknown-rx', iata: 'CCC', lat: 0, lon: 0 },
+    ];
+    try {
+      await nav.addInitScript(() => localStorage.setItem('meshcore-map-clustering', 'false'));
+      await nav.route('**/api/**', route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === '/api/nodes') return route.fulfill({ json: { nodes: rows, total: rows.length, has_more: false } });
+        if (path === '/api/observers') return route.fulfill({ json: { observers: receivers } });
+        return serveApi(route);
+      });
+      await nav.goto(BASE + '/#/map?node=' + keys[0], { waitUntil: 'domcontentloaded' });
+      await nav.waitForSelector('#leaflet-map[data-loaded="true"]');
+      await step(width + 'px: a shared prime-meridian node opens its popup', async () => {
+        await nav.locator('.leaflet-popup h3', { hasText: rows[0].name }).waitFor({ timeout: 4000 });
+        assert.equal(await nav.evaluate(() => window.__mc_map.getZoom()), 14);
+      });
+      await step(width + 'px: region jumps use valid node and observer positions on either axis', async () => {
+        const bounds = await nav.evaluate(() => {
+          const map = window.__mc_map, result = [];
+          const original = map.fitBounds;
+          map.fitBounds = function (b, options) {
+            result.push([b.getSouth(), b.getWest(), b.getNorth(), b.getEast()]);
+            return original.call(this, b, { ...options, animate: false });
+          };
+          try {
+            for (const button of document.querySelectorAll('#mcJumps button')) button.click();
+          } finally { map.fitBounds = original; }
+          return result;
+        });
+        assert.deepEqual(bounds, [[51.48, 0, 51.48, 0], [0, -20, 0, -20], [0, -78.5, 51.48, 0]]);
+        assert.match(await nav.locator('label[for="mcRole_observer"]').innerText(), /\(2\)/);
+        assert.equal(await nav.evaluate(() => Object.values(window.__mc_map._layers)
+          .some(layer => layer._nodeKey === 'equator-rx')), true);
+      });
+    } finally { await nav.close(); }
+  }
   if (width === 1280 && theme === 'light') {
     const card = page.locator('.analytics-stat-card').filter({ hasText: 'Nodes with a past foreign advert' });
     const link = card.getByRole('link', { name: /map/i });

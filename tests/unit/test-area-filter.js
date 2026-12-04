@@ -223,6 +223,11 @@ console.log('\n=== shared view area ===');
   const { AF, ctx, storage } = buildCtx({ storageValue: 'east' });
   const view = makeDomContainer();
   ctx.fetch = async () => ({ ok: false, json: async () => [] });
+  await AF.init(view);
+  test('a failed catalogue load names the saved area that still narrows the query', () => {
+    assert.match(view.textContent, /east/);
+    assert.equal(AF.areaQueryString(), '&area=east');
+  });
   await AF.init(view, 'west');
   test('a failed catalogue load reports unavailable filtering and preserves the saved area', () => {
     assert.equal(storage['meshcore-area-filter'], 'east');
