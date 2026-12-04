@@ -141,7 +141,6 @@ test('only real measurements publish the benchmark check name', () => {
 const checkout = step('Checkout the exact harness');
 assert.equal(value(checkout, 'persist-credentials', 10), 'false');
 assert.equal(value(checkout, 'fetch-depth', 10), '0');
-assert(value(checkout, 'ref', 10).includes('harness_sha'));
 const guard = value(step('Verify exact refs and workflow source'), 'run', 8);
 assert(guard.includes('WORKFLOW_SHA') && guard.includes('EVENT_SHA') && guard.includes('git diff --quiet'), 'executed workflow is not pinned');
 let bash = process.env.BASH_PATH || 'bash';
@@ -150,41 +149,68 @@ if (process.platform === 'win32' && !process.env.BASH_PATH) {
   const found = path.resolve(git.stdout.trim(), '../../../bin/bash.exe');
   if (fs.existsSync(found)) bash = found;
 }
-function sourceGuard({ checkout = H, matches = true, candidate = B, forkHasBaseline = true } = {}) {
-  const stub = `
-    git() {
-      case "$1" in
-        rev-parse)
-          if [ "$2" = HEAD ]; then echo "$ACTUAL_HEAD"; else
-            [ "$2" != "$BASELINE_SHA^{commit}" ] || [ "$HAS_BASELINE" = true ] || return 1
-            echo "\${2%\\^\\{commit\\}}"
-          fi ;;
-        cat-file) [ "$HAS_BASELINE" = true ] ;;
-        fetch)
-          if [[ "$HAS_BASELINE" = false && " $* " == *" $BASELINE_SHA "* ]]; then
-            [[ " $* " == *" $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git "* ]] || return 1
-            HAS_BASELINE=true
-          fi ;;
-        diff) [ "$MATCHES" = true ] ;;
-        *) return 99 ;;
-      esac
-    }
-  `;
-  return spawnSync(bash, ['--noprofile', '--norc'], { input: stub + guard, encoding: 'utf8', env: { ...process.env,
-    BASELINE_SHA: A, CANDIDATE_SHA: candidate, HARNESS_SHA: H, EVENT_SHA: 'd'.repeat(40), WORKFLOW_SHA: 'e'.repeat(40),
-    ACTUAL_HEAD: checkout, MATCHES: String(matches), HAS_BASELINE: String(forkHasBaseline),
-    GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'example/project' } });
-}
-const goodGuard = sourceGuard();
-assert.equal(goodGuard.status, 0, goodGuard.stderr);
-assert.notEqual(sourceGuard({ checkout: A }).status, 0, 'wrong harness checkout accepted');
-assert.notEqual(sourceGuard({ matches: false }).status, 0, 'mismatched workflow accepted');
-assert.notEqual(sourceGuard({ candidate: 'master' }).status, 0, 'mutable candidate accepted by execution guard');
-test('the exact comparison baseline can exist only on the upstream repository', () => {
-  const result = sourceGuard({ forkHasBaseline: false });
+function git(cwd, ...args) {
+  const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-C', cwd, ...args], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+test('fork and upstream can each supply independent exact source refs', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-ci-refs-'));
+  try {
+    const source = path.join(base, 'source');
+    fs.mkdirSync(source);
+    git(source, 'init', '-q');
+    for (const remote of ['fork', 'upstream']) git(base, 'init', '-q', '--bare', remote + '.git');
+    const workflowFile = '.github/workflows/sqlite-benchmark.yml';
+    fs.mkdirSync(path.dirname(path.join(source, workflowFile)), { recursive: true });
+    fs.writeFileSync(path.join(source, workflowFile), 'reviewed workflow\n');
+    git(source, 'add', '--', workflowFile);
+    git(source, 'commit', '-qm', 'event');
+    const event = git(source, 'rev-parse', 'HEAD');
+    git(source, 'push', '-q', '../fork.git', 'HEAD:refs/heads/event');
+    function publish(remote, label, changedWorkflow = false) {
+      git(source, 'checkout', '-q', '--detach', event);
+      if (changedWorkflow) {
+        fs.writeFileSync(path.join(source, workflowFile), 'different workflow\n');
+        git(source, 'add', '--', workflowFile);
+      }
+      git(source, 'commit', '-q', '--allow-empty', '-m', label);
+      const sha = git(source, 'rev-parse', 'HEAD');
+      git(source, 'push', '-q', '../' + remote + '.git', 'HEAD:refs/heads/' + label);
+      return sha;
+    }
+    const upstream = ['base', 'candidate', 'harness'].map(s => publish('upstream', s));
+    const fork = ['base', 'candidate', 'harness'].map(s => publish('fork', 'fork-' + s));
+    const workflowSha = publish('upstream', 'merge');
+    const badWorkflow = publish('upstream', 'different', true);
+    const remoteURL = require('node:url').pathToFileURL(base).href;
+    let attempts = 0;
+    function runGuard(refs, expectedWorkflow = workflowSha) {
+      const local = path.join(base, 'checkout-' + ++attempts);
+      git(base, 'clone', '-q', '--no-local', '--single-branch', '--branch', 'event', 'fork.git', local);
+      git(local, 'checkout', '-q', '--detach', event);
+      const result = spawnSync(bash, ['--noprofile', '--norc'], { cwd: local, input: guard,
+        encoding: 'utf8', env: { ...process.env, BASELINE_SHA: refs[0], CANDIDATE_SHA: refs[1],
+          HARNESS_SHA: refs[2], EVENT_SHA: event, WORKFLOW_SHA: expectedWorkflow,
+          GITHUB_SERVER_URL: remoteURL, GITHUB_REPOSITORY: 'upstream' } });
+      if (result.status === 0) {
+        assert.equal(git(local, 'rev-parse', 'HEAD'), refs[2], 'benchmark must execute the exact harness');
+        for (const sha of refs) assert.equal(git(local, 'rev-parse', sha + '^{commit}'), sha);
+      }
+      return result;
+    }
+    for (const refs of [upstream, fork, [upstream[0], fork[1], upstream[2]]]) {
+      const result = runGuard(refs);
+      assert.equal(result.status, 0, result.stderr);
+    }
+    assert.notEqual(runGuard(fork, badWorkflow).status, 0, 'mismatched workflow accepted');
+    assert.notEqual(runGuard([fork[0], 'master', fork[2]]).status, 0, 'mutable candidate accepted');
+    assert.notEqual(runGuard([fork[0], '0'.repeat(40), fork[2]]).status, 0, 'unavailable candidate accepted');
+    assert.equal(value(checkout, 'ref', 10), '${{ github.event.pull_request.head.sha || github.sha }}');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
-console.log('PASS actual shell guard rejects mismatched source and mutable refs');
 
 const run = value(step('Run bounded smoke and selected profile'), 'run', 8);
 for (const flag of ['--baseline-sha "$BASELINE_SHA"', '--candidate-sha "$CANDIDATE_SHA"', '--harness-sha "$HARNESS_SHA"']) assert(run.includes(flag), 'missing independent ref ' + flag);

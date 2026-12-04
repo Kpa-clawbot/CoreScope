@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -147,4 +148,24 @@ func TestCoreScopeBenchmarkControlProfilesWritePrivateFiles(t *testing.T) {
 	if err := <-benchProfileWindow(benchConfig{}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A diagnostic server starts before background loading and cold SQL queries.
+// The coordinator owns those timeouts and publishes the common measurement clock later.
+func TestCoreScopeBenchmarkControlLateStart(t *testing.T) {
+	startFile := filepath.Join(t.TempDir(), "start.json")
+	synctest.Test(t, func(t *testing.T) {
+		written := make(chan error, 1)
+		go func() {
+			time.Sleep(3 * time.Minute)
+			written <- os.WriteFile(startFile, []byte(`{"mono_ns":42}`), 0600)
+		}()
+		start, err := benchStart(benchConfig{StartFile: startFile})
+		if err != nil || start != 42 {
+			t.Errorf("late coordinator barrier: start=%d err=%v", start, err)
+		}
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
+	})
 }

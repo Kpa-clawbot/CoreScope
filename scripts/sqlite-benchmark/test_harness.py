@@ -37,6 +37,91 @@ class MemoryPeakFile(io.BytesIO):
 
 
 class HarnessTests(unittest.TestCase):
+    def test_required_budget_rejects_missing_delegation(self):
+        self.assertFalse(bench.Budget(None, False).info["enforced"])
+        with self.assertRaisesRegex(ValueError, "delegated|cgroup"):
+            bench.Budget(None, True)
+
+    def test_large_smoke_rejects_missing_limit_before_host_preflight(self):
+        with mock.patch.dict(bench.os.environ, clear=True), self.assertRaisesRegex(ValueError, "delegated|cgroup"):
+            bench.main(["--baseline-sha", "1" * 40, "--candidate-sha", "2" * 40, "--harness-sha", "3" * 40,
+                        "--corpus", "L", "--profile", "smoke", "--pairs", "1", "--output", "corescope-bench-test"])
+
+    def test_early_manifest_failure_releases_owned_budget(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as patches:
+            root = pathlib.Path(tmp) / "corescope-bench-manifest-error"
+            budget = mock.Mock(path=None, info={"enforced": False})
+            patches.enter_context(mock.patch.object(bench.sys, "platform", "linux"))
+            for name, value in (("geteuid", 1000), ("sched_getaffinity", {0, 1, 2, 3}), ("sysconf", 1048576)):
+                patches.enter_context(mock.patch.object(bench.os, name, return_value=value, create=True))
+            for name in ("capacity_preflight", "verify_harness"):
+                patches.enter_context(mock.patch.object(bench, name, return_value={}))
+            patches.enter_context(mock.patch.object(bench.shutil, "which", return_value="tool"))
+            patches.enter_context(mock.patch.object(bench, "command", return_value="go version go1.27.2"))
+            patches.enter_context(mock.patch.object(bench, "Budget", return_value=budget))
+            patches.enter_context(mock.patch.object(bench, "write_json", side_effect=OSError("manifest write failed")))
+            with self.assertRaisesRegex(OSError, "manifest write failed"):
+                bench.main(["--baseline-sha", "1" * 40, "--candidate-sha", "2" * 40, "--harness-sha", "3" * 40,
+                            "--corpus", "S", "--profile", "smoke", "--pairs", "1", "--output", str(root)])
+            budget.close.assert_called_once_with()
+
+    def test_ready_barrier_only_labels_unsuccessful_workers_as_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workers = []
+            for name, code in (("replay", 0), ("client", 9)):
+                log = root / (name + ".log")
+                log.write_text("benchmark fixture")
+                workers.append(types.SimpleNamespace(poll=lambda code=code: code, returncode=code,
+                                                     bench_log=types.SimpleNamespace(name=log)))
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                bench.wait_file(root / "not-ready", workers)
+            self.assertFalse((root / "failure-replay.json").exists())
+            self.assertEqual(json.loads((root / "failure-client.json").read_text())["exit_code"], 9)
+
+    def test_resource_summary_distinguishes_phase_sample_max_from_kernel_high_water(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            run = root / "pair-00/baseline"
+            run.mkdir(parents=True)
+            (run / "resources.csv").write_text(
+                "phase,cgroup_memory_bytes,cgroup_memory_peak_bytes\n"
+                "startup,12,30\nmixed,10,40\nmixed,18,41\n")
+            bench.summarize(root)
+            with (root / "summary-resources.csv").open() as stream:
+                rows = {row["phase"]: row for row in csv.DictReader(stream)}
+            self.assertEqual(rows["mixed"]["sampled_cgroup_memory_max_bytes"], "18")
+            self.assertEqual(rows["mixed"]["cgroup_high_water_bytes"], "41")
+            self.assertEqual(rows["startup"]["cgroup_high_water_bytes"], "30")
+
+    def test_pair_sources_retire_only_after_both_legs_and_provenance_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            runtime = root / ".runtime"
+            runtime.mkdir()
+            canonical = runtime / "corpus.sqlite"
+            canonical.write_bytes(b"canonical")
+            for pair in range(5):
+                source = runtime / f"pair-{pair:02d}.sqlite"
+                source.write_bytes(bytes([pair]))
+                original = bench.sha256(source)
+                record = root / f"pair-{pair:02d}" / "corpus-offset.json"
+                bench.write_json(record, {"sha256": original})
+                events = runtime / f"pair-{pair:02d}-events.jsonl"
+                events.write_bytes(b"events")
+                for variant in ("baseline", "candidate"):
+                    for name in ("startup.json", "startup-hot1.json"):
+                        bench.write_json(record.parent / variant / name, {"health": {"loadedTx": 3, "loadedObs": 4}})
+                source.write_bytes(b"changed")
+                with self.assertRaisesRegex(RuntimeError, "source database changed"):
+                    bench.verify_completed_pair(root, pair, events, bench.sha256(events))
+                self.assertTrue(source.exists())
+                source.write_bytes(bytes([pair]))
+                bench.verify_completed_pair(root, pair, events, bench.sha256(events))
+                self.assertEqual(json.loads(record.read_text())["sha256"], original)
+                self.assertFalse(list(runtime.glob("pair-*.sqlite")))
+                self.assertEqual(canonical.read_bytes(), b"canonical")
+
     def test_default_common_rate_and_emitted_worker_configs(self):
         parse = bench.argparse.ArgumentParser.parse_args
         for extra, expected_rate in (([], 50), (["--ingest-rate", "100"], 100)):
