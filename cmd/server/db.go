@@ -894,11 +894,12 @@ func (db *DB) groupedPacketSelectSQL(where string) string {
 		observerID, observerName = "obs.id", "obs.name"
 		observerJoin = "obs.idx = o.observer_idx"
 		iataJoin = "obi.idx = oi.observer_idx"
-		// idx_observations_tx_ts can seek the newest epoch directly. If it
-		// cannot be formatted, retain the old MAX of all valid timestamps;
-		// an out-of-range stored value must not mask another reception.
+		// The covering index can seek the newest numeric epoch. SQLite ranks
+		// text and BLOB values above numbers, so imported storage classes and
+		// unformattable epochs need the MAX of the normalized timestamps.
 		latest = `COALESCE(
-			(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(oi.timestamp), 'unixepoch')
+			(SELECT CASE WHEN typeof(MAX(oi.timestamp)) IN ('integer','real')
+			             THEN strftime('%Y-%m-%dT%H:%M:%fZ', MAX(oi.timestamp), 'unixepoch') END
 			 FROM observations oi WHERE oi.transmission_id = t.id AND oi.timestamp >= 0),
 			(SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', oi.timestamp, 'unixepoch'))
 			 FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen)`
