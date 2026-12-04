@@ -1399,7 +1399,7 @@
     msgEl.addEventListener('scroll', () => {
       const atBottom = msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight < 60;
       autoScroll = atBottom;
-      document.getElementById('chScrollBtn').classList.toggle('hidden', atBottom);
+      document.getElementById('chScrollBtn')?.classList.toggle('hidden', atBottom); // gone once the view is torn down
     });
     document.getElementById('chScrollBtn').addEventListener('click', scrollToBottom);
 
