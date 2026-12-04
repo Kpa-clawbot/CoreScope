@@ -1836,7 +1836,7 @@
       // If navigated with ?node=PUBKEY, center on and highlight that node
       if (targetNodeKey) {
         const targetNode = nodes.find(n => n.public_key === targetNodeKey);
-        if (targetNode && targetNode.lat && targetNode.lon) {
+        if (isMappableNode(targetNode, false)) {
           map.setView([targetNode.lat, targetNode.lon], 14);
           // Delay popup open slightly — Leaflet needs the map to settle after setView
           setTimeout(() => {
@@ -1893,7 +1893,7 @@
     if (!el) return;
     el.innerHTML = '';
     const nodePubkeys = new Set(nodes.map(n => (n.public_key || '').toLowerCase()));
-    const obsCount = observers.filter(o => o.lat && o.lon && !(o.id && nodePubkeys.has(o.id.toLowerCase()))).length;
+    const obsCount = observers.filter(o => isMappableNode(o, false) && !(o.id && nodePubkeys.has(o.id.toLowerCase()))).length;
     const roles = ['repeater', 'companion', 'room', 'sensor', 'observer'];
     const shapeMap = { repeater: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-diamond"/></svg>', companion: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg>', room: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-square-fill"/></svg>', sensor: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-triangle"/></svg>', observer: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg>' };
 
@@ -2003,17 +2003,17 @@
     // Find observers in this region, then find nodes seen by those observers
     const regionObserverIds = new Set(observers.filter(o => o.iata === iata).map(o => o.id || o.observer_id));
     // Filter nodes that have location; prefer nodes associated with region observers
-    let regionNodes = nodes.filter(n => n.lat && n.lon && n.observer_id && regionObserverIds.has(n.observer_id));
+    let regionNodes = nodes.filter(n => isMappableNode(n, false) && n.observer_id && regionObserverIds.has(n.observer_id));
     // Fallback: if observers don't link to nodes, use observers' own locations
     if (regionNodes.length === 0) {
-      const obsWithLoc = observers.filter(o => o.iata === iata && o.lat && o.lon);
+      const obsWithLoc = observers.filter(o => o.iata === iata && isMappableNode(o, false));
       if (obsWithLoc.length > 0) {
         const bounds = L.latLngBounds(obsWithLoc.map(o => [o.lat, o.lon]));
         map.fitBounds(bounds.pad(0.5), { padding: [40, 40], maxZoom: 12 });
         return;
       }
       // Final fallback: fit all nodes
-      regionNodes = nodes.filter(n => n.lat && n.lon);
+      regionNodes = nodes.filter(n => isMappableNode(n, false));
     }
     if (regionNodes.length === 0) return;
     const bounds = L.latLngBounds(regionNodes.map(n => [n.lat, n.lon]));
@@ -2230,7 +2230,7 @@
     // the map; see observerLayerShown.
     if (observerLayerShown(filters)) {
       for (const obs of observers) {
-        if (!obs.lat || !obs.lon) continue;
+        if (!isMappableNode(obs, false)) continue;
         // Skip observers whose pubkey matches a displayed node — they're shown as combined markers
         if (obs.id && displayedNodePubkeys.has(obs.id.toLowerCase())) continue;
         const icon = makeMarkerIcon('observer');
@@ -2422,7 +2422,7 @@
   }
 
   function fitBounds() {
-    const nodesWithLoc = nodes.filter(n => n.lat && n.lon && filters[n.role || 'companion']);
+    const nodesWithLoc = nodes.filter(n => isMappableNode(n, false) && filters[n.role || 'companion']);
     if (nodesWithLoc.length === 0) return;
     if (nodesWithLoc.length === 1) {
       map.setView([nodesWithLoc[0].lat, nodesWithLoc[0].lon], 10);

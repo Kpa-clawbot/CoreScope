@@ -141,7 +141,8 @@
     if (!loaded) {
       release(container);
       container.style.display = '';
-      container.textContent = viewArea === undefined ? 'Area filter unavailable.' : 'Area filter unavailable. Showing all areas.';
+      var active = getSelected();
+      container.textContent = active ? 'Area filter unavailable. Showing saved area “' + active + '”.' : 'Area filter unavailable. Showing all areas.';
       return false;
     }
     var key = viewArea === undefined ? _selected : viewArea;
