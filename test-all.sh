@@ -263,6 +263,9 @@ node tests/unit/test-map-vector.js
 node tests/unit/test-map-overlays-vector.js
 node tests/unit/test-map-tile-pin.js
 node tests/unit/test-map-ducting.js
+node tests/unit/test-mco-image.js
+node tests/unit/test-mco-image-live-feed.js
+node tests/unit/test-mco-image-v4.js
 node tests/unit/test-issue-2444-secondary-map-tile-sync.js
 node tests/unit/test-issue-2461-stale-detail-load.js
 

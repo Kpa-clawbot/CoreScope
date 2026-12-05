@@ -6097,10 +6097,17 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		Sender          string      `json:"sender"`
 		SenderTimestamp interface{} `json:"sender_timestamp"`
 		PathLen         int         `json:"path_len"`
+		// GRP_DATA: MCOimg pictures sent as channel data carry the same
+		// channel/text/sender as a CHAN message (ingestor mcoimg.go).
+		DecryptionStatus string `json:"decryptionStatus"`
 	}
 
-	grpTxts := s.byPayloadType[5]
-	for _, tx := range grpTxts {
+	channelTxs := s.byPayloadType[5]
+	if pics := s.byPayloadType[6]; len(pics) > 0 {
+		// Order is settled by the timestamp sort below.
+		channelTxs = append(append(make([]*StoreTx, 0, len(channelTxs)+len(pics)), channelTxs...), pics...)
+	}
+	for _, tx := range channelTxs {
 		if regionObs != nil {
 			match := false
 			for _, obs := range tx.Observations {
@@ -6122,7 +6129,9 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) != nil {
 			continue
 		}
-		if decoded.Type != "CHAN" {
+		isPicture := decoded.Type == "GRP_DATA" && decoded.DecryptionStatus == "decrypted" &&
+			decoded.Channel != "" && decoded.Text != ""
+		if decoded.Type != "CHAN" && !isPicture {
 			continue
 		}
 		ch := decoded.Channel

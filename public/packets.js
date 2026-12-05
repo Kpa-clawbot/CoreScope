@@ -3366,12 +3366,20 @@
     return (key && window.HopResolver && HopResolver.nodeForKey) ? HopResolver.nodeForKey(key) : null;
   }
 
+  // MCOimg chat pictures (public/mco-image.js) read "Sender: [Image]" in
+  // one-line previews instead of their Base91 text.
+  function mcoLabel(text) {
+    return (typeof window !== 'undefined' && window.CSMcoImage && typeof text === 'string')
+      ? window.CSMcoImage.labelText(text) : text;
+  }
+
   function getDetailPreview(decoded) {
     if (!decoded) return '';
     // Channel messages (GRP_TXT) — show channel name and message text
     if (decoded.type === 'CHAN' && decoded.text) {
       const ch = decoded.channel ? `<span class="chan-tag">${escapeHtml(decoded.channel)}</span> ` : '';
-      const t = decoded.text.length > 80 ? decoded.text.slice(0, 80) + '…' : decoded.text;
+      const text = mcoLabel(decoded.text);
+      const t = text.length > 80 ? text.slice(0, 80) + '…' : text;
       return `${ch}<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> ${escapeHtml(t)}`;
     }
     // Advertisements — show node name and role
@@ -3404,6 +3412,13 @@
       if (decoded.decryptionStatus === 'decrypted' && decoded.dataType != null && !decoded.error) {
         const dt = Number(decoded.dataType).toString(16).padStart(4, '0').toUpperCase();
         const dl = decoded.dataLen != null ? Number(decoded.dataLen) : 0;
+        // An MCOimg picture sent as channel data carries the text the
+        // ingestor gave it (cmd/ingestor/mcoimg.go): show its label, not hex.
+        const picture = decoded.text ? mcoLabel(decoded.text) : '';
+        if (picture && picture !== decoded.text) {
+          const ch = decoded.channel ? ` <span class="chan-tag">${escapeHtml(decoded.channel)}</span>` : '';
+          return `${prefix}${ch} <span class="muted">type=0x${dt} len=${dl}</span> ${escapeHtml(picture)}`;
+        }
         const blob = decoded.decryptedBlob || '';
         const blobBlock = blob ? ` <code>${escapeHtml(blob.length > 32 ? blob.slice(0, 32) + '…' : blob)}</code>` : '';
         return `${prefix} <span class="muted">type=0x${dt} len=${dl}</span>${blobBlock}`;
@@ -3483,7 +3498,10 @@
       return `${icon} ${escapeHtml(subtype)}${tail}`;
     }
     // Companion bridge text
-    if (decoded.text) return escapeHtml(decoded.text.length > 80 ? decoded.text.slice(0, 80) + '…' : decoded.text);
+    if (decoded.text) {
+      const text = mcoLabel(decoded.text);
+      return escapeHtml(text.length > 80 ? text.slice(0, 80) + '…' : text);
+    }
     // Bare adverts with just pubkey
     if (decoded.public_key) return `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> ${decoded.public_key.slice(0, 16)}…`;
     return '';
@@ -3716,8 +3734,15 @@
       const hopLabel = decoded.path_len != null ? `${decoded.path_len} hops` : '';
       const snrLabel = snr != null ? `SNR ${snr} dB` : '';
       const meta = [chLabel, hopLabel, snrLabel].filter(Boolean).join(' · ');
+      // An MCOimg picture is drawn here (hydrated after the panel renders);
+      // its text stays as the fallback if it cannot be decoded.
+      const mco = typeof window !== 'undefined' ? window.CSMcoImage : null;
+      const picture = mco ? mco.findImage(decoded.text) : null;
+      const textHtml = picture
+        ? (picture.sender ? escapeHtml(picture.sender) + ': ' : '') + mco.placeholderHtml(picture.image, escapeHtml)
+        : escapeHtml(decoded.text);
       messageHtml = `<div class="detail-message" style="padding:12px;margin:8px 0;background:var(--card-bg);border-radius:8px;border-left:3px solid var(--accent)">
-        <div style="font-size:1.1em">${escapeHtml(decoded.text)}</div>
+        <div style="font-size:1.1em">${textHtml}</div>
         ${meta ? `<div style="font-size:0.85em;color:var(--text-muted);margin-top:4px">${escapeHtml(meta)}</div>` : ''}
       </div>`;
     } else if (decoded.type === 'GRP_TXT' && decoded.channelHash != null) {
@@ -3913,6 +3938,9 @@
         </div>`;
       })() : ''}
     `;
+
+    // Draw an MCOimg picture in the message box (no-op when there is none).
+    if (typeof window !== 'undefined' && window.CSMcoImage) window.CSMcoImage.hydrate(panel);
 
     // Wire up observation row click handlers — re-render detail with clicked observation
     panel.querySelectorAll('.detail-obs-row').forEach(row => {

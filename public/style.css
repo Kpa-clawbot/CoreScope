@@ -2015,6 +2015,17 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   border: 1px solid var(--border);
 }
 .ch-mention { color: var(--link-color); font-weight: 600; }
+/* MCOimg chat images (mco-image.js). Pending/failed keep their text, so
+   long Base91 payloads must wrap anywhere. */
+.mco-image { overflow-wrap: anywhere; }
+.mco-image[data-mco-state="drawn"] { display: block; line-height: 0; }
+.mco-image-canvas {
+  display: block; max-width: 100%; height: auto;
+  image-rendering: crisp-edges; image-rendering: pixelated;
+  border-radius: 4px;
+}
+/* im4 drawings are painted at device resolution: smooth, not pixelated. */
+.mco-image-canvas.mco-image-vector { image-rendering: auto; }
 .ch-encrypted-text { font-size: 11px; color: var(--text-muted); }
 .ch-msg-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 .ch-analyze-link { color: var(--link-color); text-decoration: none; margin-left: 8px; }
