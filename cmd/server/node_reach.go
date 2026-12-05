@@ -628,8 +628,14 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		seen[pk] = true
 	}
 	for pk := range seen {
-		we, they := d.we[pk], d.they[pk]
 		info := nodeMap[pk]
+		// Every direct observer is also a link (they heard the last hop).
+		// Apply the identity rules before deriving the visible list counts.
+		if s.cfg.IsBlacklisted(pk) || s.cfg.IsNameHidden(info.Name) || s.cfg.IsObserverBlacklisted(pk) {
+			delete(d.obs, pk)
+			continue
+		}
+		we, they := d.we[pk], d.they[pk]
 		lat, lon := gpsPtrs(info)
 		var dist *float64
 		if self.HasGPS && info.HasGPS {

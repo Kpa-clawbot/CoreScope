@@ -939,6 +939,13 @@ observations whose direction is `tx` before the scan cap. Other observers can
 still contribute reception evidence for the same transmission. Legacy reports
 with missing or empty direction remain eligible.
 
+The link and direct-observer lists omit blacklisted node or observer keys and
+neighbours whose name in the report matches a hidden prefix. Their counts
+reflect the listed neighbours. Relay observations still count each eligible
+reception with the target in the recorded path. The Reach page shows the
+greatest known distance between reported positions among the links displayed
+for the selected directions and window.
+
 ### Query Parameters
 
 | Param  | Type   | Default | Description                          |
