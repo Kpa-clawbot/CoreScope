@@ -10,6 +10,7 @@
  *   # config.json for the on-server (in $CFGDIR): port 13582, userManagement {enabled: true,
  *   #   dbPath "users.db", adminEmails ["admin@e2e.test"], publicBaseUrl "http://localhost:13582",
  *   #   mail {provider "fake", fromEmail "noreply@e2e.test"}, channelProposals {enabled: true}, notifications {enabled: true},
+ *   #   repeaterClaimApproval "claimers",
  *   #   observerLogins {enabled: true, hookSecret "e2e-hook-secret-0123", encryptionKey "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
  *   #   broker {host "mqtt.e2e.test"}}}
  *   corescope-server -port 13581 -db "$TMP/off.db" -public public &
@@ -792,6 +793,53 @@ async function until(fn, label) {
     await userA.waitForSelector(pane + ':not([hidden]) .repeater-info-list');
     const t = (await userA.innerText(pane)).replace(/\s+/g, ' ');
     assert(t.indexOf('25 m') !== -1, 'pane height missing: ' + t);
+  });
+
+  // Claim requests (repeaterClaimApproval "claimers"): A is the claimer here.
+  await step('claim requests: B asks to maintain the claimed repeater and sees it pending', async () => {
+    await openRepeater(userB);
+    await userB.waitForSelector(riSel + ' [data-ri-claim]');
+    assert((await userB.textContent(riSel + ' [data-ri-claim]')).trim() === 'Request to maintain', 'button text');
+    await userB.click(riSel + ' [data-ri-claim]');
+    assert((await riText(userB)).indexOf('for approval') !== -1, 'confirm does not mention approval: ' + await riText(userB));
+    await userB.click(riSel + ' [data-ri-confirm]');
+    await userB.waitForSelector(riSel + ' [data-ri-pending]');
+    assert((await userB.textContent(riSel + ' [data-ri-unclaim]')).trim() === 'Withdraw request', 'no Withdraw button');
+    assert((await userB.locator(riSel + ' [data-ri-edit]').count()) === 0, 'Edit shown to a pending requester');
+    assert((await riText(userB)).indexOf('Repeater B') === -1, 'pending requester listed as a maintainer');
+  });
+
+  await step('claim requests: B\'s My repeaters lists the pending request with Withdraw', async () => {
+    await userB.goto(BASE + '/#/account?section=repeaters');
+    const row = '#myRepList li[data-requested][data-pubkey="' + rpk + '"]';
+    await userB.waitForSelector(row);
+    assert((await userB.locator(row + ' [data-withdraw="' + rpk + '"]').count()) === 1, 'no Withdraw button');
+    await axeClean(userB, '#myRepList');
+  });
+
+  await step('claim requests: A approves on the node page; B can then edit', async () => {
+    await openRepeater(userA);
+    await userA.waitForSelector(riSel + ' [data-ri-approve]');
+    await axeClean(userA, riSel);
+    await userA.click(riSel + ' [data-ri-approve]');
+    await until(async () => (await riText(userA)).indexOf('Request approved.') !== -1, 'approve message');
+    assert((await riText(userA)).indexOf('Repeater B') !== -1, 'B not listed as a maintainer');
+    assert((await userA.locator(riSel + ' [data-ri-approve]').count()) === 0, 'request still listed');
+    await openRepeater(userB);
+    await userB.waitForSelector(riSel + ' [data-ri-edit]');
+    assert((await userB.textContent(riSel + ' [data-ri-unclaim]')).trim() === 'Unclaim', 'B is not a claimer');
+  });
+
+  await step('claim requests: A declines on My repeaters; B cannot ask again for 7 days', async () => {
+    const st = (pg, m) => pg.evaluate(([pk, method]) => window.CSAuth.request(method, '/api/repeaters/' + pk + '/claim').then((r) => r.status), [rpk, m]);
+    assert(await st(userB, 'DELETE') === 200, 'B unclaim');
+    assert(await st(userB, 'POST') === 202, 'B request');
+    await userA.goto(BASE + '/#/account?section=repeaters');
+    const decline = '#myRepList [data-review="decline"][data-pubkey="' + rpk + '"]';
+    await userA.waitForSelector(decline);
+    await userA.click(decline);
+    await until(async () => (await userA.textContent('#myRepMsg')).indexOf('Request declined.') !== -1, 'decline message');
+    assert(await st(userB, 'POST') === 429, 'B asked again right after a decline');
   });
 
   await step('repeater info: feature off, no repeater info section on the node page', async () => {

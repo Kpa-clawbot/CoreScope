@@ -1,6 +1,7 @@
 /* Users tab of #/admin (optional user management): table with filters,
- * per-row actions, and a detail panel with the mail delivery timeline and
- * audit log. Mounted by admin.js after its admin check. Every dynamic value
+ * per-row actions, the pending requests to maintain a repeater (shown only
+ * when there are some), and a detail panel with the mail delivery timeline
+ * and audit log. Mounted by admin.js after its admin check. Every dynamic value
  * goes through escapeHtml.
  * Deep link: #/admin?tab=users&status=&role=&q=&bouncing=1&id= (read on
  * mount, written back with replaceState so filter changes add no history
@@ -109,12 +110,51 @@
       });
       html += '</ol>';
     }
+    var reqs = d.repeaterClaimRequests || [];
+    if (reqs.length) {
+      html += '<h4>Requests to maintain a repeater</h4><ol>';
+      reqs.forEach(function (q) {
+        html += '<li><a href="#/nodes/' + escapeHtml(q.pubkey) + '">' + escapeHtml(String(q.pubkey).slice(0, 12)) + '</a>, asked ' + escapeHtml(fmt(q.requestedAt)) +
+          (q.declinedAt ? ', declined ' + escapeHtml(fmt(q.declinedAt)) : ' ' + reviewButtons(d.user.id, q.pubkey)) + '</li>';
+      });
+      html += '</ol>';
+    }
     html += '<h4>Audit</h4><ol>';
     (d.audit || []).forEach(function (a) {
       html += '<li>' + escapeHtml(fmt(a.at)) + ': ' + escapeHtml(a.action) +
         (a.actorUserId != null ? ' by #' + escapeHtml(String(a.actorUserId)) : '') + '</li>';
     });
     return html + '</ol>';
+  }
+
+  // reviewButtons approve or decline one pending request to maintain a
+  // repeater (POST /api/repeaters/{pubkey}/claim-requests/{userId}/...).
+  function reviewButtons(userId, pubkey) {
+    var a = ' data-id="' + escapeHtml(String(userId)) + '" data-pubkey="' + escapeHtml(pubkey) + '"';
+    return '<button type="button" class="account-btn account-btn-secondary" data-act="claimreq-approve"' + a + '>Approve</button> ' +
+      '<button type="button" class="account-btn account-btn-secondary" data-act="claimreq-decline"' + a + '>Decline</button>';
+  }
+
+  // claimRequestsHtml is the admin queue of pending requests ('' when none,
+  // so the section stays hidden on analyzers that never use approval).
+  function claimRequestsHtml(reqs) {
+    if (!reqs || !reqs.length) return '';
+    var html = '<h3>Requests to maintain a repeater</h3><ol>';
+    reqs.forEach(function (q) {
+      html += '<li>' + escapeHtml(q.displayName) + ' <button type="button" class="account-btn account-btn-secondary" data-act="detail" data-id="' +
+        escapeHtml(String(q.userId)) + '">Details</button> asked to maintain <a href="#/nodes/' + escapeHtml(q.pubkey) + '">' +
+        escapeHtml(String(q.pubkey).slice(0, 12)) + '</a> on ' + escapeHtml(fmt(q.requestedAt)) + ' ' + reviewButtons(q.userId, q.pubkey) + '</li>';
+    });
+    return html + '</ol>';
+  }
+
+  function loadClaimRequests() {
+    return CSAuth.request('GET', '/api/admin/repeater-claim-requests').then(function (r) {
+      var el = document.getElementById('umClaimReqs');
+      if (!el || !r.ok) return;
+      el.innerHTML = claimRequestsHtml(r.data && r.data.requests);
+      el.hidden = !el.innerHTML;
+    }).catch(function () {});
   }
 
   function load() {
@@ -195,6 +235,16 @@
         .then(function (r) { say(r.ok ? 'Mail status refreshed.' : CSAuth.errText(r), r.ok); load(); }).catch(netErr);
       return;
     }
+    if (act === 'claimreq-approve' || act === 'claimreq-decline') {
+      var verb = act === 'claimreq-approve' ? 'approve' : 'decline';
+      CSAuth.request('POST', '/api/repeaters/' + encodeURIComponent(btn.getAttribute('data-pubkey')) + '/claim-requests/' + encodeURIComponent(id) + '/' + verb)
+        .then(function (r) {
+          say(r.ok ? (verb === 'approve' ? 'Request approved.' : 'Request declined. They can ask again in 7 days.') : CSAuth.errText(r), r.ok);
+          loadClaimRequests();
+          if (openId) return showDetail(openId);
+        }).catch(netErr);
+      return;
+    }
     if (act === 'unclaim') {
       CSAuth.request('DELETE', '/api/admin/repeaters/' + encodeURIComponent(btn.getAttribute('data-pubkey')) + '/claims/' + encodeURIComponent(id))
         .then(function (r) { say(r.ok ? 'Claim removed.' : CSAuth.errText(r), r.ok); return showDetail(id); }).catch(netErr);
@@ -227,6 +277,7 @@
       '<label>Role <select id="umRole"><option value="">any</option><option>user</option><option>admin</option></select></label>' +
       '<label><input id="umBouncing" type="checkbox"> Bouncing mail only</label>' +
       '</div><p class="account-msg" id="umMsg" role="status" aria-live="polite"></p>' +
+      '<section class="um-claim-requests" id="umClaimReqs" hidden></section>' +
       '<div class="um-table-wrap"><table class="um-table"><thead><tr>' +
       '<th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Last mail</th>' +
       '<th scope="col" class="um-col-optional">Created</th><th scope="col" class="um-col-optional">Last login</th><th scope="col">Actions</th>' +
@@ -247,11 +298,12 @@
     document.getElementById('umRole').addEventListener('change', function (e) { filters.role = e.target.value; syncHash(); load(); });
     document.getElementById('umBouncing').addEventListener('change', function (e) { filters.bouncing = !!e.target.checked; syncHash(); load(); });
     container.querySelector('.um-users').addEventListener('click', onAction);
+    loadClaimRequests();
     return load();
   }
 
   function unmount() { openId = null; loadSeq++; mountSeq++; }
 
   window.CSAdminUsers = { mount: mount, unmount: unmount,
-    _test: { actionsFor: actionsFor, rowHtml: rowHtml, detailHtml: detailHtml, readHash: readHash, hashFor: hashFor } };
+    _test: { actionsFor: actionsFor, rowHtml: rowHtml, detailHtml: detailHtml, claimRequestsHtml: claimRequestsHtml, readHash: readHash, hashFor: hashFor } };
 })();
