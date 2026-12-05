@@ -6378,6 +6378,12 @@ body.embed #app.app-fixed {
 .repeater-info-theirs p { margin: 0 0 4px; color: var(--text-muted); }
 .repeater-info-notice, .repeater-info-msg { color: var(--text-muted); font-size: 12px; }
 .repeater-info-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.repeater-info-pending { margin: 0 0 4px; color: var(--text-muted); }
+.repeater-info-requests { border-left: 3px solid var(--border); padding: 2px 0 2px 8px; margin: 8px 0; }
+.repeater-info-requests p { margin: 0 0 4px; color: var(--text-muted); }
+.repeater-info-requests ul { list-style: none; margin: 0; padding: 0; }
+.repeater-info-requests li { padding: 2px 0; }
+.repeater-info-requests .btn-primary { padding: 2px 8px; font-size: 12px; }
 /* Global .btn-primary is white on --accent (2.75:1); same fix as .account-btn-primary. */
 .repeater-info-actions .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
 .repeater-info-actions .btn-primary:hover { background: var(--palette-blue-700); }

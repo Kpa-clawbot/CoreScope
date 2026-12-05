@@ -1397,6 +1397,53 @@ test('unsubscribe view: no token, and a dead token', async () => {
   assert.strictEqual(dead.els.unsubBtn.disabled, false);
 });
 
+// Claim requests (userManagement.repeaterClaimApproval, #2537).
+
+test('my repeaters lists requests to review with Approve and Decline', () => {
+  const env = loadAccount('#/account', () => ({}));
+  const pk = 'ab'.repeat(32);
+  const h = env.t.myRepeatersHtml([{ pubkey: pk, name: 'Tower', known: true, inactive: false, role: 'repeater',
+    claimedAt: '2026-11-01T00:00:00Z', lastHeard: null, status: null, comaintainers: [],
+    claimRequests: [{ userId: 9, displayName: '<b>Bob</b>', requestedAt: '2026-12-01T00:00:00Z' }] }],
+    { getNodeStatus: () => 'stale', timeAgo: () => 'AGO' });
+  assert(h.indexOf('data-review="approve" data-pubkey="' + pk + '" data-uid="9"') !== -1, h);
+  assert(h.indexOf('data-review="decline" data-pubkey="' + pk + '" data-uid="9"') !== -1, h);
+  assert(h.indexOf('<b>Bob</b>') === -1 && h.indexOf('&lt;b&gt;Bob&lt;/b&gt;') !== -1, h);
+  assert(h.indexOf('data-unclaim="' + pk + '"') !== -1, 'Unclaim lost: ' + h);
+});
+
+test('my repeaters lists own pending requests with Withdraw, even with no claims', () => {
+  const env = loadAccount('#/account', () => ({}));
+  const pk = 'cd'.repeat(32);
+  const h = env.t.myRepeatersHtml([], null, [{ pubkey: pk, name: '<i>Hill</i>', requestedAt: '2026-12-01T00:00:00Z' }]);
+  assert(h.indexOf('id="myRepEmpty"') === -1, 'empty note shown next to a request: ' + h);
+  assert(h.indexOf('data-withdraw="' + pk + '"') !== -1 && h.indexOf('request pending') !== -1, h);
+  assert(h.indexOf('<i>Hill</i>') === -1 && h.indexOf('&lt;i&gt;Hill&lt;/i&gt;') !== -1, h);
+});
+
+test('admin detail lists a user\'s requests: pending ones with Approve and Decline', () => {
+  const env = adminEnv();
+  const pk = 'aa11'.repeat(16);
+  const pk2 = 'bb22'.repeat(16);
+  const det = env.t.detailHtml({ user: { id: 4, displayName: 'A', email: 'a@x' }, sessions: [], mail: [], audit: [], repeaterClaims: [],
+    repeaterClaimRequests: [{ pubkey: pk, requestedAt: 'x', declinedAt: null }, { pubkey: pk2, requestedAt: 'x', declinedAt: 'y' }] });
+  assert(det.indexOf('Requests to maintain a repeater') !== -1, det);
+  assert(det.indexOf('data-act="claimreq-approve" data-id="4" data-pubkey="' + pk + '"') !== -1, det);
+  assert(det.indexOf('data-pubkey="' + pk2 + '"') === -1 && det.indexOf('declined') !== -1, 'declined request has buttons: ' + det);
+  const none = env.t.detailHtml({ user: { id: 4, displayName: 'A', email: 'a@x' }, sessions: [], mail: [], audit: [], repeaterClaims: [] });
+  assert(none.indexOf('Requests to maintain a repeater') === -1, none);
+});
+
+test('admin queue of requests is empty without requests and escapes names', () => {
+  const env = adminEnv();
+  assert.strictEqual(env.t.claimRequestsHtml([]), '');
+  const pk = 'cc33'.repeat(16);
+  const h = env.t.claimRequestsHtml([{ pubkey: pk, userId: 5, displayName: '<img src=x>', requestedAt: 'x' }]);
+  assert(h.indexOf('<img') === -1 && h.indexOf('&lt;img src=x&gt;') !== -1, h);
+  assert(h.indexOf('data-act="claimreq-decline" data-id="5" data-pubkey="' + pk + '"') !== -1, h);
+  assert(h.indexOf('data-act="detail" data-id="5"') !== -1, h);
+});
+
 Promise.all(pending).then(() => {
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);

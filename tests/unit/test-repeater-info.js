@@ -444,6 +444,44 @@ test('GET with ok:false leaves el hidden', async () => {
   assert.strictEqual(f.el.hidden, true);
 });
 
+// Claim requests (userManagement.repeaterClaimApproval, #2537).
+
+test('the claim button names a request when the repeater needs approval', () => {
+  assert(T.viewHtml(INFO(), USER).includes('data-ri-claim>Claim<'));
+  const h = T.viewHtml(INFO({ claimedByMe: false, claimNeedsApproval: true }), USER);
+  assert(h.includes('data-ri-claim>Request to maintain<'), h);
+  assert(!h.includes('>Claim<'), h);
+});
+
+test('a pending request shows a note and Withdraw instead of Claim', () => {
+  const h = T.viewHtml(INFO({ claimedByMe: false, claimPending: true }), USER);
+  assert(h.includes('data-ri-pending') && h.includes('waiting for approval'), h);
+  assert(h.includes('data-ri-unclaim>Withdraw request<'), h);
+  assert(!h.includes('data-ri-claim'), h);
+});
+
+test('the confirm step explains a request goes to the maintainers', () => {
+  const req = T.confirmHtml(true);
+  assert(req.includes('approval') && req.includes('data-ri-confirm>Send request<'), req);
+  const plain = T.confirmHtml(false);
+  assert(plain.includes('data-ri-confirm>Confirm<') && !plain.includes('approval'), plain);
+});
+
+test('pending requests list escaped names with Approve and Decline', () => {
+  const h = T.viewHtml(INFO({ claimedByMe: true, canEdit: true,
+    claimRequests: [{ userId: 7, displayName: XSS, requestedAt: '2026-12-01T00:00:00Z' }] }), USER);
+  assert(h.includes('data-ri-requests'), h);
+  assert(h.includes('data-ri-approve="7"') && h.includes('data-ri-decline="7"'), h);
+  assert(h.includes('&lt;img') && !h.includes('<img'), h);
+  assert.strictEqual(T.requestsHtml([]), '');
+  assert.strictEqual(T.requestsHtml(undefined), '');
+});
+
+test('logged out, no request controls render', () => {
+  const h = T.viewHtml(INFO({ claimRequests: [{ userId: 7, displayName: 'B', requestedAt: 'x' }] }), null);
+  assert(!h.includes('data-ri-approve') && !h.includes('data-ri-claim'), h);
+});
+
 Promise.all(pending).then(() => {
   console.log(passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
