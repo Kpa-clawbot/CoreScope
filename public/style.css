@@ -2804,6 +2804,42 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   z-index: 1001;
 }
 
+/* Compact tile credit for small maps (MC_addAttribution, #2441): a collapsed
+ * info button that opens the credit line. */
+.leaflet-container .leaflet-control-attribution.mc-attr-compact {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 0;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.mc-attr-compact .mc-attr-toggle {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mc-attr-compact .mc-attr-toggle:hover { background: var(--surface-2); }
+.mc-attr-compact .mc-attr-text { padding: 4px 8px 4px 0; overflow-wrap: anywhere; }
+.mc-attr-compact .mc-attr-text[hidden] { display: none; }
+.mc-attr-compact a { color: var(--accent-strong); }
+@media (pointer: coarse) {
+  .mc-attr-compact .mc-attr-toggle { width: 32px; height: 32px; }
+}
+
 /* For Leaflet layer control */
 .leaflet-control-layers,
 .leaflet-control-layers-expanded {

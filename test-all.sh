@@ -264,6 +264,7 @@ node tests/unit/test-map-overlays-vector.js
 node tests/unit/test-map-tile-pin.js
 node tests/unit/test-map-ducting.js
 node tests/unit/test-issue-2444-secondary-map-tile-sync.js
+node tests/unit/test-map-attribution-2441.js
 node tests/unit/test-issue-2461-stale-detail-load.js
 
 echo "All standalone frontend suites passed"
