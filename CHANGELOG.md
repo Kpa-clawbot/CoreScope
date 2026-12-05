@@ -14,6 +14,9 @@
 - **Startup load on a busy mesh no longer goes quadratic** - the resolved-path index checked for duplicates by scanning a repeater's whole list of packets, so each packet through a busy repeater cost more than the last. It now checks the packet's own few hops: 200K packets through three repeaters index in 0.23 s instead of 14.8 s. Path queries for a node use the same check.
 - **Startup load stays within `packetStore.maxMemoryMB` on a mesh with many observers** (#2547) - the load sized its window as if every transmission had ten observations, so a mesh with more observers per transmission loaded up to twice the budget and more. The window now follows the observations actually in it: it still keeps the newest transmissions, the cap is never larger than before, and older data is still served from the database. One extra index-only query at startup (about 0.13 s for a 512 MB budget on 2M observations); the load itself is shorter because it reads fewer rows. A capped store now holds fewer transmissions on such a mesh; raise `maxMemoryMB` to keep more.
 
+### Upgrade notes
+- **Observation directions** (#2550) - The ingestor rebuilds its deduplication index before MQTT intake starts. Allow additional startup time on slower storage, including Raspberry Pi SD cards. To roll back, restore a consistent pre-upgrade database backup with the old ingestor. Starting the old binary against the new index fails with `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`.
+
 ## [3.19.0] - 2026-11-24
 
 See [docs/release-notes/v3.19.0.md](docs/release-notes/v3.19.0.md) for the full notes. 32 commits since v3.18.0: 14 fix, 8 feat, 5 test, 2 ci, 2 docs, 1 refactor.
