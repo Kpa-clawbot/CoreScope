@@ -658,7 +658,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			obsPJ := nullStrVal(pathJSON)
 
 			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
-			if obs := tx.mergeObservationEvidence(obsIDStr, obsPJ, n); obs != nil {
+			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				s.noteCertainRelays(tx, obs, relayPM)
 				continue

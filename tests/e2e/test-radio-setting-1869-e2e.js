@@ -81,6 +81,61 @@ async function run() {
     assert(/MHz · SF\d+ · BW [\d.]+ kHz · CR 4\/\d/.test(text), 'radio row: ' + text);
   });
 
+  await test('an observation selection uses its own radio, including older responses', async () => {
+    const hash = 'abcdef0987654321';
+    const id = 98765;
+    const obs = [
+      { id: 41, observer_id: 'fixture-a', radio: '869.525,62.5,7,5' },
+      { id: 42, observer_id: 'fixture-b' },
+      { id: 43, observer_id: null, radio: null }
+    ];
+    // Older responses kept radio only inside packet.observations. An explicit
+    // top-level value, including null, wins. Nested order is independent.
+    const packet = { ...sample, hash, id, radio: obs[0].radio, observations: [
+      { ...obs[2], radio: '868,125,7,5' },
+      { ...obs[1], radio: '915,125,9,5' },
+      { ...obs[0], radio: '866,125,7,5' }
+    ] };
+    let requests = 0;
+    const sendDetail = async route => {
+      requests++;
+      await route.fulfill({ json: { packet, observations: obs } });
+    };
+    await page.route('**/api/packets/' + hash, sendDetail);
+    await page.route('**/api/packets/' + id, sendDetail);
+    await page.goto(BASE + '#/packets/' + hash + '?obs=41', { waitUntil: 'domcontentloaded' });
+    const radio = page.locator('[data-testid="detail-radio"]:visible');
+    await page.locator('.detail-obs-row[data-obs-id="41"]').first().waitFor();
+    assert((await radio.innerText()).startsWith('869.525 MHz'), 'explicit selected setting');
+    const before = requests;
+    await page.locator('.detail-obs-row[data-obs-id="42"]').first().click();
+    await page.locator('.detail-obs-row.observation-current[data-obs-id="42"]').first().waitFor();
+    const second = await radio.innerText();
+    assert(second.startsWith('915.000 MHz'), 'nested setting by observation ID: ' + second);
+    await page.locator('.detail-obs-row[data-obs-id="43"]').first().click();
+    await page.locator('.detail-obs-row.observation-current[data-obs-id="43"]').first().waitFor();
+    assert(await radio.count() === 0, 'unknown setting inherited a radio');
+    assert(requests === before, 'selecting stored observations fetched packet details again');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('.detail-obs-row.observation-current[data-obs-id="43"]').first().waitFor();
+    assert(await radio.count() === 0, 'unknown setting lost after reload');
+
+    await page.goto(BASE + '#/packet/' + hash, { waitUntil: 'domcontentloaded' });
+    await page.locator('.detail-obs-row[data-obs-id="42"]').first().click();
+    await page.locator('.detail-obs-row.observation-current[data-obs-id="42"]').first().waitFor();
+    const standalone = await radio.innerText();
+
+    // A numeric bookmark renders directly into the desktop sidebar.
+    await page.goto(BASE + '#/packets/id/' + id + '?obs=42', { waitUntil: 'domcontentloaded' });
+    const selected = page.locator('#pktRight .detail-obs-row.observation-current[data-obs-id="42"]').first();
+    await selected.waitFor({ state: 'attached' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await selected.waitFor({ state: 'attached' });
+    const numeric = await page.locator('#pktRight [data-testid="detail-radio"]').textContent();
+    assert(standalone.startsWith('915.000 MHz') && numeric.startsWith('915.000 MHz'),
+      'alternate details for ID 42: standalone=' + standalone + ', numeric=' + numeric);
+  });
+
   await test('observer page lists the radio history', async () => {
     const id = sample.observer_id;
     await page.route(new RegExp('/api/observers/' + id + '(\\?|$)'), async (route) => {

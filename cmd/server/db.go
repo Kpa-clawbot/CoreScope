@@ -1529,6 +1529,8 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_id":     nullStr(observerID),
 			"observer_name":   nullStr(observerName),
 			"observer_iata":   nullStr(observerIATA),
+			"radio":           strOrNil(observationRadio(obsID, observerID.String, strVal(ts))),
+			"direction":       nullStr(direction),
 			"snr":             nullFloat(snr),
 			"rssi":            nullFloat(rssi),
 			"path_json":       nullStr(pathJSON),

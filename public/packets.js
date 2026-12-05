@@ -1404,14 +1404,15 @@
         // A new packet or observation can be requested before hashchange runs.
         const sameLink = location.hash.split('?')[0] === routePath && (getHashParams().get('obs') || null) === obsTarget;
         if (gen === initGeneration && sameLink && data?.packet) {
-          if (obsTarget && data.observations) {
+          const observations = data.observations || data.packet.observations;
+          if (obsTarget && observations) {
             // Find the matching observation by its unique id
-            const obs = data.observations.find(o => String(o.id) === String(obsTarget));
+            const obs = observations.find(o => String(o.id) === String(obsTarget));
             if (obs) {
               expandedHashes.add(h);
               const obsPacket = {...data.packet, observer_id: obs.observer_id, observer_name: obs.observer_name, snr: obs.snr, rssi: obs.rssi, path_json: obs.path_json, resolved_path: obs.resolved_path, direction: obs.direction, timestamp: obs.timestamp, first_seen: obs.timestamp};
               clearParsedCache(obsPacket);
-              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id);
+              selectPacket(obs.id, h, {packet: obsPacket, observations}, obs.id);
             } else {
               selectPacket(data.packet.id, h, data);
             }
@@ -3603,9 +3604,26 @@
     return window.RfParams ? window.RfParams.radioText(radio) : escapeHtml(radio || '');
   }
 
-  async function renderDetail(panel, data, chosenObsId) {
+  function packetDetailObservations(data) {
+    const nested = data.packet.observations || [];
+    const rows = data.observations || nested;
+    if (!rows.some(o => o.radio === undefined)) return rows;
+    // Older detail responses carried the setting only on the nested row.
+    // Match IDs once when opening the packet. A sole row can use its header.
+    const radios = new Map();
+    for (const o of nested) {
+      if (o.id != null && o.radio !== undefined) radios.set(String(o.id), o.radio);
+    }
+    return rows.map(o => {
+      if (o.radio !== undefined) return o;
+      const key = String(o.id);
+      const radio = radios.has(key) ? radios.get(key) : (rows.length === 1 ? data.packet.radio : null);
+      return {...o, radio};
+    });
+  }
+
+  async function renderDetail(panel, data, chosenObsId, observations = packetDetailObservations(data)) {
     const pkt = data.packet;
-    const observations = data.observations || [];
     // #1869: the Radio column only earns its width when the server reports one.
     const obsHaveRadio = observations.some(o => o.radio);
 
@@ -3925,7 +3943,7 @@
         const obsParam = obsId ? `?obs=${obsId}` : '';
         history.replaceState(null, '', `#/packets/${pktHash}${obsParam}`);
         updatePacketsUrl();
-        renderDetail(panel, data, obsId);
+        renderDetail(panel, data, obsId, observations);
       });
     });
 
@@ -3948,10 +3966,9 @@
     if (replayBtn) {
       replayBtn.addEventListener('click', () => {
         // Build replay packets for ALL observations of this transmission
-        const obs = data.observations || [];
         const replayPackets = [];
-        if (obs.length > 1) {
-          for (const o of obs) {
+        if (observations.length > 1) {
+          for (const o of observations) {
             const oPath = getParsedPath(o);
             const oDec = getParsedDecoded(o);
             replayPackets.push({

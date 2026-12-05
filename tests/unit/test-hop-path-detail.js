@@ -225,6 +225,30 @@ const rowHtml = (html, dt) => {
     assert(ctx.apiCalls.filter(p => p === '/analytics/neighbor-graph').length === 1, 'a second render reuses it');
   }
 
+
+  console.log('\n=== packet detail uses the selected observation\'s radio ===');
+  {
+    const { _packetsTestAPI: api } = loadPage();
+    const panel = panelStub();
+    const primary = '869.525,62.5,7,5';
+    const secondary = '915,125,9,5';
+    // Older servers put the radio only in packet.observations. Its order may differ.
+    const packet = { id: 7, hash: 'h7', path_json: '[]', radio: primary, observations: [
+      { id: 12, radio: secondary }, { id: 11, radio: secondary }, { id: 13, radio: primary },
+    ] };
+    const observations = [{ id: 11, radio: primary }, { id: '12' }, { id: 13, radio: null }, { id: 14 }];
+    const selectedRadio = () => {
+      const field = panel.innerHTML.match(/<dd data-testid="detail-radio"[^>]*>([^<]*)<\/dd>/);
+      return field ? field[1] : null;
+    };
+    for (const [id, radio] of [[11, primary], [12, secondary], [13, null], [14, null]]) {
+      await api.renderDetail(panel, { packet, observations }, id);
+      assert(selectedRadio() === radio, 'observation ' + id + ' shows its own radio or explicit unknown');
+    }
+    await api.renderDetail(panel, { packet, observations: [{ id: 14 }] }, 14);
+    assert(selectedRadio() === primary, 'a sole legacy row may use the packet radio');
+  }
+
   console.log('\n=== renderDetail does not wait for the neighbour graph ===');
   {
     const ctx = loadPage();
