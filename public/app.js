@@ -631,6 +631,44 @@ function formatChartAxisLabel(d, shortForm) {
   return pad2(month) + '-' + pad2(day) + ' ' + timeStr;
 }
 
+// Browsers that render without a GPU (no WebGL, or WebGL on a software
+// rasterizer such as SwiftShader or llvmpipe) pay for every backdrop blur on
+// every frame. gl is a WebGL context or null; a context that hides its
+// renderer counts as a GPU, so the default look stays.
+function isSoftwareRenderer(gl) {
+  if (!gl) return true;
+  var ext = gl.getExtension('WEBGL_debug_renderer_info');
+  var renderer = String((ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '');
+  return /swiftshader|llvmpipe|softpipe|basic render driver/i.test(renderer);
+}
+
+// Sets html.cs-software-render when the browser renders in software, so
+// stylesheets can drop costly effects there. Probes WebGL once and frees the
+// probe context. Records the result in html[data-render-probe] ('software' or
+// 'gpu') so tests can wait for the probe. Returns whether the class was set.
+function markSoftwareRendering(doc) {
+  var gl = null;
+  try { gl = doc.createElement('canvas').getContext('webgl'); } catch (e) { gl = null; }
+  var soft = isSoftwareRenderer(gl);
+  if (gl) {
+    var lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+  }
+  doc.documentElement.classList.toggle('cs-software-render', soft);
+  doc.documentElement.setAttribute('data-render-probe', soft ? 'software' : 'gpu');
+  return soft;
+}
+
+// Runs the probe when the page is idle, but no later than 2 s after load: a
+// busy page (the Live map animating every frame) may never be idle. The probe
+// only picks a cheaper look, so a failure keeps the default look and nothing
+// else.
+function scheduleSoftwareRenderProbe(win, doc) {
+  var run = function () { try { markSoftwareRendering(doc); } catch (e) { /* keep the default look */ } };
+  if (win.requestIdleCallback) win.requestIdleCallback(run, { timeout: 2000 });
+  else setTimeout(run, 200);
+}
+
 function truncate(str, len) {
   if (!str) return '';
   return str.length > len ? str.slice(0, len) + '…' : str;
@@ -2049,6 +2087,10 @@ window.addEventListener('DOMContentLoaded', () => {
   // Navigate immediately — don't gate data-fetching pages on cosmetic theme fetch
   if (!location.hash || location.hash === '#/') location.hash = '#/home';
   else navigate();
+
+  // Cosmetic and last: a WebGL probe of a few ms that picks a cheaper look
+  // on browsers without a GPU (see markSoftwareRendering).
+  scheduleSoftwareRenderProbe(window, document);
 });
 
 /**
