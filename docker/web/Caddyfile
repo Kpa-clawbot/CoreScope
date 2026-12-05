@@ -19,5 +19,7 @@
 	header @nocache Cache-Control "no-cache, no-store, must-revalidate"
 
 	root * /srv
-	file_server
+	file_server {
+		precompressed br gzip
+	}
 }
