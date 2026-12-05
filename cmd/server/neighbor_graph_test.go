@@ -1079,6 +1079,30 @@ var ngDirectNodes = []nodeInfo{
 	{Role: "repeater", PublicKey: "obs00001", Name: "Observer"},
 }
 
+// A flood GRP_TXT reports the last hop heard even after a key backfill
+// supplies its decoded message. Its payload cannot identify the originator.
+func TestBuildNeighborGraph_GroupTextNeedsNoPayloadDecode(t *testing.T) {
+	obs := []*StoreObs{ngMakeObs("obs00001", `["r1aa","r2bb"]`, nowStr, ngFloatPtr(-4))}
+	store := ngTestStore(ngDirectNodes, make([]*StoreTx, 1))
+	var graph *NeighborGraph
+	buildAllocs := func(decoded string) float64 {
+		return testing.AllocsPerRun(25, func() {
+			// Start every build with a fresh packet and a cold decoded cache.
+			store.packets[0] = ngMakeTx(1, PayloadGRP_TXT, decoded, obs)
+			graph = BuildFromStore(store)
+		})
+	}
+	empty := buildAllocs("")
+	message := buildAllocs(`{"type":"CHAN","channel":"fixture","sender":"demo","text":"test message","timestamp":42}`)
+	if message > empty+2 {
+		t.Errorf("group payload added %.0f allocations to a cold graph build (%.0f vs %.0f)", message-empty, message, empty)
+	}
+	edge := ngEdge(graph, "obs00001", "r2bbccdd")
+	if len(graph.edges) != 1 || edge == nil || edge.Count != 1 || edge.SNRCount != 1 || edge.SNRSum != -4 {
+		t.Fatalf("want just the observer-to-last-hop reception at -4 dB, got %v", graph.AllEdges())
+	}
+}
+
 // TRACE reuses the path bytes for per-hop SNR values (packetpath.PathBytesAreHops),
 // so they name no node and must build no edge.
 func TestBuildNeighborGraph_TraceBuildsNoEdges(t *testing.T) {
