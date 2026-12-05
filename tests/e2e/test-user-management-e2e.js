@@ -839,7 +839,7 @@ async function until(fn, label) {
     await userA.waitForSelector(decline);
     await userA.click(decline);
     await until(async () => (await userA.textContent('#myRepMsg')).indexOf('Request declined.') !== -1, 'decline message');
-    assert(await st(userB, 'POST') === 429, 'B asked again right after a decline');
+    assert(await st(userB, 'POST') === 409, 'B asked again right after a decline');
   });
 
   await step('repeater info: feature off, no repeater info section on the node page', async () => {

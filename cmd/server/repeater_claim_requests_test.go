@@ -107,13 +107,18 @@ func TestClaimRequestDeclineCooldown(t *testing.T) {
 		t.Fatalf("decline audit = %+v", rows)
 	}
 	w := f.do("POST", repPath(rpkA, "claim"), nil, as(bob))
-	expectStatus(t, w, http.StatusTooManyRequests)
-	secs, err := strconv.Atoi(w.Header().Get("Retry-After"))
-	if err != nil || secs <= 0 || time.Duration(secs)*time.Second > users.ClaimRequestCooldown {
-		t.Fatalf("Retry-After = %q", w.Header().Get("Retry-After"))
+	// 409, never 429: a client must not read a decline as a rate limit.
+	expectStatus(t, w, http.StatusConflict)
+	if ra := w.Header().Get("Retry-After"); ra != "" {
+		t.Fatalf("Retry-After = %q on a declined request", ra)
 	}
-	if !strings.Contains(w.Body.String(), "declined") {
-		t.Fatalf("body = %s", w.Body.String())
+	body := decode[claimDeclinedJSON](t, w)
+	retry, err := time.Parse(time.RFC3339, body.RetryAt)
+	if err != nil || !retry.After(time.Now()) || time.Until(retry) > users.ClaimRequestCooldown {
+		t.Fatalf("retryAt = %q (%v)", body.RetryAt, err)
+	}
+	if !strings.Contains(body.Error, "declined") || !strings.Contains(body.Error, body.RetryAt) {
+		t.Fatalf("error = %q", body.Error)
 	}
 	// A declined request cannot be withdrawn to skip the wait.
 	expectStatus(t, f.do("DELETE", repPath(rpkA, "claim"), nil, as(bob)), http.StatusNotFound)

@@ -2,9 +2,7 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -48,6 +46,13 @@ func claimRequestsJSON(reqs []users.ClaimRequest) []repeaterClaimRequestJSON {
 		out = append(out, repeaterClaimRequestJSON{UserID: r.UserID, DisplayName: r.DisplayName, RequestedAt: rfc3339(r.RequestedAt)})
 	}
 	return out
+}
+
+// claimDeclinedJSON answers a claim made while the caller's last request
+// for that repeater is still in its post-decline cooldown.
+type claimDeclinedJSON struct {
+	Error   string `json:"error"`
+	RetryAt string `json:"retryAt"`
 }
 
 // claimRequestRefJSON is one request as seen from the requesting user (admin
@@ -468,12 +473,13 @@ func (s *Server) handleRepeaterClaim(w http.ResponseWriter, r *http.Request, u *
 		s.writeRepeaterInfoStatus(w, http.StatusAccepted, pk, u)
 		return
 	case users.ClaimDeclinedRecently:
-		secs := int64(math.Ceil(o.RetryAt.Sub(s.auth.now()).Seconds()))
-		if secs < 1 {
-			secs = 1
-		}
-		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
-		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("your request to maintain this repeater was declined; you can ask again after %s", o.RetryAt.UTC().Format(time.RFC3339)))
+		// 409, not 429: clients treat 429 + Retry-After as a rate limit on
+		// the whole analyzer, and this wait can last days.
+		at := o.RetryAt.UTC().Format(time.RFC3339)
+		writeJSONStatus(w, http.StatusConflict, claimDeclinedJSON{
+			Error:   "your request to maintain this repeater was declined; you can ask again after " + at,
+			RetryAt: at,
+		})
 		return
 	}
 	s.writeRepeaterInfo(w, pk, u)
