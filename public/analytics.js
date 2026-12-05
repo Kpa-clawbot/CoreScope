@@ -2573,6 +2573,11 @@
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + AreaFilter.areaQueryString();
+      const selected = new URLSearchParams(rq);
+      const mapQuery = new URLSearchParams({ foreign: 'true', lastHeard: 'all' });
+      if (selected.has('region')) mapQuery.set('iata', selected.get('region'));
+      if (selected.has('area')) mapQuery.set('area', selected.get('area'));
+      else if (!selected.has('region')) mapQuery.set('area', '__all__');
       const [nodesResp, bulkHealth] = await Promise.all([
         fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF })
@@ -2596,7 +2601,9 @@
       const roleCounts = Object.fromEntries(Object.keys(ROLE_COLORS).map(role => [role, 0]));
       const now = Date.now();
       let active = 0, degraded = 0, silent = 0;
+      let foreignNodes = 0;
       nodes.forEach(function(n) {
+        if (n.foreign === true) foreignNodes++;
         const role = Object.prototype.hasOwnProperty.call(roleCounts, n.role) ? n.role : 'unknown';
         roleCounts[role]++;
         const s = getHealthStatus(n.role, n.last_heard || n.last_seen, now);
@@ -2634,6 +2641,11 @@
             <div class="analytics-stat-card" style="flex:1;min-width:120px;text-align:center;padding:16px;background:var(--card-bg);border:1px solid var(--border);border-radius:8px">
               <div style="font-size:28px;font-weight:700">${totalNodes}</div>
               <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted)">Total Nodes</div>
+            </div>
+            <div class="analytics-stat-card" style="flex:1;min-width:120px;padding:16px;border-radius:8px">
+              <div style="font-size:28px;font-weight:700">${foreignNodes}</div>
+              <div class="stat-label">Nodes with a past foreign advert</div>
+              <div class="stat-detail"><a class="analytics-link" href="#/map?${esc(mapQuery.toString())}">Map flagged nodes with a location</a></div>
             </div>
           </div>
 

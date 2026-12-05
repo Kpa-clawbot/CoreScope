@@ -7,7 +7,7 @@
   var _selected = null;  // selected area key string, or null = all
   var _listeners = [];
   var _container = null;
-  var _loaded = false;
+  var _areasRequest = null;
 
   function loadFromStorage() {
     try {
@@ -27,30 +27,34 @@
 
   _selected = loadFromStorage();
 
-  async function fetchAreas() {
-    if (_loaded) return _areas;
-    try {
-      var data = await CSApi.fetch('/api/config/areas').then(function (r) { return r.json(); });
-      _areas = Array.isArray(data) ? data : [];
-      _loaded = true;
-      if (_selected && !_areas.some(function (a) { return a.key === _selected; })) {
-        _selected = null;
-        saveToStorage();
-      }
-    } catch (e) {
-      _areas = [];
+  function fetchAreas() {
+    if (!_areasRequest) {
+      _areasRequest = CSApi.fetch('/api/config/areas')
+        .then(function (r) { return r.ok === false ? null : r.json(); })
+        .then(function (data) {
+          if (!Array.isArray(data)) throw new Error('Invalid area catalogue');
+          _areas = data;
+          return true;
+        }).catch(function () {
+          _areasRequest = null; // Let the next view retry.
+          return false;
+        });
     }
-    return _areas;
+    return _areasRequest;
   }
 
-  function getSelected() { return _selected; }
-  function getAreaParam() { return _selected || ''; }
-  function areaQueryString() { return _selected ? '&area=' + encodeURIComponent(_selected) : ''; }
+  function getSelected() { return _container && _container._viewArea !== undefined ? _container._viewArea : _selected; }
+  function getAreaParam() { return getSelected() || ''; }
+  function areaQueryString() {
+    var area = getAreaParam();
+    return area ? '&area=' + encodeURIComponent(area) : '';
+  }
 
   function triggerLabel() {
-    if (!_selected) return 'Area: All ▾';
-    var area = _areas.find(function (a) { return a.key === _selected; });
-    return 'Area: ' + (area ? area.label : _selected) + ' ▾';
+    var selected = getSelected();
+    if (!selected) return 'Area: All ▾';
+    var area = _areas.find(function (a) { return a.key === selected; });
+    return 'Area: ' + (area ? area.label : selected) + ' ▾';
   }
 
   // Drops the outside-click listener a render() put on document. It closes
@@ -73,13 +77,13 @@
     release(container);
 
     var html = '<div class="region-dropdown-wrap" role="group" aria-label="Area filter">';
-    html += '<button class="region-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false">' +
-      triggerLabel() + '</button>';
+    html += '<button class="region-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false"></button>';
     html += '<div class="region-dropdown-menu area-dropdown-menu" role="listbox" aria-label="Select area" hidden>';
-    html += '<button class="region-dropdown-item area-dropdown-item' + (!_selected ? ' area-item-active' : '') +
+    var selected = getSelected();
+    html += '<button class="region-dropdown-item area-dropdown-item' + (!selected ? ' area-item-active' : '') +
       '" data-area="__all__">All</button>';
     _areas.forEach(function (a) {
-      var active = _selected === a.key;
+      var active = selected === a.key;
       html += '<button class="region-dropdown-item area-dropdown-item' + (active ? ' area-item-active' : '') +
         '" data-area="' + a.key + '">' + a.label + '</button>';
     });
@@ -87,6 +91,7 @@
     container.innerHTML = html;
 
     var trigger = container.querySelector('.region-dropdown-trigger');
+    trigger.textContent = triggerLabel();
     var menu = container.querySelector('.area-dropdown-menu');
 
     trigger.onclick = function (e) {
@@ -99,10 +104,14 @@
     menu.onclick = function (e) {
       var btn = e.target.closest('[data-area]');
       if (!btn) return;
-      _selected = (btn.dataset.area === '__all__') ? null : btn.dataset.area;
-      saveToStorage();
+      var next = (btn.dataset.area === '__all__') ? null : btn.dataset.area;
+      if (container._viewArea !== undefined) container._viewArea = next;
+      else {
+        _selected = next;
+        saveToStorage();
+      }
       render(container);
-      _listeners.forEach(function (fn) { fn(_selected); });
+      _listeners.forEach(function (fn) { fn(next); });
     };
 
     function onDocClick(e) {
@@ -120,13 +129,33 @@
   function onChange(fn) { _listeners.push(fn); return fn; }
   function offChange(fn) { _listeners = _listeners.filter(function (f) { return f !== fn; }); }
 
-  async function initFilter(container) {
+  // A shared map can supply a view-local area (null means All) without changing the saved selection.
+  async function initFilter(container, viewArea) {
     if (_container && _container !== container) release(_container);
+    // A linked area takes effect only after it has been found in the catalogue.
+    container._viewArea = viewArea === undefined ? undefined : null;
     _container = container;
-    await fetchAreas();
+    var loaded = await fetchAreas();
     // The page may have been torn down (destroy) while areas were loading.
-    if (_container !== container) return;
+    if (_container !== container) return false;
+    if (!loaded) {
+      release(container);
+      container.style.display = '';
+      var active = getSelected();
+      container.textContent = active ? 'Area filter unavailable. Showing saved area “' + active + '”.' : 'Area filter unavailable. Showing all areas.';
+      return false;
+    }
+    var key = viewArea === undefined ? _selected : viewArea;
+    if (key && !_areas.some(function (a) { return a.key === key; })) {
+      if (viewArea === undefined) {
+        _selected = null;
+        saveToStorage();
+      }
+    } else {
+      container._viewArea = viewArea;
+    }
     render(container);
+    return true;
   }
 
   /** Release the document listener and references held for `container`

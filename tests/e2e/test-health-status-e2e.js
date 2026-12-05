@@ -242,10 +242,8 @@ async function run() {
     // active: rptr 5h; degraded: rptr 30h, rptr DB 30h; silent: room 80h, comp 30h, sensor never
     assert(JSON.stringify(got) === '[1,2,3]', `active/degraded/silent = ${JSON.stringify(got)}, want [1,2,3]`);
     async function checkRoles(expected, total) {
-      await p.waitForFunction(want => {
-        const cards = document.querySelectorAll('#analyticsContent .analytics-stat-card');
-        return cards.length === 4 && Number(cards[3].firstElementChild.textContent) === want;
-      }, total);
+      const totalCard = cards.filter({ has: p.getByText('Total Nodes', { exact: true }) });
+      await totalCard.getByText(String(total), { exact: true }).waitFor();
       const counts = await p.evaluate(() => {
         const heading = [...document.querySelectorAll('#analyticsContent h3')].find(h => h.textContent.includes('Role Breakdown'));
         return Object.fromEntries([...heading.nextElementSibling.querySelectorAll('.badge')].map(b => {
