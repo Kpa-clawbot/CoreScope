@@ -19,9 +19,11 @@
 package dbschema
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -114,11 +116,19 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureKeyBackfill(rw); err != nil {
 		return fmt.Errorf("ensure key backfill: %w", err)
 	}
+	if err := ensureCatalogKeys(rw); err != nil {
+		return fmt.Errorf("ensure catalog keys: %w", err)
+	}
 	if err := ensureObserverRadios(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer radios: %w", err)
 	}
 	if err := ensureObserverNeighborReports(rw); err != nil {
 		return fmt.Errorf("ensure observer neighbor reports: %w", err)
+	}
+	// Must run LAST: the ensureObserver*Column steps above bring a legacy
+	// observers table up to the canonical columns the rebuild copies.
+	if err := ensureObserversIdx(rw, logf); err != nil {
+		return fmt.Errorf("ensure observers.idx: %w", err)
 	}
 	// Advert evidence is intentionally not required by AssertReady: a legacy
 	// read-only server reports unknown until this table/backfill is available,
@@ -202,6 +212,18 @@ func AssertReady(ro *sql.DB) error {
 	// an explicit value; can_relay_seen=0 means leave the UI badge
 	// unset (unknown state).
 	mustCol("observers", "can_relay_seen")
+	// observations.observer_idx references observers.idx, an explicit
+	// INTEGER PRIMARY KEY (== rowid) that survives dump-and-reload. A plain
+	// column named idx is not that, and neither is a primary key that is not
+	// the rowid: require the rowid alias, by the same test the ingestor's
+	// rebuild uses to decide it is done.
+	if cols, idxIsPK, err := observersColumnsInfo(context.Background(), ro); err != nil {
+		missing = append(missing, fmt.Sprintf("observers.idx (probe error: %v)", err))
+	} else if !idxIsPK && slices.Contains(cols, "idx") {
+		missing = append(missing, "observers.idx (not the rowid alias)")
+	} else if !idxIsPK {
+		missing = append(missing, "observers.idx")
+	}
 
 	if len(missing) > 0 {
 		return fmt.Errorf("schema not migrated by ingestor; restart ingestor first. missing: %s",

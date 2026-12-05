@@ -179,10 +179,14 @@ func TestBroadcastFullBuffer(t *testing.T) {
 
 func TestBroadcastMarshalError(t *testing.T) {
 	hub := NewHub()
+	client := &Client{send: make(chan []byte, 1)}
+	hub.Register(client)
 
 	// Marshal error: functions can't be marshaled to JSON
 	hub.Broadcast(map[string]interface{}{"bad": func() {}})
-	// Should not panic — just log and return
+	if len(client.send) != 0 {
+		t.Error("queued a frame that could not be encoded")
+	}
 }
 
 func TestPollerBroadcastsNewData(t *testing.T) {
@@ -452,5 +456,33 @@ func TestWritePumpSendsAppHeartbeat(t *testing.T) {
 func TestHubDefaultPingInterval(t *testing.T) {
 	if got := NewHub().pingInterval; got != 30*time.Second {
 		t.Fatalf("pingInterval = %v, want 30s (public/app.js WS_STALE_MS depends on it)", got)
+	}
+}
+
+// UIs cached from before the UI moved its WebSocket to /ws still connect on
+// "/": wsOrStatic upgrades any path the static handler serves. Keep that
+// until those clients are gone; this pins it.
+func TestWebSocketUpgradeOnRootStillWorks(t *testing.T) {
+	hub := NewHub()
+	static := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("static"))
+	})
+	srv := httptest.NewServer(wsOrStatic(hub, static))
+	defer srv.Close()
+
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+srv.URL[4:]+"/", nil)
+	if err != nil {
+		t.Fatalf("dial /: %v", err)
+	}
+	defer conn.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("dial /: status %d, want 101", resp.StatusCode)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for hub.ClientCount() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hub.ClientCount() != 1 {
+		t.Errorf("expected the root connection to register with the hub, got %d clients", hub.ClientCount())
 	}
 }

@@ -21,6 +21,18 @@
     if (abs < 86400) return (v / 3600).toFixed(1) + 'h';
     return (v / 86400).toFixed(1) + 'd';
   }
+  // Bumped by every loadSubpathDetail, tab render and destroy, so an answer that
+  // is no longer the newest request draws nothing (#2461).
+  var _subpathGen = 0;
+  var _subpathMap = null; // subpath detail minimap; removed on re-render and page destroy (WebGL/Leaflet leak)
+  // Every path that drops the subpath map comes through here: the tile-sync
+  // record (nodes.js _applyTilesToNodeMap) goes first, then the Leaflet map.
+  function removeSubpathMap() {
+    if (!_subpathMap) return;
+    if (typeof window.__mcNodeTileSyncUnregister === 'function') window.__mcNodeTileSyncUnregister(_subpathMap);
+    window.MC_safeRemoveMap(_subpathMap);
+    _subpathMap = null;
+  }
   // #1085 — auto-refresh timer for the Roles tab. Started when the Roles
   // tab is rendered, cleared on tab switch and destroy.
   var _rolesRefreshTimer = null;
@@ -57,6 +69,10 @@
   function statusYellow() { return cssVar('--status-yellow') || '#eab308'; }
   function statusRed() { return cssVar('--status-red') || '#ef4444'; }
   function accentColor() { return cssVar('--accent') || '#4a9eff'; }
+  // A node's SNR exists only from direct receptions (server: direct_heard.go).
+  function directSnrCell(snr) {
+    return snr != null ? Number(snr).toFixed(1) + ' dB' : '<span class="text-muted" title="No direct reception">—</span>';
+  }
   function snrColor(snr) { return snr > 6 ? statusGreen() : snr > 0 ? statusYellow() : statusRed(); }
 
   // --- SVG helpers ---
@@ -177,6 +193,7 @@
             <button class="tab-btn" data-tab="repeater-metrics">Repeater Metrics</button>
             <button class="tab-btn" data-tab="distance">Distance</button>
             <button class="tab-btn" data-tab="neighbor-graph">Neighbor Graph</button>
+            <button class="tab-btn" data-tab="neighbor-rank">Neighbor Rank</button>
             <button class="tab-btn" data-tab="rf-health">RF Health</button>
             <button class="tab-btn" data-tab="clock-health">Clock Health</button>
             <!-- #1085 — Roles tab folded in from former /#/roles standalone page.
@@ -216,6 +233,11 @@
       if (_currentTab !== 'rf-health') {
         var cleared = ['range', 'observer', 'from', 'to'];
         for (var i = 0; i < cleared.length; i++) updates[cleared[i]] = '';
+      }
+      // Neighbor Rank (#2100) owns 'q', 'role', 'page' and 'focus'.
+      if (_currentTab !== 'neighbor-rank') {
+        var nrKeys = ['q', 'role', 'page', 'focus'];
+        for (var j = 0; j < nrKeys.length; j++) updates[nrKeys[j]] = '';
       }
       var newHash = URLState.updateHashParams(updates, location.hash);
       if (newHash !== location.hash) history.replaceState(null, '', newHash);
@@ -296,6 +318,7 @@
       // from window.ROLE_COLORS, role swatches use CSS tokens, and the one
       // cached value (_labelColor) is re-read on restart.
       if (_currentTab === 'neighbor-graph' && _ngState) { startGraphRenderer(); return; }
+      if (_currentTab === 'subpaths') { refreshSubpaths(); return; }
       // Before the answers land there is nothing to re-render; loadAnalytics()
       // renders the tab with the current theme when they do.
       if (!_analyticsData.rfData) return;
@@ -378,7 +401,9 @@
   }
 
   async function renderTab(tab) {
+    _subpathGen++;
     const el = document.getElementById('analyticsContent');
+    removeSubpathMap(); // every branch below replaces the content holding it
     const d = _analyticsData;
     // A tab click or refresh before the bulk load lands keeps the loading
     // (or error) state instead of drawing from missing data (#2200).
@@ -400,6 +425,7 @@
       case 'repeater-metrics': await renderRepeaterMetricsTab(el); break;
       case 'distance': await renderDistanceTab(el); break;
       case 'neighbor-graph': await renderNeighborGraphTab(el); break;
+      case 'neighbor-rank': NeighborRank.render(el); break;
       case 'rf-health': await renderRFHealthTab(el); break;
       case 'clock-health': await renderClockHealthTab(el); break;
       case 'roles': await renderRolesTab(el); break;
@@ -452,7 +478,7 @@
         </div>
         <div class="stat-card">
           <div class="stat-value">${sf(rf.snr.avg, 1)} dB</div>
-          <div class="stat-label">Avg SNR</div>
+          <div class="stat-label">Avg Receive SNR</div>
           <div class="stat-detail">${sf(rf.snr.min, 1)} to ${sf(rf.snr.max, 1)}</div>
         </div>
         <div class="stat-card">
@@ -506,10 +532,10 @@
     `;
 
     // Affinity stats widget — fetch and append if debugAffinity enabled
-    var showDebug = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
+    var showDebug = !CSApi.anonymous && ((window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true');
     if (showDebug) {
       var apiKey = localStorage.getItem('meshcore-api-key') || '';
-      fetch('/api/debug/affinity', { headers: { 'X-API-Key': apiKey } })
+      CSApi.fetch('/api/debug/affinity', { headers: { 'X-API-Key': apiKey } })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
           if (!data || !data.stats) return;
@@ -656,6 +682,7 @@
     const rssiHist = histogram(rf.rssiValues, 20, accentColor());
 
     el.innerHTML = `
+      <p class="text-muted rf-scope-note">Observer reception: every value is an observer receiving the last transmitter of a packet (last hop → observer). It is not the signal of the node that sent the packet.</p>
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-cell-signal-high"/></svg> SNR Distribution</h3>
@@ -686,7 +713,7 @@
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-target"/></svg> SNR vs RSSI Scatter</h3>
-          <p class="text-muted">Each dot = one packet. Cluster position reveals link quality.</p>
+          <p class="text-muted">Each dot = one observation. Cluster position reveals link quality.</p>
           ${renderScatter(rf.scatterData)}
         </div>
       </div>
@@ -854,11 +881,6 @@
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-handshake"/></svg> Repeater Pair Heatmap</h3>
           <p class="text-muted">Which repeaters frequently appear together in paths</p>
           ${renderPairTable(topo.topPairs)}
-        </div>
-        <div class="analytics-card flex-1">
-          <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Hops vs SNR</h3>
-          <p class="text-muted">Does more hops = worse signal?</p>
-          ${renderHopsSNR(topo.hopsVsSnr)}
         </div>
       </div>
 
@@ -1062,25 +1084,6 @@
       </tr>`;
     });
     return html + '</tbody></table>';
-  }
-
-  function renderHopsSNR(data) {
-    if (!data.length) return '<div class="text-muted">No data</div>';
-    const w = 380, h = 160, pad = 40;
-    const maxHop = Math.max(...data.map(d => d.hops));
-    let svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-height:160px" role="img" aria-label="Hops vs SNR bubble chart showing signal degradation over distance"><title>Hops vs SNR bubble chart showing signal degradation over distance</title>`;
-    data.forEach(d => {
-      const x = pad + (d.hops / maxHop) * (w - pad * 2);
-      const y = h - pad - ((d.avgSnr + 12) / 27) * (h - pad * 2);
-      const r = Math.min(Math.sqrt(d.count) * 1.5, 12);
-      const color = d.avgSnr > 6 ? statusGreen() : d.avgSnr > 0 ? statusYellow() : statusRed();
-      svg += `<circle cx="${x}" cy="${y}" r="${r}" fill="${color}" opacity="0.6"/>`;
-      svg += `<text x="${x}" y="${y-r-3}" text-anchor="middle" font-size="9" fill="var(--text-muted)">${d.hops}h</text>`;
-    });
-    svg += `<text x="${w/2}" y="${h-5}" text-anchor="middle" font-size="10" fill="var(--text-muted)">Hops</text>`;
-    svg += `<text x="10" y="${h/2}" text-anchor="middle" font-size="10" fill="var(--text-muted)" transform="rotate(-90,10,${h/2})">Avg SNR</text>`;
-    svg += '</svg>';
-    return svg;
   }
 
   function renderPerObserverReach(perObserverReach, obsId) {
@@ -2280,7 +2283,37 @@
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
     </div>`;
   }
-    async function renderSubpaths(el) {
+  function subpathFilters() {
+    return { hideShort: !!window.MC_getHide1ByteHops?.(), trust: window.MC_getPathTrustThreshold?.() ?? 1 };
+  }
+
+  async function refreshSubpaths() {
+    const list = document.getElementById('subpathList');
+    if (!list) {
+      if (document.getElementById('subpathListError')) return renderTab('subpaths');
+      return; // A pending render reads the current settings when it lands.
+    }
+    const refresh = document.getElementById('subpathDetail')?.refreshRoute;
+    const filters = subpathFilters();
+    // Rows use CSS theme colours. Only a change to the hop filters changes the list.
+    if (filters.hideShort === list.routeFilters.hideShort && filters.trust === list.routeFilters.trust) {
+      if (refresh) refresh();
+      return;
+    }
+    const hops = list.querySelector('.subpath-selected')?.dataset.hops;
+    const rendered = renderTab('subpaths');
+    const gen = _subpathGen;
+    await rendered;
+    if (!hops || !refresh || gen !== _subpathGen) return;
+    const row = document.querySelector('#subpathList tr[data-hops="' + CSS.escape(hops) + '"]');
+    if (row && row.style.display !== 'none') {
+      row.classList.add('subpath-selected');
+      refresh();
+    }
+  }
+
+  async function renderSubpaths(el) {
+    const gen = _subpathGen;
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Analyzing route patterns…</div>';
     try {
       const rq = RegionFilter.regionQueryString();
@@ -2290,7 +2323,9 @@
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
       const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + rq + tws, { ttl: CLIENT_TTL.analyticsRF });
+      if (gen !== _subpathGen) return;
       const [d2, d3, d4, d5] = bulk.results;
+      const filters = subpathFilters();
 
       function renderTable(data, title) {
         if (!data.subpaths.length) return `<h4>${title}</h4><div class="text-muted">No data</div>`;
@@ -2298,11 +2333,11 @@
         // whose underlying rawHops contain any 1-byte hex token. We filter
         // INPUT (not just CSS-hide) so the displayed % and ordering reflect
         // the surviving population.
-        const _hide1 = !!(typeof window !== 'undefined' && window.MC_getHide1ByteHops && window.MC_getHide1ByteHops());
+        const _hide1 = filters.hideShort;
         // #1784 — path trust threshold: filter patterns whose hops are below
         // the configured minimum hash bytes for mapping. Operators set this
         // via pathTrust.minHashBytesForMapping in config.json (default 2).
-        const _trustTT = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 1;
+        const _trustTT = filters.trust;
         const _hop1 = function (h) { return String(h || '').length === 2; };
         const _meetsTrust = function (h) {
           if (_trustTT <= 1) return true;
@@ -2377,11 +2412,13 @@
           </div>
         </div>`;
 
-      // Click handler for rows
-      el.addEventListener('click', e => {
+      // Bind to this render's list. The analytics container survives tab changes.
+      const list = el.querySelector('#subpathList');
+      list.routeFilters = filters;
+      list.addEventListener('click', e => {
         const tr = e.target.closest('tr[data-hops]');
         if (!tr) return;
-        el.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
+        list.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
         tr.classList.add('subpath-selected');
         loadSubpathDetail(tr.dataset.hops);
       });
@@ -2405,18 +2442,25 @@
       toggle.addEventListener('change', applyCollisionFilter);
       applyCollisionFilter();
     } catch (e) {
-      el.innerHTML = `<div class="text-muted">Error loading subpath data: ${e.message}</div>`;
+      if (gen !== _subpathGen) return;
+      el.innerHTML = `<div id="subpathListError" class="text-muted">Error loading subpath data: ${e.message}</div>`;
     }
   }
 
-  async function loadSubpathDetail(hopsStr) {
+  async function loadSubpathDetail(hopsStr, previousRequest) {
+    const gen = ++_subpathGen;
     const panel = document.getElementById('subpathDetail');
+    removeSubpathMap(); // its container goes with the panel's content
     panel.classList.remove('collapsed');
     panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
     try {
-      const data = await api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr), { ttl: CLIENT_TTL.analyticsRF });
+      const request = previousRequest || api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr), { ttl: CLIENT_TTL.analyticsRF });
+      panel.refreshRoute = () => loadSubpathDetail(hopsStr, request);
+      const data = await request;
+      if (gen !== _subpathGen) return;
       renderSubpathDetail(panel, data);
     } catch (e) {
+      if (gen !== _subpathGen) return;
       panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
     }
   }
@@ -2426,6 +2470,7 @@
     const hasMap = nodesWithLoc.length >= 2;
     const maxHour = Math.max(...data.hourDistribution, 1);
 
+    removeSubpathMap(); // its container goes with the panel's content
     panel.innerHTML = `
       <div class="subpath-detail-inner">
         <h4>${data.nodes.map(n => esc(n.name)).join(' → ')}</h4>
@@ -2499,12 +2544,12 @@
     // Render minimap
     if (hasMap && typeof L !== 'undefined') {
       const map = L.map('subpathMap', { zoomControl: false, attributionControl: false });
-      // Shared resolver for attribution/maxZoom parity with the other maps
-      // (OpenTopoMap caps at 17, USGS at 16 — a hardcoded 18 404s above those).
-      const _tileR = (typeof window.MC_resolveTile === 'function')
-        ? window.MC_resolveTile(typeof window.MC_isDarkTheme === 'function' ? window.MC_isDarkTheme() : false)
-        : null;
-      L.tileLayer((_tileR && _tileR.url) || getTileUrl(), { maxZoom: (_tileR && _tileR.maxZoom) || 18 }).addTo(map);
+      _subpathMap = map;
+      // The shared helper (nodes.js) builds the pick for the current theme,
+      // with the provider's own maxZoom (OpenTopoMap 17, USGS 16) and filter,
+      // and keeps following it: a pick here or in another tab, a theme flip.
+      if (typeof window._applyTilesToNodeMap === 'function') window._applyTilesToNodeMap(map);
+      else L.tileLayer(getTileUrl(), { maxZoom: 18 }).addTo(map);
 
       const latlngs = [];
       nodesWithLoc.forEach((n, i) => {
@@ -2602,7 +2647,7 @@
 
           ${myKeys.size ? `<h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg> My Claimed Nodes</h3>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Packets</th><th scope="col">Avg SNR</th><th scope="col">Observers</th><th scope="col">Last Heard</th></tr></thead>
+            <thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Packets</th><th scope="col">Direct SNR</th><th scope="col">Observers</th><th scope="col">Last Heard</th></tr></thead>
             <tbody>
               ${enriched.filter(n => myKeys.has(n.public_key)).map(n => {
                 const s = n.health.stats;
@@ -2610,7 +2655,7 @@
                   <td>${nodeLink(n)}</td>
                   <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(ROLE_COLORS[n.role]||'#6b7280')) || ('background:'+(ROLE_COLORS[n.role]||'#6b7280')+';color:#fff')}">${n.role}</span></td>
                   <td>${s.totalTransmissions || s.totalPackets || 0}</td>
-                  <td>${s.avgSnr != null ? s.avgSnr.toFixed(1) + ' dB' : '—'}</td>
+                  <td>${directSnrCell(s.avgSnr)}</td>
                   <td>${n.health.observers?.length || 0}</td>
                   <td>${s.lastHeard ? timeAgo(s.lastHeard) : '—'}</td>
                 </tr>`;
@@ -2634,30 +2679,31 @@
           </table>
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-cell-signal-high"/></svg> Best Signal Quality</h3>
+          <p class="text-muted">Direct reception only: observers that heard the node's own transmission. Nodes only heard through a repeater are not ranked.</p>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Avg SNR</th><th scope="col">Observers</th><th scope="col">Analytics</th></tr></thead>
+            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Direct SNR</th><th scope="col">Observers</th><th scope="col">Analytics</th></tr></thead>
             <tbody>
               ${bySnr.slice(0, 15).map((n, i) => `<tr>
                 <td>${i + 1}</td>
                 <td>${nodeLink(n)}${claimedBadge(n)}</td>
                 <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(ROLE_COLORS[n.role]||'#6b7280')) || ('background:'+(ROLE_COLORS[n.role]||'#6b7280')+';color:#fff')}">${n.role}</span></td>
-                <td>${n.health.stats.avgSnr.toFixed(1)} dB</td>
+                <td>${directSnrCell(n.health.stats.avgSnr)}</td>
                 <td>${n.health.observers?.length || 0}</td>
                 <td><a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="analytics-link" aria-label="Per-node analytics"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg></a></td>
-              </tr>`).join('')}
+              </tr>`).join('') || '<tr><td colspan="6" class="text-muted best-signal-empty">No node in this list was heard directly by an observer</td></tr>'}
             </tbody>
           </table>
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> Most Observed Nodes</h3>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Observers</th><th scope="col">Avg SNR</th><th scope="col">Analytics</th></tr></thead>
+            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Observers</th><th scope="col">Direct SNR</th><th scope="col">Analytics</th></tr></thead>
             <tbody>
               ${byObservers.slice(0, 15).map((n, i) => `<tr>
                 <td>${i + 1}</td>
                 <td>${nodeLink(n)}${claimedBadge(n)}</td>
                 <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(ROLE_COLORS[n.role]||'#6b7280')) || ('background:'+(ROLE_COLORS[n.role]||'#6b7280')+';color:#fff')}">${n.role}</span></td>
                 <td>${n.health.observers?.length || 0}</td>
-                <td>${n.health.stats.avgSnr != null ? n.health.stats.avgSnr.toFixed(1) + ' dB' : '—'}</td>
+                <td>${directSnrCell(n.health.stats.avgSnr)}</td>
                 <td><a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="analytics-link" aria-label="Per-node analytics"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg></a></td>
               </tr>`).join('')}
             </tbody>
@@ -3196,18 +3242,16 @@
       }
 
       // Top hops leaderboard
-      html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Top 20 Longest Hops</h3><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Distance (${distUnitLabel})</th><th scope="col">Type</th><th scope="col">Obs</th><th scope="col">Best SNR</th><th scope="col">Median SNR</th><th scope="col">Packet</th><th scope="col" class="col-action"></th></tr></thead><tbody>`;
+      html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Top 20 Longest Hops</h3><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Distance (${distUnitLabel})</th><th scope="col">Type</th><th scope="col">Obs</th><th scope="col">Packet</th><th scope="col" class="col-action"></th></tr></thead><tbody>`;
       const top20 = data.topHops.slice(0, 20);
       top20.forEach((h, i) => {
         const fromLink = h.fromPk ? `<a href="#/nodes/${encodeURIComponent(h.fromPk)}" class="analytics-link">${esc(h.fromName)}</a>` : esc(h.fromName || '?');
         const toLink = h.toPk ? `<a href="#/nodes/${encodeURIComponent(h.toPk)}" class="analytics-link">${esc(h.toName)}</a>` : esc(h.toName || '?');
-        const bestSnr = h.bestSnr != null ? Number(h.bestSnr).toFixed(1) + ' dB' : '<span class="text-muted">—</span>';
-        const medianSnr = h.medianSnr != null ? Number(h.medianSnr).toFixed(1) + ' dB' : '<span class="text-muted">—</span>';
         const obs = h.obsCount != null ? h.obsCount : 1;
         const pktLink = h.hash ? `<a href="#/packet/${encodeURIComponent(h.hash)}" class="analytics-link mono" style="font-size:0.85em">${esc(h.hash.slice(0, 12))}…</a>` : '—';
         const mapBtn = h.fromPk && h.toPk ? `<button class="btn-icon dist-map-hop" data-from="${esc(h.fromPk)}" data-to="${esc(h.toPk)}" title="View on map" aria-label="View on map"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg></button>` : '';
         const tsTitle = h.timestamp ? `Best observation: ${h.timestamp}` : '';
-        html += `<tr title="${esc(tsTitle)}"><td>${i+1}</td><td>${fromLink}</td><td>${toLink}</td><td><strong>${formatDistance(h.dist)}</strong></td><td>${esc(h.type)}</td><td>${obs}</td><td>${bestSnr}</td><td>${medianSnr}</td><td>${pktLink}</td><td class="col-action">${mapBtn}</td></tr>`;
+        html += `<tr title="${esc(tsTitle)}"><td>${i+1}</td><td>${fromLink}</td><td>${toLink}</td><td><strong>${formatDistance(h.dist)}</strong></td><td>${esc(h.type)}</td><td>${obs}</td><td>${pktLink}</td><td class="col-action">${mapBtn}</td></tr>`;
       });
       html += `</tbody></table></div>`;
 
@@ -3250,7 +3294,7 @@
     }
   }
 
-function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRetry(); _analyticsData = {}; _loadError = null; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
+function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRetry(); _analyticsData = {}; _loadError = null; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
 
   // Expose for testing
   if (typeof window !== 'undefined') {
@@ -3271,7 +3315,9 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
     window._analyticsRetransmissionBucketFor = retransmissionBucketFor;
     window._analyticsRenderRetransmissionChart = renderRetransmissionChart;
     window._analyticsScopeAdvertsByRoleHtml = scopeAdvertsByRoleHtml;
+    window._analyticsScopeSummaryCardsHtml = scopeSummaryCardsHtml;
     window._analyticsPacketsPerHourCard = packetsPerHourCard;
+    window._analyticsDirectSnrCell = directSnrCell;
   }
 
   // ─── Neighbor Graph Tab ─────────────────────────────────────────────────────
@@ -3290,7 +3336,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
             <span id="ngMinScoreVal">0.70</span>
           </label>
           <label style="font-size:13px">Confidence:
-            <select id="ngConfidence" style="font-size:12px;padding:2px 4px">
+            <select id="ngConfidence">
               <option value="all">Show All</option>
               <option value="high">High Only</option>
               <option value="hide-ambiguous">Hide Ambiguous</option>
@@ -3828,7 +3874,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
     const nodes = allNodes.filter(n => n.role === 'repeater');
 
     if (nodes.length === 0) {
-      el.innerHTML = `<div class="analytics-card"><p class="text-muted">No repeaters in the network yet. Any prefix is available!</p></div>`;
+      el.innerHTML = `<div class="analytics-card"><p class="text-muted">No repeaters loaded for the current view.</p></div>`;
       return;
     }
 
@@ -4035,7 +4081,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
 
       <div class="analytics-card" id="ptChecker">
         <h3 style="margin-top:0">Check a Prefix</h3>
-        <p class="text-muted" style="margin-top:0;font-size:0.9em">Enter a 1-byte (2 hex chars), 2-byte (4 hex chars), or 3-byte (6 hex chars) prefix — or paste a full public key.</p>
+        <p class="text-muted" style="margin-top:0;font-size:0.9em">Enter a 1-byte (2 hex chars), 2-byte (4 hex chars), or 3-byte (6 hex chars) prefix — or paste a full public key. Results use only loaded repeaters, subject to active region and area filters and the node loading limit.</p>
         <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
           <input id="ptPrefixInput" type="text" placeholder="e.g. A3F1" maxlength="64"
             style="font-family:var(--mono);font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;min-width:180px;flex:1"
@@ -4128,8 +4174,8 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
         </div>`;
       }
       if (isFullKey) {
-        const inNetwork = nodes.some(n => n.public_key.toUpperCase() === input);
-        html += `<p class="text-muted" style="font-size:0.85em;margin:0 0 10px">Derived prefixes: <code class="mono">${input.slice(0,2)}</code> / <code class="mono">${input.slice(0,4)}</code> / <code class="mono">${input.slice(0,6)}</code>${!inNetwork ? ' — <em>this node is not yet in the network</em>' : ''}</p>`;
+        const inLoadedRepeaters = nodes.some(n => n.public_key.toUpperCase() === input);
+        html += `<p class="text-muted" style="font-size:0.85em;margin:0 0 10px">Derived prefixes: <code class="mono">${input.slice(0,2)}</code> / <code class="mono">${input.slice(0,4)}</code> / <code class="mono">${input.slice(0,6)}</code>${!inLoadedRepeaters ? ' — <em>this node is not present among the loaded repeaters</em>' : ''}</p>`;
       }
 
       tiers.forEach(({ b, prefix }) => {
@@ -4144,7 +4190,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
               ${severityBadge(count)}
             </div>
             ${count === 0
-              ? '<div class="text-muted" style="font-size:0.85em">No existing nodes use this prefix.</div>'
+              ? `<div class="text-muted" style="font-size:0.85em">${matches.length ? 'The entered key is the only match among loaded repeaters.' : 'No matches among loaded repeaters.'}</div>`
               : `<div style="font-size:0.85em;max-height:140px;overflow-y:auto">${colliders.map(nodeEntry).join('')}</div>`}
           </div>`;
       });
@@ -4937,7 +4983,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading clock health data…</div>';
     try {
       const aqs = AreaFilter.areaQueryString();
-      var data = await (await fetch('/api/nodes/clock-skew' + (aqs ? '?' + aqs.slice(1) : ''))).json();
+      var data = await (await CSApi.fetch('/api/nodes/clock-skew' + (aqs ? '?' + aqs.slice(1) : ''))).json();
       if (!Array.isArray(data) || !data.length) {
         el.innerHTML = '<div class="text-center text-muted" style="padding:40px">No clock skew data available. Nodes need recent adverts for clock analysis.</div>';
         return;
@@ -5068,6 +5114,35 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
       '</table>';
   }
 
+  // #2364: summary cards for /api/scope-stats. Shares are of `total`
+  // (scoped + unscoped, all routes); servers older than #2364 send no
+  // `total`, so it falls back to scoped + unscoped. The route split of
+  // unscoped is only shown when the server reports it.
+  function scopeSummaryCardsHtml(s) {
+    function pct(n, total) {
+      if (!total) return '—';
+      return (n / total * 100).toFixed(1) + '%';
+    }
+    var transportTotal = s.transportTotal || 0;
+    var overall = s.total != null ? s.total : (s.scoped || 0) + (s.unscoped || 0);
+    var unscopedNote = pct(s.unscoped, overall) + ' of all traffic';
+    if (s.unscopedFlood != null && s.unscopedDirect != null) {
+      unscopedNote += ' · ' + (s.unscopedTransport || 0).toLocaleString() + ' transport, ' +
+        s.unscopedFlood.toLocaleString() + ' flood, ' + s.unscopedDirect.toLocaleString() + ' direct';
+    }
+    return [
+      { label: 'Transport Total', value: transportTotal.toLocaleString(), note: 'routes 0,3 (carry scope)' },
+      { label: 'Scoped', value: s.scoped.toLocaleString(), note: pct(s.scoped, overall) + ' of all traffic' },
+      { label: 'Unscoped', value: s.unscoped.toLocaleString(), note: unscopedNote },
+      { label: 'Unknown Scope', value: s.unknownScope.toLocaleString(), note: pct(s.unknownScope, s.scoped) + ' of scoped' },
+    ].map(function(c) {
+      return '<div class="stat-card"><div class="stat-value">' + c.value + '</div>' +
+        '<div class="stat-label">' + c.label + '</div>' +
+        (c.note ? '<div class="stat-note text-muted" style="font-size:11px">' + c.note + '</div>' : '') +
+        '</div>';
+    }).join('');
+  }
+
   async function renderScopesTab(el) {
     var winKey = 'scopes_window';
     var selectedWindow = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(winKey)) || '24h';
@@ -5134,24 +5209,10 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
       // #1838: denominator = transport-carrying transmissions (route_type 0,3).
       // Unscoped now includes non-transport routes (1,2) which are inherently
       // unscoped by MeshCore protocol, so unscoped can exceed transportTotal.
-      var total = s.transportTotal || 0;
-      var overall = (s.scoped || 0) + (s.unscoped || 0);
-
-      // Summary cards
+      // #2364: the server reports `total` (= scoped + unscoped) and splits
+      // unscoped by route; fall back for older servers.
       var cardsEl = document.getElementById('scopes-cards');
-      if (cardsEl) {
-        cardsEl.innerHTML = [
-          { label: 'Transport Total', value: total.toLocaleString(), note: 'routes 0,3 (carry scope)' },
-          { label: 'Scoped', value: s.scoped.toLocaleString(), note: pct(s.scoped, overall) + ' of all traffic' },
-          { label: 'Unscoped', value: s.unscoped.toLocaleString(), note: pct(s.unscoped, overall) + ' of all traffic' },
-          { label: 'Unknown Scope', value: s.unknownScope.toLocaleString(), note: pct(s.unknownScope, s.scoped) + ' of scoped' },
-        ].map(function(c) {
-          return '<div class="stat-card"><div class="stat-value">' + c.value + '</div>' +
-            '<div class="stat-label">' + c.label + '</div>' +
-            (c.note ? '<div class="stat-note text-muted" style="font-size:11px">' + c.note + '</div>' : '') +
-            '</div>';
-        }).join('');
-      }
+      if (cardsEl) cardsEl.innerHTML = scopeSummaryCardsHtml(s);
 
       // Per-region table
       var tbodyEl = document.getElementById('scopes-tbody');

@@ -47,7 +47,7 @@
     "upgradesPerMinPerIP": 30,
     "_comment_upgradesPerMinPerIP": "#1794 - handshakes per minute from one client address. On by default. Safe under CGNAT: a real client upgrades a handful of times per minute even while reconnecting, so 30 leaves ordinary traffic alone while flattening a scraper reconnect loop. Set 0 to disable.",
     "trustedProxies": [],
-    "_comment_trustedProxies": "#1794 - addresses or CIDRs of YOUR reverse proxy. REQUIRED for the per-IP limits to do anything behind nginx/Caddy/Traefik/ingress: without it every visitor shares the proxy's address, so the limits are skipped and one warning is logged at startup. X-Forwarded-For is believed only from these addresses, because anyone else can forge it. Never list an address you do not control.",
+    "_comment_trustedProxies": "#1794 - addresses or CIDRs of YOUR reverse proxy. REQUIRED for the per-IP limits to do anything behind nginx/Caddy/Traefik/ingress: without it every visitor shares the proxy's address, so the limits are skipped and one warning is logged at startup. X-Forwarded-For is believed only from these addresses, because anyone else can forge it. Never list an address you do not control. A listed proxy MUST append to X-Forwarded-For (nginx: proxy_add_x_forwarded_for); if you list a CDN, anyone who can send from inside its ranges can choose the hop used.",
     "deny": [],
     "_comment_deny": "#1794 - addresses or CIDRs refused at the /ws upgrade, before the handshake. Accepts both \"1.2.3.4\" and \"1.2.3.0/24\". Applies even behind an unconfigured proxy, since it is your explicit instruction. Rejections are counted in /api/stats under websocket.rejectedDeny."
   },
@@ -118,8 +118,31 @@
         "_comment_usgs": "USGS topographical tile provider. Limited to zoom level 16.",
         "usgs": {
           "enabled": false
+        },
+        "_comment_eox": "EOX Sentinel-2 cloudless satellite (latest year and 2016), EOX Terrain Light, and the EOX place-labels overlay. No key. Off unless enabled is true. The 2016 imagery is CC BY 4.0; later years are CC BY-NC-SA 4.0 (non-commercial only) - a commercial deployment must leave it off or license them from EOX.",
+        "eox": {
+          "enabled": false
+        },
+        "_comment_osmfr": "OpenStreetMap France community servers: Humanitarian (HOT), CyclOSM (topographic, with hillshading and contours), and OSM Gray / OSM Gray Dark (the OSM France style shown in grayscale). No key, donation-funded fair use. Off unless enabled is true.",
+        "osmfr": {
+          "enabled": false
+        },
+        "_comment_openfreemap": "OpenFreeMap vector styles (Liberty, Bright, Positron, Dark, Fiord). No key, no limits. Loads the vendored MapLibre GL only when one of these is picked. Off unless enabled is true.",
+        "openfreemap": {
+          "enabled": false
+        },
+        "_comment_versatiles": "VersaTiles vector styles (Gray, Gray Dark, Muted, Colorful, Colorful Dark). No key. Loads the vendored MapLibre GL only when one of these is picked. Off unless enabled is true.",
+        "versatiles": {
+          "enabled": false
+        },
+        "_comment_hillshade": "Hillshade overlay, shaded in the browser from Terrarium elevation tiles. url defaults to AWS Open Data (the same bucket as terrain.tileUrl); point it at a mirror to self-host. Off unless enabled is true.",
+        "hillshade": {
+          "enabled": false,
+          "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
         }
-      }
+      },
+      "_comment_custom": "Your own tile servers. Each entry appears in the map picker as 'custom-<id>' and can be named in darkDefault/lightDefault. format 'raster' takes an XYZ url ({z}/{x}/{y}, optional {s} with subdomains); format 'vector' takes a MapLibre style JSON url. type is 'light', 'dark' or 'any'; category is 'street', 'topo' or 'satellite'. overlay true adds a raster overlay instead of a base map. url must be https://, http:// or a same-site path starting with '/'. At most 20 entries. Every value under map.tiles is sent to anonymous visitors: never put credentials in a URL, and restrict any provider key by domain in that provider's dashboard. A path starting with '/' resolves against the page's origin (on a static/CDN UI deployment, that is the UI host, not the API server). Example: {\"id\": \"ours\", \"label\": \"Our tile server\", \"type\": \"light\", \"category\": \"street\", \"format\": \"raster\", \"url\": \"https://tiles.example.org/{z}/{x}/{y}.png\", \"attribution\": \"(c) OpenStreetMap contributors\", \"maxZoom\": 19}",
+      "custom": []
     }
   },
   "home": {
@@ -378,6 +401,29 @@
     "_comment_compareRadiusKm": "A node whose frequency, SF or bandwidth differs from a clear majority (at least half, no tie, at least 3 nodes) of the nodes within compareRadiusKm on the same band (within 30 MHz) gets a LoRa badge in the Nodes list and the 'LoRa: differs from nearby' filter. The coding rate is not compared: the explicit LoRa header carries it, so a CR mismatch still decodes. A separate band next door (433 vs 868 MHz) is never flagged.",
     "_comment": "Issue #1268. OPT-IN LoRa radio settings (frequency, SF, bandwidth, coding rate) per node, which never travel in packets. Empty nodesUrl (default) = DISABLED: nothing is fetched and /api/rf-params reports enabled=false. To enable set nodesUrl to \"https://map.meshcore.io/api/v1/nodes\" and presetsUrl to \"https://api.meshcore.nz/api/v1/config\" (named presets; optional). The map payload is about 50 MB of JSON (17 MB gzipped); it is fetched after a random 0-60 s startup delay and then every refreshHours, stream-decoded with a 128 MB cap, validated per field, and kept in memory only for adverts younger than maxAgeDays. A failed fetch keeps the previous data; until the first fetch succeeds it is retried after 1, 2, 4, 8 and 16 min, then every 30 min. Adverts dated more than 10 min in the future are dropped. Shown in the node detail panel and on the full node page."
   },
+  "los": {
+    "_comment": "Radio line-of-sight on the map packet-route view. OPT-IN. Terrain comes from the terrain block (SRTM tiles shared with the planner); one profile request loads at most 16 tiles. Route LOS and the planner share one per-client tile-download budget (a burst of one full view, then 10 a minute, capped per hour); the startup log prints the exact numbers. frequencyMhz/antennaHeightM/kFactor are the default inputs viewers can change in the profile panel. frequencyMhz: 910.525 is the US default; use 869.618 for EU/UK meshes (set it to your mesh's frequency). The planner reads frequencyMhz and kFactor from this block even when los.enabled is false.",
+    "enabled": false,
+    "frequencyMhz": 910.525,
+    "antennaHeightM": 5,
+    "kFactor": 1.333
+  },
+  "planner": {
+    "_comment": "Repeater planner at #/tools/planner (line of sight between points, best relay site, backbone site suggestions for an area). OPT-IN. Terrain comes from the terrain block (SRTM tiles shared with route LOS). Size limits: maxAreaKm is the largest coverage box side (20-250), nodeMarginKm how far outside the box repeaters still count (10-60), maxLegKm the longest profile/relay leg (10-200). Raise them for sparse regions; the terrain one request may load grows with them (the startup log prints the tile counts and memory). defaultRangeKm must be one of 10,15,20,30,40,50,60 and at most maxLegKm. Antenna heights are the defaults viewers can change. Frequency and k-factor come from the los block (set los.frequencyMhz even if route LOS stays off). userReach: the Users layer of the Coverage tab, P(heard) = 1/(1+exp((ln d - ln d50Km)/slope)) for a handheld at 1.5 m; defaults fitted on 41 Belgian repeaters against drive-test receptions (2026-10); set your own if you have measurements.",
+    "enabled": false,
+    "defaultRangeKm": 30,
+    "newAntennaM": 10,
+    "existingAntennaM": 5,
+    "maxAreaKm": 100,
+    "nodeMarginKm": 30,
+    "maxLegKm": 100,
+    "userReach": { "d50Km": 2.7, "slope": 0.30 }
+  },
+  "terrain": {
+    "_comment": "SRTM terrain shared by route line-of-sight (los) and the repeater planner, so both read the same tiles and give a leg the same verdict. Used only while los.enabled or planner.enabled is true. 1° tiles (~5.6 MB each) are fetched on demand into server memory only (no disk, no DB); downloads are budgeted at 20 tiles/min, 200/h for both features together. tileUrl: base of an SRTM skadi tile tree (<tileUrl>/N30/N30W098.hgt.gz), https without a query; the default is AWS Open Data. tileCacheTiles caps resident tiles (~2.9 MB each), 4-200; the cache never holds fewer than the largest single load of an enabled feature (16 tiles for route LOS, 12 for the planner at its default sizes), so a smaller value is raised at startup.",
+    "tileUrl": "https://s3.amazonaws.com/elevation-tiles-prod/skadi",
+    "tileCacheTiles": 24
+  },
   "_comment_knownChannels": "Issue #1323. OPT-IN community-maintained hashtag-channels catalogue. Empty string (default) = DISABLED: no background HTTP fetch is started and GET /api/known-channels returns an empty snapshot. To enable, set knownChannelsUrl to a pinned-SHA URL such as \"https://raw.githubusercontent.com/marcelverdult/meshcore-channels/072bc25b6fc983aa2aa7e9d399a97a5f4899ea71/channels-by-country.json\". The URL should point at the channels-by-country.json shape: {generated_at, license, countries:{cc:[{channel,description,key?}]}}. Always pin to a specific commit SHA (not the moving 'main' branch) so a hostile or compromised future upstream commit cannot be silently fetched by your deployment; periodically bump the pin after reviewing upstream diffs. Fetched in the background every knownChannelsRefreshMs (default 86400000 = 24h). Stored in-memory only — no DB, no disk cache. Surfaced over GET /api/known-channels?region=XX. Cache is fail-soft: a failed refresh keeps the last-known snapshot in place. No credentials are sent.",
   "batteryThresholds": {
     "lowMv": 3300,
@@ -424,6 +470,8 @@
   "_comment_hashRegions": "Region names for scope matching on transport-route packets. Key = SHA256('#name')[:16]. Add any region names used by nodes in your network.",
   "autoRegionKeys": { "enabled": false, "maxDerived": 256, "refreshMinutes": 15 },
   "_comment_autoRegionKeys": "Opt-in: derive region keys from the region names nodes are CONFIRMED to be configured for, on top of the explicit hashRegions list above. Default OFF, and an absent block leaves behaviour unchanged. Sources: nodes.configured_scope (written by the observer /neighbors ingestion) and, where a deployment fills it, the optional node_declared_regions table. Solves the case where a repeater forwards a region this instance holds no key for: its traffic is stored unmatched, and anything comparing declared against observed reports the region as absent rather than unnameable. TOP-LEVEL FLAG, a sibling of hashRegions: config loading is plain json.Unmarshal with no DisallowUnknownFields, so nesting it elsewhere is silently ignored and the feature stays off with no error. maxDerived caps the derived tier (default 256): each key costs one HMAC per transport-scoped packet and raises the random 2-byte collision rate by 1/65536, and the match cannot be indexed because the code is an HMAC over the payload. Over the cap, names are kept by how many distinct nodes declare them, so a one-off local name is dropped before a region half the network uses. refreshMinutes is how often the derived tier is rebuilt (default 15).",
+  "catalogKeys": { "enabled": false, "url": "", "refreshMinutes": 1440, "channels": true, "regions": true, "autoPromoteRegions": false, "includeExplicitSecrets": false, "channelMinHits": 1, "regionMinHits": 3, "regionWindowDays": 14, "regionAlpha": 0.05, "maxPromoted": 256 },
+  "_comment_catalogKeys": "Opt-in (#2107): channel and region names from a public catalogue become keys only when traffic this instance already stored confirms them; nothing is imported blindly. Default OFF, and an absent block leaves behaviour unchanged. url is an https URL or a local file path (plain http works but is logged as a warning: anyone on the path can change the candidate list; the gates still apply); the catalogue is read up to 8 MiB; accepted shapes are the knownChannelsUrl catalogue ({\"countries\":{...}}, channels only) and {\"channels\":[{\"n\":\"#name\",\"s\":\"<hex secret, optional>\"}],\"regions\":[\"name\", ...]}. CHANNELS: a candidate is promoted when at least channelMinHits stored, still-encrypted GRP_TXT transmissions verify under its key, decrypt to readable text and carry a sender timestamp within a year before and a day after the row was first seen. Catalogue entries with a key not derived from #name (shared private keys) are skipped unless includeExplicitSecrets is true. WITH includeExplicitSecrets ON, PRIVATE CHANNELS WHOSE SECRETS A PUBLIC CATALOGUE LISTS ARE DECRYPTED AND SHOWN IN PLAINTEXT on this instance once traffic confirms them. Secrets may be 16 or 32 bytes, hex or base64. REGIONS: transport-scoped transmissions of the last regionWindowDays whose scope is still unknown are matched against the catalogue names; only unique matches count, and the hits a name needs grow with that traffic: the smallest k >= regionMinHits for which fewer than regionAlpha names are expected to reach k by chance. Confirmed regions are recorded as proposed (table catalog_keys, and a log line) and are only put in force with autoPromoteRegions: true; otherwise confirm one by adding it to hashRegions. Promotion is sticky: turning autoPromoteRegions off later does NOT demote regions already promoted. To revert a wrong promotion (and the history it named), set its catalog_keys row to status 'rejected' and follow docs/catalogue-keys.md; a rejected name is never proposed or promoted again. Promoted names are the lowest key tier: a catalogue region never wins a collision against a hashRegions or autoRegionKeys name, and a catalogue channel never replaces a configured name or secret. Promotion is stored, so a catalogue that is unreachable later does not drop keys already in force; switching channels or regions to false takes that kind out of force again. Each newly promoted key kicks the key backfill (#2133), which names matching history. maxPromoted caps each promoted tier (default 256), because every key costs one more HMAC per packet. TOP-LEVEL FLAG, a sibling of hashChannels/hashRegions.",
   "regionQuickPicks": [
     { "name": "Northern California", "description": "Bay Area and Sacramento observers.", "regions": ["SJC", "SFO", "OAK", "SMF"] }
   ],
@@ -468,6 +516,11 @@
       "brevoApiKey": "",
       "postalBaseUrl": "",
       "postalApiKey": "",
+      "smtpHost": "",
+      "smtpPort": 0,
+      "smtpTls": "starttls",
+      "smtpUser": "",
+      "smtpPassword": "",
       "fromEmail": "noreply@example.org",
       "fromName": "CoreScope",
       "webhookSecret": ""
@@ -488,6 +541,11 @@
         "enabled": false,
         "floorMinutes": 30,
         "minObservers": 3
+      },
+      "_comment_pushover": "Optional Pushover delivery (docs/user-guide/accounts.md). To offer it, rename _pushover to pushover and put the application token in CORESCOPE_PUSHOVER_TOKEN: with a pushover block, the server does not start without the token. maxPerMonth caps the instance's messages in 30 days; subscriptionCode turns on Connect Pushover.",
+      "_pushover": {
+        "maxPerMonth": 7500,
+        "subscriptionCode": ""
       }
     },
     "backup": {
@@ -504,7 +562,7 @@
       "_comment_sharedUsernames": "Optional (docs/observer-mqtt-logins.md, Locking the shared login out of migrated observers). The broker's own shared login names, e.g. [\"meshcore_shared\"]. The authz hook denies them a publish under an observer whose owner's personal login has published as it (confirmed); every other request from them stays ignore. A name starting with obs_ is refused at startup."
     }
   },
-  "_comment_userManagement": "Optional accounts (off by default; see docs/user-guide/accounts.md). When enabled: visitors can register with email + password and activate through a mailed link; addresses in adminEmails become admins; admins manage users at #/admin/users and can use the operator endpoints without the apiKey. The dashboard stays public. dbPath defaults to users.db next to the analyzer database: a separate file, the server never writes measurement data. publicBaseUrl is required and is used for every link in every mail. Mail goes through Brevo's transactional API (a free account is enough); brevoApiKey and webhookSecret may instead come from CORESCOPE_BREVO_API_KEY and CORESCOPE_BREVO_WEBHOOK_SECRET. Set webhookSecret (16+ chars) and point a Brevo transactional webhook at <publicBaseUrl>/api/mail/brevo/webhook with bearer auth to see delivery status per user. Alternatively set mail.provider to \"postal\" to send through your own Postal server: postalBaseUrl (https) and postalApiKey (or CORESCOPE_POSTAL_API_KEY) are then required, and the webhook is https://postal:<webhookSecret>@<host>/api/mail/postal/webhook (secret: letters, digits, . _ - only; or CORESCOPE_POSTAL_WEBHOOK_SECRET). trustedProxies (CIDRs) lets login rate limits use X-Forwarded-For behind a reverse proxy. Startup fails if enabled with an incomplete mail setup.",
+  "_comment_userManagement": "Optional accounts (off by default; see docs/user-guide/accounts.md). When enabled: visitors can register with email + password and activate through a mailed link; addresses in adminEmails become admins; admins manage users at #/admin/users and can use the operator endpoints without the apiKey. The dashboard stays public. dbPath defaults to users.db next to the analyzer database: a separate file, the server never writes measurement data. publicBaseUrl is required and is used for every link in every mail. Mail goes through Brevo's transactional API (a free account is enough); brevoApiKey and webhookSecret may instead come from CORESCOPE_BREVO_API_KEY and CORESCOPE_BREVO_WEBHOOK_SECRET. Set webhookSecret (16+ chars) and point a Brevo transactional webhook at <publicBaseUrl>/api/mail/brevo/webhook with bearer auth to see delivery status per user. Alternatively set mail.provider to \"postal\" to send through your own Postal server: postalBaseUrl (https) and postalApiKey (or CORESCOPE_POSTAL_API_KEY) are then required, and the webhook is https://postal:<webhookSecret>@<host>/api/mail/postal/webhook (secret: letters, digits, . _ - only; or CORESCOPE_POSTAL_WEBHOOK_SECRET). trustedProxies (CIDRs) lets login rate limits use X-Forwarded-For behind a reverse proxy. Or set mail.provider to \"smtp\" to send through any SMTP server: smtpHost is required, smtpPort defaults to 587 (starttls), 465 (tls) or 25 (none; localhost only), smtpTls is starttls (default), tls or none, smtpUser and smtpPassword (or CORESCOPE_SMTP_PASSWORD) are set together or not at all; certificates are always verified and webhookSecret is not allowed. SMTP has no delivery status. Admin, Overview has a Send test mail button for every provider. Startup fails if enabled with an incomplete mail setup.",
   "_comment_channelProposals": "Optional, needs userManagement.enabled (docs/user-guide/accounts.md, Channel proposals). Logged-in users propose hashtag channels; admins approve, reject or revoke them on the Proposals tab. An approved channel is decrypted by the ingestor from its next refresh (once a minute, no restart) and listed for every visitor on the Channels page. maxApproved bounds the decryption work (every approved key is tried on every group message); perUserPerDay and maxPending limit proposals. The ingestor reads users.db read-only from userManagement.dbPath, or next to the analyzer database; set dbPath explicitly when the server and the ingestor are not given the same analyzer database path.",
   "_comment_notifications": "Optional, needs userManagement.enabled (docs/user-guide/accounts.md, Node notifications). Logged-in users watch nodes and get one mail per check when a watched node goes offline, comes back or reports a low battery; admins can also watch for new foreign nodes and observers going offline. Thresholds are healthThresholds and batteryThresholds. A check runs every intervalMinutes; at most perUserPerDay mails per user and maxMailsPerDay in total go out per 24 hours (over a limit the change is recorded and dropped, never queued). maxMailsPerDay counts notification mail only: keep it below the mail provider's daily quota so activation, password-reset and address-change mail still go out (the default 100 leaves 200 of Brevo's free 300 a day); maxWatchesPerUser bounds each watch list. Every mail has a one-click unsubscribe. Optional externalAlerts {url, maxAgeHours (48), label} offers the node.external event, fed by a JSON alerts feed computed outside CoreScope (docs/user-guide/accounts.md, External node alerts). Optional adaptiveOffline (off by default): node.offline learns each watched node's threshold from its own certain traffic over the week before its last certain packet, so a repeater normally heard every minute is reported after floorMinutes (30) instead of infraSilentHours; empty stretches of up to 6 h that recur on another day are normal silence (the window is never shorter than the longest plus an hour), other empty stretches are outages and are left out of the learning; nodes with under one certain packet an hour at the 10th percentile, under a day of history or a 10th-percentile hour heard by fewer than minObservers (3) observers keep the fixed window; silence is measured up to the newest stored packet, so a stalling feed mails nobody (docs/user-guide/accounts.md, Adaptive offline threshold).",
   "_comment_usersBackup": "Part of userManagement (docs/user-guide/accounts.md, Backups). With accounts on, the server snapshots users.db at startup when the newest snapshot is older than 24 hours, then about every 24 hours, to users-<YYYYMMDD-HHMMSS>.db (UTC, mode 0600) in dir (empty: backups/ next to users.db), and deletes the oldest beyond keep (default 7), never the one just written. On unless enabled is false. Snapshots hold password hashes, and deleted accounts stay in them for up to keep days: protect the directory like users.db. A dir that already exists is not tightened to 0700: set that yourself. Admins download a fresh snapshot at /api/admin/users-backup. A restore brings back accounts deleted after the snapshot (also self-deletions), old passwords, revoked sessions and used links: follow the Restore steps in the doc (note the deletions from the current audit log first, then disable those accounts and clear sessions and tokens before starting, and delete them again in the admin area).",

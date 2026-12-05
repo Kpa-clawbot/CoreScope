@@ -76,7 +76,7 @@ async function run() {
     await test(`#2131 packet count help${interaction ? ' ' + interaction : ''} in ${view}`, async () => {
       const height = interaction === 'scroll edges' ? 600 : (width < 640 ? 667 : 900);
       const fixtureContext = await browser.newContext({
-        viewport: { width, height }, hasTouch: width < 640,
+        viewport: { width, height }, hasTouch: width < 640, locale: 'en-US',
       });
       const fixturePage = await fixtureContext.newPage();
       await fixturePage.addInitScript(() => {
@@ -110,7 +110,7 @@ async function run() {
           .filter({ hasText: 'Total Packets' });
         await label.waitFor();
         const count = await label.evaluate(el => el.nextElementSibling.innerText.trim());
-        assert(count === (full ? '233 (seen 12278×)' : '233'), `Packet counts changed: ${count}`);
+        assert(count === (full ? '233 (seen 12,278×)' : '233'), `Packet counts changed: ${count}`);
 
         const help = label.getByRole('button', { name: 'Total Packets help', exact: true });
         assert(await help.count() === 1, `Total Packets help is missing in ${view}`);
@@ -1198,6 +1198,48 @@ async function run() {
     const hasContent = await page.$('#analyticsContent #hashMatrix, #analyticsContent #inconsistentHashSection');
     const text = await page.$eval('#analyticsContent', el => el.textContent.trim());
     assert(hasContent || text.length > 20, 'Hash Issues tab should render content');
+  });
+
+  await test('Route Patterns opens one detail per row click after repeated renders (#2465)', async () => {
+    const tab = page.locator('#analyticsTabs [data-tab="subpaths"]');
+    const rows = page.locator('#subpathList tr[data-hops]:visible');
+    for (let i = 0; i < 2; i++) {
+      await tab.click();
+      await rows.first().waitFor();
+    }
+    await page.click('#analyticsTabs [data-tab="hashsizes"]');
+    await page.locator('#subpathList').waitFor({ state: 'detached' });
+    await tab.click();
+    await rows.first().waitFor();
+
+    // Count calls before api() combines in-flight requests for the same route.
+    const probe = await page.evaluateHandle(() => {
+      const get = window.api;
+      let calls = 0;
+      window.api = (path, options) => {
+        if (path.startsWith('/analytics/subpath-detail?')) calls++;
+        return get(path, options);
+      };
+      return { count: () => calls, restore: () => { window.api = get; } };
+    });
+    try {
+      for (const index of [0, 1]) {
+        const row = rows.nth(index);
+        const hops = await row.getAttribute('data-hops');
+        await row.locator('.hop-prefix').click();
+        await page.waitForFunction(
+          expected => document.querySelector('#subpathDetail .subpath-meta .hop-prefix')?.textContent === expected,
+          hops.split(',').join(' → '));
+        const selected = page.locator('#subpathList tr.subpath-selected');
+        assert(await selected.count() === 1 && await row.evaluate(tr => tr.classList.contains('subpath-selected')),
+          'only the clicked route is selected');
+        const calls = await probe.evaluate(p => p.count());
+        assert(calls === index + 1, `expected one detail load per click, got ${calls} loads after click ${index + 1}`);
+      }
+    } finally {
+      await probe.evaluate(p => p.restore());
+      await probe.dispose();
+    }
   });
 
   await test('Analytics Route Patterns tab renders content', async () => {

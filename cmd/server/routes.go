@@ -128,6 +128,7 @@ type Server struct {
 	// to prevent thundering-herd SQL stampedes. Issue #1481 P0-3 +
 	// #1483 follow-up (singleflight + monotonic time).
 	observersCacheV2 observersCacheField
+	comparisons      observerComparisonCache
 
 	// Cached default-shape /api/analytics/neighbor-graph response,
 	// recomputed every 5 min in a background goroutine. Issue #1481 P0-1.
@@ -149,6 +150,9 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
+	// Reach and reference comparisons scan the same four-reader SQLite pool.
+	coldScans coldScanLimiter
+
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
@@ -156,6 +160,12 @@ type Server struct {
 	// LoRa RF parameters from the MeshCore map (issue #1268). Nil unless
 	// rfParams.nodesUrl is configured.
 	rfParams *rfParamsCache
+	// elevation serves /api/elevation/profile; nil unless los.enabled.
+	elevation *elevationService
+	// planner serves /api/planner/*; nil unless planner.enabled.
+	planner *plannerService
+	// ducting serves /api/ducting; nil unless ducting.enabled.
+	ducting *ductingService
 
 	// Optional user management (docs/specs/2026-10-06-user-management-design.md).
 	// Nil unless userManagement.enabled; see initUserManagement.
@@ -332,6 +342,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 
 	// Node endpoints — fixed routes BEFORE parameterized
 	r.HandleFunc("/api/nodes/search", s.handleNodeSearch).Methods("GET")
+	r.HandleFunc("/api/nodes/neighbor-rank", s.handleNeighborRank).Methods("GET")
 	r.HandleFunc("/api/nodes/bulk-health", s.handleBulkHealth).Methods("GET")
 	r.HandleFunc("/api/nodes/network-status", s.handleNetworkStatus).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/health", s.handleNodeHealth).Methods("GET")
@@ -363,6 +374,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes", s.handleNodes).Methods("GET")
 
 	// Analytics endpoints
+	r.HandleFunc("/api/analytics/observer-comparison", s.handleObserverComparison).Methods("GET")
 	r.HandleFunc("/api/analytics/roles", s.handleAnalyticsRoles).Methods("GET")
 	r.HandleFunc("/api/analytics/rf", s.handleAnalyticsRF).Methods("GET")
 	r.HandleFunc("/api/analytics/topology", s.handleAnalyticsTopology).Methods("GET")
@@ -383,6 +395,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/channels", s.handleChannels).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/rf-params", s.handleRfParams).Methods("GET")
+	r.HandleFunc("/api/elevation/profile", s.handleElevationProfile).Methods("GET")
+	r.HandleFunc("/api/planner/profile", s.handlePlannerProfile).Methods("GET")
+	r.HandleFunc("/api/planner/relay", s.handlePlannerRelay).Methods("GET")
+	r.HandleFunc("/api/planner/viewshed", s.handlePlannerViewshed).Methods("GET")
+	r.HandleFunc("/api/planner/coverage", s.handlePlannerCoverage).Methods("GET")
+	r.HandleFunc("/api/ducting", s.handleDucting).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/analytics", s.handleObserverAnalytics).Methods("GET")
@@ -563,6 +581,9 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ClientRxAppURL:                 s.cfg.ClientRxAppURL(),
 		PathTrust:                      &pathTrust,
 		UserManagement:                 s.clientUserManagement(),
+		LOS:                            s.cfg.LOS.clientConfig(),
+		Planner:                        s.cfg.Planner.clientConfig(s.cfg.LOS),
+		Ducting:                        s.cfg.Ducting.clientConfig(),
 	})
 }
 
@@ -570,7 +591,7 @@ func (s *Server) clientUserManagement() *ClientUserManagement {
 	if s.auth == nil {
 		return nil
 	}
-	return &ClientUserManagement{Enabled: true, ChannelProposals: s.auth.set.proposals.enabled, Notifications: s.auth.notify != nil, CompanionLinking: true, ObserverLogins: s.auth.set.observerLogins.enabled}
+	return &ClientUserManagement{Enabled: true, ChannelProposals: s.auth.set.proposals.enabled, Notifications: s.auth.notify != nil, CompanionLinking: true, ObserverLogins: s.auth.set.observerLogins.enabled, RepeaterTokens: true}
 }
 
 func (s *Server) handleConfigAreas(w http.ResponseWriter, r *http.Request) {
@@ -963,7 +984,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 				Sensors:    counts["sensors"],
 			},
 			SignatureDrops:        s.db.GetSignatureDropCount(),
-			HashMigrationComplete: s.store != nil && s.store.hashMigrationComplete.Load(),
+			HashMigrationComplete: s.db.hashMigrationComplete(),
 
 			TrackedMB:     mem.StoreDataMB, // deprecated alias
 			StoreDataMB:   mem.StoreDataMB,
@@ -982,7 +1003,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return resp, nil
 	})
 	if sfErr != nil {
-		writeError(w, 500, sfErr.Error())
+		writeInternalError(w, r, sfErr)
 		return
 	}
 
@@ -1163,7 +1184,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		}
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		result.Limit = lim
@@ -1209,7 +1230,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			result, err = s.db.QueryGroupedPackets(q)
 		}
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		result.Limit = q.Limit
@@ -1226,7 +1247,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		result, err = s.db.QueryPackets(q)
 	}
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 
@@ -1512,7 +1533,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		return body, nil
 	})
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSONBytes(w, v.([]byte))
@@ -1702,45 +1723,24 @@ func (s *Server) buildNodesResponse(r *http.Request) (NodeListResponse, error) {
 			}
 		}
 	}
-	if s.cfg.GeoFilter != nil {
+	// The operator's hiding rules — blacklist, hidden name prefixes (#1181)
+	// and the geo_filter, which keeps foreign-flagged nodes (#730) — in one
+	// pass of the predicate the planner and the elevation proxy share
+	// (node_visibility.go). DB rows are preserved: this only drops them from
+	// the API surface, so observer history (paths, hops, distances) remains
+	// intact for analytics.
+	if vis := s.nodeVisibility(); vis.filters() {
 		filtered := nodes[:0]
 		for _, node := range nodes {
-			// Foreign-flagged nodes (#730) are kept even when their GPS lies
-			// outside the geofilter polygon — that's the whole point of the
-			// flag: operators need to SEE bridged/leaked nodes, not have them
-			// filtered away. The ingestor sets foreign_advert=1 when its
-			// configured geo_filter rejected the advert; the server must
-			// surface those.
-			if isForeign, _ := node["foreign"].(bool); isForeign {
-				filtered = append(filtered, node)
-				continue
-			}
-			if NodePassesGeoFilter(node["lat"], node["lon"], s.cfg.GeoFilter) {
-				filtered = append(filtered, node)
-			}
-		}
-		total = len(filtered)
-		nodes = filtered
-	}
-	// Filter blacklisted nodes
-	if len(s.cfg.NodeBlacklist) > 0 {
-		filtered := nodes[:0]
-		for _, node := range nodes {
-			if pk, ok := node["public_key"].(string); !ok || !s.cfg.IsBlacklisted(pk) {
-				filtered = append(filtered, node)
-			}
-		}
-		total = len(filtered)
-		nodes = filtered
-	}
-	// Filter nodes whose name starts with a hidden prefix (#1181). DB rows
-	// are preserved — this only drops them from the API surface so observer
-	// history (paths, hops, distances) remains intact for analytics.
-	if len(s.cfg.HiddenNamePrefixes) > 0 {
-		filtered := nodes[:0]
-		for _, node := range nodes {
+			pk, _ := node["public_key"].(string)
 			name, _ := node["name"].(string)
-			if !s.cfg.IsNameHidden(name) {
+			foreign, _ := node["foreign"].(bool)
+			lat, okLat := toFloat64(node["lat"])
+			lon, okLon := toFloat64(node["lon"])
+			if !okLat || !okLon {
+				lat, lon = 0, 0 // no fix: the geo_filter keeps it
+			}
+			if vis.Visible(pk, name, lat, lon, foreign) {
 				filtered = append(filtered, node)
 			}
 		}
@@ -1786,7 +1786,7 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	// #2260: same last_heard as /api/nodes, not a copy of last_seen.
@@ -1836,7 +1836,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := s.db.GetNodeByPubkey(pubkey)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	// Issue #772: short-URL fallback. If exact pubkey lookup misses and the
@@ -1844,7 +1844,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	if node == nil && len(pubkey) >= 8 && len(pubkey) < 64 {
 		resolved, ambiguous, perr := s.db.GetNodeByPrefix(pubkey)
 		if perr != nil {
-			writeError(w, 500, perr.Error())
+			writeInternalError(w, r, perr)
 			return
 		}
 		if ambiguous {
@@ -2005,7 +2005,7 @@ func (s *Server) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 	ht := s.cfg.GetHealthThresholds()
 	result, err := s.db.GetNetworkStatus(ht)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, result)
@@ -2095,6 +2095,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	// a snapshot of each candidate's observations instead of tx.Observations,
 	// which ingest appends to under the write lock.
 	rpSnapshots := make(map[int][]rpObs, len(candidates))
+	targetHash := resolvedPubkeyHash(lowerPK)
 	for i, tx := range candidates {
 		cc := candidateCheck{tx: tx}
 		if !s.store.useResolvedPathIndex {
@@ -2102,14 +2103,8 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		} else if _, hasRev := s.store.resolvedPubkeyReverse[tx.ID]; !hasRev {
 			cc.inIndex = true // no indexed pubkeys — keep (conservative)
 		} else {
-			h := resolvedPubkeyHash(lowerPK)
-			for _, id := range s.store.resolvedPubkeyIndex[h] {
-				if id == tx.ID {
-					cc.hasReverse = true // needs SQL confirmation
-					break
-				}
-			}
-			// If not in index at all, it's a definite no
+			// In the index needs SQL confirmation; not in it is a definite no.
+			cc.hasReverse = s.store.txHasResolvedHash(tx.ID, targetHash)
 		}
 		checks[i] = cc
 		if cc.inIndex || cc.hasReverse {
@@ -2422,6 +2417,12 @@ func (s *Server) handleNodeAnalytics(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 404, "Not found")
 			return
 		}
+		if s.cfg.ClientRxCoverageEnabled() {
+			// SQL, after GetNodeAnalytics has released s.mu (#2146).
+			_, pm := s.store.getCachedNodesAndPM()
+			lat, lon := nodePosition(result.Node)
+			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon, pm)
+		}
 		writeJSON(w, result)
 		return
 	}
@@ -2561,7 +2562,6 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 		HopDistribution:  []TopologyHopDist{},
 		TopRepeaters:     []TopRepeater{},
 		TopPairs:         []TopPair{},
-		HopsVsSnr:        []HopsVsSnr{},
 		Observers:        []ObserverRef{},
 		PerObserverReach: map[string]*ObserverReach{},
 		MultiObsNodes:    []MultiObsNode{},
@@ -2982,7 +2982,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 	if s.db != nil {
 		channels, err := s.db.GetChannels(region)
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		if includeEncrypted {
@@ -3016,7 +3016,7 @@ func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	if s.db != nil {
 		messages, total, err := s.db.GetChannelMessages(hash, limit, offset, region)
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		writeJSON(w, ChannelMessagesResponse{Messages: messages, Total: total})
@@ -3061,7 +3061,7 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			return entry, nil
 		})
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		entry := v.(*observersCacheEntry)
@@ -3073,7 +3073,7 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// Non-default queries bypass the cache entirely (filters not yet wired).
 	resp, err := s.buildObserversDefaultResponse()
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, resp)
@@ -3265,7 +3265,7 @@ func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	traces, err := s.db.GetTraces(hash)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, TraceResponse{Traces: traces})
@@ -3546,6 +3546,15 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// writeInternalError answers a 500 without leaking the cause. The error goes
+// to the server log with the method and route; the client gets a fixed
+// message, so driver text (table names, SQL fragments, paths) never leaves
+// the process (#2485).
+func writeInternalError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("[routes] internal error: %s %s: %v", r.Method, r.URL.Path, err)
+	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
 func queryInt(r *http.Request, key string, def int) int {
 	v := r.URL.Query().Get(key)
 	if v == "" {
@@ -3751,7 +3760,7 @@ func (s *Server) handleObserverMetrics(w http.ResponseWriter, r *http.Request) {
 
 	metrics, reboots, err := s.db.GetObserverMetrics(id, since, until, resolution, sampleInterval)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	if metrics == nil {
@@ -3794,7 +3803,7 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	since := now.Add(-dur).Format(time.RFC3339)
 	summary, err := s.db.GetMetricsSummary(since, now)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	if summary == nil {
@@ -4008,7 +4017,7 @@ func (s *Server) handleDroppedPackets(w http.ResponseWriter, r *http.Request) {
 
 	results, err := s.db.GetDroppedPackets(limit, observerID, nodePubkey)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, results)
@@ -4038,7 +4047,7 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.db.GetScopeStats(window)
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 

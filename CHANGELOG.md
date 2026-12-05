@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+### Added
+- **Tropospheric ducting overlay** - off by default; enable with `"ducting": { "enabled": true }`. The server fetches a pressure-level forecast from Open-Meteo (the public API works for non-commercial sites within its free limits; a self-hosted Open-Meteo set in `ducting.baseUrl` is recommended, has no call limits, and is required only for commercial sites), computes refractivity and duct type per grid cell, and serves it at `GET /api/ducting`. A new "Tropospheric ducting" overlay on the Map, Live and Repeater Planner pages draws colour bands of the mean refractivity gradient over the lowest 1.5 km above ground across the bounding box of your nodes plus a margin (clear for normal air, then above normal, high and very high), outlines the cells that may carry LoRa at the site's frequency (`los.frequencyMhz`, else 868 and 915 MHz) with a dashed line (a model estimate: thin ducts are not visible to it), marks the edge of the forecast area with a dotted line, has a forecast-time slider, and flags a forecast that is out of date. Keys: `model` (`gfs`, `icon`, `rrfs-conus`), `area`, `marginDeg` (default 5 degrees around the nodes' bounding box), `gridStepDeg`, `maxPoints` (default 450), `refreshMinutes`, `forecastHours`, `baseUrl`. See docs/deployment.md.
+
+### Fixed
+- **USGS Imagery tiles** - The National Map retired its `USGSImageryTopo` service, so the `usgs-imagery` base map (USGS group, opt-in) showed no tiles. It now uses `USGSImageryOnly`; the id is unchanged, so saved map picks keep working.
+- **Pinned maps** (#2444) - a load with a saved map pick no longer starts the theme's Auto tiles first; a pick made in another tab reaches the maps already open there (the Home mini-map, Analytics route maps and node maps follow it, and **Auto** in one tab clears it in the others).
+- **Startup load on a busy mesh no longer goes quadratic** - the resolved-path index checked for duplicates by scanning a repeater's whole list of packets, so each packet through a busy repeater cost more than the last. It now checks the packet's own few hops: 200K packets through three repeaters index in 0.23 s instead of 14.8 s. Path queries for a node use the same check.
+
+## [3.19.0] - 2026-11-24
+
+See [docs/release-notes/v3.19.0.md](docs/release-notes/v3.19.0.md) for the full notes. 32 commits since v3.18.0: 14 fix, 8 feat, 5 test, 2 ci, 2 docs, 1 refactor.
+
+### Highlights
+- **The ingestor rebuilds the analyzer `observers` table once** (#2407, #2445) - an explicit `idx` primary key; local indexes, triggers and views are kept. It refuses, and ingestor and server stop, on a column CoreScope did not create or a NULL `id`; v3.18.0 still starts then. **Check before upgrading if you changed `observers` by hand.**
+- **The content-hash migration from #787 now runs, in the ingestor** (#2409) - only changes old installs with data from before April 18; restart the server if its log line asks.
+- **`users.db` migrates to schema v10 with user accounts on** (#2429) - a v3.18.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- **SNR per node from direct receptions only** (#2451, #2452, #2453, #2454) - Avg SNR, signal grade and "Heard By, direct" change; nodes nobody heard directly show no SNR. `topHops[].bestSnr`, `topHops[].medianSnr` and `hopsVsSnr` are removed from the API.
+- **Planner Coverage tab** (#2406), **more map providers and your own tile servers** (#2434), **plain SMTP for account mail plus a test mail** (#2466), **repeater claims from mobile apps** (#2429, #2430). All opt-in.
+- **Rows lost at startup** (#2408) and **ingest stopping after a broker restart** (#2413) are fixed.
+
+## [3.18.0] - 2026-11-17
+
+See [docs/release-notes/v3.18.0.md](docs/release-notes/v3.18.0.md) for the full notes. 11 commits since v3.17.0: 5 fix, 3 feat, 1 test, 1 refactor, 1 docs.
+
+### Highlights
+- **`users.db` migrates to schema v9 with user accounts on** (#2415) - a v3.17.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- **The UI's live feed connects to `/ws` instead of `/`** (#2383) - a reverse proxy that forwards WebSocket upgrades only on `/` must forward `/ws` too.
+- **Radio line of sight on packet routes and a repeater planner** (#2391) - SRTM terrain, in memory only. Opt-in (`los`, `planner`).
+- **Repeater info and claims** (#2415, #2416, #2417) - height, gain, power, status and notes per repeater, edited by registered users. Needs user accounts.
+- **Three ways to deploy the UI** (#2383) - all-in-one as today, a separate web container, or a static host against a server on another origin.
+- **Memory after eviction** (#2327) and **map tile overrides on every page** (#2386).
+
+No manual migration step.
+
 ## [3.17.0] - 2026-11-11
 
 See [docs/release-notes/v3.17.0.md](docs/release-notes/v3.17.0.md) for the full notes. 24 commits since v3.16.0: 11 fix, 5 docs, 4 feat, 2 test, 1 ui, 1 chore.

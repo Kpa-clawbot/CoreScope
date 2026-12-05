@@ -8,6 +8,7 @@
  */
 'use strict';
 const REPO_ROOT = require('path').resolve(__dirname, '..', '..');
+const { loadApiBase } = require('./api-base-sandbox');
 const fs = require('fs');
 const vm = require('vm');
 
@@ -71,6 +72,7 @@ function loadPage() {
     registerPage: () => {},
   };
   vm.createContext(ctx);
+  loadApiBase(ctx);
   const loadFile = f => {
     vm.runInContext(fs.readFileSync(REPO_ROOT + '/public/' + f, 'utf8'), ctx, { filename: f });
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
@@ -334,6 +336,27 @@ const rowHtml = (html, dt) => {
     assert(route[1].resolved === false && route[1].unlisted === true && route[1].pubkey === '56',
       'an unlisted hop becomes a placeholder, not the far node sharing its prefix');
     assert(route[2].resolved === false && route[2].gpsless === true && route[2].name === 'NO-GPS-66', 'an unplaced node stays named, without GPS');
+  }
+
+  console.log('\n=== a TRACE route may revisit a node (#2520) ===');
+  {
+    const ctx = loadPage();
+    // C-ONLY is the one "c7" node, ~13 km from B-MID.
+    const nodes = NODES.concat([{ public_key: pad('c700'), name: 'C-ONLY', role: 'repeater', lat: 40.25, lon: -99.85 }]);
+    ctx.HopResolver.init(nodes, { observers: OBSERVERS, iataCoords: {} });
+    const obs = { observer_id: OBS, path_json: '["c7","b1b1","c7"]', resolved_path: null };
+    const names = es => es.map(e => e.name || e.hop).join(' → ');
+    const trace = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, 9);
+    assert(trace[0].name === 'C-ONLY' && trace[2].name === 'C-ONLY' && !trace.some(e => e.unreliable),
+      'inferObservationPath lets a TRACE (payload_type 9) visit a node twice (' + names(trace) + ')');
+    const txt = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, 2);
+    assert(txt.filter(e => e.name === 'C-ONLY').length === 1 && txt.some(e => e.unreliable),
+      'any other payload type keeps one visit per node (' + names(txt) + ')');
+
+    const src = fs.readFileSync(REPO_ROOT + '/public/packets.js', 'utf8');
+    assert(/inferObservationPath\([^)]*pkt\.payload_type\)/.test(src), 'the packet detail passes the packet\'s payload type');
+    const mapSrc = fs.readFileSync(REPO_ROOT + '/public/map.js', 'utf8');
+    assert(/inferObservationPath\(chosen[^)]*pkt\.payload_type\)/.test(mapSrc), 'and so does the map deep link');
   }
 
   console.log('\n=== map.js draws the inferred hops of the chosen observation ===');

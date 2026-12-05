@@ -55,6 +55,96 @@ function indexOfStarts(headers, prefix) {
   return -1;
 }
 
+// #2405: independently fetched health may be newer than the node response.
+// Drive the actual tablet row and full-detail link, retaining the request budget.
+async function tabletLastHeard(browser) {
+  const old = '2025-06-06T12:00:00Z', recent = '2025-06-10T11:55:00Z';
+  const newer = '2025-06-10T11:58:00Z', future = '2025-06-10T12:02:00Z';
+  const cases = [
+    { label: 'health-newer', health: recent, text: '5m ago', title: '2025-06-10 11:55:00' },
+    { label: 'node-newer', node: { last_heard: newer }, health: recent, text: '2m ago', title: '2025-06-10 11:58:00' },
+    { label: 'advert-newer', node: { last_seen: newer }, health: recent, text: '2m ago', title: '2025-06-10 11:58:00' },
+    { label: 'missing-health', node: { last_heard: recent }, health: null, text: '5m ago', title: '2025-06-10 11:55:00' },
+    { label: 'health-only', node: { last_seen: null, last_heard: null }, health: recent, text: '5m ago', title: '2025-06-10 11:55:00' },
+    { label: 'invalid-health', node: { last_heard: recent }, health: 'not-a-date', text: '5m ago', title: '2025-06-10 11:55:00' },
+    { label: 'invalid-node', node: { last_heard: 'not-a-date' }, health: recent, text: '5m ago', title: '2025-06-10 11:55:00' },
+    { label: 'invalid-all', node: { last_seen: 'not-a-date', last_heard: 'not-a-date' }, health: 'not-a-date', text: '—', title: '—' },
+    { label: 'future-health', health: future, text: '2025-06-10 12:02:00', title: 'in 2m', future: true },
+    { label: 'ambiguous-relay', node: { last_relayed: newer }, health: old, text: '4d ago', title: '2025-06-06 12:00:00' },
+    { label: 'relay-only', node: { last_seen: null, last_heard: null, last_relayed: newer }, health: null, text: '—', title: '—' },
+  ];
+  const key = 'ab'.repeat(32), prefix = '/api/nodes/' + key;
+  for (const theme of ['light', 'dark']) {
+    const ctx = await browser.newContext({ viewport: { width: 800, height: 1000 } });
+    await ctx.addInitScript(theme => {
+      Date.now = () => Date.parse('2025-06-10T12:00:00Z');
+      localStorage.setItem('meshcore-theme', theme);
+      localStorage.setItem('meshcore-user-level', 'experienced');
+      localStorage.setItem('meshcore-timestamp-mode', 'ago');
+      localStorage.setItem('meshcore-timestamp-timezone', 'utc');
+      localStorage.setItem('meshcore-timestamp-format', 'iso');
+    }, theme);
+    const p = await ctx.newPage();
+    const errors = [], requests = [];
+    p.on('pageerror', e => errors.push(e.message));
+    p.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) requests.push(u.pathname); });
+    let current, node;
+    await p.route(/\/api\/nodes(?:\?.*)?$/, r => r.fulfill({ json: { nodes: [node], total: 1, has_more: false, counts: {} } }));
+    await p.route(/\/api\/nodes\/ab(?:[0-9a-f]{62})(?:\/[^?]*)?(?:\?.*)?$/, r => {
+      const suffix = new URL(r.request().url()).pathname.slice(prefix.length);
+      const data = !suffix ? { node, recentAdverts: [] }
+        : suffix === '/health' ? current.health === null ? null : { node, stats: { lastHeard: current.health }, observers: [], recentPackets: [] }
+        : suffix === '/neighbors' ? { neighbors: [] } : suffix === '/paths' ? { paths: [] } : {};
+      return r.fulfill({ json: data });
+    });
+    await p.route('**/api/rf-params', r => r.fulfill({ json: { enabled: false } }));
+    try {
+      for (const c of cases) {
+        current = c;
+        node = { public_key: key, name: 'Last Heard fixture', role: 'repeater', advert_count: 1, last_seen: old, last_heard: old, ...c.node };
+        await step(`#2405 ${theme}: ${c.label} tablet and full detail agree`, async () => {
+          await p.goto(BASE + '/?heard-case=' + c.label + '#/nodes', { waitUntil: 'domcontentloaded' });
+          await p.waitForFunction(() => window.SITE_CONFIG && _themeRefreshTimer === null);
+          await p.locator('#nodesTable tbody tr[data-key="' + key + '"]').waitFor();
+          requests.length = 0;
+          await p.locator('#nodesTable tbody tr[data-key="' + key + '"]').click();
+          const preview = p.locator('.slide-over-content dl');
+          await preview.waitFor();
+          const readHeard = root => root.evaluate(el => {
+            const label = [...el.querySelectorAll('dt, tr > td:first-child')].find(e => e.textContent.trim() === 'Last Heard');
+            const value = label.nextElementSibling, stamp = value.querySelector('.timestamp-text');
+            return { text: stamp.textContent, title: stamp.title, future: !!value.querySelector('.timestamp-future-icon') };
+          });
+          const tablet = await readHeard(preview);
+          assert(JSON.stringify(requests.filter(url => url.startsWith('/api/nodes/')).sort()) === JSON.stringify([prefix, prefix + '/health']), 'tablet must fetch only node and health once');
+          assert(await preview.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'tablet metadata overflows');
+          if (process.env.SCREENSHOT_DIR && (c.label === 'health-newer' || c.future)) {
+            fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
+            await p.locator('.slide-over-content').screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `tablet-heard-${c.label}-${theme}.png`) });
+          }
+          await p.locator('.slide-over-content .node-detail-btn').click();
+          const full = p.locator('#node-stats');
+          await full.waitFor();
+          const detail = await readHeard(full);
+          assert(await p.locator('.slide-over-content:visible').count() === 0, 'full-detail navigation must close the preview');
+          assert(new URL(p.url()).hash === '#/nodes/' + key, 'full-detail navigation must retain the node URL');
+          const expected = { text: c.text, title: c.title, future: !!c.future };
+          assert(JSON.stringify(detail) === JSON.stringify(expected), 'full detail expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(detail));
+          await p.waitForFunction(() => ['fullNeighborsContent', 'fullPathsContent'].every(id => {
+            const el = document.getElementById(id);
+            return el && !el.textContent.includes('Loading');
+          }));
+          const actual = requests.filter(url => url.startsWith('/api/nodes/')).sort();
+          assert(JSON.stringify(actual) === JSON.stringify(['', '/health', '/neighbors', '/paths', '/clock-skew'].map(s => prefix + s).sort()), 'navigation added detail requests: ' + JSON.stringify(actual));
+          assert(requests.filter(url => url === '/api/rf-params').length <= 1, 'RF parameters fetched more than once');
+          assert(JSON.stringify(tablet) === JSON.stringify(expected), 'tablet expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(tablet));
+        });
+      }
+      await step(`#2405 ${theme}: no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+    } finally { await ctx.close(); }
+  }
+}
+
 // #2309 shares the existing CI-wired node-detail suite. These responses use
 // the real {node,recentAdverts} contract; only the input data is controlled.
 async function previewMetadata(browser) {
@@ -71,6 +161,8 @@ async function previewMetadata(browser) {
     { label: 'certain-room', role: 'room', last_certain_relay: relayed, last_heard: relayed, expectActive: true },
     { label: 'expired-certain', role: 'repeater', last_certain_relay: new Date(Date.now() - 3 * 3600000).toISOString(), relay_active: true },
     { label: 'invalid-certain', role: 'room', last_certain_relay: 'not-a-date', relay_active: true },
+    { label: 'large-counts', role: 'repeater', advert_count: '12345', relay_count_1h: 34255, relay_count_24h: '1234567' },
+    { label: 'unsafe-count', role: 'repeater', advert_count: null, relay_count_1h: Number.MAX_SAFE_INTEGER + 1, relay_count_24h: 0 },
   ].map((c, i) => ({ public_key: (i + 1).toString(16).repeat(64), name: 'Preview ' + c.label,
     advert_count: 1, first_seen: '2020-01-01T00:00:00Z', last_seen: '2020-01-02T00:00:00Z', hash_size: '2', ...c }));
   const byKey = new Map(cases.map(n => [n.public_key, n]));
@@ -80,7 +172,7 @@ async function previewMetadata(browser) {
     { name: 'tablet', width: 800, root: '.slide-over-content dl', ready: '.slide-over-content dl' },
   ];
   for (const theme of ['light', 'dark']) for (const layout of layouts) {
-    const ctx = await browser.newContext({ viewport: { width: layout.width, height: 1000 } });
+    const ctx = await browser.newContext({ locale: 'en-US', viewport: { width: layout.width, height: 1000 } });
     await ctx.addInitScript(theme => {
       localStorage.setItem('meshcore-theme', theme);
       localStorage.setItem('meshcore-user-level', 'experienced');
@@ -168,6 +260,18 @@ async function previewMetadata(browser) {
             } else if (n.last_certain_relay && Number.isFinite(Date.parse(n.last_certain_relay))) assert(relay.text.includes('no attributed non-advert relay'), 'certain forwarded adverts must not be called never observed');
             else assert(relay.text.includes('never observed as relay hop'), 'missing relay timestamp changed meaning');
           }
+          if (n.label === 'large-counts') {
+            assert(relay.text.includes('34,255 relays/hr, 1,234,567 relays/24h'), 'relay counts must retain exact grouped values');
+            if (layout.name === 'tablet') assert(fields.Adverts.text === '12,345', 'tablet Adverts must group numeric strings');
+            if (process.env.SCREENSHOT_DIR) {
+              fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
+              await root.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `node-counts-${layout.name}-${theme}.png`) });
+            }
+          }
+          if (n.label === 'unsafe-count') {
+            assert(relay.text.includes('— relays/hr, 0 relays/24h'), 'unsafe relay count must remain missing and zero must remain zero');
+            if (layout.name === 'tablet') assert(fields.Adverts.text === '—', 'missing tablet Adverts must stay missing');
+          }
           if (n.label === 'escaped') {
             assert(hash.variation === 'Seen: 1, ' + bad + '-byte', 'hash tooltip must preserve escaped text');
             assert(await p.locator('img[src="x"]').count() === 0, 'metadata injected an image element');
@@ -220,6 +324,127 @@ async function previewMetadata(browser) {
         });
       }
       await step(`#2309 ${theme} ${layout.name}: no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+    } finally { await ctx.close(); }
+  }
+}
+
+// Partial #1154 U11: the node offers navigation, while the existing tool owns
+// the lookup and its visible, filtered repeater population.
+async function prefixToolNavigation(browser) {
+  const nodes = [
+    { public_key: 'ab00' + '11'.repeat(30), name: 'Selected repeater', role: 'repeater' },
+    { public_key: 'ab11' + '22'.repeat(30), name: 'Other repeater', role: 'repeater' },
+    { public_key: 'ab22' + '33'.repeat(30), name: 'Room fixture', role: 'room' },
+    { public_key: 'ab33' + '44'.repeat(30), name: 'Companion fixture', role: 'companion' },
+    { public_key: 'ab44' + '55'.repeat(30), name: 'Outside selected area', role: 'repeater' },
+  ].map(n => ({ hash_size: 1, advert_count: 1, first_seen: '2020-01-01T00:00:00Z', last_seen: '2020-01-02T00:00:00Z', ...n }));
+  const selected = nodes[0];
+  const destination = '#/analytics?tab=prefix-tool&prefix=' + selected.public_key;
+  const layouts = [
+    { name: 'full', width: 1400, root: '#node-stats', direct: true },
+    { name: 'side', width: 1400, root: '#nodesRight .detail-meta' },
+    { name: 'tablet', width: 800, root: '.slide-over-content dl' },
+    { name: 'mobile', width: 390, root: '#node-stats' },
+    { name: 'filtered', width: 1400, root: '#node-stats', direct: true, filtered: true },
+  ];
+  for (const theme of ['light', 'dark']) for (const layout of layouts) {
+    const ctx = await browser.newContext({ viewport: { width: layout.width, height: 1000 } });
+    await ctx.addInitScript(({ theme, filtered }) => {
+      localStorage.setItem('meshcore-theme', theme);
+      localStorage.setItem('meshcore-user-level', 'experienced');
+      if (filtered) {
+        localStorage.setItem('meshcore-region-filter', JSON.stringify(['TEST']));
+        localStorage.setItem('meshcore-area-filter', 'prefix-fixture');
+      }
+      // Observe the actual initial theme application and debounced refresh.
+      window.addEventListener('theme-refresh', () => { window.prefixThemeReady = true; }, { once: true });
+    }, { theme, filtered: !!layout.filtered });
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(10000);
+    const errors = [], requests = [];
+    p.on('pageerror', e => errors.push(e.message));
+    p.on('console', m => { if (m.type() === 'error') errors.push(m.text() + ' ' + m.location().url); });
+    p.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) requests.push(u); });
+    await p.route(/\/api\/nodes(?:\?.*)?$/, r => {
+      const q = new URL(r.request().url()).searchParams;
+      const visible = q.get('region') === 'TEST' && q.get('area') === 'prefix-fixture' ? nodes.slice(0, 4) : nodes;
+      return r.fulfill({ json: { nodes: visible, total: visible.length, has_more: false, counts: {} } });
+    });
+    await p.route(/\/api\/nodes\/[0-9a-f]{64}(?:\/[^?]*)?(?:\?.*)?$/, r => {
+      const parts = new URL(r.request().url()).pathname.split('/');
+      const n = nodes.find(n => n.public_key === parts[3]);
+      if (!n) return r.continue();
+      return r.fulfill({ json: !parts[4] ? { node: n, recentAdverts: [] }
+        : parts[4] === 'health' ? { node: n, stats: {}, observers: [], recentPackets: [] }
+        : parts[4] === 'neighbors' ? { neighbors: [] } : parts[4] === 'paths' ? { paths: [] } : {} });
+    });
+    await p.route('**/api/config/regions', r => r.fulfill({ json: { TEST: 'Test region' } }));
+    await p.route('**/api/config/areas', r => r.fulfill({ json: [{ key: 'prefix-fixture', label: 'Fixture area' }] }));
+    await p.route('**/api/config/region-quick-picks', r => r.fulfill({ json: { quickPicks: [] } }));
+    await p.route('**/api/nodes/reported', r => r.fulfill({ json: { nodes: [] } }));
+    await p.route('**/api/rf-params', r => r.fulfill({ json: { enabled: false } }));
+    await p.route(/\/api\/analytics\//, r => r.fulfill({ json: {} }));
+    try {
+      await step(`#1154 ${theme} ${layout.name}: inspect full key in Prefix Tool`, async () => {
+        await p.goto(BASE + '/#/nodes' + (layout.direct ? '/' + selected.public_key : ''), { waitUntil: 'domcontentloaded' });
+        await p.waitForFunction(() => window.prefixThemeReady && window._customizerV2.initDone && _themeRefreshTimer === null);
+        await p.evaluate(() => document.fonts.ready);
+        if (!layout.direct) {
+          requests.length = 0;
+          await p.locator('#nodesTable tbody tr[data-key="' + selected.public_key + '"] td:visible').first().click();
+        }
+        const root = p.locator(layout.root);
+        await root.waitFor();
+        const link = root.getByRole('link', { name: 'Inspect in Prefix Tool', exact: true });
+        assert(await link.count() === 1, 'known one-byte repeater must offer Inspect in Prefix Tool');
+        assert(await link.getAttribute('href') === destination, 'inspection must carry the full public key');
+        assert(await link.isVisible(), 'inspection link must be visible');
+        const panel = p.locator('.slide-over-panel');
+        const backdrop = p.locator('.slide-over-backdrop');
+        if (layout.name === 'tablet') {
+          assert(await panel.isVisible() && await backdrop.isVisible(), 'tablet preview and backdrop must be visible before inspection');
+        }
+        assert((await link.getAttribute('style') || '').includes('color:var(--link-color)'), 'inspection must use the shared link color');
+        assert(await p.locator('html').getAttribute('data-theme') === theme, 'wrong theme');
+        assert(await root.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'metadata overflows its layout');
+        const prefix = '/api/nodes/' + selected.public_key;
+        const expected = ['', '/health', ...(layout.name === 'tablet' ? [] : ['/neighbors', '/paths', '/clock-skew'])].map(s => prefix + s).sort();
+        const actual = requests.map(u => u.pathname).filter(u => u === prefix || u.startsWith(prefix + '/')).sort();
+        assert(JSON.stringify(actual) === JSON.stringify(expected), 'detail requests changed: ' + JSON.stringify(actual));
+        assert(!requests.some(u => u.pathname.startsWith('/api/analytics/')), 'rendering the link must not fetch analytics');
+        if (process.env.SCREENSHOT_DIR) {
+          fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
+          await root.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `prefix-link-${layout.name}-${theme}.png`) });
+        }
+        requests.length = 0;
+        if (theme === 'dark') {
+          await link.focus();
+          assert(await link.evaluate(el => document.activeElement === el), 'inspection link must accept keyboard focus');
+          await link.press('Enter');
+        } else await link.click();
+        await p.waitForURL(url => url.hash === destination);
+        await p.waitForFunction(() => document.getElementById('ptCheckerResults')?.textContent.includes('Derived prefixes:'));
+        assert(await p.locator('#analyticsTabs [data-tab="prefix-tool"]').evaluate(el => el.classList.contains('active')), 'Prefix Tool tab must be selected');
+        const input = p.locator('#ptPrefixInput');
+        assert(await input.inputValue() === selected.public_key, 'full key must be prefilled');
+        if (layout.name === 'tablet') {
+          assert(await panel.isHidden(), 'tablet preview must close on the Prefix Tool');
+          assert(await backdrop.isHidden(), 'tablet preview backdrop must clear the Prefix Tool');
+          await input.click({ trial: true });
+        }
+        const resultKeys = await p.locator('#ptCheckerResults a').evaluateAll(links => links.map(a => a.getAttribute('href')));
+        const expectedKeys = [nodes[1], ...(layout.filtered ? [] : [nodes[4]])].map(n => '#/nodes/' + n.public_key);
+        assert(JSON.stringify(resultKeys.sort()) === JSON.stringify(expectedKeys.sort()), 'auto-results must exclude self, non-repeaters and filtered nodes: ' + JSON.stringify(resultKeys));
+        const bulk = requests.filter(u => u.pathname === '/api/nodes');
+        assert(bulk.length <= 1, 'Prefix Tool must reuse cached nodes or the existing bulk node loader');
+        for (const request of bulk) {
+          assert(request.searchParams.get('region') === (layout.filtered ? 'TEST' : null), 'region scope changed');
+          assert(request.searchParams.get('area') === (layout.filtered ? 'prefix-fixture' : null), 'area scope changed');
+        }
+        assert(await p.locator('#ptChecker').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Prefix Tool checker overflows');
+        if (process.env.SCREENSHOT_DIR) await p.locator('#ptChecker').screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `prefix-result-${layout.name}-${theme}.png`) });
+      });
+      await step(`#1154 ${theme} ${layout.name}: no page or console errors`, async () => assert(errors.length === 0, errors.join(' | ')));
     } finally { await ctx.close(); }
   }
 }
@@ -338,7 +563,9 @@ async function previewMetadata(browser) {
     }
   });
 
+  await tabletLastHeard(browser);
   await previewMetadata(browser);
+  await prefixToolNavigation(browser);
   await browser.close();
 
   console.log(`\n${passed}/${passed + failed} passed`);

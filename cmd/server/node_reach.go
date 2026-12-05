@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/dbschema"
+	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -34,6 +35,7 @@ var reachScanRowLimit = 200000
 // uppercase hex hop prefixes (as stored in observations.path_json). SNR is a
 // value + validity flag (not *float64) to avoid a heap escape per row.
 type pathRow struct {
+	routeType   int    // header route type; -1 when the transmission has none
 	observerPK  string // lowercase pubkey of the observer (may be "")
 	fromPubkey  string // lowercase originator pubkey (may be "")
 	payloadType int
@@ -73,6 +75,12 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 	for _, r := range rows {
 		n := len(r.path)
 		if n == 0 {
+			continue
+		}
+		// Only a flood path lists hops that transmitted, in order. A
+		// direct-route path is the remaining route and TRACE path bytes are
+		// SNR values, so neither says who heard whom.
+		if !packetpath.PathHopsTransmitted(r.routeType, byte(r.payloadType)) {
 			continue
 		}
 		hit := false
@@ -335,12 +343,6 @@ type reachCacheEntry struct {
 type reachState struct {
 	cacheMu sync.RWMutex
 	cache   map[string]reachCacheEntry
-	// cold bounds how many cold-cache reach scans run at the same time.
-	// singleflight only collapses identical keys; distinct (pubkey, days)
-	// keys each start a scan, and the endpoint is unauthenticated, so
-	// without a cap a handful of requests can hold every SQLite reader.
-	// Zero value is ready to use (see node_reach_cold_limit.go).
-	cold reachColdLimiter
 	// beforeFlight is a test hook run between the cache check and the
 	// singleflight call; nil in production.
 	beforeFlight func()
@@ -357,6 +359,14 @@ type reachState struct {
 
 	degreeMu   sync.Mutex
 	degreeSnap *degreeSnapshot
+
+	// rankView is the visible, ranked population built from degreeSnap (see
+	// neighbor_rank.go). Guarded by degreeMu; rebuilt only when the snapshot
+	// pointer or the node-visibility generation changes.
+	rankView *neighborRankView
+	// beforeRankStore is a test hook run after a view is built, before it is
+	// stored; nil in production.
+	beforeRankStore func()
 }
 
 // reachCacheGet returns the cached marshalled JSON for key. The returned slice
@@ -490,7 +500,10 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 	// up to the TTL. Cheap: one map reset under the cache mutex, only when
 	// the gen actually moved (#1629 round-2, adversarial #5).
 	s.reachPurgeIfBlacklistGenChanged(gen)
-	cacheKey := pubkey + "|" + strconv.Itoa(days) + "|g" + strconv.FormatUint(gen, 10)
+	// The visibility generation (hidden prefixes, geo_filter, blacklist) is
+	// part of the key too: the card's rank is placed among visible nodes, so
+	// a rule change must not serve a rank computed under the old rules.
+	cacheKey := pubkey + "|" + strconv.Itoa(days) + "|g" + strconv.FormatUint(gen, 10) + "|v" + s.nodeVisibilityGen()
 	if raw, ok := s.reachCacheGet(cacheKey); ok {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(raw)
@@ -510,10 +523,10 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 		}
 		// Taken only here, after the cache recheck: a warm hit never waits
 		// for a slot, and a coalesced herd on one key takes one slot.
-		if aErr := s.reach.cold.acquire(r.Context()); aErr != nil {
+		if aErr := s.coldScans.acquire(r.Context()); aErr != nil {
 			return nil, aErr
 		}
-		defer s.reach.cold.release()
+		defer s.coldScans.release()
 		resp, ok, cErr := s.computeNodeReach(r.Context(), pubkey, days)
 		if cErr != nil {
 			// Real backend failure (e.g. DB scan exploded) — propagate so the
@@ -532,7 +545,7 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 		s.reachCachePut(cacheKey, raw)
 		return raw, nil
 	})
-	if errors.Is(err, errReachColdBusy) {
+	if errors.Is(err, errColdScanBusy) {
 		writeReachColdBusy429(w)
 		return
 	}
@@ -687,32 +700,25 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 // --- neighbor-degree snapshot ---------------------------------------------
 // The degree/rank importance is identical across all reach requests except the
 // pubkey match, so the full neighbor_edges aggregate is computed once and shared
-// behind a coarse TTL. Rank is a binary search over the descending degree list.
+// behind a coarse TTL. Placement among visible nodes is the rank view built
+// from it (neighbor_rank.go).
 const reachDegreeTTL = 60 * time.Second
 
 type degreeSnapshot struct {
-	at         time.Time
-	total      int            // nodes that have any edge
-	deg        map[string]int // lowercase pubkey → neighbour count
-	sortedDesc []int          // degrees sorted descending, for rank
+	at  time.Time
+	deg map[string]int // lowercase pubkey → neighbour count
 }
 
+// reachDegreeRank returns the node's own all-time degree (counted even when a
+// neighbour is hidden), its placement in the shared visible rank view (0 when
+// it is not in the view: no edges, or hidden), and the view size. The same
+// view serves /api/nodes/neighbor-rank, so the card and the list agree.
 func (s *Server) reachDegreeRank(ctx context.Context, pubkey string) (degree, rank, total int) {
-	snap := s.getDegreeSnapshot(ctx)
-	if snap == nil {
+	view := s.getNeighborRankView(ctx)
+	if view == nil {
 		return 0, 0, 0
 	}
-	degree = snap.deg[pubkey]
-	if degree == 0 {
-		// No edges → not ranked. rank=0 is the documented "off-the-list" value;
-		// avoids the nonsensical "#N+1 / N" the binary search would produce.
-		return 0, 0, snap.total
-	}
-	// rank = 1 + (number of nodes with strictly higher degree). sortedDesc is
-	// descending, so the count of entries > degree is the first index whose
-	// value is <= degree.
-	rank = 1 + sort.Search(len(snap.sortedDesc), func(i int) bool { return snap.sortedDesc[i] <= degree })
-	return degree, rank, snap.total
+	return view.snap.deg[pubkey], view.rankOf(pubkey), len(view.rows)
 }
 
 func (s *Server) getDegreeSnapshot(ctx context.Context) *degreeSnapshot {
@@ -729,10 +735,14 @@ func (s *Server) getDegreeSnapshot(ctx context.Context) *degreeSnapshot {
 	// Rebuild WITHOUT holding the lock so concurrent reach requests aren't
 	// serialized behind the aggregate query. A brief cold-start herd may run a
 	// few redundant queries; the last writer wins.
+	// Only edges whose both ends are 64-char pubkeys count: rows with an empty
+	// or short key would otherwise inflate real nodes' degrees and surface a
+	// nameless entry. length() is portable across SQLite and Postgres; hex-ness
+	// is checked per key below.
 	rows, err := s.db.conn.QueryContext(ctx, `
 		SELECT pk, COUNT(*) neigh FROM (
-			SELECT node_a pk FROM neighbor_edges
-			UNION ALL SELECT node_b FROM neighbor_edges
+			SELECT node_a pk FROM neighbor_edges WHERE length(node_a) = 64 AND length(node_b) = 64
+			UNION ALL SELECT node_b FROM neighbor_edges WHERE length(node_a) = 64 AND length(node_b) = 64
 		) GROUP BY pk`)
 	if err != nil {
 		log.Printf("[reach] degree snapshot query failed: %v (serving stale)", err)
@@ -740,7 +750,6 @@ func (s *Server) getDegreeSnapshot(ctx context.Context) *degreeSnapshot {
 	}
 	defer rows.Close()
 	deg := make(map[string]int)
-	var sortedDesc []int
 	for rows.Next() {
 		var pk string
 		var neigh int
@@ -748,15 +757,15 @@ func (s *Server) getDegreeSnapshot(ctx context.Context) *degreeSnapshot {
 			log.Printf("[reach] degree snapshot scan failed: %v (serving stale)", err)
 			return stale
 		}
-		deg[strings.ToLower(pk)] = neigh
-		sortedDesc = append(sortedDesc, neigh)
+		if pk = strings.ToLower(pk); isHexPubkey(pk) {
+			deg[pk] += neigh // += : mixed-case spellings of one key merge
+		}
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("[reach] degree snapshot iteration failed: %v (serving stale)", err)
 		return stale
 	}
-	sort.Sort(sort.Reverse(sort.IntSlice(sortedDesc)))
-	snap := &degreeSnapshot{at: time.Now(), total: len(deg), deg: deg, sortedDesc: sortedDesc}
+	snap := &degreeSnapshot{at: time.Now(), deg: deg}
 	s.reach.degreeMu.Lock()
 	s.reach.degreeSnap = snap
 	s.reach.degreeMu.Unlock()
@@ -775,11 +784,12 @@ func reachScanSQL(nTokens int) string {
 	for i := range likes {
 		likes[i] = "o.path_json LIKE ?"
 	}
-	return `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, o.snr
+	return `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr
 	      FROM observations o
 	      CROSS JOIN transmissions t ON t.id = o.transmission_id
-	      LEFT JOIN observers obs ON obs.rowid = o.observer_idx
-	      WHERE o.timestamp >= ? AND (` + strings.Join(likes, " OR ") + `)
+	      LEFT JOIN observers obs ON obs.idx = o.observer_idx
+	      WHERE o.timestamp >= ? AND o.direction IS NOT 'tx'
+	        AND (` + strings.Join(likes, " OR ") + `)
 	      LIMIT ?`
 }
 
@@ -843,9 +853,9 @@ func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}
 	var skipped int // malformed/empty rows discarded — surfaced below so ingest bugs aren't silent
 	for rows.Next() {
 		var oid, fpk, pj string
-		var pt int
+		var rt, pt int
 		var snr sql.NullFloat64
-		if err := rows.Scan(&oid, &fpk, &pt, &pj, &snr); err != nil {
+		if err := rows.Scan(&oid, &fpk, &rt, &pt, &pj, &snr); err != nil {
 			skipped++
 			continue
 		}
@@ -854,7 +864,7 @@ func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}
 			skipped++
 			continue
 		}
-		pr := pathRow{observerPK: oid, fromPubkey: fpk, payloadType: pt, path: path}
+		pr := pathRow{routeType: rt, observerPK: oid, fromPubkey: fpk, payloadType: pt, path: path}
 		if snr.Valid {
 			pr.snr = snr.Float64
 			pr.snrValid = true
@@ -902,11 +912,12 @@ func (s *Server) scanReachRowsIndexed(ctx context.Context, tokens map[string]boo
 		args = append(args, tok)
 	}
 	args = append(args, sinceEpoch, reachScanRowLimit)
-	q := `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, o.snr
+	q := `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
-	      LEFT JOIN observers obs ON obs.rowid = o.observer_idx
+	      LEFT JOIN observers obs ON obs.idx = o.observer_idx
 	      WHERE o.id IN (SELECT observation_id FROM observation_hops WHERE hop IN (` + strings.Join(marks, ",") + `) AND timestamp >= ?)
+	        AND o.direction IS NOT 'tx'
 	      LIMIT ?`
 	return s.readReachRows(ctx, q, args)
 }

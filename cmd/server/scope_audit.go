@@ -405,7 +405,7 @@ func (db *DB) observerRegionClause(q interface {
 	}
 	col, obsCol := "o.observer_id", "id"
 	if db.isV3 {
-		col, obsCol = "o.observer_idx", "rowid"
+		col, obsCol = "o.observer_idx", "idx"
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
 	args := make([]interface{}, len(codes))
@@ -1143,7 +1143,7 @@ func (s *Server) handleScopeAudit(w http.ResponseWriter, r *http.Request) {
 		return resp, nil
 	})
 	if err != nil {
-		writeError(w, 500, err.Error())
+		writeInternalError(w, r, err)
 		return
 	}
 	writeJSON(w, v.(*ScopeAuditResponse))
@@ -1398,7 +1398,7 @@ func (s *Server) serveScopeTransport(w http.ResponseWriter, r *http.Request, win
 			return fresh, nil
 		})
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeInternalError(w, r, err)
 			return
 		}
 		resp = v.(*ScopeTransportResponse)

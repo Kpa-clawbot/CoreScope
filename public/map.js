@@ -3,6 +3,7 @@
 
 (function () {
   let map = null;
+  let autoTiles = null; // MC_attachAutoTiles handle for the basemap
   let routeLayer = null;
   let markerLayer = null;
   // Estimated positions of repeaters known only from their reported name
@@ -24,6 +25,11 @@
   let topRoutesLayer = null;
   let topRoutesEdges = null; // cached neighbor-graph edges for the Important Links overlay
   let topRoutesRenderTimer = null; // debounce for the Top-N slider
+  // Bumped by init() and destroy(): an init() whose await outlives its page
+  // sees a different value and stops before touching the next page's DOM.
+  let pageGen = 0;
+  // AreaFilter subscription, removed in destroy() so visits don't accumulate listeners.
+  let _areaChangeHandler = null;
   let topRoutesAccentCache = ''; // cached --accent, invalidated on theme-refresh
   let userHasMoved = false;
   let controlsCollapsed = false;
@@ -202,11 +208,9 @@
     return ev.declared || ev.observed;
   }
 
-  // nodeFiltersNarrowed says whether a node filter that also removes
-  // non-forwarding roles is active. The observer layer stands down while it
-  // is (see observerLayerShown).
+  // Plain observer pins have no node scope, region or foreign-advert evidence.
   function nodeFiltersNarrowed(f) {
-    return (!!f.scopeState && f.scopeState !== 'all') || !!f.regionScope;
+    return (!!f.scopeState && f.scopeState !== 'all') || !!f.regionScope || !!f.foreignOnly;
   }
 
   // observerLayerShown decides whether _renderMarkersInner draws the plain
@@ -221,11 +225,15 @@
     return !!f.observer && !nodeFiltersNarrowed(f);
   }
 
+  function isMappableNode(n, foreignOnly) {
+    return !!(n.lat && n.lon) && (!foreignOnly || n.foreign === true);
+  }
+
   // nodePassesMapFilters is the marker filter _renderMarkersInner runs over
   // the loaded nodes. ctx carries the neighbor-filter state
   // ({ selectedReferenceNode, neighborPubkeys }).
   function nodePassesMapFilters(n, f, ctx) {
-    if (!n.lat || !n.lon) return false;
+    if (!isMappableNode(n, f.foreignOnly)) return false;
     if (!f[n.role || 'companion']) return false;
     // Byte size filter (applies only to repeaters). A node with no observed
     // size is its own bucket: folding it into "1-byte" made that bucket a
@@ -517,6 +525,7 @@
   }
 
   async function init(container) {
+    const gen = ++pageGen;
     container.innerHTML = `
       <div id="map-wrap" style="position:relative;width:100%;height:100%;display:flex;">
         <div id="leaflet-map" style="flex:1 1 0%;height:100%;"></div>
@@ -562,7 +571,7 @@
             <label for="mcHashLabels"><input type="checkbox" id="mcHashLabels"> Hash prefix labels</label>
             <label for="mcMultiByte"><input type="checkbox" id="mcMultiByte"> Multi-byte support</label>
             <label for="mcScopeOverlay" title="Colour repeater markers by their region-scope configuration"><input type="checkbox" id="mcScopeOverlay"> Scope config colours</label>
-            <label for="mcEstimated" title="Repeaters that never sent an advert, placed from where mobile companions heard them. Dashed circle = uncertainty. Follows the repeater role filter only, not the area, region or last-heard filters."><input type="checkbox" id="mcEstimated"> Estimated positions <span class="mc-est-legend" aria-hidden="true">≈</span></label>
+            <label for="mcEstimated" title="Repeaters that never sent an advert, placed from where mobile companions heard them. Dashed circle = uncertainty. Hidden when filtering for past foreign adverts or excluding repeaters. Independent of area, region and last-heard filters."><input type="checkbox" id="mcEstimated"> Estimated positions <span class="mc-est-legend" aria-hidden="true">≈</span></label>
             <label id="mcGeoFilterLabel" for="mcGeoFilter" style="display:none"><input type="checkbox" id="mcGeoFilter"> Mesh live area</label>
           </fieldset>
           <div id="mapAreaFilter"></div>
@@ -584,6 +593,7 @@
           </fieldset>
           <fieldset class="mc-section">
             <legend class="mc-label">Filters</legend>
+            <label for="mcForeignOnly" title="${FOREIGN_ADVERT_DESCRIPTION}"><input type="checkbox" id="mcForeignOnly"> Only nodes with a past foreign advert</label>
             <label for="mcNeighbors"><input type="checkbox" id="mcNeighbors"> Show direct neighbors</label>
             <div id="mcNeighborRef" style="display:none;font-size:11px;color:var(--text-muted);margin-top:2px;padding-left:20px;">Ref: <span id="mcNeighborRefName">—</span></div>
             <div id="mcNeighborHint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:2px;padding-left:20px;">Click a node marker to set the reference node</div>
@@ -628,10 +638,11 @@
     let defaultCenter = [37.6, -122.1];
     let defaultZoom = 9;
     try {
-      const mapCfg = await (await fetch('/api/config/map')).json();
+      const mapCfg = await (await CSApi.fetch('/api/config/map')).json();
       if (Array.isArray(mapCfg.center) && mapCfg.center.length === 2) defaultCenter = mapCfg.center;
       if (typeof mapCfg.zoom === 'number') defaultZoom = mapCfg.zoom;
     } catch {}
+    if (gen !== pageGen) return;
     let initCenter = defaultCenter;
     let initZoom = defaultZoom;
     // Check URL query params first (from packet detail links). #1709: shared
@@ -666,65 +677,8 @@
     // If navigated with ?node=PUBKEY, highlight that node after markers load
     targetNodeKey = urlParams.get('node') || null;
 
-    const isDark = window.MC_isDarkTheme();
-    // #1420 — multi-provider dark-tile picker. Light mode unchanged (map page).
-    let _darkRefLayer = null;  // Esri-only: labels overlay
-    // Single shared registry resolver (map-tile-providers.js loads before this
-    // file; there is deliberately no second fallback body here — AGENTS.md DRY).
-    function _resolveTileUrl(dark) {
-      const r = window.MC_resolveTile(!!dark);
-      return { url: r.url, attribution: r.attribution, refUrl: r.refUrl, maxZoom: r.maxZoom };
-    }
-    const autoLayerGroup = L.layerGroup().addTo(map);
-    
-    function _syncDarkTiles(dark) {
-      const r = _resolveTileUrl(dark);
-      tileLayer.setUrl(r.url);
-      if (tileLayer.options) tileLayer.options.attribution = r.attribution;
-      // Esri reference (labels) overlay: add when needed, remove otherwise.
-      if (dark && r.refUrl) {
-        if (!_darkRefLayer) {
-          _darkRefLayer = L.tileLayer(r.refUrl, { maxZoom: 19, attribution: r.attribution }).addTo(autoLayerGroup);
-        } else {
-          _darkRefLayer.setUrl(r.refUrl);
-          if (!autoLayerGroup.hasLayer(_darkRefLayer)) _darkRefLayer.addTo(autoLayerGroup);
-        }
-      } else if (_darkRefLayer) {
-        autoLayerGroup.removeLayer(_darkRefLayer);
-        _darkRefLayer = null;
-      }
-      if (typeof window.MC_applyTileFilter === 'function') window.MC_applyTileFilter();
-      // Make sure the map is loaded before trying to update the ui
-      if (map && map.attributionControl) {
-        try { map.attributionControl._update && map.attributionControl._update(); } catch (_) {}
-      }
-    }
-    const _initTile = _resolveTileUrl(isDark);
-    const tileLayer = L.tileLayer(_initTile.url, {
-      attribution: _initTile.attribution,
-      maxZoom: _initTile.maxZoom || 19,
-    }).addTo(autoLayerGroup);
-    if (isDark && _initTile.refUrl) {
-      _darkRefLayer = L.tileLayer(_initTile.refUrl, { maxZoom: _initTile.maxZoom || 19, attribution: _initTile.attribution }).addTo(autoLayerGroup);
-    }
-    if (typeof window.MC_applyTileFilter === 'function') window.MC_applyTileFilter();
-    
-    // Add Layer Control, passing 'topleft' to put it on the left
-    if (typeof window.MC_createLayerControl === 'function') {
-      window.MC_createLayerControl(map, autoLayerGroup, 'topleft');
-    }
-
-    const _mapThemeObs = new MutationObserver(function () {
-      const dark = window.MC_isDarkTheme();
-      _syncDarkTiles(dark);
-    });
-    _mapThemeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    // #1420 — re-render when the user picks a different dark provider in the customizer.
-    window.addEventListener('mc-tile-provider-changed', function (e) {
-      const dark = window.MC_isDarkTheme();
-      if (e && e.detail && e.detail.type && e.detail.type !== (dark ? 'dark' : 'light')) return;
-      _syncDarkTiles(dark);
-    });
+    // Shared theme-synced basemap + provider picker (map-tile-providers.js).
+    autoTiles = window.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
 
     // #1689 r1 (adv #4): live re-render when the customizer "hide 1-byte
     // path hops" toggle flips. Before this listener the toggle only took
@@ -860,6 +814,17 @@
     const heatEl = document.getElementById('mcHeatmap');
     if (localStorage.getItem('meshcore-map-heatmap') === 'true') { heatEl.checked = true; }
     heatEl.addEventListener('change', e => { localStorage.setItem('meshcore-map-heatmap', e.target.checked); toggleHeatmap(e.target.checked); });
+    const foreignEl = document.getElementById('mcForeignOnly');
+    filters.foreignOnly = urlParams.get('foreign') === 'true';
+    foreignEl.checked = filters.foreignOnly;
+    foreignEl.addEventListener('change', () => {
+      filters.foreignOnly = foreignEl.checked;
+      const hash = URLState.updateHashParams({ foreign: filters.foreignOnly ? 'true' : null }, location.hash);
+      history.replaceState(history.state, '', hash);
+      renderMarkers();
+      renderEstimated();
+      if (heatEl.checked) toggleHeatmap(true);
+    });
     document.getElementById('mcNeighbors').addEventListener('change', e => {
       filters.neighbors = e.target.checked;
       const hintEl = document.getElementById('mcNeighborHint');
@@ -877,7 +842,8 @@
     // Affinity Debug overlay toggle — shown only when debugAffinity config is on or localStorage override
     (function initAffinityDebug() {
       var label = document.getElementById('mcAffinityDebugLabel');
-      var show = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
+      // Needs the admin API key, which an anonymous static build cannot send.
+      var show = !CSApi.anonymous && ((window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true');
       if (show && label) label.style.display = '';
       var cb = document.getElementById('mcAffinityDebug');
       if (!cb) return;
@@ -950,7 +916,8 @@
     document.getElementById('mcLastHeard').addEventListener('change', e => { filters.lastHeard = e.target.value; loadNodes(); });
 
     AreaFilter.init(document.getElementById('mapAreaFilter'));
-    AreaFilter.onChange(function () { loadNodes(); });
+    if (_areaChangeHandler) AreaFilter.offChange(_areaChangeHandler);
+    _areaChangeHandler = AreaFilter.onChange(function () { loadNodes(); });
 
     // Status filter buttons
     document.querySelectorAll('#mcStatusFilter .btn').forEach(btn => {
@@ -1097,6 +1064,8 @@
       origin = { pubkey: origin };
     }
     opts = opts || {};
+    const routeMap = map;
+    if (!routeMap) return;
     // #1689 r1 (adv #4): remember the last route-draw inputs so the
     // mc-hide-1byte-hops-changed listener can re-render in place.
     try { window.__mc_lastRouteDraw = { kind: 'single', hopKeys: hopKeys, origin: origin, opts: opts }; } catch (_e) {}
@@ -1137,7 +1106,7 @@
       try {
         const hopList = (hopKeys || []).join(',');
         const apiUrl = '/api/resolve-hops?hops=' + encodeURIComponent(hopList);
-        const resp = await fetch(apiUrl, { cache: 'no-cache' });
+        const resp = await CSApi.fetch(apiUrl, { cache: 'no-cache' });
         if (resp.ok) {
           const json = await resp.json();
           serverResolved = json && json.resolved ? json.resolved : null;
@@ -1146,6 +1115,7 @@
         console.warn('resolve-hops API call failed, falling back to local nodes scan', e);
       }
     }
+    if (map !== routeMap) return; // page left during the lookup
     // Hide default markers so only the route is visible
     if (markerLayer) map.removeLayer(markerLayer);
     if (estimatedLayer) map.removeLayer(estimatedLayer);
@@ -1368,6 +1338,8 @@
     opts = opts || {};
     if (typeof origin === 'string') origin = { pubkey: origin };
     if (!Array.isArray(paths) || paths.length === 0) return;
+    const routeMap = map;
+    if (!routeMap) return;
     // #1689 r1 (adv #4): remember last multi-path draw for live re-render
     // when the hide-1-byte-hops toggle changes.
     try { window.__mc_lastRouteDraw = { kind: 'multi', paths: paths, origin: origin, opts: opts }; } catch (_e) {}
@@ -1406,13 +1378,14 @@
     if (!inferred) {
       try {
         const apiUrl = '/api/resolve-hops?hops=' + encodeURIComponent(canonicalPath.join(','));
-        const resp = await fetch(apiUrl, { cache: 'no-cache' });
+        const resp = await CSApi.fetch(apiUrl, { cache: 'no-cache' });
         if (resp.ok) {
           const json = await resp.json();
           serverResolved = json && json.resolved ? json.resolved : null;
         }
       } catch (e) {}
     }
+    if (map !== routeMap) return; // page left during the lookup
 
     const raw = canonicalPath.map((hop, i) => {
       const hopLower = String(hop).toLowerCase();
@@ -1502,6 +1475,8 @@
         packetHash: opts.packetHash || null,
         observationId: opts.observationId || null,
         initialPathView: opts.initialPathView || null,
+        // opts is what the hide-1-byte-hops redraw replays.
+        onPathViewChange: view => { opts.initialPathView = view; },
         allPaths: paths,
         packetContext: opts.packetContext || null
       });
@@ -1515,9 +1490,10 @@
   // selected observation as canonical, and dispatches the same payload that
   // the packets-page 'View on map' button would have set in sessionStorage.
   // Without an obs param, the first observation is used. Optional:
-  //   &observer=<pubkey or 8+ char prefix> — that observer's earliest
+  //   &observer=<pubkey or 8+ char prefix> — that observer's shortest-path
   //     observation, its path isolated in the path picker
   //   &paths=all — open the path picker's "All" (union) view
+  //   &paths=<hop>-<hop>-... — isolate that path (what a picker row writes)
   async function loadRouteFromDeepLink() {
     try {
       const hash = location.hash || '';
@@ -1532,7 +1508,7 @@
       if (!nodes || !nodes.length) {
         await new Promise(r => setTimeout(r, 600));
       }
-      const resp = await fetch('/api/packets/' + encodeURIComponent(packetHash));
+      const resp = await CSApi.fetch('/api/packets/' + encodeURIComponent(packetHash));
       if (!resp.ok) {
         console.warn('[deep-link] /api/packets/' + packetHash + ' returned ' + resp.status);
         return;
@@ -1542,7 +1518,7 @@
       const observations = data.observations || pkt.observations || [];
       if (!observations.length) return;
       // Pick the observation: ?obs=<id>, else ?observer=<pubkey|prefix>'s
-      // earliest, else the first. ?observer / ?paths=all also set which
+      // shortest path, else the first. ?observer / ?paths also set which
       // path-picker view the route opens in.
       const pick = window.MC_ROUTE_UTILS.resolveDeepLinkObservation(observations, {
         obsId: obsId, observer: params.get('observer'), paths: params.get('paths')
@@ -1590,7 +1566,7 @@
           const senderLat = decoded.lat != null ? decoded.lat : decoded.latitude;
           const senderLon = decoded.lon != null ? decoded.lon : decoded.longitude;
           const originPos = senderLat != null && senderLon != null ? { lat: senderLat, lon: senderLon } : null;
-          inferredHops = inferObservationPath(chosen, obsPos, originPos);
+          inferredHops = inferObservationPath(chosen, obsPos, originPos, pkt.payload_type);
         } catch (e) {
           console.warn('[deep-link] path inference failed', e);
         }
@@ -1668,7 +1644,7 @@
       // GRP_TXT: try to resolve the channel name from /api/channels.
       if (inferredType === 'GRP_TXT' && inferredChannelHash) {
         try {
-          const chResp = await fetch('/api/channels?includeEncrypted=true');
+          const chResp = await CSApi.fetch('/api/channels?includeEncrypted=true');
           if (chResp.ok) {
             const chData = await chResp.json();
             const chList = chData.channels || [];
@@ -1718,7 +1694,7 @@
         if (!pktCtx.channelEncrypted) {
           try {
             const cleanName = (pktCtx.channelName || '').replace(/^#/, '');
-            const msgResp = await fetch('/api/channels/' + encodeURIComponent(cleanName) + '/messages?limit=10');
+            const msgResp = await CSApi.fetch('/api/channels/' + encodeURIComponent(cleanName) + '/messages?limit=10');
             if (msgResp.ok) {
               const msgs = await msgResp.json();
               const m = (msgs.messages || []).find(mm => mm.packet_hash === packetHash || mm.hash === packetHash);
@@ -2120,16 +2096,16 @@
     }
   }
 
-  // renderEstimated draws the estimated positions, hidden with the toggle or
-  // when repeaters are filtered out (they are all repeaters).
+  // Reported-only repeaters have never advertised, so they cannot carry the flag.
   function renderEstimated() {
     if (!estimatedLayer || !window.MapEstimated) return;
     estimatedLayer.clearLayers();
-    if (filters.estimated && filters.repeater) window.MapEstimated.addTo(estimatedLayer, L, reported.nodes, reported.method);
+    if (filters.estimated && filters.repeater && !filters.foreignOnly) window.MapEstimated.addTo(estimatedLayer, L, reported.nodes, reported.method);
   }
 
   function renderMarkers() {
-    if (_renderingMarkers) return;
+    // A late caller (an awaited neighbor lookup, a WS reload) after destroy.
+    if (_renderingMarkers || !map) return;
     _renderingMarkers = true;
     try { _renderMarkersInner(); } finally { _renderingMarkers = false; }
   }
@@ -2139,7 +2115,15 @@
     if (markerLayer) {
       markerLayer.clearLayers();
     }
-    if (clusterGroup) clusterGroup.clearLayers();
+    if (clusterGroup && clusterGroup._chunkPending) {
+      // A queued addLayers chunk can repopulate a cleared group. Retire it
+      // before rebuilding, preserving visibility if a route hid the clusters.
+      const visible = map.hasLayer(clusterGroup);
+      retireClusterGroup(clusterGroup);
+      clusterGroup.remove();
+      clusterGroup = createClusterGroup();
+      if (visible) clusterGroup.addTo(map);
+    } else if (clusterGroup) clusterGroup.clearLayers();
     _currentMarkerData = [];
 
     const filterCtx = { selectedReferenceNode, neighborPubkeys };
@@ -2456,11 +2440,7 @@
     if (err) { errDiv.textContent = err; return; }
 
     resultsDiv.innerHTML = '<p style="font-size:12px;">Loading...</p>';
-    fetch('/api/paths/inspect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prefixes: prefixes })
-    })
+    CSApi.postJSON('/api/paths/inspect', { prefixes: prefixes })
       .then(function (r) {
         if (r.status === 503) return r.json().then(function () { throw new Error('Service warming up, retry shortly.'); });
         if (!r.ok) return r.json().then(function (d) { throw new Error(d.error || 'Request failed'); });
@@ -2524,13 +2504,37 @@
     });
   }
 
+  // markercluster's chunkedLoading adds markers in setTimeout chunks it keeps
+  // no handle for (addLayers' bound closure), and clearLayers() does not stop
+  // them. Once the map is gone the next chunk throws in this._map.getMinZoom()
+  // (_addLayer per marker, _recursivelyAddChildrenToMap after the last one).
+  // The retired group is thrown away, so shadow those two with no-ops on
+  // this instance. Its zoom-animation queue does have a handle: drop it, its
+  // callbacks only finish an animation on a map that no longer exists.
+  function retireClusterGroup(group) {
+    if (!group) return;
+    const noop = function () {};
+    clearTimeout(group._queueTimeout);
+    group._queueTimeout = null;
+    if (group._queue) group._queue.length = 0;
+    group._addLayer = noop;
+    if (group._topClusterLevel) group._topClusterLevel._recursivelyAddChildrenToMap = noop;
+  }
+
   function destroy() {
+    pageGen++;
+    if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; }
+    if (AreaFilter.destroy) AreaFilter.destroy();
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
+    clearTimeout(_zoomResizeTimer);
+    clearTimeout(topRoutesRenderTimer);
+    if (autoTiles) { autoTiles.destroy(); autoTiles = null; }
     if (map) {
-      map.remove();
+      window.MC_safeRemoveMap(map);
       map = null;
     }
+    retireClusterGroup(clusterGroup);
     markerLayer = null;
     estimatedLayer = null;
     reported = { nodes: [], method: null };
@@ -2546,27 +2550,36 @@
   }
 
   function toggleHeatmap(on) {
-    if (!on || !map) {
-      if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; window._meshcoreHeatLayer = null; }
+    // A packet route can temporarily hide the base map layers.
+    if (on && heatLayer && map && !map.hasLayer(heatLayer)) return;
+    const points = [];
+    if (on && map) {
+      for (const n of nodes) {
+        if (filters.foreignOnly ? isMappableNode(n, true) : n.lat != null && n.lon != null) {
+          points.push([n.lat, n.lon, n.advert_count || 1]);
+        }
+      }
+    }
+    if (!points.length) {
+      if (heatLayer) { heatLayer.remove(); heatLayer = null; window._meshcoreHeatLayer = null; }
       return;
     }
-    const points = nodes
-      .filter(n => n.lat != null && n.lon != null)
-      .map(n => {
-        const weight = n.advert_count || 1;
-        return [n.lat, n.lon, weight];
-      });
-    if (!points.length || typeof L.heatLayer !== 'function') return;
-    var savedOpacity = parseFloat(localStorage.getItem('meshcore-heatmap-opacity'));
-    if (isNaN(savedOpacity)) savedOpacity = 0.25;
     // Update existing layer data without recreating (avoids opacity flash)
     if (heatLayer) {
       heatLayer.setLatLngs(points);
       return;
     }
+    if (typeof L.heatLayer !== 'function') return;
+    var savedOpacity = parseFloat(localStorage.getItem('meshcore-heatmap-opacity'));
+    if (isNaN(savedOpacity)) savedOpacity = 0.25;
     heatLayer = L.heatLayer(points, {
       radius: 25, blur: 15, maxZoom: 14, minOpacity: 0.05,
       gradient: { 0.2: '#0d47a1', 0.4: '#1565c0', 0.6: '#42a5f5', 0.8: '#ffca28', 1.0: '#ff5722' }
+    });
+    heatLayer.on('remove', function () {
+      // Leaflet.heat leaves its queued redraw pointing at the detached map.
+      L.Util.cancelAnimFrame(this._frame);
+      this._frame = null;
     });
     // Set opacity on canvas BEFORE it's visible — hook the 'add' event
     heatLayer.on('add', function() {
@@ -2589,7 +2602,7 @@
     clearAffinityOverlay();
     // Fetch debug data — requires API key stored in localStorage
     var apiKey = localStorage.getItem('meshcore-api-key') || '';
-    fetch('/api/debug/affinity', { headers: { 'X-API-Key': apiKey } })
+    CSApi.fetch('/api/debug/affinity', { headers: { 'X-API-Key': apiKey } })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (data) {
         affinityData = data;
@@ -2807,10 +2820,11 @@
       console.warn('[map] L.markerClusterGroup not loaded — clustering disabled');
       return null;
     }
-    return L.markerClusterGroup({
+    const group = L.markerClusterGroup({
       chunkedLoading: true,
       chunkInterval: 100,
       chunkDelay: 25,
+      chunkProgress(done, total) { group._chunkPending = done < total; },
       removeOutsideVisibleBounds: true,
       maxClusterRadius: 60,
       spiderfyOnMaxZoom: true,
@@ -2822,6 +2836,7 @@
       animateAddingMarkers: false,
       iconCreateFunction: makeClusterIcon,
     });
+    return group;
   }
 
   function makeClusterIcon(cluster) {

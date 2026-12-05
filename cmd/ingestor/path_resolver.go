@@ -131,7 +131,7 @@ func loadNeighborGraph(db *sql.DB) (*NeighborGraph, error) {
 //
 // exclude is a set of pubkeys to discard from the candidate pool
 // (typically the prior hops already resolved on the path — a packet
-// does not revisit a node).
+// does not revisit a node, except a TRACE: see resolvePathWithContext).
 //
 // Behavior matrix:
 //
@@ -186,7 +186,12 @@ func resolveHopWithContext(hop string, anchor string, graph *NeighborGraph, idx 
 // excluded from later candidate pools so the walk doesn't revisit a
 // node. Returns a `[]*string` shape compatible with
 // marshalResolvedPath (and the all-nil clobber-guard from PR #1548).
-func resolvePathWithContext(hops []string, fromPubkey string, graph *NeighborGraph, idx prefixIndex) []*string {
+//
+// allowRevisit (packetpath.PathMayRevisit: TRACE only, #2520) lifts the
+// one-visit rule: only the previous hop is excluded, since a radio does
+// not hear its own transmission and so a node is never its own next hop.
+// Anchoring on the previous hop is unchanged.
+func resolvePathWithContext(hops []string, fromPubkey string, graph *NeighborGraph, idx prefixIndex, allowRevisit bool) []*string {
 	if len(hops) == 0 {
 		return nil
 	}
@@ -202,6 +207,9 @@ func resolvePathWithContext(hops []string, fromPubkey string, graph *NeighborGra
 	for i, hop := range hops {
 		r := resolveHopWithContext(hop, prevAnchor, graph, idx, seen)
 		out[i] = r
+		if allowRevisit {
+			clear(seen)
+		}
 		if r != nil {
 			lc := strings.ToLower(*r)
 			seen[lc] = struct{}{}
