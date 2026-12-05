@@ -3465,8 +3465,11 @@
       setTimeout(function() { addRainDrop(rp, variedHops); }, i * 150);
     });
 
-    // What earlier observations of this packet already drew on the map.
-    var drawn = drawnPaths.get(first.hash, Date.now());
+    // What earlier observations of this packet already drew on the map. A
+    // replay (feed card, Packets page) draws the packet again from scratch,
+    // so it gets a record of its own: its paths still share their hops with
+    // each other, but not with the live drawing.
+    var drawn = isReplay ? newDrawnRecord(Date.now()) : drawnPaths.get(first.hash, Date.now());
     function pulseOnce(hp) {
       if (!drawn || claimNode(drawn, hp)) pulseNode(hp.key, hp.pos, typeName);
     }
@@ -4474,6 +4477,11 @@
   // the feed's DEDUP_WINDOW; the index keeps at most DRAWN_MAX_PACKETS.
   const DRAWN_MAX_PACKETS = 200;
 
+  // segs: segment key -> true once its drawing has finished.
+  function newDrawnRecord(now) {
+    return { ts: now, segs: new Map(), nodes: new Set() };
+  }
+
   function createDrawnPathIndex(windowMs, maxPackets) {
     const byHash = new Map(); // insertion order = creation order, oldest first
     function evict(now) {
@@ -4490,8 +4498,7 @@
         let rec = byHash.get(hash);
         if (rec && now - rec.ts >= windowMs) { byHash.delete(hash); rec = null; }
         if (!rec) {
-          // segs: segment key -> true once its drawing has finished.
-          rec = { ts: now, segs: new Map(), nodes: new Set() };
+          rec = newDrawnRecord(now);
           byHash.set(hash, rec);
           evict(now);
         }

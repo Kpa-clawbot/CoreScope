@@ -202,6 +202,47 @@ async function run() {
     assert(r.total === 1, `expected only the new segment to be drawn, got ${r.total}`);
   });
 
+  await test('Replay on a packet seen moments ago animates its whole path again', async () => {
+    // The feed card's Replay button asks for the packet's paths to be drawn
+    // again. The packet is still inside the dedup window, so its segments are
+    // already claimed; a replay must not be held back by that.
+    const HASH = 'e2e0dedup0000004';
+    const r = await page.evaluate(async ({ n, HASH }) => {
+      const ws = window.__capturedWS.filter((w) => w.onmessage && w.readyState === 1).pop();
+      const full = [n[0], n[7], n[8]];
+      const hops = full.map((k) => k.slice(0, 2));
+      const seams = window._liveTestSeams;
+      const idle = async () => {
+        const t0 = performance.now();
+        while (seams.getAnimCount() > 0 && performance.now() - t0 < 15000) await new Promise((res) => setTimeout(res, 50));
+        return seams.getAnimCount() === 0;
+      };
+      if (!(await idle())) return { error: 'animations never settled before the test' };
+      ws.onmessage({ data: JSON.stringify({ type: 'packet', data: {
+        id: 'dedup-replay-0', hash: HASH, raw: '1500' + hops.join(''),
+        timestamp: new Date().toISOString(), path_json: JSON.stringify(hops), resolved_path: JSON.stringify(full),
+        decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { text: 'replay' }, path: { hops } },
+        observer_name: 'replay-0',
+      } }) });
+      if (!(await idle())) return { error: 'the live path never finished' };
+      const row = document.querySelector('.live-feed-item[data-hash="' + HASH + '"]');
+      if (!row) return { error: 'feed row for the packet not found' };
+      row.click();
+      const btn = document.querySelector('.feed-detail-card .fdc-replay');
+      if (!btn) return { error: 'Replay button not found on the feed card' };
+      const s0 = seams.getAnimStats().segmentsStarted;
+      btn.click();
+      const atOnce = seams.getAnimStats().segmentsStarted - s0;
+      await idle();
+      document.querySelector('.feed-detail-card')?.remove();
+      return { atOnce, total: seams.getAnimStats().segmentsStarted - s0 };
+    }, { n: nodes, HASH });
+    assert(!r.error, r.error);
+    console.log(`     replay: first segment started at once: ${r.atOnce}, segments drawn: ${r.total}`);
+    assert(r.atOnce === 1, `Replay should start drawing at once, ${r.atOnce} segments started`);
+    assert(r.total === 2, `Replay should draw both segments of the path, drew ${r.total}`);
+  });
+
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
