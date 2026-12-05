@@ -2179,7 +2179,13 @@ func (s *Store) LogStats() {
 // and a TRACE's path_json is the route it was asked to take, its header path
 // bytes being SNR, so neither proves a hop transmitted. Same rule as the
 // server's certain liveness (cmd/server/certain_heard.go relayHopHexLen).
+// A frame the decoder rejected is no evidence either (server decodeFailed):
+// a flipped path-length byte turns payload bytes into "hops" (seen live:
+// 0x36 instead of 0x06 on an advert touched 19 unique-prefix repeaters).
 func pathHopsTransmitted(data *PacketData) bool {
+	if data.DecodeError != "" {
+		return false
+	}
 	return packetpath.PathHopsTransmitted(data.RouteType, byte(data.PayloadType))
 }
 
@@ -2437,6 +2443,7 @@ type PacketData struct {
 	Foreign           bool   // true when ADVERT GPS lies outside configured geofilter (#730)
 	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
 	RxRadioID         string // multi-radio observer: which of its radios heard it (#1869), "" otherwise
+	DecodeError       string // the decoder's Error: a corrupted frame, whose path is no evidence either
 }
 
 // nilIfEmpty returns nil for empty strings (for nullable DB columns).
@@ -2728,6 +2735,7 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID,
 		PathJSON:       pathJSON,
 		RxRadioID:      msg.RxRadioID,
 		DecodedJSON:    PayloadJSON(&decoded.Payload),
+		DecodeError:    decoded.Payload.Error,
 	}
 
 	// Region priority: payload field > topic-derived parameter (#788)

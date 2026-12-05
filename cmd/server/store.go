@@ -2067,7 +2067,7 @@ func (s *PacketStore) indexByNode(tx *StoreTx) bool {
 					// The sender's own packet is certain evidence (#2260);
 					// a destination is not, the node need not be alive, and
 					// neither is an advert whose signature failed.
-					if field != "destPubKey" && !tx.signatureFailed() {
+					if field != "destPubKey" && !tx.noEvidence() {
 						s.noteCertainHeard(v, tx)
 					}
 				}
