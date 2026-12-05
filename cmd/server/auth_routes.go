@@ -59,6 +59,7 @@ func (s *Server) registerAuthRoutes(r *mux.Router) {
 	r.HandleFunc("/api/admin/notifications/push-relay", s.withAdmin(s.handlePushRelayEnable)).Methods("POST")
 	r.HandleFunc("/api/admin/notifications/push-relay", s.withAdmin(s.handlePushRelayPause)).Methods("PUT")
 	r.HandleFunc("/api/admin/notifications/push-relay", s.withAdmin(s.handlePushRelayDisconnect)).Methods("DELETE")
+	r.HandleFunc("/api/admin/notifications/pushover", s.withAdmin(s.handlePushoverAdminStatus)).Methods("GET")
 	r.HandleFunc("/api/push-relay/enrollment-proof", s.handlePushRelayEnrollmentProof).Methods("GET")
 	r.HandleFunc("/api/admin/stats", s.withAdmin(s.handleAdminStats)).Methods("GET")
 	r.HandleFunc("/api/admin/mail/test", s.withAdmin(s.handleAdminMailTest)).Methods("POST")

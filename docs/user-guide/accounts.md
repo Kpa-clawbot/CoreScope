@@ -421,6 +421,11 @@ CoreScope checks every key with Pushover before saving it.
 - `maxPerMonth` (default 7,500) caps the messages the instance sends in 30 days, test
   messages included. Pushover's free tier allows 10,000 per application per month.
   Messages queued after the cap is reached expire unsent.
+- **Admin → Notifications → Pushover** shows whether Pushover is on, how many users have
+  it on, the messages sent in the last 30 days against `maxPerMonth` (marked **Near cap**
+  from 90% and **Cap reached** at 100%), how many are waiting to send, and the last send.
+  It is read-only: the token and settings live in the server configuration, and keys stay
+  on each user's account page.
 - Each user gets at most `notifications.perUserPerDay` (default 20) Pushover messages in
   24 hours, test messages included, so one user can't use up the instance's cap. It is
   the same number as the mail limit, counted separately: messages past it are not
