@@ -454,10 +454,16 @@ test('the claim button names a request when the repeater needs approval', () => 
 });
 
 test('a pending request shows a note and Withdraw instead of Claim', () => {
-  const h = T.viewHtml(INFO({ claimedByMe: false, claimPending: true }), USER);
+  const h = T.viewHtml(INFO({ claimedByMe: false, claimPending: true, claimers: [{ displayName: 'Alice' }] }), USER);
   assert(h.includes('data-ri-pending') && h.includes('waiting for approval'), h);
   assert(h.includes('data-ri-unclaim>Withdraw request<'), h);
   assert(!h.includes('data-ri-claim'), h);
+});
+
+test('a pending request on a repeater nobody maintains any more also offers Claim', () => {
+  const h = T.viewHtml(INFO({ claimedByMe: false, claimPending: true, claimers: [] }), USER);
+  assert(h.includes('data-ri-pending') && h.includes('claim it directly') && !h.includes('waiting for approval'), h);
+  assert(h.includes('data-ri-claim>Claim<') && h.includes('data-ri-unclaim>Withdraw request<'), h);
 });
 
 test('the confirm step explains a request goes to the maintainers', () => {

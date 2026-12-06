@@ -133,7 +133,7 @@ func TestApproveClaimRequest(t *testing.T) {
 	b := activeUser(t, st, "b@example.org", "Bob")
 	mustClaim(t, st, a.ID, rpk, true, ClaimAdded)
 	mustClaim(t, st, b.ID, rpk, true, ClaimRequested)
-	if err := st.ApproveClaimRequest(rpk, b.ID); err != nil {
+	if err := st.ApproveClaimRequest(rpk, b.ID, false); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	if got := claimerIDs(t, st, rpk); !sameIDs(got, []int64{a.ID, b.ID}) {
@@ -142,8 +142,28 @@ func TestApproveClaimRequest(t *testing.T) {
 	if got := pendingIDs(t, st, rpk); len(got) != 0 {
 		t.Fatalf("pending after approve = %v", got)
 	}
-	if err := st.ApproveClaimRequest(rpk, b.ID); !errors.Is(err, ErrNotFound) {
+	if err := st.ApproveClaimRequest(rpk, b.ID, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second approve = %v, want ErrNotFound", err)
+	}
+}
+
+func TestApproveOverrulesDecline(t *testing.T) {
+	st, _ := newTestStore(t)
+	a := activeUser(t, st, "a@example.org", "Alice")
+	b := activeUser(t, st, "b@example.org", "Bob")
+	mustClaim(t, st, a.ID, rpk, true, ClaimAdded)
+	mustClaim(t, st, b.ID, rpk, true, ClaimRequested)
+	if err := st.DeclineClaimRequest(rpk, b.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApproveClaimRequest(rpk, b.ID, true); err != nil {
+		t.Fatalf("overrule: %v", err)
+	}
+	if got := claimerIDs(t, st, rpk); !sameIDs(got, []int64{a.ID, b.ID}) {
+		t.Fatalf("claimers = %v", got)
+	}
+	if err := st.ApproveClaimRequest(rpk, b.ID, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("overrule with no request left = %v, want ErrNotFound", err)
 	}
 }
 
@@ -162,7 +182,7 @@ func TestDeclineCooldown(t *testing.T) {
 	if err := st.DeclineClaimRequest(rpk, b.ID, a.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second decline = %v, want ErrNotFound", err)
 	}
-	if err := st.ApproveClaimRequest(rpk, b.ID); !errors.Is(err, ErrNotFound) {
+	if err := st.ApproveClaimRequest(rpk, b.ID, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("approve after decline = %v, want ErrNotFound", err)
 	}
 	// A declined request cannot be withdrawn to dodge the cooldown.
@@ -257,7 +277,7 @@ func TestDisabledAndDeletedRequesters(t *testing.T) {
 	if got := pendingIDs(t, st, rpk); !sameIDs(got, []int64{c.ID}) {
 		t.Fatalf("pending = %v, want only the active requester", got)
 	}
-	if err := st.ApproveClaimRequest(rpk, b.ID); !errors.Is(err, ErrNotFound) {
+	if err := st.ApproveClaimRequest(rpk, b.ID, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("approve disabled requester = %v, want ErrNotFound", err)
 	}
 	if err := st.Delete(c.ID); err != nil {

@@ -122,8 +122,9 @@ func (s *Store) WithdrawClaimRequest(userID int64, pubkey string) error {
 }
 
 // ApproveClaimRequest turns a pending request of an active user into a
-// claim; ErrNotFound when there is no such request.
-func (s *Store) ApproveClaimRequest(pubkey string, requesterID int64) error {
+// claim; ErrNotFound when there is no such request. With overruleDecline
+// (an admin) a declined request is approved too.
+func (s *Store) ApproveClaimRequest(pubkey string, requesterID int64, overruleDecline bool) error {
 	pk, err := NormalizePubkey(pubkey)
 	if err != nil {
 		return err
@@ -134,8 +135,8 @@ func (s *Store) ApproveClaimRequest(pubkey string, requesterID int64) error {
 	}
 	defer tx.Rollback()
 	if err := expectOne(tx.Exec(`DELETE FROM repeater_claim_requests
-		WHERE pubkey = ? AND user_id = ? AND declined_at IS NULL
-		AND user_id IN (SELECT id FROM users WHERE status = 'active')`, pk, requesterID)); err != nil {
+		WHERE pubkey = ? AND user_id = ? AND (declined_at IS NULL OR ?)
+		AND user_id IN (SELECT id FROM users WHERE status = 'active')`, pk, requesterID, overruleDecline)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO repeater_claims (pubkey, user_id, claimed_at) VALUES (?, ?, ?)`,

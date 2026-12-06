@@ -42,13 +42,21 @@
     }
     var html = rows ? '<dl class="repeater-info-list">' + rows + '</dl>' : '<p class="text-muted repeater-info-empty">No details yet.</p>';
     if (user) {
-      if (info.claimPending) {
+      // A request left pending after the last maintainer left: a claim now
+      // lands at once, so offer it next to Withdraw.
+      var orphaned = info.claimPending && !claimers.length;
+      if (orphaned) {
+        html += '<p class="repeater-info-pending" data-ri-pending>Your request to maintain this repeater is still pending, but nobody maintains it now, so you can claim it directly.</p>';
+      } else if (info.claimPending) {
         html += '<p class="repeater-info-pending" data-ri-pending>Your request to maintain this repeater is waiting for approval.</p>';
       }
       html += '<div class="repeater-info-actions">';
       if (info.canEdit) html += '<button type="button" class="btn-primary" data-ri-edit>Edit</button> ';
       if (info.claimedByMe) html += '<button type="button" class="btn-primary" data-ri-unclaim>Unclaim</button>';
-      else if (info.claimPending) html += '<button type="button" class="btn-primary" data-ri-unclaim>Withdraw request</button>';
+      else if (info.claimPending) {
+        if (orphaned) html += '<button type="button" class="btn-primary" data-ri-claim>Claim</button> ';
+        html += '<button type="button" class="btn-primary" data-ri-unclaim>Withdraw request</button>';
+      }
       else if (info.claimNeedsApproval) html += '<button type="button" class="btn-primary" data-ri-claim>Request to maintain</button>';
       else html += '<button type="button" class="btn-primary" data-ri-claim>Claim</button>';
       html += '</div>' + requestsHtml(info.claimRequests);

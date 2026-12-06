@@ -1421,7 +1421,7 @@ test('my repeaters lists own pending requests with Withdraw, even with no claims
   assert(h.indexOf('<i>Hill</i>') === -1 && h.indexOf('&lt;i&gt;Hill&lt;/i&gt;') !== -1, h);
 });
 
-test('admin detail lists a user\'s requests: pending ones with Approve and Decline', () => {
+test('admin detail lists a user\'s requests: pending ones with Approve and Decline, declined ones with Approve', () => {
   const env = adminEnv();
   const pk = 'aa11'.repeat(16);
   const pk2 = 'bb22'.repeat(16);
@@ -1429,7 +1429,9 @@ test('admin detail lists a user\'s requests: pending ones with Approve and Decli
     repeaterClaimRequests: [{ pubkey: pk, requestedAt: 'x', declinedAt: null }, { pubkey: pk2, requestedAt: 'x', declinedAt: 'y' }] });
   assert(det.indexOf('Requests to maintain a repeater') !== -1, det);
   assert(det.indexOf('data-act="claimreq-approve" data-id="4" data-pubkey="' + pk + '"') !== -1, det);
-  assert(det.indexOf('data-pubkey="' + pk2 + '"') === -1 && det.indexOf('declined') !== -1, 'declined request has buttons: ' + det);
+  // An admin may overrule a decline: Approve only, no second Decline.
+  assert(det.indexOf('data-act="claimreq-approve" data-id="4" data-pubkey="' + pk2 + '"') !== -1 && det.indexOf('declined') !== -1, det);
+  assert(det.indexOf('data-act="claimreq-decline" data-id="4" data-pubkey="' + pk2 + '"') === -1, 'declined request offers Decline: ' + det);
   const none = env.t.detailHtml({ user: { id: 4, displayName: 'A', email: 'a@x' }, sessions: [], mail: [], audit: [], repeaterClaims: [] });
   assert(none.indexOf('Requests to maintain a repeater') === -1, none);
 });

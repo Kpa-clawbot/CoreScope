@@ -536,7 +536,7 @@ func (s *Server) handleClaimRequestReview(approve bool) func(http.ResponseWriter
 		}
 		action := "repeater.claim.approve"
 		if approve {
-			err = s.auth.st.ApproveClaimRequest(pk, uid)
+			err = s.auth.st.ApproveClaimRequest(pk, uid, u.Role == users.RoleAdmin)
 		} else {
 			action = "repeater.claim.decline"
 			err = s.auth.st.DeclineClaimRequest(pk, uid, u.ID)

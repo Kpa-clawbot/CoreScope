@@ -115,7 +115,7 @@
       html += '<h4>Requests to maintain a repeater</h4><ol>';
       reqs.forEach(function (q) {
         html += '<li><a href="#/nodes/' + escapeHtml(q.pubkey) + '">' + escapeHtml(String(q.pubkey).slice(0, 12)) + '</a>, asked ' + escapeHtml(fmt(q.requestedAt)) +
-          (q.declinedAt ? ', declined ' + escapeHtml(fmt(q.declinedAt)) : ' ' + reviewButtons(d.user.id, q.pubkey)) + '</li>';
+          (q.declinedAt ? ', declined ' + escapeHtml(fmt(q.declinedAt)) + ' ' + reviewButtons(d.user.id, q.pubkey, true) : ' ' + reviewButtons(d.user.id, q.pubkey)) + '</li>';
       });
       html += '</ol>';
     }
@@ -129,10 +129,12 @@
 
   // reviewButtons approve or decline one pending request to maintain a
   // repeater (POST /api/repeaters/{pubkey}/claim-requests/{userId}/...).
-  function reviewButtons(userId, pubkey) {
+  // A declined request offers only Approve: an admin may overrule the decline.
+  function reviewButtons(userId, pubkey, declined) {
     var a = ' data-id="' + escapeHtml(String(userId)) + '" data-pubkey="' + escapeHtml(pubkey) + '"';
-    return '<button type="button" class="account-btn account-btn-secondary" data-act="claimreq-approve"' + a + '>Approve</button> ' +
-      '<button type="button" class="account-btn account-btn-secondary" data-act="claimreq-decline"' + a + '>Decline</button>';
+    var approve = '<button type="button" class="account-btn account-btn-secondary" data-act="claimreq-approve"' + a + '>Approve</button>';
+    if (declined) return approve;
+    return approve + ' <button type="button" class="account-btn account-btn-secondary" data-act="claimreq-decline"' + a + '>Decline</button>';
   }
 
   // claimRequestsHtml is the admin queue of pending requests ('' when none,

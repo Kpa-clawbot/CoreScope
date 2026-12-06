@@ -129,6 +129,27 @@ func TestClaimRequestDeclineCooldown(t *testing.T) {
 	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(bob)), http.StatusAccepted)
 }
 
+// An admin can overrule a claimer's decline; the claimer cannot.
+func TestAdminOverrulesDecline(t *testing.T) {
+	f := repeaterFixture(t, "boss@example.org")
+	f.srv.auth.set.claimApproval = claimApprovalClaimers
+	boss := f.registerAndActivate(t, "boss@example.org", "Boss", pw)
+	alice := f.registerAndActivate(t, "alice@example.org", "Alice", pw)
+	bob := f.registerAndActivate(t, "bob@example.org", "Bob", pw)
+	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(alice)), http.StatusOK)
+	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(bob)), http.StatusAccepted)
+	expectStatus(t, f.do("POST", claimReqPath(rpkA, bob.me.ID, "decline"), nil, as(alice)), http.StatusOK)
+	expectStatus(t, f.do("POST", claimReqPath(rpkA, bob.me.ID, "approve"), nil, as(alice)), http.StatusNotFound)
+	expectStatus(t, f.do("POST", claimReqPath(rpkA, bob.me.ID, "approve"), nil, as(boss)), http.StatusOK)
+	got := decode[repeaterInfoJSON](t, f.do("GET", repPath(rpkA, "info"), nil, as(bob)))
+	if !boolField(t, "claimedByMe", got.ClaimedByMe) || !boolField(t, "canEdit", got.CanEdit) {
+		t.Fatalf("after the admin overruled the decline: %+v", got)
+	}
+	if rows := auditOf(t, f, boss.me.ID, "repeater.claim.approve"); len(rows) != 1 {
+		t.Fatalf("approve audit = %+v", rows)
+	}
+}
+
 func TestClaimRequestWithdraw(t *testing.T) {
 	f := repeaterFixture(t)
 	f.srv.auth.set.claimApproval = claimApprovalClaimers

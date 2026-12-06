@@ -672,14 +672,16 @@ enabled.
   withdraw it with *Withdraw request* (node page) or *Withdraw* (My repeaters). A declined
   requester can ask again for that repeater after 7 days. Requests that are pending when the
   last claimer leaves, or when the setting goes back to `open`, stay pending for a claimer or
-  an admin; nothing is approved on its own.
+  an admin; nothing is approved on its own. With no claimer left, the node page also offers
+  the requester *Claim*, which lands at once.
 - **Admins can always step in:** whatever the setting, an admin can approve any request,
   approve someone a claimer declined, and remove any claim. The first claimer of a repeater
   is not verified, so this is the fallback when the wrong account claimed first.
 - **Reviewing requests:** claimers see the requests for their repeater under *Repeater info*
   on its node page and under *My repeaters*, each with *Approve* and *Decline* (with `admin`,
   only admins do). Admins also see every pending request at the top of *Admin, Users*, and
-  each user's requests in the user's details.
+  each user's requests in the user's details, where a declined request has *Approve* to
+  overrule the decline.
 - **Audit log:** edits are recorded as `repeater.edit` (with the old and new value of each
   changed field), claims as `repeater.claim` and `repeater.unclaim`, requests as
   `repeater.claim.request` and `repeater.claim.withdraw`, and reviews as
