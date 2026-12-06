@@ -345,13 +345,14 @@ test('no draft after Cancel, a save, a hashchange, another repeater or lost edit
 // A re-mount with an open draft shows the form at once: waiting for the GET
 // left the section empty for a round trip, the form vanished from under the
 // user and the E2E read a missing notes field.
-function remountWithPendingGet() {
+function remountWithPendingGet(nextUser) {
   const opts = { info: INFO({ canEdit: true }), form: { heightM: '25', gainDbi: '0', status: '', power: '', notes: 'typed' } };
   const l = load(opts);
   const a = mountFlow(opts, l);
   return l.R.mount(a.el, { public_key: PK, role: 'repeater' }).then(() => {
     a.click('data-ri-edit');
     a.el.handlers.input({});
+    if (nextUser !== undefined) l.auth.user = () => nextUser;
     const pend = [];
     l.auth.request = (method) => new Promise((ok, fail) => { pend.push({ method, ok, fail }); });
     const b = mountFlow(opts, l);
@@ -367,6 +368,14 @@ test('a re-mount shows the draft form before the GET answers', async () => {
   await answer({ ok: true, status: 200, data: INFO({ canEdit: true }) });
   assert(b.el.innerHTML.includes('<!--user state-->'), 'the GET re-rendered the open form');
 });
+for (const [label, user] of [['a different account', { id: 3 }], ['signed out', null], ['unknown identity', {}]]) {
+  test('a pending remount does not restore the draft for ' + label, async () => {
+    const { b, answer } = await remountWithPendingGet(user);
+    assert(!b.el.innerHTML.includes('data-ri-form') && !b.el.innerHTML.includes('typed'), b.el.innerHTML);
+    await answer({ ok: true, status: 200, data: INFO({ canEdit: false }) });
+    assert(b.el.innerHTML.includes('No details yet.'), b.el.innerHTML);
+  });
+}
 test('the early draft form gives way to the view when the GET says no edit rights', async () => {
   const { b, answer } = await remountWithPendingGet();
   await answer({ ok: true, status: 200, data: INFO({ canEdit: false }) });
