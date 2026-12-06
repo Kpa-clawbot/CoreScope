@@ -18,6 +18,8 @@
   let selectedReferenceNode = null;  // pubkey of the reference node for neighbor filtering
   let neighborPubkeys = null;        // Set of pubkeys that are direct neighbors of selected node
   let wsHandler = null;
+  let advertRefresher = null;        // throttles advert-triggered node reloads (see init)
+  const MAP_ADVERT_REFRESH_MS = 5 * 60 * 1000;
   let heatLayer = null;
   let geoFilterLayer = null;
   let affinityLayer = null;
@@ -1048,10 +1050,15 @@
       } catch (e) { /* no geo filter configured */ }
     })();
 
-    // WS for live advert updates
+    // WS for live advert updates. Adverts arrive every few seconds on a busy mesh, and a full
+    // node reload is ~1 MB (every node, all pages), so they only mark the map stale: the
+    // throttled refresher re-fetches at most every 5 minutes, never while the tab is hidden,
+    // and only the nodes + markers (not the one-time page setup in loadNodes()).
+    advertRefresher = createThrottledRefresher(refreshNodesFromAdverts, { minIntervalMs: MAP_ADVERT_REFRESH_MS });
+    document.addEventListener('visibilitychange', onMapVisibilityChange);
     wsHandler = debouncedOnWS(function (msgs) {
       if (msgs.some(function (m) { return m.type === 'packet' && m.data?.decoded?.header?.payloadTypeName === 'ADVERT'; })) {
-        loadNodes();
+        advertRefresher.request();
       }
     });
 
@@ -1780,6 +1787,24 @@
     } catch (e) {
       console.warn('[deep-link] route load failed', e);
     }
+  }
+
+  // Advert-triggered refresh: only the node list and markers. Unlike loadNodes() it doesn't
+  // reload regions/observers, re-centre on ?node=, reopen popups, restore the heatmap or
+  // reload the Important Links overlay.
+  async function refreshNodesFromAdverts() {
+    const loadingMap = map;
+    if (!loadingMap) return;
+    const aqs = AreaFilter.areaQueryString();
+    const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${aqs}`, { ttl: CLIENT_TTL.nodeList });
+    if (map !== loadingMap) return;    // page left or rebuilt while fetching
+    nodes = data.nodes || [];
+    buildRoleChecks(data.counts || {});
+    renderMarkers();
+  }
+
+  function onMapVisibilityChange() {
+    if (advertRefresher && !document.hidden) advertRefresher.onVisible();
   }
 
   async function loadNodes() {
@@ -2569,6 +2594,9 @@
     if (AreaFilter.destroy) AreaFilter.destroy();
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
+    if (advertRefresher) advertRefresher.cancel();
+    advertRefresher = null;
+    document.removeEventListener('visibilitychange', onMapVisibilityChange);
     clearTimeout(_zoomResizeTimer);
     clearTimeout(topRoutesRenderTimer);
     if (autoTiles) { autoTiles.destroy(); autoTiles = null; }
