@@ -10,6 +10,10 @@ import (
 	"github.com/meshcore-analyzer/users"
 )
 
+// claimRequestMailWindow: the reviewers hear about one requester's requests
+// for one repeater at most once in this time.
+const claimRequestMailWindow = 24 * time.Hour
+
 // claimApprovalOn: a claim on a repeater with claimers becomes a request
 // (policy claimers or admin), so the repeater.claim_request mail is offered.
 func (a *authService) claimApprovalOn() bool {
@@ -80,6 +84,16 @@ func (a *authService) mailClaimRequest(ctx context.Context, pk string, requester
 		return 0
 	}
 	if len(reviewers) == 0 {
+		return 0
+	}
+	// Withdrawing and asking again makes a new request; mail about it at
+	// most once a day, so one account cannot use up the mail limits.
+	due, err := a.st.ClaimRequestMailDue(pk, requester.ID, claimRequestMailWindow)
+	if err != nil {
+		log.Printf("[notify] claim request %s: check earlier mails, nothing mailed: %v", pk, err)
+		return 0
+	}
+	if !due {
 		return 0
 	}
 	name := ""

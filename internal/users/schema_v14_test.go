@@ -19,7 +19,7 @@ func TestMigrateV13DatabaseToV14(t *testing.T) {
 	for _, m := range migrations[:13] {
 		stmts = append(stmts, m...)
 	}
-	for _, uid := range []string{"1", "2", "3"} {
+	for _, uid := range []string{"1", "2", "3", "4"} {
 		stmts = append(stmts, `INSERT INTO users (id, email, display_name, password_hash, role, status, created_at)
 			VALUES (`+uid+`, 'u`+uid+`@example.org', 'U`+uid+`', 'x', 'user', 'active', 1)`)
 	}
@@ -27,6 +27,8 @@ func TestMigrateV13DatabaseToV14(t *testing.T) {
 		`INSERT INTO notification_prefs (user_id, enabled, events, unsub_token, updated_at) VALUES (1, 1, 'node.offline,node.battery', 't1', 1)`,
 		`INSERT INTO notification_prefs (user_id, enabled, events, unsub_token, updated_at) VALUES (2, 0, '', 't2', 1)`,
 		`INSERT INTO notification_prefs (user_id, enabled, events, unsub_token, updated_at) VALUES (3, 1, 'repeater.claim_request,node.offline', 't3', 1)`,
+		// Notifications on with every event turned off: no mails chosen.
+		`INSERT INTO notification_prefs (user_id, enabled, events, unsub_token, updated_at) VALUES (4, 1, '', 't4', 1)`,
 	)
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -47,12 +49,13 @@ func TestMigrateV13DatabaseToV14(t *testing.T) {
 		1: {NotifyNodeOffline, NotifyNodeBattery, NotifyRepeaterClaimRequest},
 		2: {NotifyRepeaterClaimRequest},
 		3: {NotifyNodeOffline, NotifyRepeaterClaimRequest},
+		4: nil,
 	} {
 		p, err := st.getPrefs(uid)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(p.Events, want) {
+		if len(p.Events) != len(want) || (len(want) > 0 && !reflect.DeepEqual(p.Events, want)) {
 			t.Errorf("user %d events = %v; want %v", uid, p.Events, want)
 		}
 	}

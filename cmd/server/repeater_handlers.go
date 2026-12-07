@@ -513,7 +513,7 @@ func (s *Server) handleRepeaterUnclaim(w http.ResponseWriter, r *http.Request, u
 
 // handleClaimRequestReview approves or declines one pending request. The
 // repeater's active claimers may, unless the policy is admin; admins always
-// may. Browser sessions only: no device scope covers it.
+// may. Browser sessions and device tokens with repeater:claim may call it.
 func (s *Server) handleClaimRequestReview(approve bool) func(http.ResponseWriter, *http.Request, *users.User, *users.Session) {
 	return func(w http.ResponseWriter, r *http.Request, u *users.User, sess *users.Session) {
 		pk, ok := s.repeaterTarget(w, r, u, false)

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meshcore-analyzer/users"
 )
@@ -138,5 +139,28 @@ func TestClaimRequestEventSurvivesOpenPolicy(t *testing.T) {
 	acct = decode[notifyAccountJSON](t, f.do("GET", "/api/account/notifications", nil, as(alice)))
 	if slices.Contains(acct.Events, users.NotifyRepeaterClaimRequest) {
 		t.Fatalf("unticked event still chosen: %v", acct.Events)
+	}
+}
+
+// Withdrawing and asking again is a new request, but the reviewers hear
+// about one requester and repeater at most once a day.
+func TestClaimRequestMailOncePerDayAcrossWithdraw(t *testing.T) {
+	f := claimMailFixture(t, claimApprovalClaimers)
+	alice := f.registerAndActivate(t, "alice@example.org", "Alice", pw)
+	bob := f.registerAndActivate(t, "bob@example.org", "Bob", pw)
+	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(alice)), http.StatusOK)
+	for i := 0; i < 5; i++ {
+		expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(bob)), http.StatusAccepted)
+		f.srv.auth.waitAudits()
+		expectStatus(t, f.do("DELETE", repPath(rpkA, "claim"), nil, as(bob)), http.StatusOK)
+	}
+	if got := mailsTo(f, "alice@example.org"); len(got) != 1 {
+		t.Fatalf("five requests in a row mailed %d times: %v", len(got), got)
+	}
+	f.clk.Advance(claimRequestMailWindow + time.Minute)
+	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(bob)), http.StatusAccepted)
+	f.srv.auth.waitAudits()
+	if got := mailsTo(f, "alice@example.org"); len(got) != 2 {
+		t.Fatalf("a request a day later was not mailed: %v", got)
 	}
 }
