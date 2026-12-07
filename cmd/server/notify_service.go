@@ -403,10 +403,7 @@ func (a *authService) notifyMail(u users.User, p users.NotifyPrefs, changes []no
 		footer: &mailLine{text: "You get this mail because you asked " + a.set.baseURL.Host +
 			" to watch these nodes. Turn all notification mails off with one click:", url: a.link("unsubscribe", p.UnsubToken)},
 	})
-	msg.Headers = map[string]string{
-		"List-Unsubscribe":      "<" + base + "/api/notifications/unsubscribe?token=" + url.QueryEscape(p.UnsubToken) + ">",
-		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-	}
+	msg.Headers = notifyUnsubscribeHeaders(base, p.UnsubToken)
 	return msg
 }
 

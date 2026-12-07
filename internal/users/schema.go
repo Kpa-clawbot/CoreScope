@@ -310,6 +310,13 @@ var migrations = [][]string{
 		)`,
 		`CREATE INDEX repeater_claim_requests_user ON repeater_claim_requests(user_id)`,
 	},
+	// v14: the repeater.claim_request mail is chosen by default, so existing
+	// preferences get it too (#2537). Users can turn it off like any event.
+	{
+		`UPDATE notification_prefs SET events = CASE WHEN events = '' THEN 'repeater.claim_request'
+			ELSE events || ',repeater.claim_request' END
+			WHERE instr(',' || events || ',', ',repeater.claim_request,') = 0`,
+	},
 }
 
 func (s *Store) migrate() error {
