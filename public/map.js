@@ -19,6 +19,15 @@
   let neighborPubkeys = null;        // Set of pubkeys that are direct neighbors of selected node
   let wsHandler = null;
   let advertRefresher = null;        // throttles advert-triggered node reloads (see init)
+  // Node-list requests (loadNodes and the advert refresh) can finish out of order: a slow
+  // advert refresh started with the old lastHeard/area must not overwrite a newer filter
+  // change's result. Each request takes a number; a result older than the one shown is dropped.
+  let nodesRequestSeq = 0, nodesShownSeq = 0;
+  function nodesResultIsCurrent(seq) {
+    if (seq < nodesShownSeq) return false;
+    nodesShownSeq = seq;
+    return true;
+  }
   const MAP_ADVERT_REFRESH_MS = 5 * 60 * 1000;
   let heatLayer = null;
   let geoFilterLayer = null;
@@ -1058,7 +1067,7 @@
     document.addEventListener('visibilitychange', onMapVisibilityChange);
     wsHandler = debouncedOnWS(function (msgs) {
       if (msgs.some(function (m) { return m.type === 'packet' && m.data?.decoded?.header?.payloadTypeName === 'ADVERT'; })) {
-        advertRefresher.request();
+        if (advertRefresher) advertRefresher.request();   // a batch can land after destroy()
       }
     });
 
@@ -1789,18 +1798,51 @@
     }
   }
 
-  // Advert-triggered refresh: only the node list and markers. Unlike loadNodes() it doesn't
-  // reload regions/observers, re-centre on ?node=, reopen popups, restore the heatmap or
-  // reload the Important Links overlay.
+  // Advert-triggered refresh: the node list and what is drawn from it (markers, an enabled
+  // heatmap, the Important Links overlay). Unlike loadNodes() it doesn't reload
+  // regions/observers or the neighbor graph, re-centre on ?node= or reopen popups.
+  // The node-list query for the current filters, shared by loadNodes() and the advert refresh
+  // so both ask for the same nodes (time window, linked observer region, area).
+  function nodeListQuery() {
+    const aqs = AreaFilter.areaQueryString();
+    const lastHeard = filters.lastHeard;
+    const iataQuery = linkedIata ? '&region=' + encodeURIComponent(linkedIata) : '';
+    const timeQuery = lastHeard === 'all' ? '' : '&lastHeard=' + lastHeard;
+    return { aqs, lastHeard, query: timeQuery + iataQuery + aqs };
+  }
+
+  // True while the filters a request was made with are still the ones selected.
+  function nodeListFiltersCurrent(q) {
+    return q.aqs === AreaFilter.areaQueryString() && q.lastHeard === filters.lastHeard;
+  }
+
   async function refreshNodesFromAdverts() {
     const loadingMap = map;
     if (!loadingMap) return;
-    const aqs = AreaFilter.areaQueryString();
-    const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${aqs}`, { ttl: CLIENT_TTL.nodeList });
+    const seq = ++nodesRequestSeq;
+    const q = nodeListQuery();
+    const data = await fetchAllNodes(q.query, { ttl: CLIENT_TTL.nodeList });
+    // Observers are re-read with the nodes (cached for CLIENT_TTL.observers), so observer
+    // pins on an open map follow the same throttled refresh as the node markers.
+    let obsData = null;
+    try { obsData = await api('/observers', { ttl: CLIENT_TTL.observers }); } catch {}
     if (map !== loadingMap) return;    // page left or rebuilt while fetching
+    if (!nodeListFiltersCurrent(q)) return;   // filters changed: loadNodes() is loading those
+    if (!nodesResultIsCurrent(seq)) return;   // a newer node-list request already answered
     nodes = data.nodes || [];
+    if (obsData) observers = obsData.observers || [];
     buildRoleChecks(data.counts || {});
     renderMarkers();
+    if (localStorage.getItem('meshcore-map-heatmap') === 'true') toggleHeatmap(true);
+    if (topRoutesEdges && document.getElementById('mcTopRoutes')?.checked) renderTopRoutes();
+    // Repeaters known only from reports: the same cached list loadNodes() reads.
+    if (window.ReportedNodes) {
+      window.ReportedNodes.load().then(function (rep) {
+        if (map !== loadingMap) return;
+        reported = rep;
+        renderEstimated();
+      });
+    }
   }
 
   function onMapVisibilityChange() {
@@ -1817,22 +1859,24 @@
       if (map !== loadingMap) return;
       REGION_NAMES = regions;
 
-      const aqs = AreaFilter.areaQueryString();
-      const iataQuery = linkedIata ? '&region=' + encodeURIComponent(linkedIata) : '';
-      const lastHeard = filters.lastHeard;
-      const timeQuery = lastHeard === 'all' ? '' : '&lastHeard=' + lastHeard;
+      const q = nodeListQuery();
+      const seq = ++nodesRequestSeq;
       // Paginate past the server's per-request node cap (listLimits.nodesMax)
       // so actively-relaying repeaters that last advertised hours ago still
       // appear instead of being truncated by the top-N window. See fetchAllNodes.
-      const data = await fetchAllNodes(timeQuery + iataQuery + aqs, { ttl: CLIENT_TTL.nodeList });
+      const data = await fetchAllNodes(q.query, { ttl: CLIENT_TTL.nodeList });
       if (map !== loadingMap) return;
 
       // Load observers for jump buttons + map markers
       const obsData = await api('/observers', { ttl: CLIENT_TTL.observers });
-      if (map !== loadingMap || aqs !== AreaFilter.areaQueryString() || lastHeard !== filters.lastHeard) return;
-      nodes = data.nodes || [];
+      // Filters changed while fetching: the loadNodes() for the new filters does the rest.
+      if (map !== loadingMap || !nodeListFiltersCurrent(q)) return;
       observers = obsData.observers || [];
-      buildRoleChecks(data.counts || {});
+      // A newer node-list request already answered: keep its nodes, still do the rest.
+      if (nodesResultIsCurrent(seq)) {
+        nodes = data.nodes || [];
+        buildRoleChecks(data.counts || {});
+      }
       buildRegionFilter();
       buildJumpButtons();
 
