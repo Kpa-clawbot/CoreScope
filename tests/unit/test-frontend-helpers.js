@@ -7650,8 +7650,8 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
     loadInCtx(ctx, 'public/app.js');
     const selection = { region: 'SJC', area: '', nodes: [] };
     const calls = [];
-    ctx.RegionFilter = { regionQueryString: () => selection.region ? '&region=' + selection.region : '' };
-    ctx.AreaFilter = { areaQueryString: () => selection.area ? '&area=' + selection.area : '' };
+    ctx.RegionFilter = { regionQueryString: () => selection.region ? '&region=' + encodeURIComponent(selection.region) : '' };
+    ctx.AreaFilter = { areaQueryString: () => selection.area ? '&area=' + encodeURIComponent(selection.area) : '' };
     ctx.fetch = async url => {
       calls.push(url);
       const parsed = new URL(url, 'http://localhost');
@@ -7710,6 +7710,41 @@ console.log('\n=== analytics.js: filtered role breakdown ===');
     h.selection.area = 'empty';
     await h.render();
     assertRoleCounts(h.el.innerHTML, {}, 0);
+  });
+
+  test('past foreign advert count uses all filtered node pages and no extra requests', async () => {
+    const h = nodesHarness();
+    h.selection.nodes = nodesFor(Array(501).fill('repeater'));
+    Object.assign(h.selection.nodes[0], { foreign: true, lat: 51, lon: 5, advert_count: 17,
+      last_seen: new Date(Date.now() - 45 * 86400000).toISOString() });
+    h.selection.nodes[1].foreign = false;
+    h.selection.nodes[2].foreign = 'true';
+    h.selection.nodes[500].foreign = true; // No position or bulk-health entry.
+
+    async function checkCount(expected, requests) {
+      const before = h.calls.length;
+      await h.render();
+      const label = 'Nodes with a past foreign advert';
+      const cards = h.el.innerHTML.split(/<div class="analytics-stat-card"/);
+      const card = cards.find(part => part.includes(label));
+      assert.ok(card, 'the Nodes tab must show the historical foreign-advert count');
+      const value = card.match(/<div[^>]*>\s*(\d+)\s*<\/div>/);
+      assert.strictEqual(value?.[1], String(expected), 'display the number of flagged nodes');
+      const href = card.match(/href="(#\/map\?[^"]+)"/)[1].replace(/&amp;/g, '&');
+      const params = new URLSearchParams(href.split('?')[1]);
+      assert.equal(params.get('foreign'), 'true');
+      assert.equal(params.get('lastHeard'), 'all', 'the map covers the same historical window as the card');
+      assert.equal(params.get('iata'), h.selection.region || null, 'the link carries the dashboard observer regions');
+      const expectedArea = h.selection.area || (h.selection.region ? null : '__all__');
+      assert.equal(params.get('area'), expectedArea, 'the link carries the dashboard area');
+      assert.strictEqual(h.calls.length - before, requests, 'only the paged nodes and bulk health are fetched');
+    }
+
+    await checkCount(2, 3);
+    Object.assign(h.selection, { region: 'SFO,SJC', area: 'West & River', nodes: [] });
+    await checkCount(0, 2);
+    Object.assign(h.selection, { region: '', area: '' });
+    await checkCount(0, 2);
   });
 
   test('missing and unfamiliar roles are counted as unknown', async () => {
@@ -7816,6 +7851,18 @@ console.log('\n=== node-reach.js: scopeLineHtml (#1865) ===');
   loadInCtx(ctx, 'public/app.js');
   loadInCtx(ctx, 'public/node-reach.js');
   const scopeLineHtml = ctx.__meshcoreReachInternals.scopeLineHtml;
+
+  test('the farthest shown link uses a known distance, including zero', () => {
+    const farthest = ctx.__meshcoreReachInternals.farthestLinkDistanceKm;
+    assert.strictEqual(farthest([{ distance_km: 5 }, { distance_km: null }, { distance_km: 8 }, { distance_km: 3 }]), 8);
+    assert.strictEqual(farthest([{ distance_km: null }, { distance_km: 0 }]), 0);
+  });
+
+  test('an empty list or links with no valid distance have no farthest distance', () => {
+    const farthest = ctx.__meshcoreReachInternals.farthestLinkDistanceKm;
+    assert.strictEqual(farthest([]), null);
+    assert.strictEqual(farthest([{}, { distance_km: null }, { distance_km: -1 }, { distance_km: Infinity }]), null);
+  });
 
   test('no scope data at all renders nothing', () => {
     assert.strictEqual(scopeLineHtml({}), '');

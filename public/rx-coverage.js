@@ -591,6 +591,8 @@
     }
     if (destroyed || current !== generation) return;
     map = L.map('rxMap', { zoomControl: true, attributionControl: false }).setView([viewport.lat, viewport.lon], viewport.zoom);
+    // The tile credit, before the tiles so the control sees them (#2441).
+    if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(map);
     if (typeof window._applyTilesToNodeMap === 'function') window._applyTilesToNodeMap(map);
     else L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
     covLayer = L.layerGroup().addTo(map);

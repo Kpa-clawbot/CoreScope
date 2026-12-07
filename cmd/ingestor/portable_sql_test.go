@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/dbschema"
 )
 
 // Pins for the portable rewrites of the ingestor's runtime SQL (Postgres
@@ -651,5 +653,14 @@ func TestSQLiteHotPathSQLUnchanged(t *testing.T) {
 	}
 	if !strings.Contains(pg, originalInsert+"RETURNING id\n") {
 		t.Errorf("Postgres transmissions insert does not return its id")
+	}
+
+	// The observation dedup key: SQLite keeps the text its deployed index was
+	// built from; Postgres rejects IS 'tx'.
+	if !strings.Contains(sqlite, "ON CONFLICT("+dbschema.ObservationDedupKey+")") || strings.Contains(sqlite, "IS NOT DISTINCT FROM") {
+		t.Errorf("SQLite observation UPSERT does not use dbschema.ObservationDedupKey")
+	}
+	if !strings.Contains(pg, "ON CONFLICT("+dbschema.ObservationDedupKeyPG+")") || strings.Contains(pg, "IS 'tx'") {
+		t.Errorf("Postgres statements carry SQLite's IS 'tx' or miss dbschema.ObservationDedupKeyPG")
 	}
 }

@@ -196,6 +196,8 @@ func seedUsers(t testing.TB) (path string, adminPW string) {
 		{`INSERT INTO push_relay_pending (relay_origin, public_origin, sender_credential, created_at)
 			VALUES ('https://r.example.org', 'https://a.example.org', 'plain:cred2', 1)`, nil},
 		{`INSERT INTO rate_limits (key, window_start, hits) VALUES ('k', 1, 2)`, nil},
+		{`INSERT INTO repeater_claim_requests (pubkey, user_id, requested_at, declined_at, declined_by) VALUES (?, ?, 7, 8, ?)`,
+			[]any{strings.Repeat("ab12", 16), bob.ID, bob.ID}},
 	} {
 		_, err := raw.Exec(q.sql, q.args...)
 		must(err)
@@ -208,7 +210,7 @@ var usersSeededTables = []string{"users", "sessions", "tokens", "audit_log", "ma
 	"companion_links", "link_challenges", "mqtt_logins", "observer_bindings",
 	"notification_pushover", "notification_pushover_jobs", "notification_pushover_sent",
 	"notification_pushover_subscriptions", "notification_push_bindings", "notification_push_intents",
-	"notification_push_jobs", "push_relay_state", "push_relay_pending", "rate_limits"}
+	"notification_push_jobs", "push_relay_state", "push_relay_pending", "rate_limits", "repeater_claim_requests"}
 
 func TestCopyUsersToPostgres(t *testing.T) {
 	pgURL := usersPGTarget(t)

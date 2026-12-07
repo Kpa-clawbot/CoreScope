@@ -113,6 +113,10 @@ func newSource(t testing.TB, path string, migrations []string) {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
 			id, txIDs[i%len(txIDs)], []int64{3, 7, 42}[i%3], "rx", floats[i%len(floats)], -90.5-float64(i), score, path, 1740823200+int64(i), nil)
 	}
+	// The same observer's TX report of the last row's transmission and path:
+	// a separate row under the four-part dedup key on both backends (#2550).
+	mustExec(t, db, `INSERT INTO observations (id, transmission_id, observer_idx, direction, path_json, timestamp)
+		SELECT id + 1, transmission_id, observer_idx, 'tx', path_json, timestamp FROM observations WHERE id = ?`, id)
 	mustExec(t, db, `INSERT INTO observation_radios (observation_id, radio_id) VALUES (11, 'r0'), (?, 'r1')`, bigID)
 	mustExec(t, db, `INSERT INTO dropped_packets (id, hash, raw_hex, reason, observer_id, observer_name, node_pubkey, node_name, dropped_at)
 		VALUES (5, 'h', NULL, 'bad sig', 'OBS0', NULL, 'pk', 'Nöde', '2025-03-01 10:00:00'),

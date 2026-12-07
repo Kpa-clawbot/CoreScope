@@ -1286,21 +1286,53 @@
     return out;
   }
 
+  // The Public channel's key is fixed. Keep it equal to builtinChannelKeys()
+  // in cmd/ingestor/main.go.
+  var PUBLIC_CHANNEL_KEY = '8b3387e9c5cdea6ac9e5edbaa115cd72';
+
   // Build the (hash byte → key name) map from ChannelDecrypt's stored keys.
   // Async because computeChannelHash uses subtle.digest. Returns {} if the
   // module or its keys are unavailable (graceful fallback).
-  async function buildHashKeyMap() {
-    if (typeof ChannelDecrypt === 'undefined' || !ChannelDecrypt.getStoredKeys) return {};
-    var keys = ChannelDecrypt.getStoredKeys();
-    var map = {};
+  //
+  // A stored key the server already decrypts with is left out: undecrypted
+  // packets on its byte are ones that key did not open, so it must not name
+  // their bucket. Compared by key, not by name, because a key added as hex
+  // or by QR is stored as "psk:<hex8>". Server keys are only derived for the
+  // bytes a stored key lands on, and compared per byte.
+  //
+  // The client can only know the server's key for Public and for #hashtag
+  // names (the key derives from the name). A channel an operator configured
+  // in channelKeys under a private name is not covered: a local copy of that
+  // key still names the undecrypted bucket.
+  async function buildHashKeyMap(channels, cd) {
+    if (!cd || !cd.getStoredKeys) return {};
+    var keys = cd.getStoredKeys();
+    var local = []; // { name, hex, hb }
+    var bytes = {};
     var names = Object.keys(keys || {});
     for (var ni = 0; ni < names.length; ni++) {
-      var name = names[ni];
       try {
-        var bytes = ChannelDecrypt.hexToBytes(keys[name]);
-        var hb = await ChannelDecrypt.computeChannelHash(bytes);
-        if (typeof hb === 'number') map[hb] = name;
+        var hb = await cd.computeChannelHash(cd.hexToBytes(keys[names[ni]]));
+        if (typeof hb !== 'number') continue;
+        local.push({ name: names[ni], hex: String(keys[names[ni]]).toLowerCase(), hb: hb });
+        bytes[hb] = true;
       } catch (e) { /* skip bad key */ }
+    }
+    var serverKeys = {};
+    for (var ci = 0; ci < (channels || []).length; ci++) {
+      var c = channels[ci];
+      var n = String(c.name || '');
+      var cb = parseInt(c.hash, 10);
+      if (c.encrypted || !bytes[cb]) continue;
+      try {
+        // Older packets carry "public": the ingestor normalises the casing since.
+        if (n.toLowerCase() === 'public') serverKeys[cb + '|' + PUBLIC_CHANNEL_KEY] = true;
+        else if (n.charAt(0) === '#') serverKeys[cb + '|' + cd.bytesToHex(await cd.deriveKey(n))] = true;
+      } catch (e) { /* no key for this name */ }
+    }
+    var map = {};
+    for (var li = 0; li < local.length; li++) {
+      if (!serverKeys[local[li].hb + '|' + local[li].hex]) map[local[li].hb] = local[li].name;
     }
     return map;
   }
@@ -1401,7 +1433,8 @@
     }
     applyDecorate({});
     ranOnce = true;
-    buildHashKeyMap().then(applyDecorate).catch(function () { /* graceful */ });
+    buildHashKeyMap(rawChannels, typeof ChannelDecrypt !== 'undefined' ? ChannelDecrypt : null)
+      .then(applyDecorate).catch(function () { /* graceful */ });
 
     var timelineHtml = renderChannelTimeline(ch.channelTimeline);
     var topSendersHtml = renderTopSenders(ch.topSenders);
@@ -2512,6 +2545,8 @@
     if (hasMap && typeof L !== 'undefined') {
       const map = L.map('subpathMap', { zoomControl: false, attributionControl: false });
       _subpathMap = map;
+      // The tile credit, compact on this small map, before the tiles (#2441).
+      if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(map, { compact: true });
       // The shared helper (nodes.js) builds the pick for the current theme,
       // with the provider's own maxZoom (OpenTopoMap 17, USGS 16) and filter,
       // and keeps following it: a pick here or in another tab, a theme flip.
@@ -2540,6 +2575,11 @@
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + AreaFilter.areaQueryString();
+      const selected = new URLSearchParams(rq);
+      const mapQuery = new URLSearchParams({ foreign: 'true', lastHeard: 'all' });
+      if (selected.has('region')) mapQuery.set('iata', selected.get('region'));
+      if (selected.has('area')) mapQuery.set('area', selected.get('area'));
+      else if (!selected.has('region')) mapQuery.set('area', '__all__');
       const [nodesResp, bulkHealth] = await Promise.all([
         fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF })
@@ -2563,7 +2603,9 @@
       const roleCounts = Object.fromEntries(Object.keys(ROLE_COLORS).map(role => [role, 0]));
       const now = Date.now();
       let active = 0, degraded = 0, silent = 0;
+      let foreignNodes = 0;
       nodes.forEach(function(n) {
+        if (n.foreign === true) foreignNodes++;
         const role = Object.prototype.hasOwnProperty.call(roleCounts, n.role) ? n.role : 'unknown';
         roleCounts[role]++;
         const s = getHealthStatus(n.role, n.last_heard || n.last_seen, now);
@@ -2601,6 +2643,11 @@
             <div class="analytics-stat-card" style="flex:1;min-width:120px;text-align:center;padding:16px;background:var(--card-bg);border:1px solid var(--border);border-radius:8px">
               <div style="font-size:28px;font-weight:700">${totalNodes}</div>
               <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted)">Total Nodes</div>
+            </div>
+            <div class="analytics-stat-card" style="flex:1;min-width:120px;padding:16px;border-radius:8px">
+              <div style="font-size:28px;font-weight:700">${foreignNodes}</div>
+              <div class="stat-label">Nodes with a past foreign advert</div>
+              <div class="stat-detail"><a class="analytics-link" href="#/map?${esc(mapQuery.toString())}">Map flagged nodes with a location</a></div>
             </div>
           </div>
 
@@ -3268,6 +3315,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     window._distanceIsBuilding = _distanceIsBuilding;
   window._distanceRetryDelayMs = _distanceRetryDelayMs;
   window._analyticsDecorateChannels = decorateAnalyticsChannels;
+  window._analyticsBuildHashKeyMap = buildHashKeyMap;
     window._analyticsSortChannels = sortChannels;
     window._analyticsLoadChannelSort = loadChannelSort;
     window._analyticsSaveChannelSort = saveChannelSort;

@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/dbx/dbxtest"
 )
 
@@ -276,8 +277,8 @@ func TestUpgradeFromVersion3AddsCatalogKeys(t *testing.T) {
 	if err := Apply(ctx, db, rec.logf); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if n := rec.count("applied migration"); n != 1 {
-		t.Errorf("upgrade logged %d applications, want 1", n)
+	if n, m := rec.count("applied migration"), rec.count("0004_catalog_keys.sql"); n != LatestVersion-3 || m != 1 {
+		t.Errorf("upgrade from v3 logged %d applications (%d of 0004), want 0004 and every later one: %v", n, m, rec.lines)
 	}
 	if err := AssertReady(ctx, db); err != nil {
 		t.Fatal(err)
@@ -304,6 +305,96 @@ func TestUpgradeFromVersion3AddsCatalogKeys(t *testing.T) {
 		if _, err := db.Exec(bad); err == nil {
 			t.Errorf("CHECK let through: %s", bad)
 		}
+	}
+}
+
+// TestUpgradeFromVersion4SeparatesObservationDirections: a version 4
+// database's three-part idx_observations_dedup becomes the four-part key
+// (#2550) under the same name, keeping its rows. Afterwards an observer's TX
+// and RX reports of one transmission and path are two rows, a repeat of
+// either conflicts, and the ingestor's ON CONFLICT target resolves.
+func TestUpgradeFromVersion4SeparatesObservationDirections(t *testing.T) {
+	db := dbxtest.OpenPostgres(t)
+	ctx := context.Background()
+	migs, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ctx, db, nil, migs[:4]); err != nil {
+		t.Fatalf("apply 1-4: %v", err)
+	}
+	var txID int64
+	if err := db.QueryRow(`INSERT INTO transmissions (raw_hex, hash, first_seen) VALUES ('aa', 'h1', 'x') RETURNING id`).Scan(&txID); err != nil {
+		t.Fatal(err)
+	}
+	insertObs := func(direction any) error {
+		_, err := db.Exec(`INSERT INTO observations (transmission_id, observer_idx, direction, path_json, timestamp) VALUES (?, 7, ?, '[]', 1)`, txID, direction)
+		return err
+	}
+	// Old rows: one per (tx, observer, path), plus anonymous duplicates the
+	// index never constrained.
+	if err := insertObs("tx"); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertObs("rx"); err == nil {
+		t.Fatal("version 4 accepted RX beside TX; the test no longer starts from the three-part key")
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := db.Exec(`INSERT INTO observations (transmission_id, direction, timestamp) VALUES (?, 'tx', 1)`, txID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var oldOID int64
+	if err := db.QueryRow(`SELECT ?::text::regclass::oid::bigint`, "idx_observations_dedup").Scan(&oldOID); err != nil {
+		t.Fatal(err)
+	}
+
+	var rec logRecorder
+	if err := Apply(ctx, db, rec.logf); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if n, m := rec.count("applied migration"), rec.count("0005_observation_direction_dedup.sql"); n != LatestVersion-4 || m != 1 {
+		t.Errorf("upgrade from v4 logged %d applications (%d of 0005), want 0005 and every later one: %v", n, m, rec.lines)
+	}
+	if err := AssertReady(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM observations`).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("observations after upgrade = %d, %v; want 3", n, err)
+	}
+
+	var def string
+	var newOID int64
+	var unique, partial bool
+	if err := db.QueryRow(`SELECT pg_get_indexdef(i.indexrelid), i.indexrelid::bigint, i.indisunique, i.indpred IS NOT NULL
+		FROM pg_index i WHERE i.indexrelid = ?::text::regclass`, "idx_observations_dedup").Scan(&def, &newOID, &unique, &partial); err != nil {
+		t.Fatal(err)
+	}
+	// Postgres prints IS NOT DISTINCT FROM as NOT (... IS DISTINCT FROM ...).
+	if !unique || partial || newOID == oldOID || !strings.Contains(def, "(NOT (direction IS DISTINCT FROM 'tx'::text))") {
+		t.Errorf("idx_observations_dedup after upgrade: unique=%v partial=%v rebuilt=%v def=%s", unique, partial, newOID != oldOID, def)
+	}
+	if relationExists(t, db, "idx_observations_dedup_v5") {
+		t.Error("the temporary index name is left behind")
+	}
+
+	if err := insertObs("rx"); err != nil {
+		t.Fatalf("RX beside TX after upgrade: %v", err)
+	}
+	for _, dir := range []any{"tx", "rx", nil, "other"} {
+		if err := insertObs(dir); err == nil {
+			t.Errorf("a repeat in the %v bucket was not a conflict", dir)
+		}
+	}
+	// The ingestor's UPSERT target must infer this index.
+	if _, err := db.Exec(`INSERT INTO observations (transmission_id, observer_idx, direction, path_json, timestamp)
+		VALUES (?, 7, NULL, '[]', 2) ON CONFLICT (`+dbschema.ObservationDedupKeyPG+`) DO UPDATE SET snr = 1`, txID); err != nil {
+		t.Fatalf("ON CONFLICT (ObservationDedupKeyPG): %v", err)
+	}
+	var rxSNR sql.NullFloat64
+	if err := db.QueryRow(`SELECT snr FROM observations WHERE observer_idx = 7 AND direction = 'rx'`).Scan(&rxSNR); err != nil || !rxSNR.Valid {
+		t.Errorf("a NULL-direction report did not merge into the RX row: snr=%v, %v", rxSNR, err)
 	}
 }
 

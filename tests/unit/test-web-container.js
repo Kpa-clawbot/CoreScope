@@ -34,12 +34,14 @@ test('the image packages public/ with scripts/static/build.sh, same-origin with 
   assert.ok(run, 'no RUN of scripts/static/build.sh');
   assert.ok(/\bAPI_BASE=same-origin\b/.test(run), run);
   assert.ok(/\bAUTH=true\b/.test(run), run);
+  assert.ok(/\bPRECOMPRESS=true\b/.test(run), 'precompression enabled for the web image');
   assert.ok(/\bOUT=\/srv\b/.test(run), run);
 });
 
 test('Caddy serves /srv and forwards /api/* and /ws to BACKEND', () => {
   assert.ok(caddyfile.includes('root * /srv'), 'root * /srv');
-  assert.ok(caddyfile.includes('file_server'), 'file_server');
+  assert.ok(caddyfile.join('\n').includes('file_server {\nprecompressed br gzip\n}'), 'Brotli and gzip sidecars');
+  assert.ok(caddyfile.includes('encode zstd gzip'), 'on-demand fallback');
   const matcher = caddyfile.find((l) => l.startsWith('@backend '));
   assert.ok(matcher, '@backend matcher');
   assert.deepStrictEqual(matcher.split(/\s+/).slice(2).sort(), ['/api/*', '/ws']);

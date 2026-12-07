@@ -80,8 +80,10 @@ func TestCertainRelayRequiresAdvertOrigin(t *testing.T) {
 			tx.Observations = []*StoreObs{obs}
 			s := chStore()
 			s.indexResolvedPathHops(tx, []string{chC}, map[string]bool{}, chPM(), obs)
-			if got := s.certainHeard[chC]; got != tx.FirstSeen {
-				t.Errorf("existing certain last heard = %q; want %q", got, tx.FirstSeen)
+			// An undecodable frame is no evidence at all (decodeFailed): its
+			// path byte may be what is corrupted, its hops payload bytes.
+			if got := s.certainHeard[chC]; got != "" {
+				t.Errorf("certain last heard = %q from an undecodable frame; want none", got)
 			}
 			assertCertainRelay(t, s, chC, "")
 		})

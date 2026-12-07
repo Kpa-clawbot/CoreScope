@@ -3698,6 +3698,9 @@ func mapSliceToObservations(maps []map[string]interface{}) []ObservationResp {
 		obs.ObserverID = m["observer_id"]
 		obs.ObserverName = m["observer_name"]
 		obs.ObserverIATA = m["observer_iata"]
+		if radio, ok := m["radio"].(string); ok {
+			obs.Radio = stringPtrOrNil(radio)
+		}
 		obs.SNR = m["snr"]
 		obs.RSSI = m["rssi"]
 		obs.PathJSON = m["path_json"]

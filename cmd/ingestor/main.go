@@ -970,6 +970,11 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	}()
 
 	topic := m.Topic()
+	// Skip status/connection topics
+	if topic == "meshcore/status" || topic == "meshcore/events/connection" {
+		return
+	}
+
 	parts := strings.Split(topic, "/")
 
 	var msg map[string]interface{}
@@ -1026,11 +1031,6 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				handleClientNodeNames(store, tag, parts[2], msg)
 			}
 		}
-		return
-	}
-
-	// Skip status/connection topics
-	if topic == "meshcore/status" || topic == "meshcore/events/connection" {
 		return
 	}
 
@@ -1241,7 +1241,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 
 		// For ADVERT packets with known coordinates, enforce geo_filter before
 		// storing anything — drop the entire message if outside the area.
-		if decoded.Header.PayloadTypeName == "ADVERT" && decoded.Payload.PubKey != "" {
+		isAdvert := decoded.Header.PayloadTypeName == "ADVERT" && decoded.Payload.PubKey != ""
+		foreign := false
+		if isAdvert {
 			ok, reason := ValidateAdvert(&decoded.Payload)
 			if !ok {
 				log.Printf("MQTT [%s] skipping corrupted ADVERT: %s", tag, reason)
@@ -1267,7 +1269,6 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				})
 				return
 			}
-			foreign := false
 			if !NodePassesGeoFilter(decoded.Payload.Lat, decoded.Payload.Lon, cfg.GeoFilter) {
 				if cfg.ForeignAdverts.IsDropMode() {
 					return
@@ -1287,12 +1288,23 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				log.Printf("MQTT [%s] foreign advert: node=%s name=%s lat=%.4f lon=%.4f observer=%s",
 					tag, truncPK, sanitizeLogString(decoded.Payload.Name), lat, lon, sanitizeLogString(firstNonEmpty(mqttMsg.Origin, observerID)))
 			}
-			pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionSet)
-			pktData.Foreign = foreign
-			isNew, err := store.InsertTransmission(pktData)
-			if err != nil {
-				log.Printf("MQTT [%s] db insert error: %v", tag, err)
+		}
+
+		pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionSet)
+		pktData.Foreign = foreign
+		if observerID != "" {
+			// Register an accepted packet's receiver before InsertTransmission resolves
+			// its observer_idx. A NULL index would also prevent replay deduplication.
+			name := clampObserverField(mqttMsg.Origin, maxObserverTextLen)
+			if err := store.UpsertObserverAt(observerID, name, pktData.Region, nil, ""); err != nil {
+				log.Printf("MQTT [%s] observer upsert error: %v", tag, err)
 			}
+		}
+		isNew, err := store.InsertTransmission(pktData)
+		if err != nil {
+			log.Printf("MQTT [%s] db insert error: %v", tag, err)
+		}
+		if isAdvert {
 			role := advertRole(decoded.Payload.Flags)
 			if err := store.UpsertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp); err != nil {
 				log.Printf("MQTT [%s] node upsert error: %v", tag, err)
@@ -1318,30 +1330,6 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				if err := store.UpdateNodeDefaultScope(decoded.Payload.PubKey, pktData.ScopeName); err != nil {
 					log.Printf("MQTT [%s] node default_scope update error: %v", tag, err)
 				}
-			}
-		} else {
-			// Non-ADVERT packets: store normally (routing/channel messages from
-			// in-area observers are relevant regardless of relay hop origin).
-			pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionSet)
-			if _, err := store.InsertTransmission(pktData); err != nil {
-				log.Printf("MQTT [%s] db insert error: %v", tag, err)
-			}
-		}
-
-		// Upsert observer
-		if observerID != "" {
-			origin, _ := msg["origin"].(string)
-			origin = clampObserverField(origin, maxObserverTextLen)
-			// Use effective region: payload > topic > source config (#788)
-			effectiveRegion := region
-			if mqttMsg.Region != "" {
-				effectiveRegion = mqttMsg.Region
-			}
-			// Same as the status-path call above: observer.last_seen is ingest
-			// time, not envelope time. Per-packet rxTime (stored in observations
-			// via InsertTransmission) still uses envelope time. See #1465.
-			if err := store.UpsertObserverAt(observerID, origin, effectiveRegion, nil, ""); err != nil {
-				log.Printf("MQTT [%s] observer upsert error: %v", tag, err)
 			}
 		}
 

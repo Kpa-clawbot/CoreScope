@@ -301,7 +301,21 @@ var migrations = [][]string{
 			DELETE FROM notification_pushover_jobs WHERE user_id = OLD.user_id;
 		END`,
 	},
-	// v13: rate-limit counters shared by server replicas (RateLimitHit), one
+	// v13: requests to join a claimed repeater's claimers, for the
+	// claimers and admin approval policies (#2537). A row is pending while
+	// declined_at is NULL; a declined row stays for the re-request cooldown.
+	{
+		`CREATE TABLE repeater_claim_requests (
+			pubkey TEXT NOT NULL,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			requested_at INTEGER NOT NULL,
+			declined_at INTEGER,
+			declined_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+			PRIMARY KEY (pubkey, user_id)
+		)`,
+		`CREATE INDEX repeater_claim_requests_user ON repeater_claim_requests(user_id)`,
+	},
+	// v14: rate-limit counters shared by server replicas (RateLimitHit), one
 	// row per key and fixed window (window_start in Unix seconds).
 	{
 		`CREATE TABLE rate_limits (
@@ -311,7 +325,7 @@ var migrations = [][]string{
 			PRIMARY KEY (key, window_start)
 		)`,
 	},
-	// v14: push relay state shared by every server replica (relay_state.go),
+	// v15: push relay state shared by every server replica (relay_state.go),
 	// replacing the <users.db>.push-relay*.json files, and the one-time
 	// tokens of "Connect Pushover" round trips. Credentials and the proof
 	// seed hold sealed text (SecretBox) or, on SQLite without a key,

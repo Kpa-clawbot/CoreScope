@@ -53,13 +53,14 @@ func TestResolveUserManagementEnvWins(t *testing.T) {
 
 func TestResolveUserManagementErrors(t *testing.T) {
 	cases := map[string]func(u *UserManagementConfig){
-		"publicBaseUrl":  func(u *UserManagementConfig) { u.PublicBaseURL = "scope.example.org" },
-		"fromEmail":      func(u *UserManagementConfig) { u.Mail.FromEmail = "" },
-		"Brevo API key":  func(u *UserManagementConfig) { u.Mail.BrevoAPIKey = "" },
-		"adminEmails":    func(u *UserManagementConfig) { u.AdminEmails = []string{"not-an-address"} },
-		"not supported":  func(u *UserManagementConfig) { u.Mail.Provider = "bogus" },
-		"e2etest builds": func(u *UserManagementConfig) { u.Mail.Provider = "fake" },
-		"webhookSecret":  func(u *UserManagementConfig) { u.Mail.WebhookSecret = "short" },
+		"publicBaseUrl":         func(u *UserManagementConfig) { u.PublicBaseURL = "scope.example.org" },
+		"fromEmail":             func(u *UserManagementConfig) { u.Mail.FromEmail = "" },
+		"Brevo API key":         func(u *UserManagementConfig) { u.Mail.BrevoAPIKey = "" },
+		"adminEmails":           func(u *UserManagementConfig) { u.AdminEmails = []string{"not-an-address"} },
+		"not supported":         func(u *UserManagementConfig) { u.Mail.Provider = "bogus" },
+		"e2etest builds":        func(u *UserManagementConfig) { u.Mail.Provider = "fake" },
+		"webhookSecret":         func(u *UserManagementConfig) { u.Mail.WebhookSecret = "short" },
+		"repeaterClaimApproval": func(u *UserManagementConfig) { u.RepeaterClaimApproval = "owners" },
 	}
 	for want, mutate := range cases {
 		if want == "e2etest builds" && fakeMailerAllowed {
@@ -575,6 +576,26 @@ func TestResolveUserManagementEncryptionKey(t *testing.T) {
 		_, err := resolveUserManagement(withKey(key), "meshcore.db", noEnv)
 		if err == nil || !strings.Contains(err.Error(), "userManagement.encryptionKey") || strings.Contains(err.Error(), key) {
 			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestResolveClaimApproval(t *testing.T) {
+	for in, want := range map[string]string{"": claimApprovalOpen, "open": claimApprovalOpen, "claimers": claimApprovalClaimers, "admin": claimApprovalAdmin} {
+		u := validUM()
+		u.RepeaterClaimApproval = in
+		set, err := resolveUserManagement(u, "meshcore.db", noEnv)
+		if err != nil {
+			t.Errorf("repeaterClaimApproval %q: %v", in, err)
+		} else if set.claimApproval != want {
+			t.Errorf("repeaterClaimApproval %q = %q, want %q", in, set.claimApproval, want)
+		}
+	}
+	for _, bad := range []string{"Claimers", " admin", "owner", "none"} {
+		u := validUM()
+		u.RepeaterClaimApproval = bad
+		if _, err := resolveUserManagement(u, "meshcore.db", noEnv); err == nil || !strings.Contains(err.Error(), "repeaterClaimApproval") {
+			t.Errorf("repeaterClaimApproval %q: err = %v, want a startup error", bad, err)
 		}
 	}
 }

@@ -32,6 +32,18 @@ import (
 // written.
 var upsertMergedColumns = []string{"snr", "rssi", "score", "raw_hex", "resolved_path"}
 
+// ObservationDedupKey is shared by the unique index and the writer's UPSERT.
+// Only an explicit "tx" is an observer transmission. A missing or legacy
+// direction remains in the reception bucket. IS makes the key non-NULL.
+const ObservationDedupKey = `transmission_id, observer_idx, COALESCE(path_json, ''), (direction IS 'tx')`
+
+// ObservationDedupKeyPG is ObservationDedupKey for Postgres, whose IS takes
+// only NULL/TRUE/FALSE. IS NOT DISTINCT FROM is the same non-NULL test, and
+// pgschema's 0005 migration builds idx_observations_dedup from this exact
+// text, which ON CONFLICT must match. SQLite parses it to the same expression
+// as IS, so it also resolves against a SQLite index built from the key above.
+const ObservationDedupKeyPG = `transmission_id, observer_idx, COALESCE(path_json, ''), (direction IS NOT DISTINCT FROM 'tx')`
+
 // dupGroupsDDL materialises one row per duplicate group: the group key plus the
 // earliest id, which is the row that is kept and merged into.
 //
@@ -61,24 +73,24 @@ var upsertMergedColumns = []string{"snr", "rssi", "score", "raw_hex", "resolved_
 // index should see the rule rather than infer it.
 const dupGroupsDDL = `CREATE TEMP TABLE dedup_groups AS
 	SELECT transmission_id, observer_idx, COALESCE(path_json, '') AS p,
+	       (direction IS 'tx') AS is_tx,
 	       MIN(id) AS keep, COUNT(*) AS n
 	  FROM observations
 	 WHERE transmission_id IS NOT NULL
 	   AND observer_idx IS NOT NULL
-	 GROUP BY transmission_id, observer_idx, COALESCE(path_json, '')
+	 GROUP BY ` + ObservationDedupKey + `
 	HAVING COUNT(*) > 1`
 
 const dedupIndexDDL = `CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_dedup ` +
-	`ON observations(transmission_id, observer_idx, COALESCE(path_json, ''))`
+	`ON observations(` + ObservationDedupKey + `)`
 
 // ensureObservationsDedupIndex creates the unique expression index that the
 // ingestor's observation UPSERT resolves its ON CONFLICT target against:
 //
-//	ON CONFLICT(transmission_id, observer_idx, COALESCE(path_json, ''))
+//	ON CONFLICT(transmission_id, observer_idx, COALESCE(path_json, ''), (direction IS 'tx'))
 //
-// cmd/ingestor/db.go creates this index, but only inside the branch that
-// creates the observations table for the first time. Any database whose
-// observations table predates that branch therefore never got one, so the
+// Earlier releases created this index only when creating the observations
+// table for the first time. Databases predating that branch never got one, so the
 // UPSERT had no conflict target to resolve against. Under modernc.org/sqlite
 // that surfaced late — statements compiled lazily, so it failed on the first
 // insert. github.com/mattn/go-sqlite3 compiles inside Prepare, so it now
@@ -100,6 +112,36 @@ func ensureObservationsDedupIndex(rw *sql.DB, logf Logger) error {
 	}
 	if !hasIdx {
 		return nil
+	}
+	// A deployed three-part key is stricter than the new one, so all existing
+	// rows can be indexed as they stand. Replace it atomically before preparing
+	// the writer. Retain its name so an older writer cannot "repair" the new
+	// database by collapsing the two directions back into one.
+	var parts int
+	if err := rw.QueryRow(`SELECT COUNT(*) FROM pragma_index_list('observations') l
+		JOIN pragma_index_info(l.name) k WHERE l.name='idx_observations_dedup' AND l."unique" AND NOT l.partial`).Scan(&parts); err != nil {
+		return err
+	}
+	if parts == 3 {
+		logf("[dbschema] rebuilding the observation dedup index to separate TX and RX reports")
+		tx, err := rw.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		// Refuse a locally redefined index whose key did not support the old
+		// writer. EXPLAIN validates the conflict target without writing a row.
+		if _, err := tx.Exec(`EXPLAIN INSERT INTO observations(transmission_id) VALUES (0)
+			ON CONFLICT(transmission_id, observer_idx, COALESCE(path_json, '')) DO NOTHING`); err != nil {
+			return fmt.Errorf("unexpected legacy observation dedup index: %w", err)
+		}
+		if _, err := tx.Exec(`DROP INDEX idx_observations_dedup`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(dedupIndexDDL); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	// Fast path: no duplicates, so the index just builds. Atomic on its own.
 	_, err = rw.Exec(dedupIndexDDL)
@@ -175,7 +217,7 @@ func collapseDuplicatesAndIndex(rw *sql.DB, logf Logger) (int64, error) {
 		return 0, fmt.Errorf("build dedup_groups: %w", err)
 	}
 	if _, err := tx.Exec(`CREATE INDEX temp.dedup_groups_key
-		ON dedup_groups(transmission_id, observer_idx, p)`); err != nil {
+		ON dedup_groups(transmission_id, observer_idx, p, is_tx)`); err != nil {
 		return 0, fmt.Errorf("index dedup_groups: %w", err)
 	}
 
@@ -205,6 +247,7 @@ func collapseDuplicatesAndIndex(rw *sql.DB, logf Logger) (int64, error) {
 			WHERE o2.transmission_id = observations.transmission_id
 			  AND o2.observer_idx = observations.observer_idx
 			  AND COALESCE(o2.path_json, '') = COALESCE(observations.path_json, '')
+			  AND (o2.direction IS 'tx') = (observations.direction IS 'tx')
 			  AND o2.` + c + ` IS NOT NULL
 			ORDER BY o2.id DESC LIMIT 1)
 			WHERE id IN (SELECT keep FROM dedup_groups)`
@@ -219,6 +262,7 @@ func collapseDuplicatesAndIndex(rw *sql.DB, logf Logger) (int64, error) {
 		  ON d.transmission_id = o.transmission_id
 		 AND d.observer_idx = o.observer_idx
 		 AND d.p = COALESCE(o.path_json, '')
+		 AND d.is_tx = (o.direction IS 'tx')
 		WHERE o.id <> d.keep)`)
 	if err != nil {
 		return 0, err
@@ -279,7 +323,7 @@ func logDuplicateGroups(tx *sql.Tx, logf Logger) error {
 	}
 	logf("[dbschema] %d duplicate observation group(s), %d row(s) to remove", groups, extra)
 
-	rows, err := tx.Query(`SELECT transmission_id, observer_idx, p, keep, n
+	rows, err := tx.Query(`SELECT transmission_id, observer_idx, p, keep, n, is_tx
 		FROM dedup_groups ORDER BY keep LIMIT ?`, maxLoggedDupGroups)
 	if err != nil {
 		return fmt.Errorf("list dedup_groups: %w", err)
@@ -290,7 +334,8 @@ func logDuplicateGroups(tx *sql.Tx, logf Logger) error {
 		var txID, keep, n int64
 		var observerIdx sql.NullInt64
 		var pathJSON string
-		if err := rows.Scan(&txID, &observerIdx, &pathJSON, &keep, &n); err != nil {
+		var isTx bool
+		if err := rows.Scan(&txID, &observerIdx, &pathJSON, &keep, &n, &isTx); err != nil {
 			return fmt.Errorf("scan dedup_groups: %w", err)
 		}
 		// Print NULL as NULL. Rendering observerIdx.Int64 unconditionally shows
@@ -300,8 +345,8 @@ func logDuplicateGroups(tx *sql.Tx, logf Logger) error {
 		if observerIdx.Valid {
 			idx = strconv.FormatInt(observerIdx.Int64, 10)
 		}
-		logf("[dbschema]   transmission_id=%d observer_idx=%s path_json=%q rows=%d keeping id=%d",
-			txID, idx, pathJSON, n, keep)
+		logf("[dbschema]   transmission_id=%d observer_idx=%s path_json=%q rows=%d keeping id=%d is_tx=%t",
+			txID, idx, pathJSON, n, keep, isTx)
 		listed++
 	}
 	if err := rows.Err(); err != nil {

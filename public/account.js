@@ -208,16 +208,19 @@
   var HEALTH_CHIP = { active: 'um-status-active', uncertain: 'um-status-pending', stale: 'um-status-disabled', gone: 'um-chip-unsubscribed' };
 
   // The repeaters this account claimed, silent ones first, each with its
-  // saved status, the other maintainers and an Unclaim button. A repeater
+  // saved status, the other maintainers, an Unclaim button and the pending
+  // requests to join its maintainers (Approve, Decline); then the account's
+  // own pending requests (requested), each with Withdraw. A repeater
   // retention moved to inactive_nodes (inactive) is listed as silent from
   // its last advert there. Inactive and unknown rows show the name as plain
   // text: /api/nodes/{pubkey} reads only nodes, so the node page would say
   // Node not found.
-  function myRepeatersHtml(list, fns) {
+  function myRepeatersHtml(list, fns, requested) {
     fns = fns || { getNodeStatus: window.getNodeStatus, timeAgo: window.timeAgo };
+    var pending = (requested || []).map(myRequestHtml).join('');
     if (!list || !list.length) {
-      return '<li class="account-empty" id="myRepEmpty"><span>You have not claimed a repeater. ' +
-        'Open a repeater\'s node page and choose Claim under Repeater info; it then shows up here.</span></li>';
+      return (pending || '<li class="account-empty" id="myRepEmpty"><span>You have not claimed a repeater. ' +
+        'Open a repeater\'s node page and choose Claim under Repeater info; it then shows up here.</span></li>');
     }
     var rows = list.map(function (r, i) { return { r: r, h: repeaterHealth(r, fns), i: i }; });
     rows.sort(function (a, b) { return a.h.rank - b.h.rank || a.i - b.i; });
@@ -234,11 +237,39 @@
         '<span class="um-chip ' + HEALTH_CHIP[h.state] + '">' + escapeHtml(h.text) + '</span>' +
         '<br><small>' + escapeHtml(r.status ? 'status ' + r.status : 'no details yet') +
         ' · claimed ' + escapeHtml(fmtDate(r.claimedAt)) +
-        (others.length ? ' · also maintained by ' + escapeHtml(others.join(', ')) : '') + '</small></span>' +
-        '<button type="button" class="account-btn account-btn-secondary" data-unclaim="' + escapeHtml(r.pubkey) +
+        (others.length ? ' · also maintained by ' + escapeHtml(others.join(', ')) : '') + '</small>' +
+        reviewHtml(r) +
+        '</span><button type="button" class="account-btn account-btn-secondary" data-unclaim="' + escapeHtml(r.pubkey) +
         '" aria-label="Unclaim ' + escapeHtml(name) + '">Unclaim</button></li>';
     });
-    return html;
+    return html + pending;
+  }
+
+  // reviewHtml lists the pending requests to join one claimed repeater's
+  // maintainers, each with Approve and Decline ('' when none).
+  function reviewHtml(r) {
+    var reqs = r.claimRequests || [];
+    return reqs.map(function (q) {
+      var attrs = ' data-pubkey="' + escapeHtml(r.pubkey) + '" data-uid="' + escapeHtml(String(q.userId)) + '"';
+      return '<br><small class="account-rep-request">' + escapeHtml(q.displayName) + ' asked to maintain it on ' +
+        escapeHtml(fmtDate(q.requestedAt)) + '</small> ' +
+        '<button type="button" class="account-btn account-btn-secondary" data-review="approve"' + attrs +
+        ' aria-label="Approve ' + escapeHtml(q.displayName) + '">Approve</button> ' +
+        '<button type="button" class="account-btn account-btn-secondary" data-review="decline"' + attrs +
+        ' aria-label="Decline ' + escapeHtml(q.displayName) + '">Decline</button>';
+    }).join('');
+  }
+
+  // myRequestHtml is one of the account's own pending requests.
+  function myRequestHtml(q) {
+    var name = q.name || shortKey(q.pubkey);
+    return '<li data-pubkey="' + escapeHtml(q.pubkey) + '" data-requested><span>' +
+      '<a href="#/nodes/' + encodeURIComponent(q.pubkey) + '">' + escapeHtml(name) + '</a> ' +
+      '<small><code>' + escapeHtml(shortKey(q.pubkey)) + '</code></small> ' +
+      '<span class="um-chip">request pending</span>' +
+      '<br><small>asked ' + escapeHtml(fmtDate(q.requestedAt)) + ', waiting for a maintainer or an admin to approve it</small></span>' +
+      '<button type="button" class="account-btn account-btn-secondary" data-withdraw="' + escapeHtml(q.pubkey) +
+      '" aria-label="Withdraw request for ' + escapeHtml(name) + '">Withdraw</button></li>';
   }
 
   function observerLoginsOn() { return !!(window.MC_USER_MGMT && window.MC_USER_MGMT.observerLogins); }
@@ -544,17 +575,30 @@
           var list = document.getElementById('myRepList');
           if (!list) return;
           if (!r.ok) { CSAuth.say('myRepMsg', CSAuth.errText(r), false); return; }
-          list.innerHTML = myRepeatersHtml(r.data && r.data.repeaters);
+          list.innerHTML = myRepeatersHtml(r.data && r.data.repeaters, null, r.data && r.data.requested);
         }).catch(function () { CSAuth.say('myRepMsg', 'Network error, try again.', false); });
       }
       document.getElementById('myRepList').addEventListener('click', function (e) {
         var btn = e.target;
-        var pk = btn && btn.getAttribute && btn.getAttribute('data-unclaim');
-        if (!pk || btn.disabled) return;
-        if (!window.confirm('Unclaim this repeater? Your name is no longer shown as its maintainer.')) return;
-        btn.disabled = true; // a second click while the DELETE runs would 404 over the success message
-        return CSAuth.request('DELETE', '/api/repeaters/' + encodeURIComponent(pk) + '/claim').then(function (r) {
-          CSAuth.say('myRepMsg', r.ok ? 'Repeater unclaimed.' : CSAuth.errText(r), r.ok);
+        if (!btn || !btn.getAttribute || btn.disabled) return;
+        var review = btn.getAttribute('data-review');
+        var call, done;
+        if (review) {
+          call = ['POST', '/api/repeaters/' + encodeURIComponent(btn.getAttribute('data-pubkey')) + '/claim-requests/' +
+            encodeURIComponent(btn.getAttribute('data-uid')) + '/' + review];
+          done = review === 'approve' ? 'Request approved.' : 'Request declined. They can ask again in 7 days.';
+        } else {
+          var withdraw = btn.getAttribute('data-withdraw');
+          var pk = withdraw || btn.getAttribute('data-unclaim');
+          if (!pk) return;
+          if (!window.confirm(withdraw ? 'Withdraw your request to maintain this repeater?'
+            : 'Unclaim this repeater? Your name is no longer shown as its maintainer.')) return;
+          call = ['DELETE', '/api/repeaters/' + encodeURIComponent(pk) + '/claim'];
+          done = withdraw ? 'Request withdrawn.' : 'Repeater unclaimed.';
+        }
+        btn.disabled = true; // a second click while the request runs would 404 over the success message
+        return CSAuth.request(call[0], call[1]).then(function (r) {
+          CSAuth.say('myRepMsg', r.ok ? done : CSAuth.errText(r), r.ok);
           return loadMyRepeaters(); // the button stays disabled until the list is redrawn
         }).catch(function () { CSAuth.say('myRepMsg', 'Network error, try again.', false); })
           .then(function () { btn.disabled = false; });

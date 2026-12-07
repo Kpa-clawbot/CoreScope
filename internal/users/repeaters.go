@@ -256,19 +256,11 @@ func (s *Store) saveRepeaterInfo(userID int64, pubkey string, e RepeaterEdit, ba
 	return prev, nil
 }
 
-// ClaimRepeater is idempotent: added is false when the user already claimed it.
+// ClaimRepeater claims without approval. It is idempotent: added is false
+// when the user already claimed it.
 func (s *Store) ClaimRepeater(userID int64, pubkey string) (bool, error) {
-	pk, err := NormalizePubkey(pubkey)
-	if err != nil {
-		return false, err
-	}
-	res, err := s.db.Exec(`INSERT INTO repeater_claims (pubkey, user_id, claimed_at) VALUES (?, ?, ?)
-		ON CONFLICT (pubkey, user_id) DO NOTHING`, pk, userID, unix(s.now()))
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	o, err := s.ClaimOrRequestRepeater(userID, pubkey, false)
+	return o.Result == ClaimAdded, err
 }
 
 // UnclaimRepeater returns ErrNotFound when the user has no claim on it.

@@ -397,7 +397,7 @@ CREATE INDEX idx_nodes_foreign_advert ON nodes(foreign_advert) WHERE foreign_adv
 CREATE INDEX idx_nodes_last_seen ON nodes(last_seen);
 
 -- index idx_observations_dedup
-CREATE UNIQUE INDEX idx_observations_dedup ON observations(transmission_id, observer_idx, COALESCE(path_json, ''));
+CREATE UNIQUE INDEX idx_observations_dedup ON observations(transmission_id, observer_idx, COALESCE(path_json, ''), (direction IS 'tx'));
 
 -- index idx_observations_observer_idx
 CREATE INDEX idx_observations_observer_idx ON observations(observer_idx);
