@@ -1176,11 +1176,11 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if s.store != nil {
 			result = s.store.QueryMultiNodePackets(cleaned,
-				lim, queryInt(r, "offset", 0),
+				lim, queryOffset(r),
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		} else {
 			result, err = s.db.QueryMultiNodePackets(cleaned,
-				lim, queryInt(r, "offset", 0),
+				lim, queryOffset(r),
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		}
 		if err != nil {
@@ -1188,14 +1188,14 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result.Limit = lim
-		result.Offset = queryInt(r, "offset", 0)
+		result.Offset = queryOffset(r)
 		writeJSON(w, result)
 		return
 	}
 
 	q := PacketQuery{
 		Limit:              queryLimit(r, 50, s.cfg.ListLimits.PacketsMax),
-		Offset:             queryInt(r, "offset", 0),
+		Offset:             queryOffset(r),
 		Observer:           r.URL.Query().Get("observer"),
 		ExcludeTx:          r.URL.Query().Get("excludeTx") == "true",
 		Hash:               r.URL.Query().Get("hash"),
@@ -1585,7 +1585,7 @@ func (s *Server) invalidateNodesCache() {
 func (s *Server) buildNodesResponse(r *http.Request) (NodeListResponse, error) {
 	q := r.URL.Query()
 	limit := queryLimit(r, 50, s.cfg.ListLimits.NodesMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 	nq := NodeQuery{
 		Limit: limit, Offset: offset,
 		Role: q.Get("role"), Search: q.Get("search"), Before: q.Get("before"),
@@ -3010,7 +3010,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	limit := queryLimit(r, 100, s.cfg.ListLimits.ChannelMessagesMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 	region := r.URL.Query().Get("region")
 	// Prefer DB for full history (in-memory store has limited retention)
 	if s.db != nil {
@@ -3553,6 +3553,16 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 func writeInternalError(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("[routes] internal error: %s %s: %v", r.Method, r.URL.Path, err)
 	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+// queryOffset reads ?offset= and never returns a negative value. The in-memory
+// store slices its results by offset; a negative one panicked while the store
+// lock was held and froze every request until a restart.
+func queryOffset(r *http.Request) int {
+	if n := queryInt(r, "offset", 0); n > 0 {
+		return n
+	}
+	return 0
 }
 
 func queryInt(r *http.Request, key string, def int) int {

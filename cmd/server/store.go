@@ -2149,9 +2149,15 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	}
 	atomic.AddInt64(&s.queryCount, 1)
 	f := s.resolvePacketFilterSets(q)
-	s.mu.RLock()
-	result, jobs := s.queryPacketsLocked(q, f)
-	s.mu.RUnlock()
+	if q.Offset < 0 {
+		q.Offset = 0
+	}
+	result, jobs := func() (*PacketResult, []rpJob) {
+		// Released by defer: a panic in here must not leave s.mu held.
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.queryPacketsLocked(q, f)
+	}()
 	s.applyResolvedPaths(jobs)
 	return result
 }
@@ -2339,6 +2345,9 @@ type groupedRow struct {
 // and appends to tx.Observations under s.mu, so the page's rows are copied
 // under s.mu.RLock; the maps are built after it is released (#2237).
 func (s *PacketStore) groupedPage(txs []groupedEntry, total, offset, limit int) *PacketResult {
+	if offset < 0 {
+		offset = 0
+	}
 	if offset >= len(txs) {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
 	}
@@ -2980,9 +2989,15 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 	for i, pk := range pubkeys {
 		resolved[i] = s.resolveQueryNode(pk)
 	}
-	s.mu.RLock()
-	result, jobs := s.queryMultiNodePacketsLocked(resolved, limit, offset, order, since, until)
-	s.mu.RUnlock()
+	if offset < 0 {
+		offset = 0
+	}
+	result, jobs := func() (*PacketResult, []rpJob) {
+		// Released by defer: a panic in here must not leave s.mu held.
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.queryMultiNodePacketsLocked(resolved, limit, offset, order, since, until)
+	}()
 	s.applyResolvedPaths(jobs)
 	return result
 }
