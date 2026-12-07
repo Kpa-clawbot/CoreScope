@@ -659,22 +659,50 @@ enabled.
 - **Public names:** the display names of the claimers, and of the user who made the last edit,
   are shown to every visitor. Email addresses never are. Claims of a disabled user are kept
   but hidden and do not count, so a repeater whose only claimer is disabled is open again.
+- **Joining a claimed repeater:** `userManagement.repeaterClaimApproval` decides who must
+  approve a claim on a repeater that already has active claimers:
+  - `open` (the default): nobody. The claim lands at once, as it always has.
+  - `claimers`: the claim becomes a request. Any active claimer of that repeater, or an
+    admin, approves or declines it.
+  - `admin`: the claim becomes a request that only an admin approves or declines.
+
+  Any other value stops the server at startup. The first claim of a repeater without active
+  claimers is always immediate, and so is an admin's claim. A pending request is not a claim:
+  the requester gets no edit rights and is not listed as a maintainer. The requester can
+  withdraw it with *Withdraw request* (node page) or *Withdraw* (My repeaters). A declined
+  requester can ask again for that repeater after 7 days. Requests that are pending when the
+  last claimer leaves, or when the setting goes back to `open`, stay pending for a claimer or
+  an admin; nothing is approved on its own. With no claimer left, the node page also offers
+  the requester *Claim*, which lands at once.
+- **Admins can always step in:** whatever the setting, an admin can approve any request,
+  approve someone a claimer declined, and remove any claim. The first claimer of a repeater
+  is not verified, so this is the fallback when the wrong account claimed first.
+- **Reviewing requests:** claimers see the requests for their repeater under *Repeater info*
+  on its node page and under *My repeaters*, each with *Approve* and *Decline* (with `admin`,
+  only admins do). Admins also see every pending request at the top of *Admin, Users*, and
+  each user's requests in the user's details, where a declined request has *Approve* to
+  overrule the decline.
 - **Audit log:** edits are recorded as `repeater.edit` (with the old and new value of each
-  changed field), claims as `repeater.claim` and `repeater.unclaim`.
+  changed field), claims as `repeater.claim` and `repeater.unclaim`, requests as
+  `repeater.claim.request` and `repeater.claim.withdraw`, and reviews as
+  `repeater.claim.approve` and `repeater.claim.decline` (actor: the reviewer, target: the
+  requester).
 - **My repeaters:** *My account, My repeaters* lists the repeaters you claimed, silent ones
   first: when each was last heard (by the same rule as the node pages), its saved status, who
-  else maintains it, and an *Unclaim* button. A repeater silent longer than
+  else maintains it, pending requests to join its maintainers, and an *Unclaim* button. Your
+  own pending requests follow, each with *Withdraw*. A repeater silent longer than
   `retention.nodeDays`, which the analyzer moves to its inactive nodes, stays listed by name as
   silent with its last advert. A repeater the analyzer has no record of at all is listed as no
   longer in the database until you unclaim it. Deep link: `#/account?section=repeaters`.
 - **Removing a claim:** *Admin, Users*, open the user, *Remove* next to the claim. Admins use
   this when a claimer left or claimed a repeater that is not theirs.
 - **Mobile apps:** an app logs in at `POST /api/auth/device-token` like CoreDrive RX, but asks
-  for the scopes it needs: `repeater:claim` to claim a repeater and remove its own claim,
+  for the scopes it needs: `repeater:claim` to claim a repeater and remove its own claim (or
+  send and withdraw a request: the claim answers `202` with `claimPending: true`),
   `repeater:edit` to edit details (still only where the account may edit, as above). Either
   scope also lets the app read the account's own *My repeaters* list
   (`GET /api/account/repeaters`). The token shows under *My account, Devices*, and its claims and edits are recorded with `via: device`.
-  Admin claim removal stays in the browser. There is no separate switch. An admin's
+  Admin claim removal and approving or declining requests stay in the browser. There is no separate switch. An admin's
   `repeater:edit` token can edit the details of every repeater, as an admin can in the browser,
   for as long as the token lives (90 days, renewed with use); log it out under *Devices* when the
   device is lost or changes hands.
@@ -827,7 +855,9 @@ version N is newer than this binary supports"): run that version or newer. Delet
   about it. *Claim this repeater* says you operate it; after that only you (and the other
   claimers and admins) can edit it. An unclaimed repeater can be edited by any logged-in
   user. Your display name is public next to your claims and edits, your email address is
-  not. *Unclaim* removes your claim.
+  not. *Unclaim* removes your claim. On some analyzers, a repeater that already has
+  maintainers shows *Request to maintain* instead: the maintainers (or an admin) approve
+  your request before you can edit it.
 - **Never synced:** channel keys and decrypted messages, the API key, panel and column
   sizes, collapsed panels and map positions. They stay in the browser where you set them.
 - **Logging out** asks whether to keep your settings on this device (the default) or

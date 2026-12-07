@@ -1,6 +1,6 @@
 /* Repeater info section on the node detail views: community-maintained
  * details (antenna height and gain, status, power, notes) plus the claim
- * button. window.CSRepeaterInfo.mount(el, node) is inert unless the node is a
+ * button, and the pending requests to maintain it for those who review them. window.CSRepeaterInfo.mount(el, node) is inert unless the node is a
  * repeater and user management is enabled. Every dynamic value in HTML goes
  * through escapeHtml; status messages use textContent. */
 (function () {
@@ -42,16 +42,42 @@
     }
     var html = rows ? '<dl class="repeater-info-list">' + rows + '</dl>' : '<p class="text-muted repeater-info-empty">No details yet.</p>';
     if (user) {
+      // A request left pending after the last maintainer left: a claim now
+      // lands at once, so offer it next to Withdraw.
+      var orphaned = info.claimPending && !claimers.length;
+      if (orphaned) {
+        html += '<p class="repeater-info-pending" data-ri-pending>Your request to maintain this repeater is still pending, but nobody maintains it now, so you can claim it directly.</p>';
+      } else if (info.claimPending) {
+        html += '<p class="repeater-info-pending" data-ri-pending>Your request to maintain this repeater is waiting for approval.</p>';
+      }
       html += '<div class="repeater-info-actions">';
       if (info.canEdit) html += '<button type="button" class="btn-primary" data-ri-edit>Edit</button> ';
-      html += info.claimedByMe
-        ? '<button type="button" class="btn-primary" data-ri-unclaim>Unclaim</button>'
-        : '<button type="button" class="btn-primary" data-ri-claim>Claim</button>';
-      html += '</div>';
+      if (info.claimedByMe) html += '<button type="button" class="btn-primary" data-ri-unclaim>Unclaim</button>';
+      else if (info.claimPending) {
+        if (orphaned) html += '<button type="button" class="btn-primary" data-ri-claim>Claim</button> ';
+        html += '<button type="button" class="btn-primary" data-ri-unclaim>Withdraw request</button>';
+      }
+      else if (info.claimNeedsApproval) html += '<button type="button" class="btn-primary" data-ri-claim>Request to maintain</button>';
+      else html += '<button type="button" class="btn-primary" data-ri-claim>Claim</button>';
+      html += '</div>' + requestsHtml(info.claimRequests);
     } else {
       html += '<p class="text-muted repeater-info-login">Log in to claim or edit this repeater.</p>';
     }
     return html + '<small class="repeater-info-msg" data-ri-msg role="status" aria-live="polite"></small>';
+  }
+
+  // requestsHtml lists the pending requests to maintain the repeater, each
+  // with Approve and Decline. The API sends them only to those who may
+  // review them.
+  function requestsHtml(reqs) {
+    if (!reqs || !reqs.length) return '';
+    return '<div class="repeater-info-requests" data-ri-requests><p>Requests to maintain this repeater:</p><ul>' +
+      reqs.map(function (q) {
+        var id = esc(q.userId);
+        return '<li>' + esc(q.displayName) + ', asked ' + esc(fmtDate(q.requestedAt)) + ' ' +
+          '<button type="button" class="btn-primary" data-ri-approve="' + id + '" aria-label="Approve ' + esc(q.displayName) + '">Approve</button> ' +
+          '<button type="button" class="btn-primary" data-ri-decline="' + id + '" aria-label="Decline ' + esc(q.displayName) + '">Decline</button></li>';
+      }).join('') + '</ul></div>';
   }
 
   function options(values, current) {
@@ -84,9 +110,14 @@
       '<small class="repeater-info-msg" data-ri-msg role="status" aria-live="polite"></small></form>';
   }
 
-  function confirmHtml() {
-    return '<div class="repeater-info-confirm"><p>Your display name will be shown publicly as a maintainer of this repeater.</p>' +
-      '<div class="repeater-info-actions"><button type="button" class="btn-primary" data-ri-confirm>Confirm</button> ' +
+  // confirmHtml asks before a claim, or before a request when the repeater's
+  // claimers (or an admin) must approve it first.
+  function confirmHtml(request) {
+    var text = request
+      ? 'This repeater already has maintainers, so your request goes to them (or an admin) for approval. Once approved, your display name will be shown publicly as a maintainer.'
+      : 'Your display name will be shown publicly as a maintainer of this repeater.';
+    return '<div class="repeater-info-confirm"><p>' + esc(text) + '</p>' +
+      '<div class="repeater-info-actions"><button type="button" class="btn-primary" data-ri-confirm>' + (request ? 'Send request' : 'Confirm') + '</button> ' +
       '<button type="button" class="btn-primary" data-ri-cancel>Cancel</button></div>' +
       '<small class="repeater-info-msg" data-ri-msg role="status" aria-live="polite"></small></div>';
   }
@@ -169,7 +200,7 @@
       shown = mode;
       editTheirs = mode === 'edit' && theirs ? theirs : null;
       el.innerHTML = '<h4>Repeater info</h4>' +
-        (mode === 'edit' ? formHtml(values || info, theirs) : mode === 'confirm' ? confirmHtml() : viewHtml(info, user));
+        (mode === 'edit' ? formHtml(values || info, theirs) : mode === 'confirm' ? confirmHtml(!!(info && info.claimNeedsApproval)) : viewHtml(info, user));
       if (mode === 'edit' && !values) {
         editRev = info && typeof info.revision === 'number' ? info.revision : undefined;
         keep();
@@ -217,11 +248,24 @@
         var t = ev.target && ev.target.closest ? ev.target.closest('button') : null;
         if (!t || busy) return;
         var back = function () { show('view'); };
+        // backSay returns to the view with a status message.
+        var backSay = function (text) { return function () { show('view'); say(el, text); }; };
         if (t.hasAttribute('data-ri-edit')) show('edit');
         else if (t.hasAttribute('data-ri-claim')) show('confirm');
         else if (t.hasAttribute('data-ri-cancel')) show('view');
-        else if (t.hasAttribute('data-ri-confirm')) send(t, 'POST', base + '/claim', undefined, back);
-        else if (t.hasAttribute('data-ri-unclaim')) send(t, 'DELETE', base + '/claim', undefined, back);
+        else if (t.hasAttribute('data-ri-confirm')) {
+          send(t, 'POST', base + '/claim', undefined, function () {
+            show('view');
+            if (info && info.claimPending) say(el, 'Request sent. You can edit this repeater once a maintainer or an admin approves it.');
+          });
+        } else if (t.hasAttribute('data-ri-unclaim')) {
+          send(t, 'DELETE', base + '/claim', undefined, info && info.claimPending ? backSay('Request withdrawn.') : back);
+        } else if (t.hasAttribute('data-ri-approve')) {
+          send(t, 'POST', base + '/claim-requests/' + encodeURIComponent(t.getAttribute('data-ri-approve')) + '/approve', undefined, backSay('Request approved.'));
+        } else if (t.hasAttribute('data-ri-decline')) {
+          send(t, 'POST', base + '/claim-requests/' + encodeURIComponent(t.getAttribute('data-ri-decline')) + '/decline', undefined,
+            backSay('Request declined. They can ask again in 7 days.'));
+        }
         else if (t.hasAttribute('data-ri-save')) {
           ev.preventDefault();
           var form = el.querySelector('[data-ri-form]');
@@ -258,5 +302,5 @@
     });
   }
 
-  window.CSRepeaterInfo = { mount: mount, _test: { viewHtml: viewHtml, formHtml: formHtml, readForm: readForm, formError: formError } };
+  window.CSRepeaterInfo = { mount: mount, _test: { viewHtml: viewHtml, formHtml: formHtml, confirmHtml: confirmHtml, requestsHtml: requestsHtml, readForm: readForm, formError: formError } };
 })();
