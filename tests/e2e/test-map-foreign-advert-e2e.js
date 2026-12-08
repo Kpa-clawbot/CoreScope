@@ -90,6 +90,9 @@ async function scenario(browser, width, theme) {
     if (location.protocol === 'about:') return;
     localStorage.setItem('meshcore-map-clustering', 'false');
     localStorage.setItem('meshcore-map-heatmap', 'true');
+    // Live refresh is throttled to one per 5 minutes; refresh at once so each ADVERT below
+    // still has to cause exactly one bulk node fetch.
+    window.__mc_advertRefreshMs = 0;
     window.addEventListener('theme-refresh', () => { window.fixtureThemeReady = true; });
   });
   // Map tiles are unrelated to the flag and must not require an external API key.

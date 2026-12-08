@@ -29,6 +29,12 @@
     return true;
   }
   const MAP_ADVERT_REFRESH_MS = 5 * 60 * 1000;
+  // Test seam: E2E tests set window.__mc_advertRefreshMs (e.g. 0) before the page loads so a
+  // live ADVERT refreshes at once and can be asserted without waiting out the 5 minutes.
+  function advertRefreshMs() {
+    const v = typeof window !== 'undefined' ? window.__mc_advertRefreshMs : undefined;
+    return typeof v === 'number' && v >= 0 ? v : MAP_ADVERT_REFRESH_MS;
+  }
   let heatLayer = null;
   let geoFilterLayer = null;
   let affinityLayer = null;
@@ -1063,7 +1069,7 @@
     // node reload is ~1 MB (every node, all pages), so they only mark the map stale: the
     // throttled refresher re-fetches at most every 5 minutes, never while the tab is hidden,
     // and only the nodes + markers (not the one-time page setup in loadNodes()).
-    advertRefresher = createThrottledRefresher(refreshNodesFromAdverts, { minIntervalMs: MAP_ADVERT_REFRESH_MS });
+    advertRefresher = createThrottledRefresher(refreshNodesFromAdverts, { minIntervalMs: advertRefreshMs() });
     document.addEventListener('visibilitychange', onMapVisibilityChange);
     wsHandler = debouncedOnWS(function (msgs) {
       if (msgs.some(function (m) { return m.type === 'packet' && m.data?.decoded?.header?.payloadTypeName === 'ADVERT'; })) {
