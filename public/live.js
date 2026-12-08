@@ -1437,6 +1437,10 @@
       markerZoomAnimation: true,
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
+    // The tile credit, before the tiles so the control sees them (#2441).
+    // Bottom left: the bottom right is under the replay bar, the legend and
+    // the node detail; that corner already clears the bar and the feed panel.
+    if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(map, { position: 'bottomleft' });
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');

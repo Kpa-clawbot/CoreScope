@@ -341,6 +341,13 @@
       : `<dt${tip}>${label}</dt><dd ${attributes}>${value}</dd>`;
   }
 
+  function renderNodeTemperature(n, table) {
+    const celsius = n.temperature_c;
+    return Number.isFinite(celsius)
+      ? renderNodeMetric('Last reported temperature', celsius.toLocaleString() + ' °C', table)
+      : '';
+  }
+
   function nodeMetricNumber(raw) {
     if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null;
     const value = Number(raw);
@@ -1043,6 +1050,7 @@
           ${renderNodePathLength(stats, true)}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
           ${renderHashPrefix(n, true)}
+          ${renderNodeTemperature(n, true)}
           ${rfOn() ? `<tr><td title="LoRa radio settings this node last advertised to the MeshCore map">LoRa</td><td data-testid="node-detail-lora">${RfParams.detailHtml(rfFor(n), _rfParams.presets, Date.now(), rfDev(n))}</td></tr>` : ''}
         </table>
 
@@ -1132,6 +1140,8 @@
       if (hasLoc) {
         try {
           detailMap = L.map('nodeFullMap', { zoomControl: true, attributionControl: false }).setView([n.lat, n.lon], 13);
+          // The tile credit, before the tiles so the control sees them (#2441).
+          if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap);
           _applyTilesToNodeMap(detailMap);
           L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
           resizeDetailMapAfterLayout();
@@ -2068,6 +2078,7 @@
             renderTrafficShare(n) +
             '<dt>Adverts</dt><dd>' + (n.advert_count != null ? formatNodeCount(n.advert_count) : '—') + '</dd>' +
             renderHashPrefix(n) +
+            renderNodeTemperature(n) +
           '</dl>' +
           '<p class="node-quick-actions" style="margin:14px 0 6px"><a class="btn-primary node-detail-btn" href="#/nodes/' + encodeURIComponent(pubkey) + '">Open full detail →</a></p>' +
           renderNodeQuickActions(n);
@@ -2154,6 +2165,7 @@
             ${renderNodePathLength(stats)}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
             ${renderHashPrefix(n)}
+            ${renderNodeTemperature(n)}
             ${rfOn() ? `<dt title="LoRa radio settings this node last advertised to the MeshCore map">LoRa</dt><dd data-testid="node-detail-lora">${RfParams.detailHtml(rfFor(n), _rfParams.presets, Date.now(), rfDev(n))}</dd>` : ''}
           </dl>
         </div>
@@ -2225,6 +2237,9 @@
     if (hasLoc) {
       try {
         detailMap = L.map('nodeMap', { zoomControl: false, attributionControl: false }).setView([n.lat, n.lon], 13);
+        // Compact: the side pane's map is small (#2441). Bottom left: the
+        // QR overlay sits in the bottom right.
+        if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap, { compact: true, position: 'bottomleft' });
         _applyTilesToNodeMap(detailMap);
         L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
         resizeDetailMapAfterLayout();

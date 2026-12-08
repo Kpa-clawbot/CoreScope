@@ -25,19 +25,14 @@ func TestCertainGroupRelayLeavesDecodedCacheCold(t *testing.T) {
 					if s.certainHeard[chC] != tx.FirstSeen {
 						t.Fatal("genuine unique flood relay was not recorded")
 					}
-					if tx.parsedDecoded != nil {
-						t.Errorf("cold indexing retained %d unrelated decoded fields", len(tx.parsedDecoded))
+					if tx.decodedCache.Load() != nil {
+						t.Error("cold indexing populated an unrelated decoded cache")
 					}
 				}
 				if !certainFor(tx, chC, pm) {
 					t.Fatal("genuine unique flood relay is not certain")
 				}
-				if tx.parsedDecoded != nil {
-					t.Errorf("packet certainty retained %d unrelated decoded fields", len(tx.parsedDecoded))
-				}
-				unparsed := false
-				tx.decodedOnce.Do(func() { unparsed = true })
-				if !unparsed {
+				if tx.decodedCache.Load() != nil {
 					t.Error("certainty consumed the lazy decoder without needing the payload")
 				}
 			})

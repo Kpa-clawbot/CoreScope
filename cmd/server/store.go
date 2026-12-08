@@ -42,7 +42,7 @@ type StoreTx struct {
 	FirstSeen   string
 	RouteType   *int
 	PayloadType *int
-	DecodedJSON string
+	DecodedJSON string // After publication, hold store.mu for direct reads. ParsedDecoded returns cached fields without that lock.
 	// ScopeName is the transmission's region scope name (transmissions.scope_name,
 	// #899). nil means the row is not transport-scoped (SQL NULL), or the schema
 	// has no such column (db.hasScopeName=false); a pointer to "" means
@@ -62,15 +62,14 @@ type StoreTx struct {
 	LatestSeen          string // max observation timestamp (or FirstSeen if no observations)
 	UniqueObserverCount int    // cached count of distinct observer IDs
 	// Cached parsed fields (set once, read many)
-	parsedPath          []string               // cached parsePathJSON result
-	pathParsed          bool                   // whether parsedPath has been set
-	AdvertRouteEvidence uint8                  // union of known flood/direct-empty-path evidence
-	decodedOnce         sync.Once              // guards parsedDecoded
-	parsedDecoded       map[string]interface{} // cached json.Unmarshal of DecodedJSON
+	parsedPath          []string // cached parsePathJSON result
+	pathParsed          bool     // whether parsedPath has been set
+	AdvertRouteEvidence uint8    // union of known flood/direct-empty-path evidence
+	decodedMu           sync.Mutex
+	decodedCache        atomic.Pointer[txDecodedCache]
 	// Dedup maps, built only once a transmission passes obsIndexThreshold
 	// observations (see obs_dedup.go); nil below it.
-	obsKeys     map[obsDedupKey]*StoreObs
-	observerSet map[string]struct{} // distinct observer IDs (for UniqueObserverCount)
+	obsIndex *observationIndex
 	// accountedBytes is what trackedBytes was last charged for this tx
 	// (observations excluded). See rechargeTx.
 	accountedBytes int64
@@ -79,7 +78,9 @@ type StoreTx struct {
 // isOwnTransmission reports whether the observation is the observer's own
 // radio transmitting (direction "tx" from the MQTT bridge) rather than a
 // reception. Aggregates of who heard whom must skip it (#667).
-func (o *StoreObs) isOwnTransmission() bool { return o.Direction == "tx" }
+func (o *StoreObs) isOwnTransmission() bool { return isObserverTX(o.Direction) }
+
+func isObserverTX(direction string) bool { return direction == "tx" }
 
 // StoreObs is a lean in-memory observation (no duplication of transmission fields).
 type StoreObs struct {
@@ -183,18 +184,51 @@ func broadcastPayload(tx *StoreTx) json.RawMessage {
 	return json.RawMessage(tx.DecodedJSON)
 }
 
-// ParsedDecoded returns the parsed DecodedJSON map, caching the result.
-// Thread-safe via sync.Once — the first call parses, subsequent calls return cached.
+// Each decoded source generation owns its once and immutable parsed map.
+// A rewrite retires the whole generation; readers can finish using the old one.
+type txDecodedCache struct {
+	source string
+	once   sync.Once
+	parsed map[string]interface{}
+}
+
+// ParsedDecoded returns a cached, read-only map. Callers must not mutate it or
+// its nested values. The publication mutex never covers JSON parsing: a rewrite
+// holding store.mu can publish a new generation without waiting for old readers.
 func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
-	tx.decodedOnce.Do(func() {
-		if tx.DecodedJSON != "" {
-			json.Unmarshal([]byte(tx.DecodedJSON), &tx.parsedDecoded)
+	cache := tx.decodedCache.Load()
+	if cache == nil {
+		tx.decodedMu.Lock()
+		cache = tx.decodedCache.Load()
+		if cache == nil {
+			cache = &txDecodedCache{source: tx.DecodedJSON}
+			tx.decodedCache.Store(cache)
+		}
+		tx.decodedMu.Unlock()
+	}
+	cache.once.Do(func() {
+		if cache.source != "" {
+			json.Unmarshal([]byte(cache.source), &cache.parsed)
 			for _, k := range decodedCacheDroppedKeys {
-				delete(tx.parsedDecoded, k)
+				delete(cache.parsed, k)
 			}
 		}
 	})
-	return tx.parsedDecoded
+	return cache.parsed
+}
+
+// setDecodedJSON is the only mutation of a published transmission's decoded
+// source. The caller holds store.mu to protect ordinary field readers; decodedMu
+// also protects cache initialization by analytics that already released store.mu.
+func (tx *StoreTx) setDecodedJSON(decoded string) bool {
+	tx.decodedMu.Lock()
+	defer tx.decodedMu.Unlock()
+	if tx.DecodedJSON == decoded {
+		return false
+	}
+	tx.DecodedJSON = decoded
+	tx.decodedCache.Store(nil)
+	return true
 }
 
 // PacketStore holds all transmissions in memory with indexes for fast queries.
@@ -1077,7 +1111,7 @@ func (s *PacketStore) Load() error {
 
 			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
 			// Dedup the observation, but retain a later eligible frame's evidence.
-			if obs := tx.mergeObservationEvidence(obsIDStr, obsPJ, n); obs != nil {
+			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				s.noteCertainRelays(tx, obs, relayPM)
 				continue
@@ -1408,7 +1442,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 			obsPJ := nullStrVal(pathJSON)
 
 			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
-			if obs := tx.mergeObservationEvidence(obsIDStr, obsPJ, n); obs != nil {
+			if obs := tx.mergeObservationEvidence(localByObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				continue
 			}
@@ -2034,7 +2068,7 @@ func (s *PacketStore) indexByNode(tx *StoreTx) bool {
 					// The sender's own packet is certain evidence (#2260);
 					// a destination is not, the node need not be alive, and
 					// neither is an advert whose signature failed.
-					if field != "destPubKey" && !tx.signatureFailed() {
+					if field != "destPubKey" && !tx.noEvidence() {
 						s.noteCertainHeard(v, tx)
 					}
 				}
@@ -3258,7 +3292,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		}
 		if r.obsID != nil {
 			oid := *r.obsID
-			if obs := tx.mergeObservationEvidence(r.observerID, r.pathJSON, r.relayHopHexLen); obs != nil {
+			if obs := tx.mergeObservationEvidence(s.byObsID, oid, r.observerID, r.pathJSON, r.direction, r.relayHopHexLen); obs != nil {
 				obs.mergeAdvertReception(oid, r.reception)
 				s.noteCertainRelays(tx, obs, cachedPM)
 				continue
@@ -3588,7 +3622,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			continue // transmission not yet in store
 		}
 
-		if obs := tx.mergeObservationEvidence(r.observerID, r.pathJSON, r.relayHopHexLen); obs != nil {
+		if obs := tx.mergeObservationEvidence(s.byObsID, r.obsID, r.observerID, r.pathJSON, r.direction, r.relayHopHexLen); obs != nil {
 			obs.mergeAdvertReception(r.obsID, r.reception)
 			s.noteCertainRelays(tx, obs, pm)
 			continue
@@ -5116,7 +5150,7 @@ func (s *PacketStore) buildDistanceIndex() {
 //
 // Note: ResolvedPath per-obs overhead eliminated by #800 refactor.
 const (
-	storeTxBaseBytes  = 384 // StoreTx struct fields + map headers + sync.Once + string headers
+	storeTxBaseBytes  = 384 // StoreTx struct fields + map headers + cache guards + string headers
 	storeObsBaseBytes = 192 // StoreObs struct fields + string headers
 	strHdr            = 16  // Go string header (ptr + len) on a 64-bit build; used by GetStoreMemoryBreakdown
 	indexEntryBytes   = 48  // average cost of one index map entry (key + pointer + bucket overhead)
@@ -5131,6 +5165,10 @@ const (
 	// production heap profile. Analytics touch every tx, so it is charged
 	// up front rather than when the cache fills.
 	decodedCacheFactor = 4
+	// One current txDecodedCache allocation (40 bytes, rounded to the 48-byte
+	// size class on 64-bit builds). Charge it before the first parse, like the
+	// decoded map. Retired generations live only while readers retain them.
+	decodedCacheGenerationBytes = 48
 )
 
 // estimateStoreTxBytes returns the estimated memory cost of a StoreTx (excluding observations).
@@ -5140,6 +5178,7 @@ func estimateStoreTxBytes(tx *StoreTx) int64 {
 	base += int64(len(tx.RawHex) + len(tx.Hash) + len(tx.DecodedJSON) + len(tx.PathJSON))
 	base += int64(numIndexesPerTx * indexEntryBytes)
 	base += int64(decodedCacheFactor * len(tx.DecodedJSON))
+	base += decodedCacheGenerationBytes
 
 	// Path-dependent costs
 	hops := int64(len(txGetParsedPath(tx)))
@@ -5156,6 +5195,7 @@ func estimateStoreTxBytesTypical(numObs int) int64 {
 	base := int64(storeTxBaseBytes) + 64 + 200 + 40
 	base += int64(numIndexesPerTx * indexEntryBytes)
 	base += decodedCacheFactor * 200
+	base += decodedCacheGenerationBytes
 	hops := int64(3)
 	base += hops * perPathHopBytes
 	// Add observation costs
@@ -5534,7 +5574,7 @@ func buildHopContextPubkeys(tx *StoreTx, pm *prefixMap) []string {
 	}
 
 	// Sender / originator pubkey from decoded payload. Use the cached
-	// ParsedDecoded() (sync.Once-gated) instead of re-unmarshaling — the
+	// ParsedDecoded() (once per source generation) instead of re-unmarshaling — the
 	// helper is hot (3 distance sites + analytics topology, all 30k+ tx
 	// loops). See #1197 (carmack/adversarial r1).
 	if dec := tx.ParsedDecoded(); dec != nil {
@@ -6336,15 +6376,6 @@ func channelNameMatchesHash(name string, hashStr string) bool {
 	return int(h2[0]) == expected
 }
 
-// isPlaceholderName returns true if the name is a "chN" placeholder (not a real decrypted name).
-func isPlaceholderName(name string) bool {
-	if !strings.HasPrefix(name, "ch") {
-		return false
-	}
-	_, err := strconv.Atoi(name[2:])
-	return err == nil
-}
-
 func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
@@ -6441,7 +6472,6 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 		if name == "" {
 			name = "ch" + hash
 		}
-		encrypted := decoded.Text == "" && decoded.Sender == ""
 
 		// Bug #978 fix: validate channel name against hash to reject rainbow-table
 		// mismatches. If the claimed channel name doesn't hash to the observed
@@ -6453,24 +6483,27 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 		// SHA256(key)[0]=17, not the hashtag scheme's 186) from being wrongly
 		// discarded and rendered as "Encrypted (0x11)". See #1729.
 		ingestorDecrypted := decoded.DecryptionStatus == "decrypted"
+		// A decrypted message can be empty (its text stops at the first NUL), so
+		// empty text and sender alone do not mean nobody could read it.
+		encrypted := decoded.Text == "" && decoded.Sender == "" && !ingestorDecrypted
 		if name != "" && name != "ch"+hash && !ingestorDecrypted && !channelNameMatchesHash(name, hash) {
 			name = "ch" + hash
 			encrypted = true
 		}
 
-		// Bug #978 fix: always group by hash byte alone — same physical channel,
-		// regardless of which observer decrypted it.
+		// One hash byte is not one channel: 256 values, so private channels
+		// collide with named ones. Packets without a channel name share one
+		// bucket per byte, which keeps its placeholder name; a named packet goes
+		// to the bucket of its own name.
 		chKey := hash
+		if name != "ch"+hash {
+			chKey = hash + "\x00" + name
+		}
 
 		ch := channelMap[chKey]
 		if ch == nil {
 			ch = &chanInfo{Hash: hash, Name: name, Senders: map[string]bool{}, LastActivity: tx.FirstSeen, Encrypted: encrypted}
 			channelMap[chKey] = ch
-		} else {
-			// Upgrade bucket name: if current is placeholder and we have a validated decrypted name
-			if isPlaceholderName(ch.Name) && !isPlaceholderName(name) {
-				ch.Name = name
-			}
 		}
 		ch.Messages++
 		ch.LastActivity = tx.FirstSeen

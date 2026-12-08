@@ -350,6 +350,14 @@
   }
 
   // ── Saved filters dropdown ─────────────────────────────────────────────
+  var savedMenuOutsideClick = null;
+  function destroy() {
+    if (savedMenuOutsideClick) {
+      document.removeEventListener('click', savedMenuOutsideClick);
+      savedMenuOutsideClick = null;
+    }
+  }
+
   function _renderSavedDropdown(container, input) {
     var savedIconHtml = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg>';
     var caretIconHtml = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>';
@@ -381,9 +389,12 @@
       build();
       menu.classList.toggle('hidden');
     });
-    document.addEventListener('click', function(ev) {
+    // A fresh filter bar may also be mounted within the current Packets visit.
+    destroy();
+    savedMenuOutsideClick = function(ev) {
       if (!menu.contains(ev.target) && ev.target !== btn) menu.classList.add('hidden');
-    });
+    };
+    document.addEventListener('click', savedMenuOutsideClick);
     menu.addEventListener('click', function(ev) {
       var del = ev.target.closest('.fux-saved-del');
       if (del) {
@@ -445,6 +456,7 @@
     buildCellFilterClause: buildCellFilterClause,
     appendClauseToExpr: appendClauseToExpr,
     init: init,
+    destroy: destroy,
     _showHelp: _showHelp, // exposed for E2E
   };
   if (typeof window !== 'undefined') window.FilterUX = _exports;

@@ -17,16 +17,17 @@ const insertAdvertEvidenceSQL = `INSERT INTO advert_route_evidence(tx_id,bit)
 // conflict, so the caller skips it. Only an uncheckpointed old row needs work.
 const legacyAdvertObservationSQL = `SELECT raw_hex FROM observations
 	WHERE transmission_id=? AND observer_idx=? AND COALESCE(path_json,'')=?
+	AND (direction IS 'tx') = (? IS 'tx')
 	AND id > COALESCE((SELECT obs_cursor FROM advert_evidence_backfill WHERE id=1),0)`
 
 // Caller holds writerMu, including through the subsequent observation UPSERT.
 // The backfill commits evidence and obs_cursor together under that same lock.
-func (s *Store) preserveLegacyAdvertObservation(txID, observerIdx int64, path string) error {
+func (s *Store) preserveLegacyAdvertObservation(txID, observerIdx int64, path string, direction *string) error {
 	if s.advertEvidenceComplete.Load() {
 		return nil
 	}
 	var raw sql.NullString
-	err := s.stmtGetLegacyAdvertObservation.QueryRow(txID, observerIdx, path).Scan(&raw)
+	err := s.stmtGetLegacyAdvertObservation.QueryRow(txID, observerIdx, path, direction).Scan(&raw)
 	if err == sql.ErrNoRows {
 		return nil
 	}

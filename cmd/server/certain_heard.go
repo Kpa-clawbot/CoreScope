@@ -70,6 +70,27 @@ func (tx *StoreTx) signatureFailed() bool {
 	return ok && !v
 }
 
+// decodeFailed reports a frame the decoder rejected: every Error it sets
+// is structural ("too short"). Such a frame is corrupted, and its path is no
+// evidence either: a flipped path-length byte turns payload bytes into hops.
+// Seen live: an advert whose path byte read 0x36 (54 one-byte hops) instead
+// of 0x06 read its sender's key and signature as hops, the payload left was
+// "too short for advert", and every repeater whose unique 1-byte prefix
+// matched one of those bytes was certainly "heard" (19 nodes at once).
+func (tx *StoreTx) decodeFailed() bool {
+	if !strings.Contains(tx.DecodedJSON, `"error"`) && !strings.Contains(tx.DecodedJSON, `\u`) {
+		return false
+	}
+	e, _ := tx.ParsedDecoded()["error"].(string)
+	return e != ""
+}
+
+// noEvidence reports a frame that proves nothing about who transmitted it:
+// undecodable (decodeFailed) or an advert with a failed signature.
+func (tx *StoreTx) noEvidence() bool {
+	return tx.decodeFailed() || tx.signatureFailed()
+}
+
 // relayHopHexLen is the hex length of one relay hop in this frame, or 0 when
 // the path is no evidence of who transmitted: not a flood route, a TRACE, or
 // an unreadable header.
@@ -120,7 +141,7 @@ func observedRelayHopHexLen(raw, pathJSON string) uint8 {
 // observation, using the same membership/uniqueness rule as certainFor.
 // Caller holds s.mu for writing and has indexed the relay attribution.
 func (s *PacketStore) noteCertainRelays(tx *StoreTx, obs *StoreObs, pm *prefixMap) {
-	if tx == nil || obs == nil || obs.relayHopHexLen == 0 || pm == nil || tx.signatureFailed() {
+	if tx == nil || obs == nil || obs.relayHopHexLen == 0 || pm == nil || tx.noEvidence() {
 		return
 	}
 	// Use the transmission's first_seen, as certainHeard does, never a late
@@ -218,7 +239,7 @@ func (pm *prefixMap) markRetired(db *DB) error {
 // prefix map of now, certainHeard the one at ingest. Caller holds s.mu for
 // reading: late duplicates can upgrade an observation's retained evidence.
 func certainFor(tx *StoreTx, pk string, pm *prefixMap) bool {
-	if tx == nil || pk == "" || tx.signatureFailed() {
+	if tx == nil || pk == "" || tx.noEvidence() {
 		return false
 	}
 	if tx.DecodedJSON != "" && strings.Contains(tx.DecodedJSON, "ubKey") {
