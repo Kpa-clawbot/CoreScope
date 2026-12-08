@@ -1,21 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [3.20.0] - 2026-12-08
 
-### Added
-- **Pushover status for admins** - Admin → Notifications gets a read-only Pushover card under Mobile push: whether Pushover is configured, how many active users have it on, messages sent in the last 30 days against `maxPerMonth` (with a warning near and at the cap, where new messages expire unsent), messages waiting and the last send. New admin-only `GET /api/admin/notifications/pushover`; it never returns the application token or user keys. Without Pushover configured, the card names the setting to add.
-- **Tropospheric ducting overlay** - off by default; enable with `"ducting": { "enabled": true }`. The server fetches a pressure-level forecast from Open-Meteo (the public API works for non-commercial sites within its free limits; a self-hosted Open-Meteo set in `ducting.baseUrl` is recommended, has no call limits, and is required only for commercial sites), computes refractivity and duct type per grid cell, and serves it at `GET /api/ducting`. A new "Tropospheric ducting" overlay on the Map, Live and Repeater Planner pages draws colour bands of the mean refractivity gradient over the lowest 1.5 km above ground across the bounding box of your nodes plus a margin (clear for normal air, then above normal, high and very high), outlines the cells that may carry LoRa at the site's frequency (`los.frequencyMhz`, else 868 and 915 MHz) with a dashed line (a model estimate: thin ducts are not visible to it), marks the edge of the forecast area with a dotted line, has a forecast-time slider, and flags a forecast that is out of date. Keys: `model` (`gfs`, `icon`, `rrfs-conus`), `area`, `marginDeg` (default 5 degrees around the nodes' bounding box), `gridStepDeg`, `maxPoints` (default 450), `refreshMinutes`, `forecastHours`, `baseUrl`. See docs/deployment.md.
-- **Packet detail** (#2539) - Each stored observation shows its own radio setting when available. Reports stored without a receiver ID are counted separately, including historical MQTT redeliveries stored as distinct rows.
+See [docs/release-notes/v3.20.0.md](docs/release-notes/v3.20.0.md) for the full notes. 72 commits since v3.19.0: 38 fix, 16 feat, 6 perf, 6 docs, 4 test, 1 ci, 1 refactor.
 
-### Fixed
-- **Decoded packet updates** (#2252) - Analytics now reads a consistent version of a packet's decoded fields during an update. The store budgets 48 extra bytes up front per retained transmission, about 10.5 MiB for 230,000 transmissions. A fixed `packetStore.maxMemoryMB` limit can therefore retain slightly fewer transmissions.
-- **USGS Imagery tiles** - The National Map retired its `USGSImageryTopo` service, so the `usgs-imagery` base map (USGS group, opt-in) showed no tiles. It now uses `USGSImageryOnly`; the id is unchanged, so saved map picks keep working.
-- **Pinned maps** (#2444) - a load with a saved map pick no longer starts the theme's Auto tiles first; a pick made in another tab reaches the maps already open there (the Home mini-map, Analytics route maps and node maps follow it, and **Auto** in one tab clears it in the others).
-- **Startup load on a busy mesh no longer goes quadratic** - the resolved-path index checked for duplicates by scanning a repeater's whole list of packets, so each packet through a busy repeater cost more than the last. It now checks the packet's own few hops: 200K packets through three repeaters index in 0.23 s instead of 14.8 s. Path queries for a node use the same check.
-- **Startup load stays within `packetStore.maxMemoryMB` on a mesh with many observers** (#2547) - the load sized its window as if every transmission had ten observations, so a mesh with more observers per transmission loaded up to twice the budget and more. The window now follows the observations actually in it: it still keeps the newest transmissions, the cap is never larger than before, and older data is still served from the database. One extra index-only query at startup (about 0.13 s for a 512 MB budget on 2M observations); the load itself is shorter because it reads fewer rows. A capped store now holds fewer transmissions on such a mesh; raise `maxMemoryMB` to keep more.
-
-### Upgrade notes
-- **Observation directions** (#2550) - The ingestor rebuilds its deduplication index before MQTT intake starts. Allow additional startup time on slower storage, including Raspberry Pi SD cards. To roll back, restore a consistent pre-upgrade database backup with the old ingestor. Starting the old binary against the new index fails with `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`.
+### Highlights
+- **The ingestor rebuilds the observation dedup index before it ingests** (#2551) - measured 6 min 44 s on 6.4M observations and 19 min 01 s on 19.9M; no ingest meanwhile. A rollback needs a pre-upgrade copy of the analyzer database. **Plan a quiet hour on a large database.**
+- **`users.db` migrates from schema v10 to v14 with user accounts on** (#2447, #2455, #2568, #2570) - a v3.19.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- **`packetStore.maxMemoryMB` keeps the newest packets and sizes its window by their observations** (#2523, #2558, #2545) - a capped store can hold fewer packets on a mesh with many observers.
+- **Broken frames, TX reports and undecryptable channel packets no longer count as evidence** (#2538, #2491, #2486, #2497, #2397) - some counts and Last Heard change.
+- **Mobile push and Pushover alerts** (#2447, #2455, #2528), **approval for additional repeater claimers** (#2568, #2570), **tropospheric ducting overlay** (#2436), **observer comparison** (#2492), **Neighbor Rank** (#2457), **catalogue keys** (#2366). All opt-in.
 
 ## [3.19.0] - 2026-11-24
 
