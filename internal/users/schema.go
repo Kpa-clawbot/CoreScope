@@ -310,6 +310,24 @@ var migrations = [][]string{
 		)`,
 		`CREATE INDEX repeater_claim_requests_user ON repeater_claim_requests(user_id)`,
 	},
+	// v14: the repeater.claim_request mail is chosen by default, so existing
+	// preferences get it too (#2537), except where notifications are on with
+	// every event turned off: that user chose no mails. Users can turn it off
+	// like any event. claim_request_mails remembers when a requester's request
+	// for a repeater was last mailed, so withdrawing and asking again does not
+	// mail the reviewers again within a day.
+	{
+		`UPDATE notification_prefs SET events = CASE WHEN events = '' THEN 'repeater.claim_request'
+			ELSE events || ',repeater.claim_request' END
+			WHERE instr(',' || events || ',', ',repeater.claim_request,') = 0
+			AND NOT (enabled = 1 AND events = '')`,
+		`CREATE TABLE claim_request_mails (
+			pubkey TEXT NOT NULL,
+			requester_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			mailed_at INTEGER NOT NULL,
+			PRIMARY KEY (pubkey, requester_user_id)
+		)`,
+	},
 }
 
 func (s *Store) migrate() error {
