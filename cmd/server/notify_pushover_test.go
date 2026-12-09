@@ -568,3 +568,57 @@ func TestPushoverPerUserDailyLimit(t *testing.T) {
 		t.Fatalf("test a day later: %d", w.Code)
 	}
 }
+
+// pushover.title: left out, messages are titled with the host name; a value
+// replaces it; "" sends no title, so Pushover shows the application's name.
+func TestPushoverTitle(t *testing.T) {
+	env := func(k string) string {
+		if k == pushoverTokenEnv {
+			return testPushoverToken
+		}
+		return ""
+	}
+	str := func(s string) *string { return &s }
+	if ps, err := resolvePushover(&PushoverConfig{}, env); err != nil || ps.title != nil {
+		t.Fatalf("left out: %+v, %v", ps, err)
+	}
+	if ps, err := resolvePushover(&PushoverConfig{Title: str("  Example Mesh ")}, env); err != nil || ps.title == nil || *ps.title != "Example Mesh" {
+		t.Fatalf("set: %+v, %v", ps, err)
+	}
+	if ps, err := resolvePushover(&PushoverConfig{Title: str("")}, env); err != nil || ps.title == nil || *ps.title != "" {
+		t.Fatalf("empty: %+v, %v", ps, err)
+	}
+	for _, bad := range []string{strings.Repeat("x", pushoverMaxTitle+1), "two\nlines", "tab\there"} {
+		if _, err := resolvePushover(&PushoverConfig{Title: str(bad)}, env); err == nil {
+			t.Errorf("accepted title %q", bad)
+		}
+	}
+
+	fake := newFakePushover(t)
+	f := newNotifyFixture(t, pushoverNotifySettings(fake, 100))
+	ps := f.srv.auth.set.notify.pushover
+	at := time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
+	one := []notifyChange{{Event: "node.offline", Subject: evPkA, Name: "Alpha", To: "bad", At: at}}
+	base, _ := url.Parse(testBase)
+	for _, c := range []struct {
+		title *string
+		want  string
+	}{{nil, base.Host}, {str("Example Mesh"), "Example Mesh"}, {str(""), ""}} {
+		ps.title = c.title
+		m := f.srv.auth.pushoverMessage(7, one, at)
+		if m.Title != c.want {
+			t.Errorf("title %v: message title = %q, want %q", c.title, m.Title, c.want)
+		}
+		if err := ps.client.Send(context.Background(), testPushoverKey, pushoverMessage{Title: m.Title, Message: m.Message}); err != nil {
+			t.Fatal(err)
+		}
+		sent := fake.sent()
+		got, ok := sent[len(sent)-1]["title"]
+		if c.want == "" && ok {
+			t.Errorf("sent a title %q when none is configured", got)
+		}
+		if c.want != "" && got != c.want {
+			t.Errorf("sent title = %q, want %q", got, c.want)
+		}
+	}
+}
