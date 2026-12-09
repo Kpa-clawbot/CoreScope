@@ -6299,18 +6299,20 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 	})
 
 	total := len(msgOrder)
+	// Clamp first: a negative offset made start > end, and a huge one
+	// overflowed total - limit - offset.
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total {
+		offset = total
+	}
 	// Return latest messages (tail)
 	start := total - limit - offset
 	if start < 0 {
 		start = 0
 	}
 	end := total - offset
-	if end < 0 {
-		end = 0
-	}
-	if end > total {
-		end = total
-	}
 
 	messages := make([]map[string]interface{}, 0, end-start)
 	for i := start; i < end; i++ {
