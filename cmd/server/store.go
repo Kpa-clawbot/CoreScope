@@ -2906,69 +2906,74 @@ func (s *PacketStore) GetStoreMemoryBreakdown() *StoreMemoryBreakdown {
 }
 
 // GetTransmissionByID returns a transmission by its DB ID, formatted as a map.
-func (s *PacketStore) GetTransmissionByID(id int) map[string]interface{} {
-	m, jobs := func() (map[string]interface{}, []rpJob) {
+func (s *PacketStore) GetTransmissionByID(id int) (m map[string]interface{}) {
+	var jobs []rpJob
+	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		tx := s.byTxID[id]
 		if tx == nil {
-			return nil, nil
+			return
 		}
-		return txToMapRPJobs(nil, tx, true)
+		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
 	s.applyResolvedPaths(jobs)
 	return m
 }
 
 // GetPacketByHash returns a transmission by content hash.
-func (s *PacketStore) GetPacketByHash(hash string) map[string]interface{} {
-	m, jobs := func() (map[string]interface{}, []rpJob) {
+func (s *PacketStore) GetPacketByHash(hash string) (m map[string]interface{}) {
+	var jobs []rpJob
+	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		tx := s.byHash[strings.ToLower(hash)]
 		if tx == nil {
-			return nil, nil
+			return
 		}
-		return txToMapRPJobs(nil, tx, true)
+		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
 	s.applyResolvedPaths(jobs)
 	return m
 }
 
 // GetPacketByID returns an observation (enriched with transmission fields) by observation ID.
-func (s *PacketStore) GetPacketByID(id int) map[string]interface{} {
-	m, jobs := func() (map[string]interface{}, []rpJob) {
+func (s *PacketStore) GetPacketByID(id int) (m map[string]interface{}) {
+	var jobs []rpJob
+	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		obs := s.byObsID[id]
 		if obs == nil {
-			return nil, nil
+			return
 		}
-		m, job := s.enrichObsRPJob(obs)
-		return m, []rpJob{job}
+		var job rpJob
+		m, job = s.enrichObsRPJob(obs)
+		jobs = []rpJob{job}
 	}()
 	s.applyResolvedPaths(jobs)
 	return m
 }
 
 // GetObservationsForHash returns all observations for a hash, enriched with transmission fields.
-func (s *PacketStore) GetObservationsForHash(hash string) []map[string]interface{} {
-	result, jobs := func() ([]map[string]interface{}, []rpJob) {
+func (s *PacketStore) GetObservationsForHash(hash string) (result []map[string]interface{}) {
+	var jobs []rpJob
+	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		tx := s.byHash[strings.ToLower(hash)]
 		if tx == nil {
-			return []map[string]interface{}{}, nil
+			result = []map[string]interface{}{}
+			return
 		}
 
-		result := make([]map[string]interface{}, 0, len(tx.Observations))
-		jobs := make([]rpJob, 0, len(tx.Observations))
+		result = make([]map[string]interface{}, 0, len(tx.Observations))
+		jobs = make([]rpJob, 0, len(tx.Observations))
 		for _, obs := range tx.Observations {
 			m, job := s.enrichObsRPJob(obs)
 			result = append(result, m)
 			jobs = append(jobs, job)
 		}
-		return result, jobs
 	}()
 	s.applyResolvedPaths(jobs)
 	return result
@@ -10142,9 +10147,10 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 		relayObserverCount  int
 		avgSnr              *float64
 		lhVal               interface{}
-		recentPackets       []map[string]interface{}
 		rpJobs              []rpJob
 	)
+	// At most 20, see recentLimit below.
+	recentPackets := make([]map[string]interface{}, 0, 20)
 	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
@@ -10198,7 +10204,6 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 		if len(packets) < recentLimit {
 			recentLimit = len(packets)
 		}
-		recentPackets = make([]map[string]interface{}, 0, recentLimit)
 		for i := len(packets) - 1; i >= len(packets)-recentLimit; i-- {
 			var p map[string]interface{}
 			p, rpJobs = txToMapRPJobs(rpJobs, packets[i])

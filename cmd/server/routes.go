@@ -2857,9 +2857,11 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 	// Get the server's prefix map for resolveWithContext.
 	var pm *prefixMap
 	if s.store != nil {
-		s.store.mu.RLock()
-		_, pm = s.store.getCachedNodesAndPM()
-		s.store.mu.RUnlock()
+		func() {
+			s.store.mu.RLock()
+			defer s.store.mu.RUnlock()
+			_, pm = s.store.getCachedNodesAndPM()
+		}()
 	}
 
 	for _, hop := range hops {
