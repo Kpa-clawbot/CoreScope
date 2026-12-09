@@ -617,11 +617,13 @@ func TestPushoverTitle(t *testing.T) {
 		want  string
 	}{{nil, base.Host}, {str("Example Mesh"), "Example Mesh"}, {str(""), ""}} {
 		ps.title = c.title
-		check := func(path string) {
+		// before is the count ahead of the path, so a path that sends nothing
+		// can't pass on the previous message.
+		check := func(path string, before int) {
 			t.Helper()
 			sent := fake.sent()
-			if len(sent) == 0 {
-				t.Fatalf("%s, title %v: nothing sent", path, c.title)
+			if len(sent) != before+1 {
+				t.Fatalf("%s, title %v: sent %d messages, want 1", path, c.title, len(sent)-before)
 			}
 			got, ok := sent[len(sent)-1]["title"]
 			if c.want == "" && ok {
@@ -631,14 +633,16 @@ func TestPushoverTitle(t *testing.T) {
 				t.Errorf("%s: sent title = %q, want %q", path, got, c.want)
 			}
 		}
+		before := len(fake.sent())
 		if w := f.do(http.MethodPost, "/api/account/notifications/pushover/test", nil, as(pat)); w.Code != http.StatusNoContent {
 			t.Fatalf("Send test: %d %s", w.Code, w.Body.String())
 		}
-		check("Send test")
+		check("Send test", before)
+		before = len(fake.sent())
 		queuePushoverJob(t, f, pat.me.ID)
 		if err := pushoverDest(f.n).dispatch(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		check("queued alert")
+		check("queued alert", before)
 	}
 }

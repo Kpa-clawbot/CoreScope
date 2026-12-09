@@ -68,6 +68,12 @@ type pushoverSettings struct {
 	title            *string // nil: the instance's host name
 }
 
+// titleLineBreak reports characters that would split a title over lines:
+// control characters and the Unicode line and paragraph separators.
+func titleLineBreak(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
+}
+
 func resolvePushover(c *PushoverConfig, getenv func(string) string) (*pushoverSettings, error) {
 	if c == nil {
 		return nil, nil
@@ -205,12 +211,6 @@ func truncateRunes(s string, n int) string {
 
 // pushoverTitle is the configured message title, or the instance's host
 // name when none is configured.
-// titleLineBreak reports characters that would split a title over lines:
-// control characters and the Unicode line and paragraph separators.
-func titleLineBreak(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
-}
-
 func (a *authService) pushoverTitle() string {
 	if ps := a.set.notify.pushover; ps != nil && ps.title != nil {
 		return *ps.title
