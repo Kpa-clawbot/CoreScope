@@ -2047,71 +2047,79 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		prefix1 = prefix1[:2]
 	}
 
-	s.store.mu.RLock()
-	_, pm := s.store.getCachedNodesAndPM()
-
-	// Collect candidate transmissions from the index, deduplicating by tx ID.
-	// confirmedByFullKey tracks TXs found via the full-pubkey index key — these are
-	// already resolved_path-confirmed and bypass the hop-level check below.
-	confirmedByFullKey := make(map[int]bool)
-	seen := make(map[int]bool)
-	var candidates []*StoreTx
-	addCandidates := func(key string, confirmed bool) {
-		for _, tx := range s.store.byPathHop[key] {
-			if !seen[tx.ID] {
-				seen[tx.ID] = true
-				if confirmed {
-					confirmedByFullKey[tx.ID] = true
-				}
-				candidates = append(candidates, tx)
-			}
-		}
-	}
-	addCandidates(lowerPK, true)  // full pubkey match (from resolved_path) → confirmed
-	addCandidates(prefix1, false) // 2-char raw hop match
-	addCandidates(prefix2, false) // 4-char raw hop match
-	// Also check any raw hops that start with prefix2 (longer prefixes).
-	// Raw hops are typically 2 chars, so iterate only keys with HasPrefix
-	// on the small set of index keys rather than all packets.
-	for key := range s.store.byPathHop {
-		if len(key) > 4 && len(key) < len(lowerPK) && strings.HasPrefix(key, prefix2) {
-			addCandidates(key, false)
-		}
-	}
-
-	// Post-filter: verify target node actually appears in each candidate's resolved_path.
-	// The byPathHop index uses short prefixes which can collide (e.g. "c0" matches multiple nodes).
-	// We lean on resolved_path (from neighbor affinity graph) to disambiguate.
-	//
-	// Collect candidate IDs and index membership under the read lock, then release
-	// the lock before reading the stored resolved paths (disk I/O).
 	type candidateCheck struct {
 		tx         *StoreTx
 		hasReverse bool
 		inIndex    bool
 	}
-	checks := make([]candidateCheck, len(candidates))
-	// The stored resolved paths are read after s.mu is released, so they get
-	// a snapshot of each candidate's observations instead of tx.Observations,
-	// which ingest appends to under the write lock.
-	rpSnapshots := make(map[int][]rpObs, len(candidates))
-	targetHash := resolvedPubkeyHash(lowerPK)
-	for i, tx := range candidates {
-		cc := candidateCheck{tx: tx}
-		if !s.store.useResolvedPathIndex {
-			cc.inIndex = true // flag off — keep all
-		} else if _, hasRev := s.store.resolvedPubkeyReverse[tx.ID]; !hasRev {
-			cc.inIndex = true // no indexed pubkeys — keep (conservative)
-		} else {
-			// In the index needs SQL confirmation; not in it is a definite no.
-			cc.hasReverse = s.store.txHasResolvedHash(tx.ID, targetHash)
+	var (
+		pm                 *prefixMap
+		confirmedByFullKey map[int]bool
+		candidates         []*StoreTx
+		checks             []candidateCheck
+		rpSnapshots        map[int][]rpObs
+	)
+	func() {
+		s.store.mu.RLock()
+		defer s.store.mu.RUnlock()
+		_, pm = s.store.getCachedNodesAndPM()
+
+		// Collect candidate transmissions from the index, deduplicating by tx ID.
+		// confirmedByFullKey tracks TXs found via the full-pubkey index key — these are
+		// already resolved_path-confirmed and bypass the hop-level check below.
+		confirmedByFullKey = make(map[int]bool)
+		seen := make(map[int]bool)
+		addCandidates := func(key string, confirmed bool) {
+			for _, tx := range s.store.byPathHop[key] {
+				if !seen[tx.ID] {
+					seen[tx.ID] = true
+					if confirmed {
+						confirmedByFullKey[tx.ID] = true
+					}
+					candidates = append(candidates, tx)
+				}
+			}
 		}
-		checks[i] = cc
-		if cc.inIndex || cc.hasReverse {
-			rpSnapshots[tx.ID] = snapshotRPObs(tx)
+		addCandidates(lowerPK, true)  // full pubkey match (from resolved_path) → confirmed
+		addCandidates(prefix1, false) // 2-char raw hop match
+		addCandidates(prefix2, false) // 4-char raw hop match
+		// Also check any raw hops that start with prefix2 (longer prefixes).
+		// Raw hops are typically 2 chars, so iterate only keys with HasPrefix
+		// on the small set of index keys rather than all packets.
+		for key := range s.store.byPathHop {
+			if len(key) > 4 && len(key) < len(lowerPK) && strings.HasPrefix(key, prefix2) {
+				addCandidates(key, false)
+			}
 		}
-	}
-	s.store.mu.RUnlock()
+
+		// Post-filter: verify target node actually appears in each candidate's resolved_path.
+		// The byPathHop index uses short prefixes which can collide (e.g. "c0" matches multiple nodes).
+		// We lean on resolved_path (from neighbor affinity graph) to disambiguate.
+		//
+		// Collect candidate IDs and index membership under the read lock, then release
+		// the lock before reading the stored resolved paths (disk I/O).
+		checks = make([]candidateCheck, len(candidates))
+		// The stored resolved paths are read after s.mu is released, so they get
+		// a snapshot of each candidate's observations instead of tx.Observations,
+		// which ingest appends to under the write lock.
+		rpSnapshots = make(map[int][]rpObs, len(candidates))
+		targetHash := resolvedPubkeyHash(lowerPK)
+		for i, tx := range candidates {
+			cc := candidateCheck{tx: tx}
+			if !s.store.useResolvedPathIndex {
+				cc.inIndex = true // flag off — keep all
+			} else if _, hasRev := s.store.resolvedPubkeyReverse[tx.ID]; !hasRev {
+				cc.inIndex = true // no indexed pubkeys — keep (conservative)
+			} else {
+				// In the index needs SQL confirmation; not in it is a definite no.
+				cc.hasReverse = s.store.txHasResolvedHash(tx.ID, targetHash)
+			}
+			checks[i] = cc
+			if cc.inIndex || cc.hasReverse {
+				rpSnapshots[tx.ID] = snapshotRPObs(tx)
+			}
+		}
+	}()
 
 	// #1278: the CANONICAL persisted resolved_path of each candidate, the one
 	// bestResolvedPath returns, read in batches (#2146).
@@ -2150,9 +2158,6 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	}
 	candidates = filtered
 
-	// Re-acquire read lock for the aggregation phase that reads store data.
-	s.store.mu.RLock()
-
 	type pathAgg struct {
 		Hops       []PathHopResp
 		Count      int
@@ -2161,199 +2166,204 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	}
 	pathGroups := map[string]*pathAgg{}
 	totalTransmissions := 0
-	hopCache := make(map[string]*nodeInfo)
-	// Anchor the resolver with the node being queried so tier-1/2 hop-context
-	// resolution lights up when a hop prefix matches the destination node
-	// (handleNodePaths aggregates paths terminating at lowerPK). Passing nil
-	// here re-introduced regression #1197 in production. See
-	// resolve_context_callsites_test.go.
-	//
-	// NOTE (#1278): this biased resolver is only consulted for the FALLBACK
-	// path — txs with no persisted resolved_path. Txs with a canonical
-	// resolved_path use the persisted pubkeys directly (see canonicalRP),
-	// which keeps results consistent with the packets page.
-	hopContext := []string{lowerPK}
-	resolveHop := func(hop string) *nodeInfo {
-		if cached, ok := hopCache[hop]; ok {
-			return cached
-		}
-		r, _, _ := pm.resolveWithContext(hop, hopContext, s.store.graph.Load())
-		hopCache[hop] = r
-		return r
-	}
-	// nodeByPK caches pubkey → *nodeInfo lookups when rendering canonical
-	// resolved_path entries. Cheap O(1) hit against pm.m (the prefix map
-	// stores the full pubkey as a key for pubkeys >= maxPrefixLen).
-	nodeByPK := make(map[string]*nodeInfo)
-	lookupNode := func(pk string) *nodeInfo {
-		key := strings.ToLower(pk)
-		if cached, ok := nodeByPK[key]; ok {
-			return cached
-		}
-		// Use plain resolve(); we have the full pubkey, no ambiguity.
-		n := pm.resolve(key)
-		if n == nil || !strings.EqualFold(n.PublicKey, key) {
-			// Full pubkey may not be present in pm (role filter, eviction).
-			// Fall through with nil; caller renders prefix-only entry.
-			nodeByPK[key] = nil
-			return nil
-		}
-		nodeByPK[key] = n
-		return n
-	}
-	for _, tx := range candidates {
-		hops := txGetParsedPath(tx)
-		resolvedHops := make([]PathHopResp, len(hops))
-		sigParts := make([]string, len(hops))
-		containsTarget := false
+	// Re-acquire read lock for the aggregation phase that reads store data.
+	func() {
+		s.store.mu.RLock()
+		defer s.store.mu.RUnlock()
 
-		if rp, ok := canonicalRP[tx.ID]; ok {
-			// Option A: render hops + decide membership from the CANONICAL
-			// persisted resolved_path. resolved_path is parallel to the
-			// best-obs path_json which may be longer than tx.PathJSON used by
-			// txGetParsedPath; align by the shorter length.
-			rpLen := len(rp)
-			for i, hop := range hops {
-				entry := PathHopResp{Prefix: hop, Name: hop}
-				var resolvedPK string
-				if i < rpLen && rp[i] != nil {
-					resolvedPK = strings.ToLower(*rp[i])
-				}
-				if resolvedPK != "" {
-					if n := lookupNode(resolvedPK); n != nil {
-						entry.Name = n.Name
-						entry.Pubkey = n.PublicKey
-						if n.HasGPS {
-							entry.Lat = n.Lat
-							entry.Lon = n.Lon
+		hopCache := make(map[string]*nodeInfo)
+		// Anchor the resolver with the node being queried so tier-1/2 hop-context
+		// resolution lights up when a hop prefix matches the destination node
+		// (handleNodePaths aggregates paths terminating at lowerPK). Passing nil
+		// here re-introduced regression #1197 in production. See
+		// resolve_context_callsites_test.go.
+		//
+		// NOTE (#1278): this biased resolver is only consulted for the FALLBACK
+		// path — txs with no persisted resolved_path. Txs with a canonical
+		// resolved_path use the persisted pubkeys directly (see canonicalRP),
+		// which keeps results consistent with the packets page.
+		hopContext := []string{lowerPK}
+		resolveHop := func(hop string) *nodeInfo {
+			if cached, ok := hopCache[hop]; ok {
+				return cached
+			}
+			r, _, _ := pm.resolveWithContext(hop, hopContext, s.store.graph.Load())
+			hopCache[hop] = r
+			return r
+		}
+		// nodeByPK caches pubkey → *nodeInfo lookups when rendering canonical
+		// resolved_path entries. Cheap O(1) hit against pm.m (the prefix map
+		// stores the full pubkey as a key for pubkeys >= maxPrefixLen).
+		nodeByPK := make(map[string]*nodeInfo)
+		lookupNode := func(pk string) *nodeInfo {
+			key := strings.ToLower(pk)
+			if cached, ok := nodeByPK[key]; ok {
+				return cached
+			}
+			// Use plain resolve(); we have the full pubkey, no ambiguity.
+			n := pm.resolve(key)
+			if n == nil || !strings.EqualFold(n.PublicKey, key) {
+				// Full pubkey may not be present in pm (role filter, eviction).
+				// Fall through with nil; caller renders prefix-only entry.
+				nodeByPK[key] = nil
+				return nil
+			}
+			nodeByPK[key] = n
+			return n
+		}
+		for _, tx := range candidates {
+			hops := txGetParsedPath(tx)
+			resolvedHops := make([]PathHopResp, len(hops))
+			sigParts := make([]string, len(hops))
+			containsTarget := false
+
+			if rp, ok := canonicalRP[tx.ID]; ok {
+				// Option A: render hops + decide membership from the CANONICAL
+				// persisted resolved_path. resolved_path is parallel to the
+				// best-obs path_json which may be longer than tx.PathJSON used by
+				// txGetParsedPath; align by the shorter length.
+				rpLen := len(rp)
+				for i, hop := range hops {
+					entry := PathHopResp{Prefix: hop, Name: hop}
+					var resolvedPK string
+					if i < rpLen && rp[i] != nil {
+						resolvedPK = strings.ToLower(*rp[i])
+					}
+					if resolvedPK != "" {
+						if n := lookupNode(resolvedPK); n != nil {
+							entry.Name = n.Name
+							entry.Pubkey = n.PublicKey
+							if n.HasGPS {
+								entry.Lat = n.Lat
+								entry.Lon = n.Lon
+							}
+							sigParts[i] = n.PublicKey
+						} else {
+							entry.Pubkey = resolvedPK
+							sigParts[i] = resolvedPK
 						}
-						sigParts[i] = n.PublicKey
+						if resolvedPK == lowerPK {
+							containsTarget = true
+						}
 					} else {
-						entry.Pubkey = resolvedPK
-						sigParts[i] = resolvedPK
+						sigParts[i] = hop
 					}
-					if resolvedPK == lowerPK {
-						containsTarget = true
-					}
-				} else {
-					sigParts[i] = hop
+					resolvedHops[i] = entry
 				}
-				resolvedHops[i] = entry
-			}
-		} else {
-			// Fallback: no canonical resolved_path persisted (older data /
-			// async backfill incomplete). Use biased re-resolve and the
-			// legacy containsTarget heuristics (preserves #1197 behavior
-			// and the #929 prefix-collision exclusion test).
-			//
-			// #1352: When a hop prefix has MULTIPLE candidates (sibling
-			// prefix collisions), the biased resolver — anchored on the
-			// queried target via hopContext=[lowerPK] — will preferentially
-			// resolve to the target via tier-2 geo / tier-3 GPS. This
-			// causes the SAME tx to be attributed to every prefix sibling
-			// when each is queried in turn. To prevent wrong-node
-			// attribution, we ONLY accept a resolver match as evidence of
-			// target membership when:
-			//   (a) the tx was already pre-confirmed via
-			//       confirmedByFullKey (resolved_path index hit) or
-			//       confirmedBySQL (verified pubkey in resolved_path), OR
-			//   (b) the hop's prefix candidate set is UNIQUE — no
-			//       collision, so the resolver had no choice to bias.
-			// Multi-candidate hops with no SQL/index confirmation are
-			// treated as ambiguous and excluded from paths-through.
-			containsTarget = confirmedByFullKey[tx.ID] || confirmedBySQL[tx.ID]
-			// preconfirmed: SNAPSHOT of containsTarget BEFORE the per-hop
-			// loop runs. Captures only the SQL/full-key index pre-confirmation
-			// signal (independent of biased-resolver output). MUST NOT be
-			// reassigned inside the loop — doing so would let a biased-
-			// resolver match in hop[i] silently authorize a later ambiguous
-			// hop[j], re-opening the #1352 wrong-node attribution path.
-			//
-			// Note: today the loop only ever transitions containsTarget
-			// false → true, so the snapshot is functionally redundant for
-			// the preconfirmed==true case (containsTarget is already true).
-			// We keep the snapshot + the `preconfirmed ||` clauses below
-			// as a structural invariant: future edits that flip
-			// containsTarget back to false inside the loop (e.g. an
-			// "exclude if last hop doesn't match" tweak) would otherwise
-			// silently lose the SQL/index confirmation. The snapshot is
-			// the documented contract.
-			preconfirmed := containsTarget
-			for i, hop := range hops {
-				resolved := resolveHop(hop)
-				entry := PathHopResp{Prefix: hop, Name: hop}
-				lowerHop := strings.ToLower(hop)
-				// #1352 guard helper. We treat as "unique/safe" when the
-				// hop's prefix candidate set has EXACTLY ONE member: no
-				// sibling collision, so the biased resolver had no choice
-				// to bias. len(pm.m[lowerHop]) == 0 is also accepted as
-				// safe-by-default in the resolvable arm because the
-				// resolver returned a non-nil candidate from somewhere
-				// (e.g. a full-pubkey hop longer than maxPrefixLen, or a
-				// hop indexed under a different prefix length); there's
-				// no collision to resolve away. In the unresolvable arm
-				// below, len==0 is the ONLY reachable case (resolveHop
-				// returns nil iff pm.m[lowerHop] is empty — see
-				// resolveWithContext priority chain), so the guard there
-				// is intentionally permissive on len==0 and the
-				// `preconfirmed ||` clause is the meaningful gate.
-				uniquePrefix := len(pm.m[lowerHop]) <= 1
-				if resolved != nil {
-					entry.Name = resolved.Name
-					entry.Pubkey = resolved.PublicKey
-					if resolved.HasGPS {
-						entry.Lat = resolved.Lat
-						entry.Lon = resolved.Lon
-					}
-					sigParts[i] = resolved.PublicKey
-					if strings.ToLower(resolved.PublicKey) == lowerPK {
-						// #1352: only attribute when unambiguous OR
-						// already pre-confirmed via SQL/full-key index.
-						if preconfirmed || uniquePrefix {
-							containsTarget = true
+			} else {
+				// Fallback: no canonical resolved_path persisted (older data /
+				// async backfill incomplete). Use biased re-resolve and the
+				// legacy containsTarget heuristics (preserves #1197 behavior
+				// and the #929 prefix-collision exclusion test).
+				//
+				// #1352: When a hop prefix has MULTIPLE candidates (sibling
+				// prefix collisions), the biased resolver — anchored on the
+				// queried target via hopContext=[lowerPK] — will preferentially
+				// resolve to the target via tier-2 geo / tier-3 GPS. This
+				// causes the SAME tx to be attributed to every prefix sibling
+				// when each is queried in turn. To prevent wrong-node
+				// attribution, we ONLY accept a resolver match as evidence of
+				// target membership when:
+				//   (a) the tx was already pre-confirmed via
+				//       confirmedByFullKey (resolved_path index hit) or
+				//       confirmedBySQL (verified pubkey in resolved_path), OR
+				//   (b) the hop's prefix candidate set is UNIQUE — no
+				//       collision, so the resolver had no choice to bias.
+				// Multi-candidate hops with no SQL/index confirmation are
+				// treated as ambiguous and excluded from paths-through.
+				containsTarget = confirmedByFullKey[tx.ID] || confirmedBySQL[tx.ID]
+				// preconfirmed: SNAPSHOT of containsTarget BEFORE the per-hop
+				// loop runs. Captures only the SQL/full-key index pre-confirmation
+				// signal (independent of biased-resolver output). MUST NOT be
+				// reassigned inside the loop — doing so would let a biased-
+				// resolver match in hop[i] silently authorize a later ambiguous
+				// hop[j], re-opening the #1352 wrong-node attribution path.
+				//
+				// Note: today the loop only ever transitions containsTarget
+				// false → true, so the snapshot is functionally redundant for
+				// the preconfirmed==true case (containsTarget is already true).
+				// We keep the snapshot + the `preconfirmed ||` clauses below
+				// as a structural invariant: future edits that flip
+				// containsTarget back to false inside the loop (e.g. an
+				// "exclude if last hop doesn't match" tweak) would otherwise
+				// silently lose the SQL/index confirmation. The snapshot is
+				// the documented contract.
+				preconfirmed := containsTarget
+				for i, hop := range hops {
+					resolved := resolveHop(hop)
+					entry := PathHopResp{Prefix: hop, Name: hop}
+					lowerHop := strings.ToLower(hop)
+					// #1352 guard helper. We treat as "unique/safe" when the
+					// hop's prefix candidate set has EXACTLY ONE member: no
+					// sibling collision, so the biased resolver had no choice
+					// to bias. len(pm.m[lowerHop]) == 0 is also accepted as
+					// safe-by-default in the resolvable arm because the
+					// resolver returned a non-nil candidate from somewhere
+					// (e.g. a full-pubkey hop longer than maxPrefixLen, or a
+					// hop indexed under a different prefix length); there's
+					// no collision to resolve away. In the unresolvable arm
+					// below, len==0 is the ONLY reachable case (resolveHop
+					// returns nil iff pm.m[lowerHop] is empty — see
+					// resolveWithContext priority chain), so the guard there
+					// is intentionally permissive on len==0 and the
+					// `preconfirmed ||` clause is the meaningful gate.
+					uniquePrefix := len(pm.m[lowerHop]) <= 1
+					if resolved != nil {
+						entry.Name = resolved.Name
+						entry.Pubkey = resolved.PublicKey
+						if resolved.HasGPS {
+							entry.Lat = resolved.Lat
+							entry.Lon = resolved.Lon
+						}
+						sigParts[i] = resolved.PublicKey
+						if strings.ToLower(resolved.PublicKey) == lowerPK {
+							// #1352: only attribute when unambiguous OR
+							// already pre-confirmed via SQL/full-key index.
+							if preconfirmed || uniquePrefix {
+								containsTarget = true
+							}
+						}
+					} else {
+						sigParts[i] = hop
+						// Unresolvable hop: keep conservative if prefix could
+						// be the target AND there's no sibling collision.
+						// If multiple candidates share this prefix, attribution
+						// is ambiguous — don't claim membership without SQL
+						// confirmation (#1352). See comment on uniquePrefix
+						// above re: why len==0 is treated as safe here.
+						if strings.HasPrefix(lowerPK, lowerHop) {
+							if preconfirmed || uniquePrefix {
+								containsTarget = true
+							}
 						}
 					}
-				} else {
-					sigParts[i] = hop
-					// Unresolvable hop: keep conservative if prefix could
-					// be the target AND there's no sibling collision.
-					// If multiple candidates share this prefix, attribution
-					// is ambiguous — don't claim membership without SQL
-					// confirmation (#1352). See comment on uniquePrefix
-					// above re: why len==0 is treated as safe here.
-					if strings.HasPrefix(lowerPK, lowerHop) {
-						if preconfirmed || uniquePrefix {
-							containsTarget = true
-						}
-					}
+					resolvedHops[i] = entry
 				}
-				resolvedHops[i] = entry
+			}
+
+			if !containsTarget {
+				continue
+			}
+			totalTransmissions++
+
+			sig := strings.Join(sigParts, "→")
+			agg := pathGroups[sig]
+			if agg == nil {
+				pathGroups[sig] = &pathAgg{
+					Hops:       resolvedHops,
+					Count:      1,
+					LastSeen:   tx.FirstSeen,
+					SampleHash: tx.Hash,
+				}
+				continue
+			}
+			agg.Count++
+			if tx.FirstSeen > agg.LastSeen {
+				agg.LastSeen = tx.FirstSeen
+				agg.SampleHash = tx.Hash
 			}
 		}
-
-		if !containsTarget {
-			continue
-		}
-		totalTransmissions++
-
-		sig := strings.Join(sigParts, "→")
-		agg := pathGroups[sig]
-		if agg == nil {
-			pathGroups[sig] = &pathAgg{
-				Hops:       resolvedHops,
-				Count:      1,
-				LastSeen:   tx.FirstSeen,
-				SampleHash: tx.Hash,
-			}
-			continue
-		}
-		agg.Count++
-		if tx.FirstSeen > agg.LastSeen {
-			agg.LastSeen = tx.FirstSeen
-			agg.SampleHash = tx.Hash
-		}
-	}
-	s.store.mu.RUnlock()
+	}()
 
 	paths := make([]PathEntryResp, 0, len(pathGroups))
 	for _, agg := range pathGroups {
@@ -3220,26 +3230,30 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	// Single snapshot under RLock (#1481 P0-2), then five composable helpers
 	// off the snapshot. No behavior change; JSON output is byte-identical.
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-	s.store.mu.RLock()
-	obsList := s.store.byObserver[id]
-	obsSnapshot := make([]*StoreObs, len(obsList))
-	copy(obsSnapshot, obsList)
-	// #1830: also resolve each referenced transmission's *StoreTx under
-	// this same RLock. s.store.byTxID is guarded by s.store.mu (writes
-	// from ingest/eviction); reading it after RUnlock — as the loop below
-	// used to via s.store.byTxID[...] and enrichObs() — races with those
-	// writers. Keyed by TransmissionID (not by observation index) since
-	// multiple observations can share one transmission.
-	// #2237: the values are copies (txAnalyticsFields), since the
-	// content-hash migration and the rewrite feed change tx.Hash and
-	// tx.DecodedJSON under the lock while the helpers below run without it.
-	txByID := make(map[int]*StoreTx, len(obsSnapshot))
-	for _, obs := range obsSnapshot {
-		if _, ok := txByID[obs.TransmissionID]; !ok {
-			txByID[obs.TransmissionID] = txAnalyticsFields(s.store.byTxID[obs.TransmissionID])
+	var obsSnapshot []*StoreObs
+	var txByID map[int]*StoreTx
+	func() {
+		s.store.mu.RLock()
+		defer s.store.mu.RUnlock()
+		obsList := s.store.byObserver[id]
+		obsSnapshot = make([]*StoreObs, len(obsList))
+		copy(obsSnapshot, obsList)
+		// #1830: also resolve each referenced transmission's *StoreTx under
+		// this same RLock. s.store.byTxID is guarded by s.store.mu (writes
+		// from ingest/eviction); reading it after RUnlock — as the loop below
+		// used to via s.store.byTxID[...] and enrichObs() — races with those
+		// writers. Keyed by TransmissionID (not by observation index) since
+		// multiple observations can share one transmission.
+		// #2237: the values are copies (txAnalyticsFields), since the
+		// content-hash migration and the rewrite feed change tx.Hash and
+		// tx.DecodedJSON under the lock while the helpers below run without it.
+		txByID = make(map[int]*StoreTx, len(obsSnapshot))
+		for _, obs := range obsSnapshot {
+			if _, ok := txByID[obs.TransmissionID]; !ok {
+				txByID[obs.TransmissionID] = txAnalyticsFields(s.store.byTxID[obs.TransmissionID])
+			}
 		}
-	}
-	s.store.mu.RUnlock()
+	}()
 	filtered := make([]*StoreObs, 0, len(obsSnapshot))
 	for _, obs := range obsSnapshot {
 		t, ok := obs.ParsedTime()
@@ -3450,28 +3464,30 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 
 	if s.store != nil {
 		// Use in-memory store (matches Node.js pktStore.packets approach)
-		s.store.mu.RLock()
 		byType := map[string][]*StoreTx{}
-		for _, tx := range s.store.packets {
-			if tx.RawHex == "" {
-				continue
-			}
-			typeName := "UNKNOWN"
-			if tx.DecodedJSON != "" {
-				if d := tx.ParsedDecoded(); d != nil {
-					if t, ok := d["type"].(string); ok && t != "" {
-						typeName = t
+		func() {
+			s.store.mu.RLock()
+			defer s.store.mu.RUnlock()
+			for _, tx := range s.store.packets {
+				if tx.RawHex == "" {
+					continue
+				}
+				typeName := "UNKNOWN"
+				if tx.DecodedJSON != "" {
+					if d := tx.ParsedDecoded(); d != nil {
+						if t, ok := d["type"].(string); ok && t != "" {
+							typeName = t
+						}
 					}
 				}
-			}
-			if typeName == "UNKNOWN" && tx.PayloadType != nil {
-				if name, ok := payloadTypeNames[*tx.PayloadType]; ok {
-					typeName = name
+				if typeName == "UNKNOWN" && tx.PayloadType != nil {
+					if name, ok := payloadTypeNames[*tx.PayloadType]; ok {
+						typeName = name
+					}
 				}
+				byType[typeName] = append(byType[typeName], tx)
 			}
-			byType[typeName] = append(byType[typeName], tx)
-		}
-		s.store.mu.RUnlock()
+		}()
 
 		// RawHex never changes once a tx is in the store, so the sort runs
 		// outside the lock.
@@ -3489,28 +3505,30 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 
 		// Ingest and the rewrite feed change the picked packets' path,
 		// observer, count and decoded JSON under s.store.mu (#2237).
-		s.store.mu.RLock()
-		for typeName, picks := range byType {
-			picked := make([]AudioLabPacket, 0, len(picks))
-			for _, tx := range picks {
-				pt := 0
-				if tx.PayloadType != nil {
-					pt = *tx.PayloadType
+		func() {
+			s.store.mu.RLock()
+			defer s.store.mu.RUnlock()
+			for typeName, picks := range byType {
+				picked := make([]AudioLabPacket, 0, len(picks))
+				for _, tx := range picks {
+					pt := 0
+					if tx.PayloadType != nil {
+						pt = *tx.PayloadType
+					}
+					picked = append(picked, AudioLabPacket{
+						Hash:             strOrNil(tx.Hash),
+						RawHex:           strOrNil(tx.RawHex),
+						DecodedJSON:      strOrNil(tx.DecodedJSON),
+						ObservationCount: max(tx.ObservationCount, 1),
+						PayloadType:      pt,
+						PathJSON:         strOrNil(tx.PathJSON),
+						ObserverID:       strOrNil(tx.ObserverID),
+						Timestamp:        strOrNil(tx.FirstSeen),
+					})
 				}
-				picked = append(picked, AudioLabPacket{
-					Hash:             strOrNil(tx.Hash),
-					RawHex:           strOrNil(tx.RawHex),
-					DecodedJSON:      strOrNil(tx.DecodedJSON),
-					ObservationCount: max(tx.ObservationCount, 1),
-					PayloadType:      pt,
-					PathJSON:         strOrNil(tx.PathJSON),
-					ObserverID:       strOrNil(tx.ObserverID),
-					Timestamp:        strOrNil(tx.FirstSeen),
-				})
+				buckets[typeName] = picked
 			}
-			buckets[typeName] = picked
-		}
-		s.store.mu.RUnlock()
+		}()
 	}
 
 	writeJSON(w, AudioLabBucketsResponse{Buckets: buckets})
