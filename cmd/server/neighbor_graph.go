@@ -285,12 +285,15 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 		tx           *StoreTx
 		observations []*StoreObs
 	}
-	store.mu.RLock()
-	packets := make([]graphTx, len(store.packets))
-	for i, tx := range store.packets {
-		packets[i] = graphTx{tx: tx, observations: tx.Observations}
-	}
-	store.mu.RUnlock()
+	var packets []graphTx
+	func() {
+		store.mu.RLock()
+		defer store.mu.RUnlock()
+		packets = make([]graphTx, len(store.packets))
+		for i, tx := range store.packets {
+			packets[i] = graphTx{tx: tx, observations: tx.Observations}
+		}
+	}()
 
 	// Build prefix map for candidate resolution.
 	// Use cached nodes+PM (avoids DB call if cache is fresh).

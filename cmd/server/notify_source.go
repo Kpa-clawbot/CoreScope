@@ -180,15 +180,18 @@ func (db *DB) NotifyNodes(pubkeys []string, withForeign bool) (map[string]notify
 // happens after the lock is released.
 func (s *PacketStore) LastHeardMap(pubkeys []string) (map[string]time.Time, time.Duration) {
 	latest := make(map[string]string, len(pubkeys))
-	s.mu.RLock()
-	locked := time.Now()
-	for _, pk := range pubkeys {
-		if ts := s.certainHeard[pk]; ts != "" {
-			latest[pk] = ts
+	var held time.Duration
+	func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		locked := time.Now()
+		for _, pk := range pubkeys {
+			if ts := s.certainHeard[pk]; ts != "" {
+				latest[pk] = ts
+			}
 		}
-	}
-	held := time.Since(locked)
-	s.mu.RUnlock()
+		held = time.Since(locked)
+	}()
 	out := make(map[string]time.Time, len(latest))
 	for pk, ts := range latest {
 		if t, ok := parseRelayTS(ts); ok {

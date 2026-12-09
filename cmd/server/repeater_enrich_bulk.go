@@ -73,40 +73,44 @@ func (s *PacketStore) snapshotPathHopIndexLocked() map[string][]*StoreTx {
 // entries). Snapshot memory: one pointer per bucket entry, plus a map entry
 // per key; both are bounded by the same eviction policy as byPathHop itself.
 func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[string]RepeaterRelayInfo {
-	s.mu.RLock()
-
-	// Own the bucket arrays before releasing the lock for aggregation.
-	// The result represents this snapshot even if eviction removes its txs
-	// while aggregation runs; the next recomputer pass picks up that change.
-	snap := s.snapshotPathHopIndexLocked()
-
-	// Build a tx-id-keyed pre-parsed cache so the inner loop doesn't
-	// re-parse the same FirstSeen N times when the same tx is indexed
-	// under multiple hop keys (very common — every hop on a path indexes
-	// the tx).
 	type parsedTx struct {
 		t  time.Time
 		ok bool
 		pt int
 	}
-	parseCache := make(map[int]parsedTx, 1<<14)
-	for _, list := range snap {
-		for _, tx := range list {
-			if tx == nil {
-				continue
+	var snap map[string][]*StoreTx
+	var parseCache map[int]parsedTx
+	func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		// Own the bucket arrays before releasing the lock for aggregation.
+		// The result represents this snapshot even if eviction removes its txs
+		// while aggregation runs; the next recomputer pass picks up that change.
+		snap = s.snapshotPathHopIndexLocked()
+
+		// Build a tx-id-keyed pre-parsed cache so the inner loop doesn't
+		// re-parse the same FirstSeen N times when the same tx is indexed
+		// under multiple hop keys (very common — every hop on a path indexes
+		// the tx).
+		parseCache = make(map[int]parsedTx, 1<<14)
+		for _, list := range snap {
+			for _, tx := range list {
+				if tx == nil {
+					continue
+				}
+				if _, ok := parseCache[tx.ID]; ok {
+					continue
+				}
+				pt := -1
+				if tx.PayloadType != nil {
+					pt = *tx.PayloadType
+				}
+				t, ok := parseRelayTS(tx.FirstSeen)
+				parseCache[tx.ID] = parsedTx{t: t, ok: ok, pt: pt}
 			}
-			if _, ok := parseCache[tx.ID]; ok {
-				continue
-			}
-			pt := -1
-			if tx.PayloadType != nil {
-				pt = *tx.PayloadType
-			}
-			t, ok := parseRelayTS(tx.FirstSeen)
-			parseCache[tx.ID] = parsedTx{t: t, ok: ok, pt: pt}
 		}
-	}
-	s.mu.RUnlock()
+	}()
 
 	now := time.Now().UTC()
 	cutoff1h := now.Add(-1 * time.Hour)

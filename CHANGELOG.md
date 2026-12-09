@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.20.1] - 2026-12-09
+
+See [docs/release-notes/v3.20.1.md](docs/release-notes/v3.20.1.md) for the full notes. 6 commits since v3.20.0: 5 fix, 1 docs. Security release.
+
+### Highlights
+- **One unauthenticated request with a negative `offset` could freeze the server until a restart** (v3.15.0 to v3.20.0) - fixed; reported privately by inwmesh-dev. **Upgrade every public instance.**
+- **A panic can no longer leave the packet-store lock held** - 29 request regions release it by `defer`, and five background recomputers log the panics they recover.
+
 ## [3.20.0] - 2026-12-08
 
 See [docs/release-notes/v3.20.0.md](docs/release-notes/v3.20.0.md) for the full notes. 72 commits since v3.19.0: 38 fix, 16 feat, 6 perf, 6 docs, 4 test, 1 ci, 1 refactor.
