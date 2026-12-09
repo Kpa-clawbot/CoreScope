@@ -245,6 +245,8 @@ function deferred() {
     win.truncate = (s) => s;
     win.onWS = () => {}; win.offWS = () => {};
     win.debouncedOnWS = (fn) => fn;
+    // app.js's createThrottledRefresher: map.js only needs the handle; teardown cancels it.
+    win.createThrottledRefresher = () => ({ request() {}, onVisible() {}, cancel() {} });
     win.CLIENT_TTL = { nodeList: 0, observers: 0, analyticsRF: 0 };
     win.AreaFilter = { init() {}, onChange() {}, offChange() {}, areaQueryString: () => '' };
     win.api = opts.api || ((p) => Promise.resolve(p === '/observers' ? { observers: [] } : {}));
@@ -365,6 +367,8 @@ function deferred() {
     win.timeAgo = () => 'now';
     win.onWS = () => {}; win.offWS = () => {}; win.connectWS = () => {};
     win.debouncedOnWS = (fn) => fn;
+    // app.js's createThrottledRefresher: map.js only needs the handle; teardown cancels it.
+    win.createThrottledRefresher = () => ({ request() {}, onVisible() {}, cancel() {} });
     win.api = () => Promise.resolve({});
     win.invalidateApiCache = () => {};
     win.HopResolver = { init() {}, resolve: () => ({}), ready: () => false, setAffinity() {} };
