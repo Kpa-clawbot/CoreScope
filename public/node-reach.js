@@ -122,13 +122,28 @@
       '<span class="nq-scope-src" title="Inferred from the transport scope of observed adverts, not read back off the node."> observed</span></div>';
   }
 
-  function headerHtml(n, nodeName, days) {
+  // Prefix-length wording follows pathTrust.minHashBytesForMapping, reported
+  // by the server as min_prefix_bytes (1 = every length).
+  function prefixRangeText(minBytes) {
+    var m = Number(minBytes);
+    if (!(m >= 2)) return '1, 2 or 3 bytes';
+    return m >= 3 ? '3 bytes' : '2 or 3 bytes';
+  }
+
+  // Empty-state wording for the same setting: "1–3 byte", "2–3 byte" or "3-byte".
+  function uniquePrefixText(minBytes) {
+    var m = Number(minBytes);
+    if (!(m >= 2)) return '1–3 byte';
+    return m >= 3 ? '3-byte' : '2–3 byte';
+  }
+
+  function headerHtml(n, nodeName, days, minBytes) {
     return '<div class="nq-head">' +
       '<a class="nq-back" href="#/nodes/' + encodeURIComponent(n.pubkey) + '" aria-label="Back to ' + nodeName + ' detail">← Back to ' + nodeName + '</a>' +
       '<h2 class="nq-title">' + nodeName + ' — Reach</h2>' +
       '<div class="nq-sub">' + escapeHtml(n.role || 'Unknown role') + ' · two-way RF link reach</div>' +
       scopeLineHtml(n) +
-      '<div class="nq-note">Reach uses path prefixes of 1, 2 or 3 bytes. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
+      '<div class="nq-note">Reach uses path prefixes of ' + prefixRangeText(minBytes) + '. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
       '</div></div>';
@@ -212,14 +227,14 @@
     if (!d.reliable_tokens || d.reliable_tokens.length === 0) {
       // nodeName is already escaped; build then assign (keeps it off the
       // innerHTML line for the XSS-sink gate, like statsHtml below).
-      var emptyHtml = '<div id="nq-report">' + headerHtml(n, nodeName, days) +
-        '<div class="nq-msg">This node has no unique 1–3 byte prefix, so it cannot be reliably identified in paths — no link data available.</div></div>';
+      var emptyHtml = '<div id="nq-report">' + headerHtml(n, nodeName, days, d.min_prefix_bytes) +
+        '<div class="nq-msg">This node has no unique ' + uniquePrefixText(d.min_prefix_bytes) + ' prefix, so it cannot be reliably identified in paths — no link data available.</div></div>';
       container.innerHTML = emptyHtml;
       wireTimeRange(container, pubkey);
       return;
     }
 
-    var statsHtml = headerHtml(n, nodeName, days) +
+    var statsHtml = headerHtml(n, nodeName, days, d.min_prefix_bytes) +
       '<div class="nq-body">' +
       '<div class="nq-group-h">Network position (all-time)</div>' +
       '<div class="analytics-stats">' +
@@ -352,7 +367,7 @@
     // builder (#1356/#1933).
     window.__meshcoreReachInternals = {
       scopeLineHtml: scopeLineHtml, rankValueHtml: rankValueHtml,
-      reachRetryDelayMs: reachRetryDelayMs, farthestLinkDistanceKm: farthestLinkDistanceKm
+      reachRetryDelayMs: reachRetryDelayMs, prefixRangeText: prefixRangeText, uniquePrefixText: uniquePrefixText, farthestLinkDistanceKm: farthestLinkDistanceKm
     };
   }
 
