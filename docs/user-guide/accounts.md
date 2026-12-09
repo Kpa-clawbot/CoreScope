@@ -582,6 +582,16 @@ notifier check. Remove the override and restart when testing is finished.
 }
 ```
 
+**See how push is used**
+
+While connected, the Mobile push card shows how many users have a device
+linked for alerts and how many devices that is, the alerts sent to the relay
+in the last 30 days (and any that failed), the alerts waiting, and when the
+last one was sent. A device link lasts 30 days, and the mobile app renews it
+when its user opens their account in the app; the card notes links that end
+within 7 days. More than 10% failed alerts points to a relay problem: look
+for `drop push deliver` in the server log.
+
 **Pause or resume delivery**
 
 Open **Admin → Notifications → Mobile push** and click **Pause delivery**.

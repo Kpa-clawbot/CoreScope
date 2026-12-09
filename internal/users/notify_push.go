@@ -427,6 +427,68 @@ func (s *Store) CompletePushJob(id int64) error {
 	return err
 }
 
+// pushSentRetention keeps the sent log a little past the 30-day window.
+const pushSentRetention = 32 * 24 * time.Hour
+
+// CompletePushDelivery removes a finished delivery job and logs whether the
+// relay took it, for the admin push status.
+func (s *Store) CompletePushDelivery(id int64, analyzerID string, delivered bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM notification_push_jobs WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		now := s.now()
+		if _, err := tx.Exec(`INSERT INTO notification_push_sent (analyzer_id, sent_at, delivered) VALUES (?, ?, ?)`,
+			analyzerID, unix(now), delivered); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM notification_push_sent WHERE sent_at < ?`, unix(now.Add(-pushSentRetention))); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// PushSummary describes an analyzer's mobile push use for admins.
+type PushSummary struct {
+	Users        int        // active users with at least one live device link
+	Devices      int        // live device links
+	ExpiringSoon int        // live links that end within the soon window unless the app renews them
+	Queued       int        // unexpired alerts waiting to go to the relay
+	Delivered    int        // alerts the relay took since the given time
+	Failed       int        // alerts dropped after errors since the given time
+	LastSent     *time.Time // newest alert the relay took in the kept log (about 32 days)
+}
+
+// PushSummaryFor counts analyzerID's push users, links, queue and deliveries
+// since since. It reads no device or subscription identifiers.
+func (s *Store) PushSummaryFor(analyzerID string, since time.Time, soon time.Duration) (PushSummary, error) {
+	var p PushSummary
+	var last sql.NullInt64
+	now := unix(s.now())
+	const live = `FROM notification_push_bindings b JOIN users u ON u.id = b.user_id AND u.status = 'active'
+		WHERE b.analyzer_id = ? AND b.expires_at > ?`
+	err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(DISTINCT b.user_id) `+live+`),
+		(SELECT COUNT(*) `+live+`),
+		(SELECT COUNT(*) `+live+` AND b.expires_at <= ?),
+		(SELECT COUNT(*) FROM notification_push_jobs WHERE analyzer_id = ? AND operation = 'deliver' AND expires_at > ?),
+		(SELECT COUNT(*) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1 AND sent_at >= ?),
+		(SELECT COUNT(*) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 0 AND sent_at >= ?),
+		(SELECT MAX(sent_at) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1)`,
+		analyzerID, now, analyzerID, now, analyzerID, now, now+int64(soon/time.Second),
+		analyzerID, now, analyzerID, unix(since), analyzerID, unix(since), analyzerID).
+		Scan(&p.Users, &p.Devices, &p.ExpiringSoon, &p.Queued, &p.Delivered, &p.Failed, &last)
+	p.LastSent = fromNullUnix(last)
+	return p, err
+}
+
 func (s *Store) RetryPushJob(id int64, next time.Time) error {
 	_, err := s.db.Exec(`UPDATE notification_push_jobs SET next_at = ?, attempts = attempts + 1 WHERE id = ?`, unix(next), id)
 	return err

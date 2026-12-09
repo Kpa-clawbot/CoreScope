@@ -328,6 +328,17 @@ var migrations = [][]string{
 			PRIMARY KEY (pubkey, requester_user_id)
 		)`,
 	},
+	// v15: a log of finished push deliveries, kept about 32 days, so admins
+	// see how many alerts the relay took and how many were dropped. It holds
+	// no user, device or node.
+	{
+		`CREATE TABLE notification_push_sent (
+			analyzer_id TEXT NOT NULL,
+			sent_at INTEGER NOT NULL,
+			delivered INTEGER NOT NULL
+		)`,
+		`CREATE INDEX notification_push_sent_at ON notification_push_sent(analyzer_id, sent_at)`,
+	},
 }
 
 func (s *Store) migrate() error {

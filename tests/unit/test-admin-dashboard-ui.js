@@ -480,6 +480,38 @@ test('failed disconnect reloads the pending state and offers retry without Resum
   assert(container.innerHTML.includes('>Enable</button>'), container.innerHTML);
 });
 
+test('Mobile push card: connected usage counts, escaped, with expiry and failure notes', async () => {
+  const env = loadNotifications(() => OK({ state: 'connected', relayOrigin: 'https://push.nodescope.app',
+    usage: { users: 2, devices: 3, expiringSoon: 1, queued: '<img>', sent30d: 8, failed30d: 2, lastSentAt: '<img src=x>' } }));
+  const container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  const html = container.innerHTML;
+  assert(html.includes('<dt>Users</dt><dd>2</dd>'), html);
+  assert(html.includes('<dt>Devices</dt><dd>3</dd>'), html);
+  assert(html.includes('<dt>Sent (30 days)</dt><dd>8 · 2 failed</dd>'), html);
+  assert(html.includes('<dt>Waiting</dt><dd>0</dd>'), 'non-numbers render as 0: ' + html);
+  assert(html.includes('<dt>Last sent</dt><dd>&lt;img src=x&gt;</dd>'), html);
+  assert(html.includes('1 device link ends within 7 days'), html);
+  assert(html.includes('Over 10% of alerts'), html);
+  assert(!html.includes('<img'), html);
+});
+
+test('Mobile push card: no usage block when not connected, quiet when healthy', async () => {
+  let env = loadNotifications(() => OK({ state: 'available', usage: { users: 5 } }));
+  let container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  assert(!container.innerHTML.includes('<dt>Devices</dt>'), container.innerHTML);
+  env = loadNotifications(() => OK({ state: 'connected', usage: { users: 1, devices: 1, sent30d: 40, failed30d: 1 } }));
+  container = env.dom.mk('c');
+  env.ctx.CSAdminNotifications.mount(container);
+  await tick();
+  const html = container.innerHTML;
+  assert(html.includes('<dt>Last sent</dt><dd>Not in the last 30 days</dd>'), html);
+  assert(!html.includes('device link') && !html.includes('Over 10%'), html);
+});
+
 test('Pushover card: configured status with escaped-safe numbers, no controls', async () => {
   const calls = [];
   const env = loadNotifications(() => OK({ state: 'connected', relayOrigin: 'https://push.nodescope.app' }), {}, () => {

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/meshcore-analyzer/users"
@@ -136,6 +137,18 @@ type relayEnrollmentStatus struct {
 	AnalyzerID        string        `json:"analyzerId,omitempty"`
 	Paused            bool          `json:"paused,omitempty"`
 	DisconnectPending bool          `json:"disconnectPending,omitempty"`
+	Usage             *pushUsage    `json:"usage,omitempty"`
+}
+
+// pushUsage is how this analyzer's users use mobile push: counts only.
+type pushUsage struct {
+	Users        int     `json:"users"`
+	Devices      int     `json:"devices"`
+	ExpiringSoon int     `json:"expiringSoon"`
+	Queued       int     `json:"queued"`
+	Sent30d      int     `json:"sent30d"`
+	Failed30d    int     `json:"failed30d"`
+	LastSentAt   *string `json:"lastSentAt,omitempty"`
 }
 
 func relayPublicOrigin(base *url.URL) string {
@@ -168,6 +181,12 @@ func (a *authService) relayEnrollmentStatus() relayEnrollmentStatus {
 		status.OriginLocked = false
 		status.Paused = a.relayDeliveryPaused()
 		status.DisconnectPending = a.relayDisconnectPending()
+		if sum, err := a.st.PushSummaryFor(settings.relayAnalyzerID, a.now().Add(-30*24*time.Hour), 7*24*time.Hour); err != nil {
+			log.Printf("[notify] push admin usage: %v", err)
+		} else {
+			status.Usage = &pushUsage{Users: sum.Users, Devices: sum.Devices, ExpiringSoon: sum.ExpiringSoon, Queued: sum.Queued,
+				Sent30d: sum.Delivered, Failed30d: sum.Failed, LastSentAt: rfc3339Ptr(sum.LastSent)}
+		}
 	case status.PublicOrigin == "":
 		status.State = "unavailable"
 	default:
