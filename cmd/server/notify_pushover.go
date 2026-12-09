@@ -86,7 +86,7 @@ func resolvePushover(c *PushoverConfig, getenv func(string) string) (*pushoverSe
 	var title *string
 	if c.Title != nil {
 		t := strings.TrimSpace(*c.Title)
-		if utf8.RuneCountInString(t) > pushoverMaxTitle || strings.ContainsFunc(t, unicode.IsControl) {
+		if utf8.RuneCountInString(t) > pushoverMaxTitle || strings.ContainsFunc(t, titleLineBreak) {
 			return nil, fmt.Errorf("userManagement.notifications.pushover.title must be one line of at most %d characters", pushoverMaxTitle)
 		}
 		title = &t
@@ -205,6 +205,12 @@ func truncateRunes(s string, n int) string {
 
 // pushoverTitle is the configured message title, or the instance's host
 // name when none is configured.
+// titleLineBreak reports characters that would split a title over lines:
+// control characters and the Unicode line and paragraph separators.
+func titleLineBreak(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
+}
+
 func (a *authService) pushoverTitle() string {
 	if ps := a.set.notify.pushover; ps != nil && ps.title != nil {
 		return *ps.title
