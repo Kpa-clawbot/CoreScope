@@ -333,6 +333,7 @@ func (s *Store) PrunePushState(keepAnalyzerID string) (PushPruneCounts, error) {
 		{`DELETE FROM notification_push_bindings` + predicate, &counts.Bindings},
 		// Discard revocations queued by the binding trigger for retired analyzers.
 		{deleteJobs, nil},
+		{`DELETE FROM notification_push_sent` + predicate, nil},
 	} {
 		result, err := tx.Exec(step.query, keepAnalyzerID, keepAnalyzerID)
 		if err != nil {
@@ -402,6 +403,9 @@ func (s *Store) prunePushWork(now time.Time) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`DELETE FROM notification_push_sent WHERE sent_at < ?`, unix(now.Add(-pushSentRetention))); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -427,11 +431,13 @@ func (s *Store) CompletePushJob(id int64) error {
 	return err
 }
 
-// pushSentRetention keeps the sent log a little past the 30-day window.
+// pushSentRetention keeps the delivery log a little past the 30-day window.
+// prunePushWork removes older rows.
 const pushSentRetention = 32 * 24 * time.Hour
 
 // CompletePushDelivery removes a finished delivery job and logs whether the
-// relay took it, for the admin push status.
+// relay took it, for the admin push status. A job goes to one device, so the
+// log counts deliveries, not alerts.
 func (s *Store) CompletePushDelivery(id int64, analyzerID string, delivered bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -448,9 +454,6 @@ func (s *Store) CompletePushDelivery(id int64, analyzerID string, delivered bool
 			analyzerID, unix(now), delivered); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM notification_push_sent WHERE sent_at < ?`, unix(now.Add(-pushSentRetention))); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
@@ -461,9 +464,9 @@ type PushSummary struct {
 	Devices      int        // live device links
 	ExpiringSoon int        // live links that end within the soon window unless the app renews them
 	Queued       int        // unexpired alerts waiting to go to the relay
-	Delivered    int        // alerts the relay took since the given time
-	Failed       int        // alerts dropped after errors since the given time
-	LastSent     *time.Time // newest alert the relay took in the kept log (about 32 days)
+	Delivered    int        // deliveries (one per device) the relay took since the given time
+	Failed       int        // deliveries dropped after errors since the given time
+	LastSent     *time.Time // newest delivery the relay took since the given time
 }
 
 // PushSummaryFor counts analyzerID's push users, links, queue and deliveries
@@ -481,9 +484,9 @@ func (s *Store) PushSummaryFor(analyzerID string, since time.Time, soon time.Dur
 		(SELECT COUNT(*) FROM notification_push_jobs WHERE analyzer_id = ? AND operation = 'deliver' AND expires_at > ?),
 		(SELECT COUNT(*) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1 AND sent_at >= ?),
 		(SELECT COUNT(*) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 0 AND sent_at >= ?),
-		(SELECT MAX(sent_at) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1)`,
+		(SELECT MAX(sent_at) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1 AND sent_at >= ?)`,
 		analyzerID, now, analyzerID, now, analyzerID, now, now+int64(soon/time.Second),
-		analyzerID, now, analyzerID, unix(since), analyzerID, unix(since), analyzerID).
+		analyzerID, now, analyzerID, unix(since), analyzerID, unix(since), analyzerID, unix(since)).
 		Scan(&p.Users, &p.Devices, &p.ExpiringSoon, &p.Queued, &p.Delivered, &p.Failed, &last)
 	p.LastSent = fromNullUnix(last)
 	return p, err

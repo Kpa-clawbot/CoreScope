@@ -135,23 +135,24 @@
     }
 
     // Counts only: how many users and devices get push alerts from this
-    // analyzer, and how the relay has been taking them.
+    // analyzer, and how the relay has been taking them. Sent and failed
+    // count deliveries, one per device, not alerts.
     function pushUsage(u) {
       var n = function (v) { return Number(v) || 0; };
       var html = '<dl class="admin-notification-details">' +
         '<div><dt>Users</dt><dd>' + n(u.users) + '</dd></div>' +
         '<div><dt>Devices</dt><dd>' + n(u.devices) + '</dd></div>' +
-        '<div><dt>Sent (30 days)</dt><dd>' + n(u.sent30d) +
+        '<div><dt>Deliveries (30 days)</dt><dd>' + n(u.sent30d) +
           (n(u.failed30d) ? ' · ' + n(u.failed30d) + ' failed' : '') + '</dd></div>' +
         '<div><dt>Waiting</dt><dd>' + n(u.queued) + '</dd></div>' +
-        '<div><dt>Last sent</dt><dd>' + escapeHtml(lastSent(u.lastSentAt)) + '</dd></div>' +
+        '<div><dt>Last delivery</dt><dd>' + escapeHtml(lastSent(u.lastSentAt)) + '</dd></div>' +
         '</dl>';
       if (n(u.expiringSoon)) {
         html += '<p class="admin-notification-description">' + n(u.expiringSoon) + (n(u.expiringSoon) === 1 ? ' device link ends' : ' device links end') +
           ' within 7 days. The mobile app renews a link when its user opens their account in the app.</p>';
       }
-      if (n(u.failed30d) && n(u.failed30d) * 10 >= n(u.sent30d) + n(u.failed30d)) {
-        html += '<p class="admin-notification-description" role="status">Over 10% of alerts in the last 30 days could not be delivered to the relay. ' +
+      if (n(u.failed30d) * 10 > n(u.sent30d) + n(u.failed30d)) {
+        html += '<p class="admin-notification-description" role="status">Over 10% of deliveries in the last 30 days could not be sent to the relay. ' +
           'Check the server log for <code>drop push deliver</code>.</p>';
       }
       return html;

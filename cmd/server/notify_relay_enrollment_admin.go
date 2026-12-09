@@ -141,6 +141,7 @@ type relayEnrollmentStatus struct {
 }
 
 // pushUsage is how this analyzer's users use mobile push: counts only.
+// Sent30d and Failed30d count deliveries, one per device, not alerts.
 type pushUsage struct {
 	Users        int     `json:"users"`
 	Devices      int     `json:"devices"`

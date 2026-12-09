@@ -339,3 +339,122 @@ func TestNotifierQueuesAndRetriesPushWithEmailOff(t *testing.T) {
 		t.Fatalf("accepted delivery left %d jobs: %v", len(jobs), err)
 	}
 }
+
+// pushDispatchFixture enrolls one watcher with a device link at a fake relay
+// that answers deliveries with deliverStatus and revokes with 204. It returns
+// the method and path of each relay request.
+func pushDispatchFixture(t *testing.T, deliverStatus int) (*notifyFixture, *client, chan string) {
+	t.Helper()
+	requests := make(chan string, 10)
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.URL.Path
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/deliveries":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(deliverStatus)
+			if deliverStatus == http.StatusAccepted {
+				_, _ = w.Write([]byte(`{"delivery_id":"delivery_test","status":"queued"}`))
+			}
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/subscriptions/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected relay request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(relay.Close)
+	settings := defaultNotifySettings()
+	var err error
+	settings.relay, err = newNotifyRelayClient(relay.URL, relay.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.relayAnalyzerID = "analyzer_test"
+	settings.relayCredential = "staging-credential"
+	f := newNotifyFixture(t, settings)
+	pat := f.watcher(t, "pat@example.org", "Pat", evPkA)
+	binding, err := f.st.StagePushBinding(settings.relayAnalyzerID, "installation_test", pat.me.ID, "binding_test", "proof_hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.ActivatePushBinding(binding, "subscription_test", f.clk.Now().Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	return f, pat, requests
+}
+
+// queueNotHeard queues one delivery: the watched node goes quiet.
+func queueNotHeard(t *testing.T, f *notifyFixture) {
+	t.Helper()
+	f.setNode(evPkA, "Alpha", "companion", time.Hour, nil)
+	f.tick()
+	f.clk.Advance(25 * time.Hour)
+	f.tick()
+	jobs, err := f.st.DuePushJobs("analyzer_test", f.clk.Now(), 25)
+	if err != nil || len(jobs) != 1 || jobs[0].Operation != "deliver" {
+		t.Fatalf("queued %+v, %v; want one delivery", jobs, err)
+	}
+}
+
+// TestDispatchLogsOnlyFinishedDeliveries pins which finished push jobs the
+// admin usage counts: deliveries the relay took or refused for good, not
+// revokes and not jobs that stopped being eligible.
+func TestDispatchLogsOnlyFinishedDeliveries(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		deliverStatus   int
+		setup           func(t *testing.T, f *notifyFixture, pat *client)
+		wantRequest     string
+		wantSent, wantF int
+	}{
+		{"accepted delivery is logged as sent", http.StatusAccepted,
+			func(t *testing.T, f *notifyFixture, _ *client) { queueNotHeard(t, f) },
+			"POST /v1/deliveries", 1, 0},
+		{"delivery the relay refuses for good is logged as failed", http.StatusBadRequest,
+			func(t *testing.T, f *notifyFixture, _ *client) { queueNotHeard(t, f) },
+			"POST /v1/deliveries", 0, 1},
+		{"revoke is not logged", http.StatusAccepted,
+			func(t *testing.T, f *notifyFixture, pat *client) {
+				if err := f.st.RevokePushBinding("analyzer_test", "installation_test", pat.me.ID); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"DELETE /v1/subscriptions/subscription_test", 0, 0},
+		// Removing the watch or the event deletes queued jobs by trigger, so a
+		// disabled account is the job that reaches dispatchJob but is not eligible.
+		{"delivery no longer eligible is not logged", http.StatusAccepted,
+			func(t *testing.T, f *notifyFixture, pat *client) {
+				queueNotHeard(t, f)
+				if err := f.st.SetStatus(pat.me.ID, users.StatusDisabled); err != nil {
+					t.Fatal(err)
+				}
+				if jobs, err := f.st.DuePushJobs("analyzer_test", f.clk.Now(), 25); err != nil || len(jobs) != 1 {
+					t.Fatalf("disabling the account removed the job (%d, %v): the case no longer reaches dispatchJob", len(jobs), err)
+				}
+			},
+			"", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, pat, requests := pushDispatchFixture(t, tc.deliverStatus)
+			tc.setup(t, f, pat)
+			if err := relayDest(f.n).dispatch(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for len(requests) > 0 {
+				got = append(got, <-requests)
+			}
+			if want := []string{tc.wantRequest}; tc.wantRequest == "" && len(got) != 0 ||
+				tc.wantRequest != "" && (len(got) != 1 || got[0] != want[0]) {
+				t.Fatalf("relay requests %q, want %q", got, tc.wantRequest)
+			}
+			if jobs, err := f.st.DuePushJobs("analyzer_test", f.clk.Now(), 25); err != nil || len(jobs) != 0 {
+				t.Fatalf("dispatch left %d jobs: %v", len(jobs), err)
+			}
+			sum, err := f.st.PushSummaryFor("analyzer_test", f.clk.Now().Add(-time.Hour), 7*24*time.Hour)
+			if err != nil || sum.Delivered != tc.wantSent || sum.Failed != tc.wantF {
+				t.Fatalf("logged %d sent, %d failed (%v); want %d, %d", sum.Delivered, sum.Failed, err, tc.wantSent, tc.wantF)
+			}
+		})
+	}
+}

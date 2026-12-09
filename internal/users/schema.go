@@ -328,16 +328,16 @@ var migrations = [][]string{
 			PRIMARY KEY (pubkey, requester_user_id)
 		)`,
 	},
-	// v15: a log of finished push deliveries, kept about 32 days, so admins
-	// see how many alerts the relay took and how many were dropped. It holds
-	// no user, device or node.
+	// v15: a log of finished push deliveries (one per device), kept about 32
+	// days, so admins see how many the relay took and how many were dropped.
+	// It holds no user, device or node. Indexed by time for the prune.
 	{
 		`CREATE TABLE notification_push_sent (
 			analyzer_id TEXT NOT NULL,
 			sent_at INTEGER NOT NULL,
 			delivered INTEGER NOT NULL
 		)`,
-		`CREATE INDEX notification_push_sent_at ON notification_push_sent(analyzer_id, sent_at)`,
+		`CREATE INDEX notification_push_sent_at ON notification_push_sent(sent_at)`,
 	},
 }
 

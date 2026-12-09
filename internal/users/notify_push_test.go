@@ -336,11 +336,30 @@ func TestPushSummaryCountsLinksQueueAndSends(t *testing.T) {
 	if other, _ := st.PushSummaryFor("other", clk.Now().Add(-time.Hour), 7*24*time.Hour); other != (PushSummary{}) {
 		t.Fatalf("another analyzer sees this one: %+v", other)
 	}
-	clk.Advance(33 * 24 * time.Hour)
-	if err := st.CompletePushDelivery(jobs[2].ID, "analyzer", true); err != nil {
+	if got, _ := st.PushSummaryFor("analyzer", clk.Now().Add(time.Second), 7*24*time.Hour); got.Delivered != 0 || got.LastSent != nil {
+		t.Fatalf("last sent ignores the window: %+v", got)
+	}
+
+	// Startup cleanup removes the log of a retired enrollment and keeps the current one.
+	if err := st.CompletePushDelivery(jobs[2].ID, "retired", true); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := st.PushSummaryFor("analyzer", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 1 || got.Failed != 0 {
-		t.Fatalf("old sends not pruned: %+v", got)
+	if _, err := st.PrunePushState("analyzer"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.PushSummaryFor("retired", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 0 {
+		t.Fatalf("retired log kept: %+v", got)
+	}
+	if got, _ := st.PushSummaryFor("analyzer", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 1 || got.Failed != 1 {
+		t.Fatalf("current log pruned: %+v", got)
+	}
+
+	// The periodic prune drops rows past the retention, with no new delivery.
+	clk.Advance(33 * 24 * time.Hour)
+	if _, err := st.DuePushJobs("analyzer", clk.Now(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.PushSummaryFor("analyzer", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 0 || got.Failed != 0 || got.LastSent != nil {
+		t.Fatalf("old deliveries not pruned: %+v", got)
 	}
 }
