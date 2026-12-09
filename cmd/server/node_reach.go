@@ -329,6 +329,7 @@ type NodeReachResponse struct {
 	Node            NodeReachInfo       `json:"node"`
 	Window          NodeReachWindow     `json:"window"`
 	ReliableTokens  []string            `json:"reliable_tokens"`
+	MinPrefixBytes  int                 `json:"min_prefix_bytes"`
 	Importance      NodeReachImportance `json:"importance"`
 	DirectObservers []NodeReachObserver `json:"direct_observers"`
 	Links           []NodeReachLink     `json:"links"`
@@ -607,6 +608,16 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 	w.Write(raw)
 }
 
+// reachMinPrefixBytes is the shortest hop prefix the prefix map accepts as
+// evidence (pathTrust.minHashBytesForMapping): the threshold reliableTokens
+// and the resolver applied, reported so the page can say which lengths count.
+func reachMinPrefixBytes(pm *prefixMap) int {
+	if pm == nil {
+		return packetpath.DefaultMinHashBytesForMapping
+	}
+	return pm.trust.MinHashBytesOrDefault()
+}
+
 // computeNodeReach does the read-only scan + assembly. ok=false → 404
 // (target node not present / inputs unavailable). A non-nil error signals a
 // real backend failure (e.g. DB scan exploded) — caller should render 500,
@@ -736,6 +747,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 			DefaultScope: defScope, ConfiguredScope: confScope, ConfiguredScopeAt: confAt},
 		Window:         NodeReachWindow{Days: days, Since: since.Format(time.RFC3339)},
 		ReliableTokens: toks,
+		MinPrefixBytes: reachMinPrefixBytes(pm),
 		Importance: NodeReachImportance{
 			NeighborDegree: degree, DegreeRank: rank, NodesWithEdges: nodesWithEdges,
 			RelayObservations: d.relay, BidirectionalLinks: bidir, DirectObservers: len(directObs),
