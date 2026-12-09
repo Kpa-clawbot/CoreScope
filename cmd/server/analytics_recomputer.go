@@ -134,14 +134,12 @@ func (r *analyticsRecomputer) runOnce() {
 	if r.compute == nil {
 		return
 	}
-	defer func() {
-		// Don't let a compute panic kill the background goroutine.
-		// The previous snapshot remains valid. Even on panic, we
-		// still want IsWarmingUp_1659's fallback timeout to be the
-		// safety net (a perpetually panicking compute would never
-		// reach markFirstPassDone otherwise).
-		_ = recover()
-	}()
+	// Don't let a compute panic kill the background goroutine.
+	// The previous snapshot remains valid. Even on panic, we
+	// still want IsWarmingUp_1659's fallback timeout to be the
+	// safety net (a perpetually panicking compute would never
+	// reach markFirstPassDone otherwise).
+	defer logRecoveredPanic("[analytics-recompute] " + r.name)
 	// Sample the #1659 readiness gate BEFORE computing: a pass that
 	// started on a partially loaded store must not end the warm-up,
 	// even if the load finishes while it runs.
