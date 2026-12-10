@@ -17,8 +17,15 @@ import (
 
 // UserManagementConfig is the "userManagement" block of config.json.
 type UserManagementConfig struct {
-	Enabled          bool                    `json:"enabled"`
-	DBPath           string                  `json:"dbPath,omitempty"`
+	Enabled bool   `json:"enabled"`
+	DBPath  string `json:"dbPath,omitempty"`
+	// DSN puts the accounts in PostgreSQL (schema corescope_users) instead
+	// of users.db; empty takes DB_DSN_ACCOUNTS. Never logged.
+	DSN string `json:"dsn,omitempty"`
+	// EncryptionKey (standard base64 of 32 bytes; CORESCOPE_ACCOUNTS_KEY
+	// wins) seals the push relay credentials in the accounts store.
+	// Required to enroll a push relay with the accounts in PostgreSQL.
+	EncryptionKey    string                  `json:"encryptionKey,omitempty"`
 	AdminEmails      []string                `json:"adminEmails,omitempty"`
 	PublicBaseURL    string                  `json:"publicBaseUrl,omitempty"`
 	SessionDays      int                     `json:"sessionDays,omitempty"`
@@ -379,6 +386,7 @@ func (c *Config) UserManagementEnabled() bool {
 // userMgmtSettings is the validated, resolved form the auth service runs on.
 type userMgmtSettings struct {
 	dbPath         string
+	dsn            string // non-empty: accounts in PostgreSQL (users.OpenPostgres), dbPath unused for the store
 	adminEmails    map[string]bool
 	baseURL        *url.URL // no trailing slash, no query or fragment
 	secureCookie   bool
@@ -398,12 +406,35 @@ type userMgmtSettings struct {
 	// pushRelay block with an origin and no analyzerId.
 	selfEnrollOrigin    string
 	selfEnrollPlatforms []string
-	backup              backupSettings
-	observerLogins      observerLoginSettings
-	claimApproval       string // claimApprovalOpen, claimApprovalClaimers or claimApprovalAdmin
+	// accountsKey seals the push relay credentials in the store (32 bytes,
+	// for users.NewSecretBox); nil when not configured. Never log it.
+	accountsKey    []byte
+	backup         backupSettings
+	observerLogins observerLoginSettings
+	claimApproval  string // claimApprovalOpen, claimApprovalClaimers or claimApprovalAdmin
 }
 
 const defaultSessionDays = 30
+
+// accountsDSNEnv fills userManagement.dsn when the config leaves it empty.
+const accountsDSNEnv = "DB_DSN_ACCOUNTS"
+
+// accountsKeyEnv overrides userManagement.encryptionKey when set.
+const accountsKeyEnv = "CORESCOPE_ACCOUNTS_KEY"
+
+// resolveAccountsKey decodes userManagement.encryptionKey (the environment
+// wins); nil when neither is set. The key is never put in an error.
+func resolveAccountsKey(configured string, getenv func(string) string) ([]byte, error) {
+	raw := envOrValue(getenv, accountsKeyEnv, configured)
+	if raw == "" {
+		return nil, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("userManagement.encryptionKey must be standard base64 of exactly 32 bytes (or CORESCOPE_ACCOUNTS_KEY)")
+	}
+	return key, nil
+}
 
 // fakeMailerAllowed is flipped only by the e2etest build (auth_e2e.go).
 var fakeMailerAllowed bool
@@ -417,6 +448,16 @@ func resolveUserManagement(u *UserManagementConfig, measurementDBPath string, ge
 	set.dbPath = strings.TrimSpace(u.DBPath)
 	if set.dbPath == "" {
 		set.dbPath = filepath.Join(filepath.Dir(measurementDBPath), "users.db")
+	}
+	// As with db.dsn (applyDBEnv), the config file wins and the environment
+	// only fills an empty value; an empty DB_DSN_ACCOUNTS counts as unset.
+	set.dsn = strings.TrimSpace(u.DSN)
+	if set.dsn == "" {
+		set.dsn = strings.TrimSpace(getenv(accountsDSNEnv))
+	}
+	var err error
+	if set.accountsKey, err = resolveAccountsKey(u.EncryptionKey, getenv); err != nil {
+		return nil, err
 	}
 	for _, raw := range u.AdminEmails {
 		e, err := users.NormalizeEmail(raw)

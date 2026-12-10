@@ -6,8 +6,13 @@ import (
 	"fmt"
 )
 
-// migrations[i] upgrades the schema from version i to i+1. Forward-only:
-// never edit a shipped entry, append a new one.
+// migrations[i] upgrades the SQLite schema from version i to i+1.
+// Forward-only: never edit a shipped entry, append a new one.
+//
+// Every new migration goes to BOTH backends: append the SQLite statements
+// here and the Postgres equivalent to pgMigrations (postgres_schema.go),
+// whose types follow AGENTS.md (TEXT COLLATE "C", BIGINT). The versions
+// stay equal: TestPostgresMigrationsMatchSQLite fails otherwise.
 var migrations = [][]string{
 	{ // v1: sub-project A
 		`CREATE TABLE users (
@@ -327,6 +332,48 @@ var migrations = [][]string{
 			mailed_at INTEGER NOT NULL,
 			PRIMARY KEY (pubkey, requester_user_id)
 		)`,
+	},
+	// v15: rate-limit counters shared by server replicas (RateLimitHit), one
+	// row per key and fixed window (window_start in Unix seconds).
+	{
+		`CREATE TABLE rate_limits (
+			key TEXT NOT NULL,
+			window_start INTEGER NOT NULL,
+			hits INTEGER NOT NULL,
+			PRIMARY KEY (key, window_start)
+		)`,
+	},
+	// v16: push relay state shared by every server replica (relay_state.go),
+	// replacing the <users.db>.push-relay*.json files, and the one-time
+	// tokens of "Connect Pushover" round trips. Credentials and the proof
+	// seed hold sealed text (SecretBox) or, on SQLite without a key,
+	// "plain:" + the value.
+	{
+		`CREATE TABLE push_relay_state (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			public_origin TEXT NOT NULL DEFAULT '',
+			relay_origin TEXT NOT NULL DEFAULT '',
+			analyzer_id TEXT NOT NULL DEFAULT '',
+			sender_credential TEXT NOT NULL DEFAULT '',
+			platforms TEXT NOT NULL DEFAULT '',
+			phase INTEGER NOT NULL DEFAULT 0 CHECK (phase BETWEEN 0 AND 3),
+			revision INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE push_relay_pending (
+			relay_origin TEXT PRIMARY KEY,
+			public_origin TEXT NOT NULL,
+			sender_credential TEXT NOT NULL,
+			proof_seed TEXT NOT NULL DEFAULT '',
+			proof_until INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE notification_pushover_subscriptions (
+			token_hash TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			expires_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX notification_pushover_subscriptions_user ON notification_pushover_subscriptions(user_id)`,
 	},
 }
 

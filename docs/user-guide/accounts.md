@@ -122,7 +122,9 @@ incomplete, and the log says what is missing.
 |---|---|
 | `adminEmails` | Addresses that become admin on activation. They cannot be demoted, disabled or deleted from the UI. Remove an address here first. |
 | `publicBaseUrl` | The address visitors use. Every mail link is built from it, never from the request. It must match the browser origin, because state-changing requests from another origin are refused. |
-| `dbPath` | Where accounts are stored. Default: `users.db` next to the analyzer database. |
+| `dbPath` | Where accounts are stored. Default: `users.db` next to the analyzer database. Unused with `dsn`. |
+| `dsn` | Keep the accounts in PostgreSQL instead of `users.db`; see [Accounts in PostgreSQL](#accounts-in-postgresql). `DB_DSN_ACCOUNTS` is used when this is empty. |
+| `encryptionKey` | Encrypts the push relay credentials the account database stores (AES-256-GCM): standard base64 of exactly 32 bytes (`openssl rand -base64 32`). `CORESCOPE_ACCOUNTS_KEY` wins over it. Optional with `users.db` (the credentials are then stored unencrypted), required to enroll a push relay with the accounts in PostgreSQL. Keep it apart from the database and its backups. Without the key it was stored with, the server cannot read the enrollment and push stays paused: disconnect and enroll again. The startup log says whether a key is in use, never the key. |
 | `sessionDays` | Login lifetime, extended while in use. Default 30, maximum 365. |
 | `trustedProxies` | CIDRs of your reverse proxy, so the per-IP login limits see real client IPs. Without it, behind a proxy every client shares the proxy's IP for the per-IP limits (they are switched off when that IP is loopback or private). Per-address and per-account limits apply either way. |
 | `mail.provider` | `brevo` (default), `postal` or `smtp`. |
@@ -502,12 +504,24 @@ separate relay enrollment, analyzer data directory and accounts.
 3. When the card shows **Connected**, users can enable watched-node alerts in
    the relay's app, signed in to this analyzer.
 
-CoreScope keeps the enrollment credential in the private
-`<users.db path>.push-relay.json` file next to the account database.
-Keep it private and on persistent storage. If a connection attempt is
-interrupted, click **Enable** again with the same relay. CoreScope keeps the
-retry credential in a `<users.db path>.push-relay-pending-<hash>.json` file
-named after the relay, so each relay has its own.
+CoreScope keeps the enrollment credential in the account database
+(`users.db`, or the `corescope_users` schema in PostgreSQL), where every server
+replica reads it. Set `userManagement.encryptionKey` (or
+`CORESCOPE_ACCOUNTS_KEY`) to store it encrypted; with the accounts in
+PostgreSQL the key is required, and enrollment fails without it. Without a
+key the credential is in `users.db` and its backups in plain text: protect
+them accordingly. If a
+connection attempt is interrupted, click **Enable** again with the same relay.
+CoreScope keeps the retry credential in the account database too, per relay,
+so each relay has its own.
+
+Older versions kept this state in `<users.db path>.push-relay*.json` files.
+At the first start of this version CoreScope imports them into the account
+database and deletes them. If a file cannot be imported (for example it is
+readable by other users), CoreScope keeps it, logs why and pauses push
+delivery on that server until an admin resumes it. Once the database holds
+the push relay state, leftover files are ignored and the log says so: delete
+them.
 
 **Enroll manually**
 
@@ -589,8 +603,10 @@ CoreScope keeps the enrollment and device links. It drops queued push
 deliveries in its own queue and skips new push alerts during the pause.
 Alerts already handed to the relay may still arrive. Click **Resume delivery**
 to send future alerts. Email notifications continue during the pause.
-Keep the `<users.db path>.push-relay-lifecycle.json` file on persistent
-storage so a pause or pending disconnect survives a restart.
+The pause, and a pending disconnect, are stored in the account database, so
+they survive a restart and apply to every server replica. With several
+replicas, another replica that is sending at that moment stops after at most
+the push in progress.
 
 **Revoke an analyzer**
 
@@ -737,9 +753,30 @@ under *My account, Observer MQTT login*, admins under *Admin, Observer logins*.
 Configuration, the EMQX setup and the migration steps: [Personal MQTT logins for
 observers](../observer-mqtt-logins.md).
 
+### Accounts in PostgreSQL
+
+By default accounts are the SQLite file `users.db`, which needs a disk and a single server.
+Set `userManagement.dsn` (or the environment variable `DB_DSN_ACCOUNTS`) to a PostgreSQL
+role of their own and the accounts live in schema `corescope_users` instead: no disk, and any
+number of server replicas. `scripts/postgres-roles.sh` creates that role and the schema; the
+server does not create the schema and refuses a superuser or a role that owns the database or
+can `CREATE` in it. The order of steps, the role, the startup check, moving an existing `users.db`, backups
+and rollback are in
+[User accounts in PostgreSQL](../postgresql.md#user-accounts-in-postgresql). Nothing else about
+accounts changes for users or admins.
+
 ### Backups
 
-`users.db` holds password hashes and addresses. The server keeps its own snapshots of
+> With accounts in PostgreSQL there are no snapshots and no `backups/` directory, and
+> `GET /api/admin/users-backup` answers 501. Back up the schema with
+> `pg_dump -n corescope_users` instead; "Download my data" works as before. The rest of this
+> section is about `users.db`.
+
+`users.db` holds password hashes and addresses, and the push relay credential. Keep it
+readable by the server's user only (mode 0600): the server sets that mode on `users.db`
+and its `-wal` and `-shm` files at startup, and logs a warning when it cannot. Set
+`userManagement.encryptionKey` so the push relay credential is stored encrypted (required
+with the accounts in PostgreSQL). The server keeps its own snapshots of
 it: at startup when the newest snapshot is older than 24 hours (or there is none), then
 about every 24 hours (the check runs hourly). A snapshot is a complete copy named `users-<YYYYMMDD-HHMMSS>.db` (UTC),
 readable by the server's user only, in `backups/` next to `users.db`. After each new
@@ -792,6 +829,12 @@ The analyzer database has its own backup route, `GET /api/backup`.
 
 The audit log is replaced too, so note the deletions before you overwrite it.
 
+> `users.db` is a SQLite file, including on installs whose measurement database is
+> [PostgreSQL](../postgresql.md), unless the accounts are moved into PostgreSQL (above). Back it
+> up and restore it as described here; a `pg_dump` of the measurement tables does not contain
+> it. In the Docker image on PostgreSQL the file is `/app/data/shared/users.db` and
+> its snapshots are in `/app/data/shared/backups/`.
+
 **Restore** (not automated). The commands use the `sqlite3` command-line tool; replace
 `2026-10-08 12:00:00` with the snapshot's time from its file name (UTC).
 
@@ -818,6 +861,12 @@ The audit log is replaced too, so note the deletions before you overwrite it.
 6. Delete the accounts from step 2 again in the admin area. Deleting there, not in
    `sqlite3`, also replaces the addresses in the mail history with a hash and records
    the deletion in the audit log.
+
+Snapshots, and the download from `/api/admin/users-backup`, leave out the push relay
+credentials. After restoring one, the push relay shows as not connected (the log says the
+stored enrollment is unusable): click **Enable** on **Admin → Notifications → Mobile push**
+to enroll again. If the relay answers that this origin already has an enrollment, ask its
+operator to revoke the old one (or restore it with a one-time code), then try again.
 
 A snapshot made by a newer CoreScope version is refused at startup ("database schema
 version N is newer than this binary supports"): run that version or newer. Deleting

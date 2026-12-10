@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -29,10 +30,9 @@ type authService struct {
 	repeater    *rateLimiter // repeater edit, claim and unclaim, per user
 	mailTest    *rateLimiter // admin test mail, per admin
 	pushover    *rateLimiter // Pushover key checks and test messages, per user
-
-	// pushoverSubs holds the one-time tokens of "Connect Pushover" round
-	// trips in progress (notify_pushover_handlers.go).
-	pushoverSubs pushoverSubscriptions
+	pushLink    *rateLimiter // push device links, per user
+	pushUnlink  *rateLimiter // push device unlinks, per user
+	relayProof  *rateLimiter // the unauthenticated enrollment proof route, per client IP (this process)
 
 	// approved is the snapshot of approved hashtag channel names, filled at
 	// construction and reloaded from users.db after every proposal decision.
@@ -43,8 +43,10 @@ type authService struct {
 
 	// notify evaluates node notifications; nil unless
 	// userManagement.notifications.enabled.
-	notify          *notifier
-	enrolledRelay   atomic.Pointer[notifySettings]
+	notify *notifier
+	// relayDelivery caches the push relay state shared through the store
+	// (notify_push_lifecycle.go); relayEnrollment is this process's part
+	// of the enrollment flow.
 	relayDelivery   relayDeliveryState
 	relayEnrollment relayEnrollmentFlow
 
@@ -57,10 +59,17 @@ type authService struct {
 	sealbox *users.SecretBox
 	now     func() time.Time
 
+	// janitorJob is the janitor's cluster-wide lock (single-instance jobs);
+	// only the janitor goroutine touches it.
+	janitorJob exclusiveJob
+	// tryExclusive is st.TryExclusive; tests replace it to make two
+	// replicas' jobs overlap (a lock freed by a dropped connection).
+	tryExclusive func(ctx context.Context, name string) (func(), bool, error)
+
 	warnIndistinct sync.Once
 	stop           chan struct{}
 	stopOnce       sync.Once
-	wg             sync.WaitGroup // the janitor and the notifier
+	wg             sync.WaitGroup // the janitor, the notifier and the cache reload
 	auditWG        sync.WaitGroup // in-flight auditAsync writes
 }
 
@@ -76,8 +85,23 @@ func newAuthService(set *userMgmtSettings, st *users.Store, m mailer.Mailer) *au
 		repeater:    newRateLimiter(120, time.Hour),
 		mailTest:    newRateLimiter(3, 10*time.Minute),
 		pushover:    newRateLimiter(10, time.Hour),
+		pushLink:    newRateLimiter(10, time.Minute),
+		pushUnlink:  newRateLimiter(10, time.Minute),
+		relayProof:  newRateLimiter(30, time.Minute),
 		stop:        make(chan struct{}),
 		now:         time.Now,
+		janitorJob:  exclusiveJob{name: janitorJobName},
+	}
+	a.tryExclusive = st.TryExclusive
+	if st.IsPostgres() {
+		// Several replicas may share the store: count the hits there.
+		a.login.share(st, "login")
+		a.signup.share(st, "signup")
+		a.hook.share(st, "hook")
+		a.settingsPut.share(st, "settings")
+		a.companion.share(st, "companion")
+		a.pushLink.share(st, "push-link")
+		a.pushUnlink.share(st, "push-unlink")
 	}
 	a.refreshApproved()
 	if set.observerLogins.enabled {
@@ -100,6 +124,9 @@ func newAuthService(set *userMgmtSettings, st *users.Store, m mailer.Mailer) *au
 // initUserManagement builds s.auth when the feature is on. Call it after
 // NewServer and before RegisterRoutes. measurementDBPath is passed to
 // users.Open as a forbidden path, so users.db can never be the analyzer DB.
+// With userManagement.dsn (or DB_DSN_ACCOUNTS) the accounts are in
+// PostgreSQL instead, after checkAccountsPG has verified that their role can
+// write nothing but its own schema.
 func (s *Server) initUserManagement(measurementDBPath string) error {
 	if !s.cfg.UserManagementEnabled() {
 		if s.cfg.ClientRxRequireLinkedCompanionSet() {
@@ -111,9 +138,21 @@ func (s *Server) initUserManagement(measurementDBPath string) error {
 	if err != nil {
 		return err
 	}
-	st, err := users.Open(set.dbPath, measurementDBPath)
+	st, err := openAccountStore(s, set, measurementDBPath)
 	if err != nil {
 		return err
+	}
+	if err := setAccountsKey(st, set.accountsKey); err != nil {
+		st.Close()
+		return err
+	}
+	if set.accountsKey != nil {
+		// Values stored before the key was set (users.db without a key).
+		if n, err := st.ResealRelaySecrets(); err != nil {
+			log.Printf("[notify] seal stored push relay credentials with userManagement.encryptionKey: %v", err)
+		} else if n > 0 {
+			log.Printf("[notify] sealed %d stored push relay credential(s) with userManagement.encryptionKey", n)
+		}
 	}
 	var m mailer.Mailer
 	switch set.provider {
@@ -127,8 +166,7 @@ func (s *Server) initUserManagement(measurementDBPath string) error {
 		m = mailer.NewBrevo(set.brevoAPIKey, set.fromEmail, set.fromName)
 	}
 	s.auth = newAuthService(set, st, m)
-	s.auth.restoreAndPrunePushState(s.cfg.UserManagement.Notifications)
-	s.auth.restoreRelayLifecycle()
+	s.auth.startRelayState(s.cfg.UserManagement.Notifications)
 	s.auth.logStartup()
 	if sm, ok := m.(*mailer.SMTP); ok {
 		s.auth.wg.Add(1)
@@ -142,6 +180,13 @@ func (s *Server) initUserManagement(measurementDBPath string) error {
 		defer s.auth.wg.Done()
 		s.auth.janitor(time.Hour)
 	}()
+	if st.IsPostgres() {
+		s.auth.wg.Add(1)
+		go func() {
+			defer s.auth.wg.Done()
+			s.auth.reloadCachesLoop(pgCacheReloadInterval)
+		}()
+	}
 	if set.notify.enabled {
 		s.auth.notify = newNotifier(s.auth, serverNotifySource{s: s}, time.Now)
 		s.auth.wg.Add(1)
@@ -169,6 +214,34 @@ func (s *Server) closeUserManagement() {
 			log.Printf("[users] close: %v", err)
 		}
 	})
+}
+
+// openAccountStore opens the account store: PostgreSQL when set.dsn is
+// non-empty (after checkAccountsPG), users.db otherwise. These two calls are
+// the server's only writable stores besides the control pool
+// (TestUsersOpenIsTheOnlyServerWritePath).
+func openAccountStore(s *Server, set *userMgmtSettings, measurementDBPath string) (*users.Store, error) {
+	if set.dsn == "" {
+		return users.Open(set.dbPath, measurementDBPath)
+	}
+	if err := s.checkAccountsPG(set.dsn); err != nil {
+		return nil, err
+	}
+	return users.OpenPostgres(set.dsn)
+}
+
+// setAccountsKey gives st the box that seals the push relay credentials it
+// stores (userManagement.encryptionKey); none without a key.
+func setAccountsKey(st *users.Store, key []byte) error {
+	if key == nil {
+		return nil
+	}
+	box, err := users.NewSecretBox(key)
+	if err != nil {
+		return fmt.Errorf("userManagement.encryptionKey: %w", err)
+	}
+	st.SetSecretBox(box)
+	return nil
 }
 
 // deliveryStatus reports whether the provider can tell what became of a mail
@@ -200,8 +273,25 @@ func (s *Server) checkSMTPAtStartup(m *mailer.SMTP) {
 }
 
 func (a *authService) logStartup() {
+	db := absForLog(a.set.dbPath)
+	if a.st.IsPostgres() {
+		db = "postgres (schema " + users.PostgresSchema + ")" // never the DSN
+	}
 	log.Printf("[users] user management enabled: db=%s, %d config admin(s), webhook=%v",
-		absForLog(a.set.dbPath), len(a.set.adminEmails), a.set.webhookSecret != "")
+		db, len(a.set.adminEmails), a.set.webhookSecret != "")
+	if a.set.notify.enabled {
+		switch {
+		case a.set.accountsKey != nil:
+			log.Printf("[notify] push relay credentials in the accounts database are sealed with userManagement.encryptionKey")
+		case a.st.IsPostgres():
+			log.Printf("[notify] no userManagement.encryptionKey (CORESCOPE_ACCOUNTS_KEY): push relay enrollment is not possible with the accounts in PostgreSQL")
+		default:
+			log.Printf("[notify] no userManagement.encryptionKey (CORESCOPE_ACCOUNTS_KEY): push relay credentials are stored unsealed in users.db")
+		}
+	}
+	if a.st.IsPostgres() && a.set.backup.enabled {
+		log.Printf("[users] accounts are stored in PostgreSQL: no scheduled users backup is written; back them up with pg_dump (schema %s)", users.PostgresSchema)
+	}
 	admins, err := a.st.List(users.ListFilter{Role: users.RoleAdmin})
 	if err != nil {
 		log.Printf("[users] list admins: %v", err)
@@ -214,12 +304,14 @@ func (a *authService) logStartup() {
 	}
 }
 
+// janitorJobName is the janitor's single-instance lock (users.TryExclusive).
+const janitorJobName = "users-janitor"
+
 func (a *authService) janitor(every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		a.prune()
-		a.maybeBackup(time.Now())
+		a.janitorTick()
 		select {
 		case <-a.stop:
 			return
@@ -228,6 +320,24 @@ func (a *authService) janitor(every time.Duration) {
 	}
 }
 
+// janitorTick drops this process's refilled rate-limit buckets, then, on
+// the one replica holding the janitor lock, prunes the store and takes the
+// scheduled backup. Each step is safe to repeat, so a rare overlap (the lock
+// lost with its connection) costs only duplicate deletes.
+func (a *authService) janitorTick() {
+	a.gcLimiters()
+	ctx, cancel := context.WithTimeout(context.Background(), exclusiveLockTimeout)
+	release, ok := a.janitorJob.acquire(ctx, a.exclusive())
+	cancel()
+	if !ok {
+		return
+	}
+	defer release()
+	a.prune()
+	a.maybeBackup(time.Now())
+}
+
+// prune deletes expired rows from the store (the janitor, under its lock).
 func (a *authService) prune() {
 	if _, err := a.st.PruneStalePending(48 * time.Hour); err != nil {
 		log.Printf("[users] prune pending: %v", err)
@@ -251,12 +361,40 @@ func (a *authService) prune() {
 	if _, err := a.st.PruneProposals(proposalRetention); err != nil {
 		log.Printf("[users] prune proposals: %v", err)
 	}
+	if a.st.IsPostgres() {
+		ctx, cancel := context.WithTimeout(context.Background(), exclusiveLockTimeout)
+		_, err := a.st.PruneRateLimits(ctx, a.now().Add(-a.longestSharedWindow()))
+		cancel()
+		if err != nil {
+			log.Printf("[users] prune rate limits: %v", err)
+		}
+	}
+}
+
+// longestSharedWindow is the longest window stored in rate_limits: the
+// shared limiters' periods and the notification claims'. A row whose window
+// started longer ago than this before now has ended.
+func (a *authService) longestSharedWindow() time.Duration {
+	w := notifyClaimWindow
+	for _, l := range []*rateLimiter{a.login, a.signup, a.hook, a.settingsPut, a.companion, a.pushLink, a.pushUnlink} {
+		if l.per > w {
+			w = l.per
+		}
+	}
+	return w
+}
+
+// gcLimiters drops this process's fully refilled in-memory buckets.
+func (a *authService) gcLimiters() {
 	a.login.gc()
 	a.signup.gc()
 	a.hook.gc()
 	a.settingsPut.gc()
 	a.companion.gc()
 	a.repeater.gc()
+	a.pushLink.gc()
+	a.pushUnlink.gc()
+	a.relayProof.gc()
 }
 
 func (a *authService) isConfigAdmin(email string) bool { return a.set.adminEmails[email] }

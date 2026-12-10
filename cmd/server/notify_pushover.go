@@ -272,7 +272,15 @@ type pushoverDestination struct {
 	// prunedAt spaces out pruning. Only the run loop touches them.
 	capReached bool
 	prunedAt   time.Time
+	// job is the Pushover queue's cluster lock: one replica drains the
+	// queue, so the monthly cap counted at the start of a pass holds for
+	// the whole pass. Only the run loop touches it; dispatch names it on
+	// first use.
+	job exclusiveJob
 }
+
+// pushoverDispatchJobName is the Pushover queue's single-instance lock.
+const pushoverDispatchJobName = "pushover-dispatch"
 
 func (d *pushoverDestination) beginTick() {}
 
@@ -345,16 +353,26 @@ func (a *authService) pushoverCapReached(now time.Time) (bool, error) {
 }
 
 const (
-	pushoverBatch      = 25
 	pushoverPruneEvery = time.Minute
 )
 
-// dispatch sends a batch of due messages. An empty queue costs one indexed
-// SELECT: the cap is counted only when something is due, and expired
-// messages are pruned at most once a minute.
+// dispatch sends a batch of due messages on the replica holding the
+// Pushover queue's lock. An empty queue costs one indexed SELECT: the cap
+// is counted only when something is due, and expired messages are pruned
+// at most once a minute.
 func (d *pushoverDestination) dispatch(ctx context.Context) error {
 	ps := d.a.set.notify.pushover
 	if ps == nil {
+		return nil
+	}
+	if d.job.name == "" {
+		d.job.name = pushoverDispatchJobName
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, exclusiveLockTimeout)
+	release, ok := d.job.acquire(lockCtx, d.a.exclusive())
+	cancel()
+	defer release()
+	if !ok {
 		return nil
 	}
 	st := d.a.st
@@ -364,7 +382,7 @@ func (d *pushoverDestination) dispatch(ctx context.Context) error {
 		}
 		d.prunedAt = now
 	}
-	jobs, err := st.DuePushoverJobs(d.now(), pushoverBatch)
+	jobs, err := st.DuePushoverJobs(d.now(), notifyDispatchBatch)
 	if err != nil || len(jobs) == 0 {
 		return err
 	}

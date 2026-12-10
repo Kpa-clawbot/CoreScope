@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
+
+	"github.com/meshcore-analyzer/users"
 )
 
 type enrollmentRelayTransport func(*http.Request) (*http.Response, error)
@@ -72,7 +73,13 @@ func testRelayAdminEnrollment(t *testing.T, setup func(*authService), requested,
 	if w := f.do(http.MethodPost, path, enable, as(admin), header(csrfHeader, "invalid")); w.Code != http.StatusForbidden {
 		t.Fatalf("enroll without valid CSRF = %d", w.Code)
 	}
-	if w := f.do(http.MethodGet, proofPath, nil); w.Code != http.StatusNotFound {
+	// The query is checked before the store: a well-formed challenge is
+	// needed to see that no enrollment is in progress.
+	idleProof := proofPath + "?challenge=" + strings.Repeat("A", 43)
+	if w := f.do(http.MethodGet, proofPath, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("proof without a challenge = %d", w.Code)
+	}
+	if w := f.do(http.MethodGet, idleProof, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("idle public proof = %d", w.Code)
 	}
 
@@ -134,9 +141,11 @@ func testRelayAdminEnrollment(t *testing.T, setup func(*authService), requested,
 	if w := f.do(http.MethodPost, path, enable, as(admin)); w.Code != http.StatusBadGateway {
 		t.Fatalf("failed relay request returned %d", w.Code)
 	}
-	pending := relayPendingPath(a.set.dbPath, relayOrigin)
-	if info, err := os.Stat(pending); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("pending enrollment file missing or not private: %v", err)
+	// Formerly a 0600 pending file; now a row in the store, with the proof
+	// window closed once the relay answered.
+	if pending, ok, err := a.st.RelayPendingFor(relayOrigin); err != nil || !ok || pending.SenderCredential != savedCredential ||
+		pending.ProofSeed != nil || !pending.ProofUntil.IsZero() || pending.PublicOrigin != testBase {
+		t.Fatalf("pending enrollment missing or proof still open: %+v, %v, %v", pending, ok, err)
 	}
 	w = f.do(http.MethodPost, path, enable, as(admin))
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil ||
@@ -149,10 +158,10 @@ func testRelayAdminEnrollment(t *testing.T, setup func(*authService), requested,
 	if _, isPreset := relayPresetFor(relayOrigin); (status.RelayName == "NodeScope") != isPreset {
 		t.Fatalf("relay name %q for %s", status.RelayName, relayOrigin)
 	}
-	if _, err := os.Stat(pending); !os.IsNotExist(err) {
-		t.Fatalf("pending enrollment file was not removed: %v", err)
+	if _, ok, err := a.st.RelayPendingFor(relayOrigin); err != nil || ok {
+		t.Fatalf("pending enrollment was not removed: %v, %v", ok, err)
 	}
-	if w := f.do(http.MethodGet, proofPath, nil); w.Code != http.StatusNotFound {
+	if w := f.do(http.MethodGet, idleProof, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("proof survived enrollment: %d", w.Code)
 	}
 	if w := f.do(http.MethodPost, path, enable, as(admin)); w.Code != http.StatusOK || attempts != 2 {
@@ -173,8 +182,8 @@ func TestPushRelayAdminLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	const otherCredential = "fixture-staging-pending"
-	otherPending := relayPendingPath(a.set.dbPath, "https://push-staging.nodescope.app")
-	if err := os.WriteFile(otherPending, []byte(otherCredential), 0o600); err != nil {
+	const otherRelay = "https://push-staging.nodescope.app"
+	if err := a.st.PutRelayPending(users.RelayPending{RelayOrigin: otherRelay, PublicOrigin: testBase, SenderCredential: otherCredential}); err != nil {
 		t.Fatal(err)
 	}
 	revokeCalls := 0
@@ -227,12 +236,12 @@ func TestPushRelayAdminLifecycle(t *testing.T) {
 		t.Fatalf("resume while disconnect pending returned %d", w.Code)
 	}
 	checkStatus(f.do(http.MethodDelete, path, nil, as(admin)), "available", false, false)
-	if _, err := os.Stat(a.relayEnrollmentPath()); !os.IsNotExist(err) {
-		t.Fatalf("disconnected analyzer still has a saved credential: %v", err)
+	if st, err := a.st.RelayState(); err != nil || st.Enrollment != nil {
+		t.Fatalf("disconnected analyzer still has a saved credential: %+v, %v", st, err)
 	}
 	checkStatus(f.do(http.MethodDelete, path, nil, as(admin)), "available", false, false)
-	if contents, err := os.ReadFile(otherPending); err != nil || string(contents) != otherCredential {
-		t.Fatalf("disconnect modified another relay's pending file: %v", err)
+	if other, ok, err := a.st.RelayPendingFor(otherRelay); err != nil || !ok || other.SenderCredential != otherCredential {
+		t.Fatalf("disconnect modified another relay's pending enrollment: %+v, %v, %v", other, ok, err)
 	}
 	if revokeCalls != 2 {
 		t.Fatalf("relay received %d revoke calls, want 2", revokeCalls)
@@ -240,25 +249,27 @@ func TestPushRelayAdminLifecycle(t *testing.T) {
 }
 
 func TestPushRelayPendingCredentialsAreScopedToTheRelay(t *testing.T) {
-	dbPath := t.TempDir() + "/users.db"
-	first := relayPendingPath(dbPath, "https://push.nodescope.app")
-	second := relayPendingPath(dbPath, "https://relay.example.org")
-	if first == second || !strings.HasPrefix(first, dbPath+".push-relay-pending-") || !strings.HasSuffix(first, ".json") {
-		t.Fatalf("pending paths do not isolate relays: %s, %s", first, second)
-	}
-	if first != relayPendingPath(dbPath, "https://push.nodescope.app") {
-		t.Fatal("pending path is not stable for one relay")
-	}
-	credential, err := relayPendingCredential(first, testBase)
-	if err != nil || credential == "" {
+	a := newAuthFixture(t).srv.auth
+	first, err := a.relayPendingFor("https://push.nodescope.app", testBase)
+	if err != nil || first.SenderCredential == "" {
 		t.Fatalf("first relay credential: %v", err)
 	}
-	other, err := relayPendingCredential(second, testBase)
-	if err != nil || other == "" || other == credential {
+	other, err := a.relayPendingFor("https://relay.example.org", testBase)
+	if err != nil || other.SenderCredential == "" || other.SenderCredential == first.SenderCredential {
 		t.Fatalf("second relay reused the first relay's credential: %v", err)
 	}
-	if got, err := relayPendingCredential(first, testBase); err != nil || got != credential {
+	if got, err := a.relayPendingFor("https://push.nodescope.app", testBase); err != nil || got.SenderCredential != first.SenderCredential {
 		t.Fatalf("retry did not reuse the relay's own credential: %v", err)
+	}
+	if _, err := a.relayPendingFor("https://push.nodescope.app", "https://other.example.org"); err == nil {
+		t.Fatal("a pending credential was offered for another public origin")
+	}
+	// A restored backup blanks the credential: a new one replaces it.
+	if err := a.st.PutRelayPending(users.RelayPending{RelayOrigin: "https://relay.example.org", PublicOrigin: testBase}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.relayPendingFor("https://relay.example.org", testBase); err != nil || got.SenderCredential == "" || got.SenderCredential == other.SenderCredential {
+		t.Fatalf("blanked pending credential: %+v, %v", got, err)
 	}
 }
 
@@ -340,6 +351,42 @@ func TestResolveSelfEnrollRelay(t *testing.T) {
 		if origin != tc.origin || strings.Join(platforms, ",") != tc.platforms || (err == nil) != (tc.origin != "") {
 			t.Errorf("resolveSelfEnrollRelay(%+v) = %q, %v, %v", tc.cfg, origin, platforms, err)
 		}
+	}
+}
+
+// The unauthenticated proof route checks its query, then is limited per
+// client IP, before it reads the store.
+func TestPushRelayProofRouteValidatesAndLimits(t *testing.T) {
+	f := newAuthFixture(t)
+	const proofPath = "/api/push-relay/enrollment-proof"
+	valid := proofPath + "?challenge=" + strings.Repeat("A", 43)
+	for _, q := range []string{"", "?challenge=short", "?challenge=" + strings.Repeat("A", 43) + "&x=1",
+		"?challenge=" + strings.Repeat("A", 43) + "&challenge=" + strings.Repeat("B", 43), "?challenge=" + strings.Repeat("*", 43)} {
+		if w := f.do(http.MethodGet, proofPath+q, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("query %q = %d, want 400", q, w.Code)
+		}
+	}
+	// A closed store shows the store is not read for a malformed query.
+	limited := newAuthFixture(t)
+	limited.srv.auth.st.Close()
+	if w := limited.do(http.MethodGet, proofPath+"?challenge=short", nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("malformed query reached the store: %d", w.Code)
+	}
+	if w := limited.do(http.MethodGet, valid, nil); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("store failure = %d", w.Code)
+	}
+	f2 := newAuthFixture(t)
+	for i := 0; i < 30; i++ {
+		if w := f2.do(http.MethodGet, valid, nil, fromIP("198.51.100.7")); w.Code != http.StatusNotFound {
+			t.Fatalf("request %d = %d", i, w.Code)
+		}
+	}
+	w := f2.do(http.MethodGet, valid, nil, fromIP("198.51.100.7"))
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("request 31 = %d", w.Code)
+	}
+	if w := f2.do(http.MethodGet, valid, nil, fromIP("198.51.100.8")); w.Code != http.StatusNotFound {
+		t.Fatalf("another client was limited: %d", w.Code)
 	}
 }
 

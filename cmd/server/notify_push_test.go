@@ -254,6 +254,39 @@ func TestStartupPrunesPushStateWithNotificationsDisabled(t *testing.T) {
 	}
 }
 
+// A manual relay never prunes the push state of an analyzer the shared state
+// names (an enrollment made from the admin page before the config changed).
+func TestStartupPruneSkipsTheAnalyzerTheSharedStateNames(t *testing.T) {
+	t.Setenv("CORESCOPE_PUSH_RELAY_CREDENTIAL", "")
+	f := newNotifyFixture(t, defaultNotifySettings())
+	enrolled := &users.RelayEnrollment{PublicOrigin: testBase, RelayOrigin: "https://push.nodescope.app",
+		AnalyzerID: "analyzer-b", SenderCredential: strings.Repeat("s", 43)}
+	if _, err := f.st.SetRelayState(0, users.RelayState{Enrollment: enrolled}, f.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pat := f.watcher(t, "pat@example.org", "Pat", evPkA)
+	for _, analyzer := range []string{"analyzer-a", "analyzer-b"} {
+		binding, err := f.st.StagePushBinding(analyzer, "phone", pat.me.ID, "binding", "proof")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.st.ActivatePushBinding(binding, analyzer+"-sub", f.clk.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newAuthService(f.srv.auth.set, f.st, f.srv.auth.mail)
+	logs := captureLog(func() {
+		a.startRelayState(&NotificationsConfig{PushRelay: &NotifyRelayConfig{AnalyzerID: "analyzer-a"}})
+	})
+	if !strings.Contains(logs, "push state cleanup skipped") {
+		t.Fatalf("skip not logged: %q", logs)
+	}
+	got, err := f.st.PushBindingsFor(pat.me.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("bindings after startup: %+v, %v; want both analyzers' kept", got, err)
+	}
+}
+
 func TestNotifierQueuesAndRetriesPushWithEmailOff(t *testing.T) {
 	attempts := make(chan notifyRelayDeliveryRequest, 5)
 	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -337,5 +370,47 @@ func TestNotifierQueuesAndRetriesPushWithEmailOff(t *testing.T) {
 	}
 	if jobs, err := f.st.DuePushJobs(settings.relayAnalyzerID, f.clk.Now(), 25); err != nil || len(jobs) != 0 {
 		t.Fatalf("accepted delivery left %d jobs: %v", len(jobs), err)
+	}
+}
+
+// A dispatch pass claims notifyDispatchBatch jobs for users.JobLease; it
+// must finish them all before the lease ends, even when every send runs
+// into its client timeout.
+func TestDispatchBatchFitsTheJobLease(t *testing.T) {
+	worst := time.Duration(notifyDispatchBatch)*max(notifyRelayClientTimeout, pushoverClientTimeout) + 30*time.Second
+	if users.JobLease <= worst {
+		t.Fatalf("users.JobLease %s does not cover a pass of %d sends: %s", users.JobLease, notifyDispatchBatch, worst)
+	}
+}
+
+// With push configured, a tick whose relay state cannot be read evaluates
+// nothing (no states committed without their pushes) and logs that once
+// per failure streak; without push it evaluates as usual.
+func TestTickSkipsWhileRelayStateUnreadable(t *testing.T) {
+	for _, configured := range []bool{true, false} {
+		ns := defaultNotifySettings()
+		if configured {
+			relay := newTestNotifyRelayClient(t, func(http.ResponseWriter, *http.Request) {})
+			ns.relay, ns.relayOrigin, ns.relayAnalyzerID = relay, relay.origin, "an_manual"
+		}
+		f := newNotifyFixture(t, ns)
+		f.watcher(t, "pat@example.org", "Pat", evPkA)
+		f.setNode(evPkA, "Alpha", "companion", time.Hour, nil)
+		f.execDB(t, `DROP TABLE push_relay_state`)
+		logs := captureLog(func() {
+			f.tick()
+			f.tick()
+		})
+		states, err := f.st.AllNotifyStates()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if configured {
+			if len(states) != 0 || strings.Count(logs, "evaluations wait until it can be read") != 1 {
+				t.Fatalf("configured push: %d states, log %q", len(states), logs)
+			}
+		} else if len(states) == 0 {
+			t.Fatal("without push the tick did not evaluate")
+		}
 	}
 }
