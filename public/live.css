@@ -333,17 +333,40 @@
   visibility: hidden;
 }
 
-/* #1616 — the legend is informational (color swatches + labels). Its only
- * interactive child is the corner-reposition button in .panel-header. The
- * legend's bounding box overlaps the Leaflet topright Settings cog
- * (#liveControlsToggle) on viewports where both pin to the right edge,
- * which made Playwright (and real users on touch) miss the cog. Disable
- * pointer events on the legend surface and re-enable only on the move
- * button so the cog stays clickable through the legend's empty area.
+/* #1616 — the legend is informational (color swatches + labels). Its
+ * surface ignores pointer events so a click on its empty area falls
+ * through to the map. Its header (move button, drag handle, close button)
+ * and its list take them: the list scrolls once the legend is capped below.
+ * #1616 also had the legend covering the Leaflet top-right controls; the
+ * clearance below now keeps it off them instead of clicking through it.
  */
 .live-legend { pointer-events: none; }
 .live-legend .panel-header,
-.live-legend .panel-corner-btn { pointer-events: auto; }
+.live-legend .panel-corner-btn,
+.live-legend .panel-content { pointer-events: auto; }
+
+/* #2582 — keep the legend inside the space between the chrome above it
+ * and the VCR bar. Uncapped, it grew upward to fit its content: on a short
+ * window its header slid under the top nav (z 1100), taking the move
+ * button, the drag handle and the close button with it, and its body hid
+ * the Leaflet top-right controls and the MESH LIVE header. Capped, the
+ * list scrolls instead.
+ *
+ * --legend-top is where the legend may begin. 64px clears the top nav;
+ * --live-clear-left/right (published by initOverlayClearanceTracker() in
+ * live.js) are the bottoms of the MESH LIVE header and of the map controls
+ * plus a gap, per column. A bottom-corner legend grows up to that line; a
+ * top-corner legend starts on it. Dragged legends (no data-position) keep
+ * the 64px line. `100%` is .live-page, the legend's containing block.
+ */
+.live-legend {
+  --legend-top: 64px;
+  max-height: calc(100% - var(--legend-top) - var(--vcr-bar-height, 58px) - 10px);
+}
+.live-legend[data-position="tl"],
+.live-legend[data-position="bl"] { --legend-top: max(64px, var(--live-clear-left, 0px)); }
+.live-legend[data-position="tr"],
+.live-legend[data-position="br"] { --legend-top: max(64px, var(--live-clear-right, 0px)); }
 
 .legend-title {
   font-size: 9px;
@@ -1395,6 +1418,11 @@ input.live-node-filter-input:focus {
 .live-overlay[data-position="tr"] { top: 64px; right: 12px; bottom: auto; left: auto; }
 .live-overlay[data-position="bl"] { bottom: calc(var(--vcr-bar-height, 58px) + 10px); left: 12px; top: auto; right: auto; }
 .live-overlay[data-position="br"] { bottom: calc(var(--vcr-bar-height, 58px) + 10px); right: 12px; top: auto; left: auto; }
+/* #2582 — a top-corner legend starts below the chrome it would otherwise
+ * cover (see --legend-top at .live-legend). Same specificity as the rules
+ * above, so it must stay after them. */
+.live-legend[data-position="tl"],
+.live-legend[data-position="tr"] { top: var(--legend-top); }
 
 /* Override hide animations for positioned panels — slide toward nearest edge */
 .live-overlay[data-position="tl"].hidden,

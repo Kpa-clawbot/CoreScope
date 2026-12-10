@@ -39,8 +39,12 @@
  *   (d) elementFromPoint at each button's centre IS that button (or a child)
  *       — nothing is painted over it.
  *   (e) a REAL click (page.click(), which hit-tests) works on each: the
- *       legend toggle moves #liveLegend in and out of .hidden, and the feed
- *       show button brings #liveFeed back.
+ *       legend toggle shows #liveLegend (and hides itself, since it sits
+ *       under the open legend), the legend's own ✕ hides it again and brings
+ *       the toggle back, and the feed show button brings #liveFeed back.
+ *
+ * The palette toggle is only on screen while the legend is closed, so each
+ * layout first closes the legend with its header ✕ (also a real click).
  *   (f) ANCHOR INVARIANT — each button's offset from .live-page's bottom
  *       edge, net of the bar height, is the SAME at 720 (reserve on) and
  *       1440 (reserve off). This is what separates the fix from the bug:
@@ -65,7 +69,7 @@ async function gotoLive(page) {
   await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#liveMap');
   await page.waitForSelector('#vcrBar');
-  await page.waitForSelector('#legendToggleBtn');
+  await page.waitForSelector('#legendToggleBtn', { state: 'attached' });
   // --vcr-bar-height is published by a ResizeObserver on .vcr-bar; the
   // buttons' offsets are meaningless until that first publish lands.
   await page.waitForFunction(() => {
@@ -74,6 +78,15 @@ async function gotoLive(page) {
     return v && parseFloat(v) > 0;
   }, null, { timeout: 8000 });
   await page.waitForTimeout(150);
+}
+
+// The palette toggle is hidden while the legend is open (it sits under it);
+// close the legend with its header ✕ so the toggle can be measured.
+async function closeLegend(page) {
+  const open = await page.evaluate(() =>
+    !document.getElementById('liveLegend').classList.contains('hidden'));
+  if (open) await page.click('#legendCloseBtn', { timeout: 4000 });
+  await page.waitForSelector('#legendToggleBtn', { state: 'visible', timeout: 4000 });
 }
 
 // #feedShowBtn ships with .hidden and is revealed by hiding the live feed.
@@ -179,6 +192,7 @@ async function main() {
   // ── 720x900: inside the 641..768 reserve band ──
   await page.setViewportSize({ width: 720, height: 900 });
   await gotoLive(page);
+  await closeLegend(page);
 
   const narrowLegend = await probe(page, 'legendToggleBtn');
   if (!narrowLegend) {
@@ -252,8 +266,10 @@ async function main() {
     }
   }
 
-  const hiddenBefore = await page.evaluate(() =>
-    document.getElementById('liveLegend').classList.contains('hidden'));
+  const legendState = () => page.evaluate(() => ({
+    hidden: document.getElementById('liveLegend').classList.contains('hidden'),
+    toggleShown: !document.getElementById('legendToggleBtn').hidden,
+  }));
   let clickErr = null;
   try {
     await page.click('#legendToggleBtn', { timeout: 4000 });
@@ -263,23 +279,23 @@ async function main() {
   if (clickErr) {
     fail(`(e) real click on #legendToggleBtn did not land: ${clickErr}`);
   } else {
-    const hiddenAfter = await page.evaluate(() =>
-      document.getElementById('liveLegend').classList.contains('hidden'));
-    if (hiddenAfter !== hiddenBefore) {
-      pass(`(e) real click toggled the legend (hidden ${hiddenBefore} -> ${hiddenAfter})`);
-      await page.click('#legendToggleBtn', { timeout: 4000 }).catch(() => {});
-      const hiddenBack = await page.evaluate(() =>
-        document.getElementById('liveLegend').classList.contains('hidden'));
-      if (hiddenBack === hiddenBefore) pass('(e) second click restores the legend');
-      else fail(`(e) second click did not restore the legend (got hidden=${hiddenBack}, expected ${hiddenBefore})`);
+    const shown = await legendState();
+    if (!shown.hidden && !shown.toggleShown) {
+      pass('(e) real click on #legendToggleBtn showed the legend and hid the toggle');
+      let closeErr = null;
+      await page.click('#legendCloseBtn', { timeout: 4000 }).catch((err) => { closeErr = err.message.split('\n')[0]; });
+      const closed = await legendState();
+      if (!closeErr && closed.hidden && closed.toggleShown) pass('(e) the legend header ✕ hides it and brings the toggle back');
+      else fail(`(e) legend ✕ failed (err=${closeErr}, hidden=${closed.hidden}, toggleShown=${closed.toggleShown})`);
     } else {
-      fail(`(e) real click was swallowed — #liveLegend.hidden stayed ${hiddenBefore}`);
+      fail(`(e) real click was swallowed or left the toggle up — hidden=${shown.hidden}, toggleShown=${shown.toggleShown}`);
     }
   }
 
   // ── 1440x900: reserve off. Desktop regression check + anchor invariant ──
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoLive(page);
+  await closeLegend(page);
 
   const wideLegend = await probe(page, 'legendToggleBtn');
   const wideFeedShown = await revealFeedShowBtn(page);
