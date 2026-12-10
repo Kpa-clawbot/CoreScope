@@ -46,14 +46,22 @@
     return (data.watches || []).length >= Number(data.limits && data.limits.maxWatches) ? 'full' : 'off';
   }
 
-  function toggleHtml(state, data) {
+  // toggleHtml: the node page's Notify me button. opts.watch draws it as
+  // the account page's Watch / Watching button beside Unclaim, in the words
+  // of the watched-nodes list; opts.name names the node for screen readers.
+  function toggleHtml(state, data, opts) {
     if (state === 'hidden') return '';
-    var on = state === 'on';
+    var on = state === 'on', watch = !!(opts && opts.watch);
     var title = on ? 'You get a mail when this node goes offline, comes back or reports a low battery. Click to stop.'
                    : 'Get a mail when this node goes offline, comes back or reports a low battery.';
-    var html = '<button type="button" class="btn-primary node-notify-btn" data-notify-toggle aria-pressed="' + (on ? 'true' : 'false') + '"' +
-      (state === 'full' ? ' disabled' : '') + ' title="' + escapeHtml(title) + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope-simple"/></svg> ' +
-      escapeHtml(on ? 'Notifying' : 'Notify me') + '</button>';
+    var icon = watch ? (on ? 'ph-check' : 'ph-eye') : 'ph-envelope-simple';
+    var label = watch ? (on ? 'Watching' : 'Watch') : (on ? 'Notifying' : 'Notify me');
+    var html = '<button type="button" class="' + (watch ? 'account-btn account-btn-secondary account-watch-btn' : 'btn-primary') +
+      ' node-notify-btn" data-notify-toggle aria-pressed="' + (on ? 'true' : 'false') + '"' +
+      (state === 'full' ? ' disabled' : '') + ' title="' + escapeHtml(title) + '"' +
+      (watch && opts.name ? ' aria-label="' + escapeHtml(label + ' ' + opts.name) + '"' : '') +
+      '><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + icon + '"/></svg> ' +
+      escapeHtml(label) + '</button>';
     if (state === 'full') {
       html += ' <small class="node-notify-hint">' +
         escapeHtml('You watch the maximum of ' + data.limits.maxWatches + ' nodes; remove one on your account page.') + '</small>';
@@ -66,9 +74,9 @@
     if (m) m.textContent = text;
   }
 
-  function render(slot, pubkey, data) {
+  function render(slot, pubkey, data, opts) {
     var state = toggleState(data, pubkey);
-    slot.innerHTML = toggleHtml(state, data);
+    slot.innerHTML = toggleHtml(state, data, opts);
     var btn = slot.querySelector('[data-notify-toggle]');
     if (!btn) return;
     btn.addEventListener('click', function () {
@@ -77,20 +85,20 @@
       var path = '/api/account/notifications/watches/' + encodeURIComponent(String(pubkey).toLowerCase());
       return window.CSAuth.request(on ? 'DELETE' : 'PUT', path).then(function (r) {
         if (!r.ok) { btn.disabled = false; say(slot, window.CSAuth.errText(r)); return; }
-        render(slot, pubkey, store(r.data));
+        render(slot, pubkey, store(r.data), opts);
       }, function () { btn.disabled = false; say(slot, 'Network error, try again.'); });
     });
   }
 
   // mount fills slot with the toggle for pubkey; empty when the feature is
-  // off or nobody is logged in.
-  function mount(slot, pubkey) {
+  // off or nobody is logged in. opts as for toggleHtml.
+  function mount(slot, pubkey, opts) {
     if (!slot) return Promise.resolve();
     slot.innerHTML = '';
     var ready = window.CSAuth && window.CSAuth.ready ? window.CSAuth.ready() : Promise.resolve();
     return Promise.resolve(ready).then(function () {
       if (!enabled() || !currentUser()) return;
-      return load().then(function (data) { render(slot, pubkey, data); });
+      return load().then(function (data) { render(slot, pubkey, data, opts); });
     });
   }
 
@@ -120,11 +128,15 @@
     }).join('');
   }
 
-  function watchesHtml(data) {
+  // watchesHtml lists the watched nodes; opts.isOwned(pubkey) marks the ones
+  // the account claimed, linking to the account page's My nodes tab.
+  function watchesHtml(data, opts) {
+    var isOwned = (opts && opts.isOwned) || function () { return false; };
     if (!data.watches.length) return '<p class="account-hint">You watch no nodes yet. Use Notify me on a node page, or Watch my nodes below.</p>';
     return '<ul class="account-watches">' + data.watches.map(function (w) {
       return '<li data-pubkey="' + escapeHtml(w.pubkey) + '"><span><a href="#/nodes/' + encodeURIComponent(w.pubkey) + '">' +
-        escapeHtml(w.name || w.pubkey.slice(0, 12)) + '</a>' + (w.known ? '' : ' <small>(no longer in the database)</small>') + '</span>' +
+        escapeHtml(w.name || w.pubkey.slice(0, 12)) + '</a>' + (w.known ? '' : ' <small>(no longer in the database)</small>') +
+        (isOwned(w.pubkey) ? ' <a class="um-chip account-owned" href="#/account?tab=nodes" data-tab="nodes" title="You claimed this repeater">yours</a>' : '') + '</span>' +
         '<button type="button" class="account-btn account-btn-secondary" data-unwatch="' + escapeHtml(w.pubkey) + '">Remove</button></li>';
     }).join('') + '</ul>';
   }
@@ -156,7 +168,7 @@
       '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverRemove">Remove key</button></div>';
   }
 
-  function sectionHtml(data) {
+  function sectionHtml(data, opts) {
     var lim = data.limits || {};
     return '<form id="notifyForm" class="account-form" novalidate>' +
       '<label class="account-check" for="notifyEnabled"><input type="checkbox" id="notifyEnabled"' + (data.enabled ? ' checked' : '') + '> Send me notification mails</label>' +
@@ -165,7 +177,7 @@
       '<button type="submit" class="account-btn account-btn-primary">Save</button></form>' +
       pushoverHtml(data) +
       '<h4>' + escapeHtml('Watched nodes (' + data.watches.length + ' of ' + lim.maxWatches + ')') + '</h4>' +
-      '<div id="notifyWatches">' + watchesHtml(data) + '</div>' +
+      '<div id="notifyWatches">' + watchesHtml(data, opts) + '</div>' +
       '<button type="button" class="account-btn account-btn-secondary" id="notifyMyNodes">Watch my nodes</button>';
   }
 
@@ -174,15 +186,15 @@
 
   // draw renders the section from data and binds its controls. Controls are
   // found by id: they are unique on the account page. busy guards against a
-  // second request while one is in flight.
-  function draw(el, msgId, data) {
+  // second request while one is in flight. opts goes to sectionHtml.
+  function draw(el, msgId, data, opts) {
     var busy = false;
     function guarded(fn) {
       if (busy) return Promise.resolve();
       busy = true;
       return fn().then(function () { busy = false; }, function () { busy = false; });
     }
-    el.innerHTML = sectionHtml(data);
+    el.innerHTML = sectionHtml(data, opts);
     document.getElementById('notifyForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var events = (data.availableEvents || []).filter(function (ev) {
@@ -193,7 +205,7 @@
       return guarded(function () {
         return window.CSAuth.request('PUT', '/api/account/notifications', { enabled: !!(en && en.checked), events: events }).then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-          draw(el, msgId, store(r.data));
+          draw(el, msgId, store(r.data), opts);
           sayIn(msgId, 'Saved.', true);
         }, failed(msgId));
       });
@@ -204,18 +216,18 @@
       return guarded(function () {
         return window.CSAuth.request('DELETE', '/api/account/notifications/watches/' + encodeURIComponent(pk)).then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-          draw(el, msgId, store(r.data));
+          draw(el, msgId, store(r.data), opts);
           sayIn(msgId, 'Removed.', true);
         }, failed(msgId));
       });
     });
-    if (data.pushover) bindPushover(el, msgId, data, guarded);
+    if (data.pushover) bindPushover(el, msgId, data, guarded, opts);
     document.getElementById('notifyMyNodes').addEventListener('click', function () {
       return guarded(function () {
         return window.CSAuth.request('POST', '/api/account/notifications/watch-my-nodes').then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
           var d = r.data;
-          draw(el, msgId, store(d.account));
+          draw(el, msgId, store(d.account), opts);
           sayIn(msgId, (d.added + d.already + d.skipped) === 0
             ? 'Your synced My nodes list is empty. Add nodes to My nodes on the Nodes page and turn on settings sync.'
             : 'Added ' + d.added + ', already watched ' + d.already + ', skipped ' + d.skipped + '.', true);
@@ -224,13 +236,13 @@
     });
   }
 
-  function bindPushover(el, msgId, data, guarded) {
+  function bindPushover(el, msgId, data, guarded, opts) {
     var path = '/api/account/notifications/pushover';
     function update(method, body, done) {
       return guarded(function () {
         return window.CSAuth.request(method, path, body).then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-          draw(el, msgId, store(r.data));
+          draw(el, msgId, store(r.data), opts);
           sayIn(msgId, done, true);
         }, failed(msgId));
       });
@@ -271,7 +283,7 @@
           if (!r.ok) {
             sayIn(msgId, window.CSAuth.errText(r), false);
             // A rejected key is turned off on the server; show that.
-            return mountSection(el, msgId);
+            return mountSection(el, msgId, opts);
           }
           sayIn(msgId, 'Test sent. It should arrive in Pushover in a few seconds.', true);
         }, failed(msgId));
@@ -303,13 +315,14 @@
     return PUSHOVER_OUTCOMES[m[1]];
   }
 
-  // mountSection loads the caller's state (always fresh) into el.
-  function mountSection(el, msgId) {
+  // mountSection loads the caller's state (always fresh) into el; opts as
+  // for watchesHtml.
+  function mountSection(el, msgId, opts) {
     if (!el || !enabled() || !currentUser()) return Promise.resolve();
     var outcome = pushoverOutcome();
     return window.CSAuth.request('GET', '/api/account/notifications').then(function (r) {
       if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-      draw(el, msgId, store(r.data));
+      draw(el, msgId, store(r.data), opts);
       if (outcome) sayIn(msgId, outcome[0], outcome[1]);
     }, failed(msgId));
   }

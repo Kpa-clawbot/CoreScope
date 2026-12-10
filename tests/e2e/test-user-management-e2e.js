@@ -209,7 +209,11 @@ async function until(fn, label) {
   });
 
   await step('settings sync: axe on the section and the logout dialog; Remove keeps the channel key', async () => {
+    // Settings sync is on the Data tab: the tab link switches in place.
+    await d2.click('#accTabLink-data');
     await d2.waitForSelector('#syncStatus');
+    assert(await d2.evaluate(() => location.hash) === '#/account?tab=data', 'tab not in the address');
+    assert(await d2.isHidden('#profileForm'), 'Profile still shown beside Data');
     await axeClean(d2, '#syncSection');
     await d2.click('#accountPageLogout');
     await d2.waitForSelector('.cs-dialog');
@@ -329,7 +333,7 @@ async function until(fn, label) {
   });
 
   await step('proposals: My proposals on the account page shows it waiting', async () => {
-    await proposer.goto(BASE + '/#/account');
+    await proposer.goto(BASE + '/#/account?tab=proposals');
     await proposer.waitForSelector('#propList li[data-subject="#e2e-test"]');
     assert((await proposer.textContent('#propList')).indexOf('Waiting for review') !== -1, 'status not shown');
   });
@@ -432,7 +436,7 @@ async function until(fn, label) {
   });
 
   await step('data export: the account page links to the export, which returns the user\'s own data', async () => {
-    await proposer.goto(BASE + '/#/account');
+    await proposer.goto(BASE + '/#/account?tab=data');
     await proposer.waitForSelector('#accountExport');
     assert(await proposer.getAttribute('#accountExport', 'href') === '/api/account/export', 'export link href');
     const r = await proposer.request.get(BASE + '/api/account/export');
@@ -466,7 +470,7 @@ async function until(fn, label) {
     r = await api.post(BASE + '/api/account/companions', { headers: auth, data: { pubkey: pk, challenge, signature, name: 'E2E Car' } });
     assert(r.ok(), 'link HTTP ' + r.status() + ': ' + (await r.text()));
 
-    await driver.goto(BASE + '/#/account');
+    await driver.goto(BASE + '/#/account?tab=devices');
     await driver.reload();
     await driver.waitForSelector('#sessList li[data-kind="device"]');
     assert((await driver.textContent('#sessList')).indexOf('CoreDrive RX – E2E Pixel') !== -1, 'device token not listed as CoreDrive RX');

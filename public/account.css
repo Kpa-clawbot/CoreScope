@@ -16,6 +16,16 @@
 .account-card { width: 100%; max-width: 520px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
 .account-card h2 { margin-top: 0; }
 .account-card h3 { margin: 24px 0 8px; font-size: 1rem; }
+/* The signed-in account page (account.js): wider, its sections in tabs (page-tabs.js). */
+.account-card.account-card-tabs { max-width: 760px; }
+.account-card-tabs .page-tabs { margin-top: 16px; }
+.account-tab > h3:first-child { margin-top: 8px; }
+.account-rep-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex-shrink: 0; }
+.account-rep-notify { display: contents; }
+.account-rep-notify .node-notify-hint { flex-basis: 100%; text-align: right; }
+.account-watch-btn { display: inline-flex; align-items: center; gap: 6px; }
+.account-rep-notify .account-watch-btn[aria-pressed="true"] { box-shadow: none; color: var(--status-green-text); border-color: var(--status-green-text); }
+.account-owned { margin-left: 4px; font-size: var(--fs-xs, 11px); color: var(--link-color); text-decoration: none; }
 .account-form { display: flex; flex-direction: column; gap: 12px; }
 .account-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
 .account-field input { padding: 8px 10px; min-height: 48px; border: 1px solid var(--border); border-radius: 6px;

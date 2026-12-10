@@ -181,7 +181,30 @@ test('nodes.js mounts the toggle on both views; roles.js and index.html wire the
   assert(src('public/index.html').indexOf('<script src="notifications.js?v=__BUST__"></script>') !== -1);
 });
 
+test('toggle: the account page draws Watch / Watching with the node name; the node page keeps Notify me', () => {
+  const N = load().N;
+  const data = STATE({ watches: [{ pubkey: PK, name: 'Roof', known: true }] });
+  const off = N.toggleHtml('off', data, { watch: true, name: '<b>Roof</b>' });
+  assert(off.indexOf('class="account-btn account-btn-secondary account-watch-btn node-notify-btn"') !== -1, off);
+  assert(off.indexOf('aria-label="Watch &lt;b&gt;Roof&lt;/b&gt;"') !== -1 && off.indexOf('#ph-eye"') !== -1 && /> Watch<\/button>/.test(off), off);
+  const on = N.toggleHtml('on', data, { watch: true, name: 'Roof' });
+  assert(on.indexOf('aria-pressed="true"') !== -1 && on.indexOf('aria-label="Watching Roof"') !== -1 && /> Watching<\/button>/.test(on), on);
+  const page = N.toggleHtml('off', data);
+  assert(page.indexOf('class="btn-primary node-notify-btn"') !== -1 && /> Notify me<\/button>/.test(page), page);
+});
+
 console.log('notifications.js: account section');
+
+test('section marks the watched nodes the account claimed as yours, linking to My nodes', () => {
+  const N = load().N;
+  const other = 'cd'.repeat(32);
+  const data = STATE({ watches: [{ pubkey: PK, name: 'Roof', known: true }, { pubkey: other, name: 'Hill', known: true }] });
+  const html = N.sectionHtml(data, { isOwned: (pk) => pk === PK });
+  assert.strictEqual((html.match(/>yours</g) || []).length, 1, html);
+  const mine = html.slice(html.indexOf('data-pubkey="' + PK + '"'), html.indexOf('data-pubkey="' + other + '"'));
+  assert(mine.indexOf('href="#/account?tab=nodes" data-tab="nodes"') !== -1, mine);
+  assert.strictEqual(N.sectionHtml(data).indexOf('yours'), -1, 'marked without isOwned');
+});
 
 test('section escapes names and shows events, watches and limits', () => {
   const N = load().N;

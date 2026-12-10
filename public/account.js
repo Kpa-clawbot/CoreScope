@@ -1,7 +1,9 @@
 /* Account pages for optional user management.
  *   #/account/login | register | activate?token= | forgot | reset?token= | confirm-email?token= | check-mail
- *   #/account                   : profile, password, address, sessions, companions, observer MQTT login,
- *                                 my proposals, notifications, delete (?section=observers|notifications scrolls there)
+ *   #/account?tab=<tab>          : the signed-in account in tabs (TABS below): profile | devices | nodes |
+ *                                 notifications | proposals | data. The old ?section=companions|repeaters|
+ *                                 observers|notifications links (mails, Pushover, apps) open the tab holding
+ *                                 that section and scroll to it.
  *   #/account/unsubscribe?token= : confirm turning notification mails off (link from a notification mail)
  * Every dynamic string goes through escapeHtml; messages use textContent. */
 (function () {
@@ -93,38 +95,81 @@
     if (box && !document.getElementById('renewLink')) box.insertAdjacentHTML('afterend', renewLinkHtml(href, label));
   }
 
-  function profileHtml(u) {
-    return shell('My account',
+  function notifyOn() { return !!(window.CSNotify && window.CSNotify.enabled()); }
+  function proposalsOn() { return !!(window.CSProposals && window.CSProposals.enabled()); }
+
+  // The account page's tabs; a tab with when() shows only while it is true.
+  var TABS = [
+    { id: 'profile', label: 'Profile' },
+    { id: 'devices', label: 'Devices' },
+    { id: 'nodes', label: 'My nodes' },
+    { id: 'notifications', label: 'Notifications', when: notifyOn },
+    { id: 'proposals', label: 'Proposals', when: proposalsOn },
+    { id: 'data', label: 'Data' }
+  ];
+  // Links from before the tabs name a section (?section=): the tab holding it.
+  var SECTION_TAB = { companions: 'devices', repeaters: 'nodes', observers: 'nodes', notifications: 'notifications' };
+  function visibleTabs() { return TABS.filter(function (t) { return !t.when || t.when(); }); }
+
+  // readTab picks the tab for an address: ?tab=, else the tab of ?section=,
+  // else the first. An unknown or hidden tab falls back to the first.
+  function readTab(hash) {
+    var q = new URLSearchParams(String(hash || '').split('?')[1] || '');
+    var want = q.get('tab') || SECTION_TAB[q.get('section')];
+    var tabs = visibleTabs();
+    for (var i = 0; i < tabs.length; i++) if (tabs[i].id === want) return tabs[i];
+    return tabs[0];
+  }
+
+  function tabPanel(id, active, inner) {
+    return '<section class="account-tab" id="accTab-' + id + '"' + (id === active ? '' : ' hidden') + '>' + inner + '</section>';
+  }
+
+  function profileHtml(u, active) {
+    active = active || readTab(location.hash).id;
+    var panels = {
+      profile:
+        '<h3>Profile</h3><form id="profileForm" class="account-form" novalidate>' +
+        field('profName', 'Display name', 'text', 'nickname', ' minlength="2" maxlength="32"') +
+        submitBtn('Save') + msgBox('profMsg') + '</form>' +
+        '<h3>Password</h3><form id="pwForm" class="account-form" novalidate>' +
+        field('pwCurrent', 'Current password', 'password', 'current-password') +
+        field('pwNew', 'New password', 'password', 'new-password', ' minlength="10" maxlength="128"') +
+        submitBtn('Change password') + msgBox('pwMsg') + '</form>' +
+        '<h3>Email address</h3><form id="emailForm" class="account-form" novalidate>' +
+        field('emailNew', 'New address', 'email', 'email') +
+        field('emailPw', 'Current password', 'password', 'current-password') +
+        submitBtn('Change address') + msgBox('emailMsg') + '</form>',
+      devices:
+        '<h3>Devices</h3><ul class="account-sessions" id="sessList"></ul>' + msgBox('sessMsg') +
+        '<h3 id="companions">Companions</h3><ul class="account-sessions" id="compList"></ul>' + msgBox('compMsg'),
+      nodes:
+        '<h3 id="repeaters">My repeaters</h3><ul class="account-sessions" id="myRepList"></ul>' + msgBox('myRepMsg') +
+        (notifyOn() ? '<p class="account-hint">Watch a repeater to get notified when it goes offline or comes back. Your watched nodes and mail, push and Pushover settings are on the ' +
+          '<a href="#/account?tab=notifications" data-tab="notifications">Notifications</a> tab.</p>' : '') +
+        (observerLoginsOn() ? '<h3 id="observers">Observer MQTT login</h3><div id="obsLoginSection"></div>' + msgBox('obsLoginMsg') : ''),
+      notifications: '<h3 id="notifications">Notifications</h3><div id="notifySection"></div>' + msgBox('notifyMsg'),
+      proposals: '<h3>My proposals</h3><div id="propList"></div>' + msgBox('propMsg'),
+      data:
+        (window.CSSettingsSync ? '<h3>Settings sync</h3><div id="syncSection"></div>' : '') +
+        '<h3>My data</h3>' +
+        '<p class="account-hint">One JSON file with everything this instance stores about your account: profile, devices, synced settings, proposals, notifications, and your account and mail history. Passwords and login tokens are not included.</p>' +
+        '<div class="account-actions"><a class="account-btn account-btn-secondary" id="accountExport" href="' + escapeHtml(CSApi.url('/api/account/export')) + '" download>Download my data</a></div>' +
+        '<h3>Delete account</h3><form id="delForm" class="account-form" novalidate>' +
+        '<p class="account-hint">This removes your account permanently. Server backups can still hold a copy for a few days until they rotate out.</p>' +
+        field('delPw', 'Current password', 'password', 'current-password') +
+        submitBtn('Delete my account', true) + msgBox('delMsg') + '</form>'
+    };
+    var tabs = visibleTabs();
+    return '<div class="account-page"><div class="account-card account-card-tabs" id="accountCard"><h2>My account</h2>' +
       '<p class="account-hint">Signed in as ' + escapeHtml(u.email) + (u.role === 'admin' ? ' (admin)' : '') + '</p>' +
       '<div class="account-actions">' +
       '<button type="button" id="accountPageLogout" class="account-btn account-btn-secondary">Log out</button>' +
       (u.role === 'admin' ? '<a class="account-btn account-btn-secondary" href="#/admin">Admin</a>' : '') +
       '</div>' + msgBox('logoutMsg') +
-      '<h3>Profile</h3><form id="profileForm" class="account-form" novalidate>' +
-      field('profName', 'Display name', 'text', 'nickname', ' minlength="2" maxlength="32"') +
-      submitBtn('Save') + msgBox('profMsg') + '</form>' +
-      '<h3>Password</h3><form id="pwForm" class="account-form" novalidate>' +
-      field('pwCurrent', 'Current password', 'password', 'current-password') +
-      field('pwNew', 'New password', 'password', 'new-password', ' minlength="10" maxlength="128"') +
-      submitBtn('Change password') + msgBox('pwMsg') + '</form>' +
-      '<h3>Email address</h3><form id="emailForm" class="account-form" novalidate>' +
-      field('emailNew', 'New address', 'email', 'email') +
-      field('emailPw', 'Current password', 'password', 'current-password') +
-      submitBtn('Change address') + msgBox('emailMsg') + '</form>' +
-      '<h3>Devices</h3><ul class="account-sessions" id="sessList"></ul>' + msgBox('sessMsg') +
-      '<h3>Companions</h3><ul class="account-sessions" id="compList"></ul>' + msgBox('compMsg') +
-      '<h3 id="repeaters">My repeaters</h3><ul class="account-sessions" id="myRepList"></ul>' + msgBox('myRepMsg') +
-      (observerLoginsOn() ? '<h3 id="observers">Observer MQTT login</h3><div id="obsLoginSection"></div>' + msgBox('obsLoginMsg') : '') +
-      (window.CSProposals && window.CSProposals.enabled() ? '<h3>My proposals</h3><div id="propList"></div>' + msgBox('propMsg') : '') +
-      (window.CSNotify && window.CSNotify.enabled() ? '<h3 id="notifications">Notifications</h3><div id="notifySection"></div>' + msgBox('notifyMsg') : '') +
-      (window.CSSettingsSync ? '<h3>Settings sync</h3><div id="syncSection"></div>' : '') +
-      '<h3>My data</h3>' +
-      '<p class="account-hint">One JSON file with everything this instance stores about your account: profile, devices, synced settings, proposals, notifications, and your account and mail history. Passwords and login tokens are not included.</p>' +
-      '<div class="account-actions"><a class="account-btn account-btn-secondary" id="accountExport" href="' + escapeHtml(CSApi.url('/api/account/export')) + '" download>Download my data</a></div>' +
-      '<h3>Delete account</h3><form id="delForm" class="account-form" novalidate>' +
-      '<p class="account-hint">This removes your account permanently. Server backups can still hold a copy for a few days until they rotate out.</p>' +
-      field('delPw', 'Current password', 'password', 'current-password') +
-      submitBtn('Delete my account', true) + msgBox('delMsg') + '</form>');
+      window.CSPageTabs.html(tabs, active, { base: '#/account', label: 'Account sections', id: 'accTabs', idPrefix: 'accTabLink' }) +
+      tabs.map(function (t) { return tabPanel(t.id, active, panels[t.id]); }).join('') +
+      '</div></div>';
   }
 
   // What a device token's repeater scopes allow, as shown under its name.
@@ -214,8 +259,9 @@
   // retention moved to inactive_nodes (inactive) is listed as silent from
   // its last advert there. Inactive and unknown rows show the name as plain
   // text: /api/nodes/{pubkey} reads only nodes, so the node page would say
-  // Node not found.
-  function myRepeatersHtml(list, fns, requested) {
+  // Node not found. With withNotify each row gets an empty slot
+  // (data-notify-slot) for the node page's Notify me toggle.
+  function myRepeatersHtml(list, fns, requested, withNotify) {
     fns = fns || { getNodeStatus: window.getNodeStatus, timeAgo: window.timeAgo };
     var pending = (requested || []).map(myRequestHtml).join('');
     if (!list || !list.length) {
@@ -239,8 +285,10 @@
         ' · claimed ' + escapeHtml(fmtDate(r.claimedAt)) +
         (others.length ? ' · also maintained by ' + escapeHtml(others.join(', ')) : '') + '</small>' +
         reviewHtml(r) +
-        '</span><button type="button" class="account-btn account-btn-secondary" data-unclaim="' + escapeHtml(r.pubkey) +
-        '" aria-label="Unclaim ' + escapeHtml(name) + '">Unclaim</button></li>';
+        '</span><span class="account-rep-actions">' +
+        (withNotify ? '<span class="account-rep-notify" data-notify-slot="' + escapeHtml(r.pubkey) + '" data-notify-name="' + escapeHtml(name) + '"></span>' : '') +
+        '<button type="button" class="account-btn account-btn-secondary" data-unclaim="' + escapeHtml(r.pubkey) +
+        '" aria-label="Unclaim ' + escapeHtml(name) + '">Unclaim</button></span></li>';
     });
     return html + pending;
   }
@@ -483,13 +531,56 @@
       if (!u) { location.hash = '#/account/login'; return; }
       shown.app = app;
       shown.userId = u.id;
-      app.innerHTML = profileHtml(u);
+      app.innerHTML = profileHtml(u, readTab(location.hash).id);
       document.getElementById('profName').value = u.displayName;
       if (window.CSSettingsSync) window.CSSettingsSync.mountSection(document.getElementById('syncSection'));
-      if (window.CSProposals && window.CSProposals.enabled()) window.CSProposals.loadMine(document.getElementById('propList'), 'propMsg');
-      if (window.CSNotify && window.CSNotify.enabled()) {
-        window.CSNotify.mountSection(document.getElementById('notifySection'), 'notifyMsg').then(function () { scrollToSection('notifications'); });
+      if (proposalsOn()) window.CSProposals.loadMine(document.getElementById('propList'), 'propMsg');
+
+      // The claimed repeaters (lowercase keys) of the last My repeaters load:
+      // the Notifications tab marks the watched ones as yours.
+      var owned = {};
+      function isOwned(pk) { return Object.prototype.hasOwnProperty.call(owned, String(pk || '').toLowerCase()); }
+      function loadNotify() {
+        if (!notifyOn()) return Promise.resolve();
+        return window.CSNotify.mountSection(document.getElementById('notifySection'), 'notifyMsg', { isOwned: isOwned });
       }
+      // mountWatchToggles fills each claimed repeater's slot with Notify me.
+      function mountWatchToggles() {
+        var list = document.getElementById('myRepList');
+        if (!notifyOn() || !list || !list.querySelectorAll) return;
+        Array.prototype.forEach.call(list.querySelectorAll('[data-notify-slot]'), function (slot) {
+          window.CSNotify.mount(slot, slot.getAttribute('data-notify-slot'), { watch: true, name: slot.getAttribute('data-notify-name') });
+        });
+      }
+
+      // showTab switches the panels in place (every tab's content is already
+      // loaded) and puts the tab in the address. Both My nodes and
+      // Notifications change watches, so each redraws them when shown.
+      function showTab(id) {
+        visibleTabs().forEach(function (t) {
+          var on = t.id === id;
+          var panel = document.getElementById('accTab-' + t.id), link = document.getElementById('accTabLink-' + t.id);
+          if (panel) panel.hidden = !on;
+          if (!link) return;
+          link.classList.toggle('active', on);
+          if (on) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+        });
+        history.pushState(null, '', '#/account?tab=' + id);
+        if (id === 'notifications') loadNotify();
+        if (id === 'nodes') mountWatchToggles();
+      }
+      // Tab links and the links between tabs (data-tab) switch in place; a
+      // modified click (new tab or window) keeps the browser's default.
+      document.getElementById('accountCard').addEventListener('click', function (e) {
+        var a = e.target && e.target.closest ? e.target.closest('a[data-tab]') : null;
+        if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        var id = a.getAttribute('data-tab');
+        if (!visibleTabs().some(function (t) { return t.id === id; })) return;
+        e.preventDefault();
+        showTab(id);
+        var link = document.getElementById('accTabLink-' + id);
+        if (link && link !== a && link.focus) link.focus();
+      });
       if (observerLoginsOn()) {
         mountObserverLogin(document.getElementById('obsLoginSection'), u.email).then(function () { scrollToSection('observers'); });
       }
@@ -568,14 +659,18 @@
         }).catch(function () { CSAuth.say('compMsg', 'Network error, try again.', false); })
           .then(function () { btn.disabled = false; });
       });
-      loadCompanions();
+      loadCompanions().then(function () { scrollToSection('companions'); });
 
       function loadMyRepeaters() {
         return CSAuth.request('GET', '/api/account/repeaters').then(function (r) {
           var list = document.getElementById('myRepList');
           if (!list) return;
           if (!r.ok) { CSAuth.say('myRepMsg', CSAuth.errText(r), false); return; }
-          list.innerHTML = myRepeatersHtml(r.data && r.data.repeaters, null, r.data && r.data.requested);
+          var reps = (r.data && r.data.repeaters) || [];
+          owned = {};
+          reps.forEach(function (x) { owned[String(x.pubkey).toLowerCase()] = true; });
+          list.innerHTML = myRepeatersHtml(reps, null, r.data && r.data.requested, notifyOn());
+          mountWatchToggles();
         }).catch(function () { CSAuth.say('myRepMsg', 'Network error, try again.', false); });
       }
       document.getElementById('myRepList').addEventListener('click', function (e) {
@@ -603,7 +698,11 @@
         }).catch(function () { CSAuth.say('myRepMsg', 'Network error, try again.', false); })
           .then(function () { btn.disabled = false; });
       });
-      loadMyRepeaters().then(function () { scrollToSection('repeaters'); });
+      // Notifications loads after My repeaters, so its yours marks are known.
+      loadMyRepeaters().then(function () {
+        scrollToSection('repeaters');
+        return loadNotify();
+      }).then(function () { scrollToSection('notifications'); });
     }
   };
 
@@ -636,5 +735,5 @@
   }
 
   registerPage('account', { init: init, destroy: destroy });
-  window.CSAccount = { _test: { profileHtml: profileHtml, sessionsHtml: sessionsHtml, companionsHtml: companionsHtml, myRepeatersHtml: myRepeatersHtml, observerLoginHtml: observerLoginHtml, renewLinkHtml: renewLinkHtml, views: views, checkMailHtml: checkMailHtml } };
+  window.CSAccount = { _test: { readTab: readTab, profileHtml: profileHtml, sessionsHtml: sessionsHtml, companionsHtml: companionsHtml, myRepeatersHtml: myRepeatersHtml, observerLoginHtml: observerLoginHtml, renewLinkHtml: renewLinkHtml, views: views, checkMailHtml: checkMailHtml } };
 })();

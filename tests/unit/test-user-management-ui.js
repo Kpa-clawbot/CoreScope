@@ -354,6 +354,10 @@ function loadAccount(hash, routes, extraWin) {
   const mk = () => {
     const el = { value: '', textContent: '', handlers: {}, cls: {}, html: '' };
     el.classList = { toggle(c, on) { el.cls[c] = !!on; } };
+    el.attrs = {};
+    el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
+    el.removeAttribute = (k) => { delete el.attrs[k]; };
+    el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
     el.addEventListener = (t, fn) => { el.handlers[t] = fn; };
     el.querySelector = () => null;
     el.insertAdjacentHTML = (pos, html) => { els.renewLink = { html }; };
@@ -368,6 +372,7 @@ function loadAccount(hash, routes, extraWin) {
   let override = null;
   const loc = { hash, replace(h) { loc.hash = h; } };
   const replaced = [];
+  const pushed = [];
   const listeners = {};
   const CSAuth = {
     request(method, p, body) { calls.push({ method, p, body }); return override ? override(method, p, body) : Promise.resolve(routes(p, body)); },
@@ -379,13 +384,14 @@ function loadAccount(hash, routes, extraWin) {
   };
   const win = Object.assign({ CSAuth, addEventListener(t, fn) { listeners[t] = fn; } }, extraWin || {});
   const ctx = { window: win, document: doc, CSAuth, location: loc, URLSearchParams, Promise, String, Object,
-    history: { replaceState(a, b, h) { replaced.push(h); loc.hash = h; } },
+    history: { replaceState(a, b, h) { replaced.push(h); loc.hash = h; }, pushState(a, b, h) { pushed.push(h); loc.hash = h; } },
     escapeHtml: loadEscapeHtml(), registerPage(n, m) { pages[n] = m; }, viewGeneration: () => 0, console };
   vm.createContext(ctx);
   loadApiBase(ctx);
   Object.assign(CSAuth, loadAuthHelpers(ctx));
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/page-tabs.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/account.js'), 'utf8'), ctx);
-  return { setRequest(f) { override = f; }, doc, t: ctx.window.CSAccount._test, els, calls, loc, user, pages, logouts, replaced,
+  return { setRequest(f) { override = f; }, doc, t: ctx.window.CSAccount._test, els, calls, loc, user, pages, logouts, replaced, pushed,
     setLogout(r) { logoutResult = r; },
     fire(detail) { user.current = detail; if (listeners['cs-auth-changed']) listeners['cs-auth-changed']({ detail }); } };
 }
@@ -613,7 +619,7 @@ test('companions empty state explains linking from CoreDrive RX', () => {
 test('profile view has a Companions section below Devices', () => {
   const env = loadAccount('#/account', () => ({}));
   const html = env.t.profileHtml({ email: 'a@b.c', role: 'user', displayName: 'Ann' });
-  const dev = html.indexOf('<h3>Devices</h3>'), comp = html.indexOf('<h3>Companions</h3>');
+  const dev = html.indexOf('<h3>Devices</h3>'), comp = html.indexOf('<h3 id="companions">Companions</h3>');
   assert(dev !== -1 && comp > dev, 'Companions heading missing or above Devices');
   assert(html.indexOf('id="compList"') !== -1 && html.indexOf('id="compMsg"') !== -1);
 });
@@ -627,7 +633,7 @@ test('observer login section: only with observerLogins on, below Companions, anc
   assert.strictEqual(off.t.profileHtml({ email: 'a@b.c', role: 'user', displayName: 'Ann' }).indexOf('Observer MQTT login'), -1);
   const env = loadAccount('#/account', () => ({}), OBS_ON);
   const html = env.t.profileHtml({ email: 'a@b.c', role: 'user', displayName: 'Ann' });
-  const comp = html.indexOf('<h3>Companions</h3>'), obs = html.indexOf('<h3 id="observers">Observer MQTT login</h3>');
+  const comp = html.indexOf('<h3 id="companions">Companions</h3>'), obs = html.indexOf('<h3 id="observers">Observer MQTT login</h3>');
   assert(comp !== -1 && obs > comp, 'section missing or above Companions');
   assert(html.indexOf('id="obsLoginSection"') !== -1 && html.indexOf('id="obsLoginMsg"') !== -1);
 });
@@ -1371,6 +1377,89 @@ test('profile has the Notifications section only with notifications on', () => {
   assert.strictEqual(loadAccount('#/account', () => ({})).t.profileHtml(u).indexOf('notifySection'), -1);
   const on = loadAccount('#/account', () => ({}), { CSNotify: { enabled: () => true } });
   assert(on.t.profileHtml(u).indexOf('<h3 id="notifications">Notifications</h3><div id="notifySection"></div>') !== -1);
+});
+
+console.log('account.js: tabs');
+const ANN = { id: 1, email: 'a@b.c', displayName: 'Ann', role: 'user' };
+const notifyStub = (mounts) => ({ CSNotify: { enabled: () => true, mount: () => Promise.resolve(),
+  mountSection(el, msgId, o) { mounts.push(o); return Promise.resolve(); } } });
+test('readTab: ?tab=, the old ?section= links, hidden or unknown tabs fall back to Profile', () => {
+  const off = loadAccount('#/account', () => ({})).t;
+  assert.strictEqual(off.readTab('#/account').id, 'profile');
+  assert.strictEqual(off.readTab('#/account?tab=devices').id, 'devices');
+  assert.strictEqual(off.readTab('#/account?tab=bogus').id, 'profile');
+  assert.strictEqual(off.readTab('#/account?section=companions').id, 'devices');
+  assert.strictEqual(off.readTab('#/account?section=repeaters').id, 'nodes');
+  assert.strictEqual(off.readTab('#/account?section=observers').id, 'nodes');
+  assert.strictEqual(off.readTab('#/account?section=notifications').id, 'profile', 'Notifications tab while notifications are off');
+  assert.strictEqual(off.readTab('#/account?tab=proposals').id, 'profile', 'Proposals tab while proposals are off');
+  const on = loadAccount('#/account', () => ({}), notifyStub([])).t;
+  assert.strictEqual(on.readTab('#/account?section=notifications&pushover=connected').id, 'notifications');
+  assert.strictEqual(on.readTab('#/account?tab=nodes&section=notifications').id, 'nodes', '?tab= wins over ?section=');
+});
+
+test('profile: one tab strip, each section in its tab, only the active tab shown', () => {
+  const env = loadAccount('#/account?tab=nodes', () => ({}), Object.assign({ MC_USER_MGMT: { enabled: true, observerLogins: true } }, notifyStub([])));
+  const html = env.t.profileHtml(ANN);
+  assert.strictEqual((html.match(/aria-current="page"/g) || []).length, 1);
+  assert(html.indexOf('<a id="accTabLink-nodes" data-tab="nodes" class="tab-btn active" href="#/account?tab=nodes" aria-current="page">My nodes</a>') !== -1, html);
+  ['profile', 'devices', 'notifications', 'data'].forEach((id) => assert(html.indexOf('href="#/account?tab=' + id + '"') !== -1, id));
+  assert.strictEqual(html.indexOf('tab=proposals'), -1, 'Proposals tab with proposals off');
+  const panel = (id) => {
+    const m = new RegExp('<section class="account-tab" id="accTab-' + id + '"( hidden)?>([\\s\\S]*?)</section>').exec(html);
+    assert(m, 'no panel ' + id);
+    return { hidden: !!m[1], body: m[2] };
+  };
+  assert.strictEqual(panel('nodes').hidden, false);
+  ['profile', 'devices', 'notifications', 'data'].forEach((id) => assert.strictEqual(panel(id).hidden, true, id));
+  ['profileForm', 'pwForm', 'emailForm'].forEach((id) => assert(panel('profile').body.indexOf('id="' + id + '"') !== -1, id));
+  ['sessList', 'compList'].forEach((id) => assert(panel('devices').body.indexOf('id="' + id + '"') !== -1, id));
+  ['myRepList', 'obsLoginSection'].forEach((id) => assert(panel('nodes').body.indexOf('id="' + id + '"') !== -1, id));
+  assert(panel('nodes').body.indexOf('href="#/account?tab=notifications" data-tab="notifications"') !== -1, 'no link to Notifications');
+  assert(panel('notifications').body.indexOf('id="notifySection"') !== -1);
+  ['accountExport', 'delForm'].forEach((id) => assert(panel('data').body.indexOf('id="' + id + '"') !== -1, id));
+  assert(html.indexOf('id="accountPageLogout"') < html.indexOf('<nav class="page-tabs"'), 'Log out not above the tabs');
+});
+
+test('a tab click switches the panels in place, puts the tab in the address and reloads Notifications', async () => {
+  const mounts = [];
+  const env = loadAccount('#/account', () => ({ ok: true, status: 200, data: [] }), notifyStub(mounts));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const before = mounts.length;
+  const link = { getAttribute: (a) => (a === 'data-tab' ? 'notifications' : null) };
+  let prevented = false;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() { prevented = true; } });
+  assert(prevented, 'default not prevented');
+  assert.deepStrictEqual(env.pushed, ['#/account?tab=notifications']);
+  assert.strictEqual(env.els['accTab-notifications'].hidden, false);
+  assert.strictEqual(env.els['accTab-profile'].hidden, true);
+  assert.strictEqual(env.els['accTabLink-notifications'].cls.active, true);
+  assert.strictEqual(env.els['accTabLink-notifications'].attrs['aria-current'], 'page');
+  assert.strictEqual(env.els['accTabLink-profile'].cls.active, false);
+  assert.strictEqual(env.els['accTabLink-profile'].attrs['aria-current'], undefined);
+  assert.strictEqual(mounts.length, before + 1, 'Notifications not reloaded when shown');
+  let again = false;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, metaKey: true, preventDefault() { again = true; } });
+  assert.strictEqual(again, false, 'a Cmd-click should open a new tab, not switch in place');
+  assert.strictEqual(env.pushed.length, 1);
+});
+
+test('My nodes rows get a Notify me slot; Notifications loads after them and marks them as yours', async () => {
+  const pk = 'AB'.repeat(32), mounts = [];
+  const rep = { pubkey: pk, name: 'Roof', known: true, lastHeard: null, claimedAt: '2026-12-01T00:00:00Z' };
+  const env = loadAccount('#/account', (p) => (p === '/api/account/repeaters'
+    ? { ok: true, status: 200, data: { repeaters: [rep] } } : { ok: true, status: 200, data: [] }), notifyStub(mounts));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  assert(env.els.myRepList.innerHTML.indexOf('data-notify-slot="' + pk + '"') !== -1, env.els.myRepList.innerHTML);
+  assert.strictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0].isOwned(pk.toLowerCase()), true);
+  assert.strictEqual(mounts[0].isOwned('cd'.repeat(32)), false);
+  assert.strictEqual(env.t.myRepeatersHtml([rep], { getNodeStatus: () => 'stale', timeAgo: () => '1h' }).indexOf('data-notify-slot'), -1,
+    'slot without notifications');
 });
 
 test('unsubscribe view posts the token only after the confirm click', async () => {
