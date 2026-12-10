@@ -2562,7 +2562,7 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		data := s.store.GetAnalyticsTopologyWithWindow(region, area, window)
-		if s.cfg != nil && len(s.cfg.NodeBlacklist) > 0 {
+		if s.subpathFilterActive() {
 			data = s.filterBlacklistedFromTopology(data)
 		}
 		writeJSON(w, data)
@@ -3882,110 +3882,67 @@ func constantTimeEqual(a, b string) bool {
 }
 
 // filterBlacklistedFromTopology removes blacklisted + hidden-prefix node
-// references (#1181) from the topology analytics response (TopRepeaters,
-// TopPairs, BestPathList, MultiObsNodes, PerObserverReach).
+// references (#1181) from the topology analytics response (topRepeaters,
+// topPairs, bestPathList, multiObsNodes, perObserverReach).
+//
+// data is the shared recomputer snapshot or topoCache entry, built by
+// computeAnalyticsTopology as []map[string]interface{} lists: build a new
+// map, new lists and new reach maps, never write into data.
 func (s *Server) filterBlacklistedFromTopology(data map[string]interface{}) map[string]interface{} {
-	// Filter TopRepeaters
-	if repeaters, ok := data["topRepeaters"]; ok {
-		if arr, ok := repeaters.([]TopRepeater); ok {
-			var filtered []TopRepeater
-			for _, r := range arr {
-				if pk, ok := r.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-					continue
-				}
-				if name, ok := r.Name.(string); ok && s.cfg.IsNameHidden(name) {
-					continue
-				}
-				filtered = append(filtered, r)
-			}
-			data["topRepeaters"] = filtered
+	out := maps.Clone(data)
+	for _, key := range []string{"topRepeaters", "bestPathList", "multiObsNodes"} {
+		if list, ok := data[key].([]map[string]interface{}); ok {
+			out[key] = s.keepVisibleEntries(list, "pubkey", "name")
 		}
 	}
-
-	// Filter TopPairs
-	if pairs, ok := data["topPairs"]; ok {
-		if arr, ok := pairs.([]TopPair); ok {
-			var filtered []TopPair
-			for _, p := range arr {
-				if pkA, ok := p.PubkeyA.(string); ok && s.cfg.IsBlacklisted(pkA) {
-					continue
-				}
-				if pkB, ok := p.PubkeyB.(string); ok && s.cfg.IsBlacklisted(pkB) {
-					continue
-				}
-				if nameA, ok := p.NameA.(string); ok && s.cfg.IsNameHidden(nameA) {
-					continue
-				}
-				if nameB, ok := p.NameB.(string); ok && s.cfg.IsNameHidden(nameB) {
-					continue
-				}
-				filtered = append(filtered, p)
-			}
-			data["topPairs"] = filtered
-		}
+	if list, ok := data["topPairs"].([]map[string]interface{}); ok {
+		out["topPairs"] = s.keepVisibleEntries(s.keepVisibleEntries(list, "pubkeyA", "nameA"), "pubkeyB", "nameB")
 	}
-
-	// Filter BestPathList
-	if paths, ok := data["bestPathList"]; ok {
-		if arr, ok := paths.([]BestPathEntry); ok {
-			var filtered []BestPathEntry
-			for _, p := range arr {
-				if pk, ok := p.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-					continue
-				}
-				if pk, ok := p.Pubkey.(string); ok && s.isPubkeyHidden(pk) {
-					continue
-				}
-				filtered = append(filtered, p)
+	if reach, ok := data["perObserverReach"].(map[string]interface{}); ok {
+		filtered := make(map[string]interface{}, len(reach))
+		for obsID, v := range reach {
+			obs, ok := v.(map[string]interface{})
+			if !ok {
+				filtered[obsID] = v
+				continue
 			}
-			data["bestPathList"] = filtered
-		}
-	}
-
-	// Filter MultiObsNodes
-	if nodes, ok := data["multiObsNodes"]; ok {
-		if arr, ok := nodes.([]MultiObsNode); ok {
-			var filtered []MultiObsNode
-			for _, n := range arr {
-				if pk, ok := n.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-					continue
+			rings, _ := obs["rings"].([]map[string]interface{})
+			newRings := make([]map[string]interface{}, 0, len(rings))
+			for _, ring := range rings {
+				newRing := maps.Clone(ring)
+				if nodes, ok := ring["nodes"].([]map[string]interface{}); ok {
+					newRing["nodes"] = s.keepVisibleEntries(nodes, "pubkey", "name")
 				}
-				if name, ok := n.Name.(string); ok && s.cfg.IsNameHidden(name) {
-					continue
-				}
-				filtered = append(filtered, n)
+				newRings = append(newRings, newRing)
 			}
-			data["multiObsNodes"] = filtered
+			newObs := maps.Clone(obs)
+			newObs["rings"] = newRings
+			filtered[obsID] = newObs
 		}
+		out["perObserverReach"] = filtered
 	}
-
-	// Filter PerObserverReach
-	if reach, ok := data["perObserverReach"]; ok {
-		if m, ok := reach.(map[string]*ObserverReach); ok {
-			for k, v := range m {
-				for ri := range v.Rings {
-					var filteredNodes []ReachNode
-					for _, rn := range v.Rings[ri].Nodes {
-						if pk, ok := rn.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-							continue
-						}
-						if name, ok := rn.Name.(string); ok && s.cfg.IsNameHidden(name) {
-							continue
-						}
-						filteredNodes = append(filteredNodes, rn)
-					}
-					v.Rings[ri].Nodes = filteredNodes
-				}
-				m[k] = v
-			}
-		}
-	}
-
-	return data
+	return out
 }
 
-// subpathFilterActive reports whether Route Patterns responses need the
-// nodeBlacklist / hiddenNamePrefixes filter.
+// keepVisibleEntries returns a new list without the entries whose pubkeyKey
+// is blacklisted or whose nameKey carries a hidden name prefix. Entries are
+// shared, not copied: they are only read.
+func (s *Server) keepVisibleEntries(list []map[string]interface{}, pubkeyKey, nameKey string) []map[string]interface{} {
+	kept := make([]map[string]interface{}, 0, len(list))
+	for _, e := range list {
+		if pk, ok := e[pubkeyKey].(string); ok && s.cfg.IsBlacklisted(pk) {
+			continue
+		}
+		if name, ok := e[nameKey].(string); ok && s.cfg.IsNameHidden(name) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+// subpathFilterActive reports whether Route Patterns and topology responses
+// need the nodeBlacklist / hiddenNamePrefixes filter.
 func (s *Server) subpathFilterActive() bool {
 	return s.cfg != nil && (len(s.cfg.NodeBlacklist) > 0 || len(s.cfg.HiddenNamePrefixes) > 0)
 }
