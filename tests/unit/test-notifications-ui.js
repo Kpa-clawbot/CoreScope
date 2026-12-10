@@ -191,6 +191,9 @@ test('toggle: the account page draws Watch / Watching with the node name; the no
   assert(on.indexOf('aria-pressed="true"') !== -1 && on.indexOf('aria-label="Watching Roof"') !== -1 && /> Watching<\/button>/.test(on), on);
   const page = N.toggleHtml('off', data);
   assert(page.indexOf('class="btn-primary node-notify-btn"') !== -1 && /> Notify me<\/button>/.test(page), page);
+  const full = N.toggleHtml('full', data, { watch: true, name: 'Roof' });
+  assert(full.indexOf(' disabled') !== -1 && full.indexOf('maximum') === -1, 'the account page repeats the limit on every row: ' + full);
+  assert(N.toggleHtml('full', data).indexOf('maximum') !== -1, 'the node page lost its limit hint');
 });
 
 console.log('notifications.js: account section');

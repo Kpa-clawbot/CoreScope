@@ -148,7 +148,8 @@
         box('<h3>Devices</h3>', '<ul class="account-sessions" id="sessList"></ul>' + msgBox('sessMsg')) +
         box('<h3 id="companions">Companions</h3>', '<ul class="account-sessions" id="compList"></ul>' + msgBox('compMsg')),
       nodes:
-        box('<h3 id="repeaters">My repeaters</h3>', '<ul class="account-sessions" id="myRepList"></ul>' + msgBox('myRepMsg') +
+        box('<h3 id="repeaters">My repeaters</h3>', (notifyOn() ? '<p class="account-hint" id="myRepWatchFull" hidden></p>' : '') +
+          '<ul class="account-sessions" id="myRepList"></ul>' + msgBox('myRepMsg') +
           (notifyOn() ? '<p class="account-hint">Watch a repeater to get notified when it goes offline or comes back. Your watched nodes and mail, push and Pushover settings are on the ' +
             '<a href="#/account?tab=notifications" data-tab="notifications">Notifications</a> tab.</p>' : '')) +
         (observerLoginsOn() ? box('<h3 id="observers">Observer MQTT login</h3>', '<div id="obsLoginSection"></div>' + msgBox('obsLoginMsg')) : ''),
@@ -553,12 +554,25 @@
         if (!notifyOn()) return Promise.resolve();
         return window.CSNotify.mountSection(document.getElementById('notifySection'), 'notifyMsg', { isOwned: isOwned });
       }
-      // mountWatchToggles fills each claimed repeater's slot with Notify me.
-      function mountWatchToggles() {
-        var list = document.getElementById('myRepList');
+      // mountWatchToggles fills each claimed repeater's slot with Watch /
+      // Watching, and says once above the list when the watch limit is
+      // reached. A change redraws the other slots, so they enable or
+      // disable with it (from the cached state, no extra request); the
+      // changed one keeps its button and focus.
+      function mountWatchToggles(state, changed) {
+        var list = document.getElementById('myRepList'), full = document.getElementById('myRepWatchFull');
         if (!notifyOn() || !list || !list.querySelectorAll) return;
         Array.prototype.forEach.call(list.querySelectorAll('[data-notify-slot]'), function (slot) {
-          window.CSNotify.mount(slot, slot.getAttribute('data-notify-slot'), { watch: true, name: slot.getAttribute('data-notify-name') });
+          if (slot === changed) return;
+          window.CSNotify.mount(slot, slot.getAttribute('data-notify-slot'),
+            { watch: true, name: slot.getAttribute('data-notify-name'), onChange: mountWatchToggles });
+        });
+        if (!full) return;
+        window.CSNotify.load().then(function (data) {
+          var max = data && data.limits ? Number(data.limits.maxWatches) : 0;
+          var atLimit = !!max && (data.watches || []).length >= max;
+          full.textContent = atLimit ? 'You watch the maximum of ' + max + ' nodes. To watch another, remove one on the Notifications tab.' : '';
+          full.hidden = !atLimit;
         });
       }
 
@@ -566,6 +580,9 @@
       // loaded) and puts the tab in the address. Both My nodes and
       // Notifications change watches, so each redraws them when shown.
       function showTab(id) {
+        // Clicking the open tab does nothing: no history entry, no reload.
+        if (id === tab) return;
+        tab = id;
         visibleTabs().forEach(function (t) {
           var on = t.id === id;
           var panel = document.getElementById('accTab-' + t.id), link = document.getElementById('accTabLink-' + t.id);

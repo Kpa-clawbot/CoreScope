@@ -1381,7 +1381,8 @@ test('profile has the Notifications section only with notifications on', () => {
 
 console.log('account.js: tabs');
 const ANN = { id: 1, email: 'a@b.c', displayName: 'Ann', role: 'user' };
-const notifyStub = (mounts) => ({ CSNotify: { enabled: () => true, mount: () => Promise.resolve(),
+const notifyStub = (mounts, state, toggles) => ({ CSNotify: { enabled: () => true, load: () => Promise.resolve(state || null),
+  mount(slot, pk, o) { if (toggles) toggles.push(o); return Promise.resolve(); },
   mountSection(el, msgId, o) { mounts.push(o); return Promise.resolve(); } } });
 test('readTab: ?tab=, the old ?section= links, hidden or unknown tabs fall back to Profile', () => {
   const off = loadAccount('#/account', () => ({})).t;
@@ -1450,6 +1451,46 @@ test('a tab click switches the panels in place, puts the tab in the address and 
   env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, metaKey: true, preventDefault() { again = true; } });
   assert.strictEqual(again, false, 'a Cmd-click should open a new tab, not switch in place');
   assert.strictEqual(env.pushed.length, 1);
+  const shown = mounts.length;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() {} });
+  assert.strictEqual(env.pushed.length, 1, 'clicking the open tab added a history entry');
+  assert.strictEqual(mounts.length, shown, 'clicking the open tab reloaded it');
+  const profile = { getAttribute: (a) => (a === 'data-tab' ? 'profile' : null) };
+  env.els.accountCard.handlers.click({ target: { closest: () => profile }, button: 0, preventDefault() {} });
+  assert.deepStrictEqual(env.pushed, ['#/account?tab=notifications', '#/account?tab=profile']);
+});
+
+test('the open tab from the address is not pushed again when clicked', async () => {
+  const env = loadAccount('#/account?tab=nodes', () => ({ ok: true, status: 200, data: [] }), notifyStub([]));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const link = { getAttribute: (a) => (a === 'data-tab' ? 'nodes' : null) };
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() {} });
+  assert.deepStrictEqual(env.pushed, []);
+});
+
+test('My nodes says once above the list when the watch limit is reached, and a change redraws every Watch', async () => {
+  const pk = 'AB'.repeat(32), toggles = [];
+  const rep = { pubkey: pk, name: 'Roof', known: true, lastHeard: null, claimedAt: '2026-12-01T00:00:00Z' };
+  const full = { limits: { maxWatches: 2 }, watches: [{ pubkey: 'cd'.repeat(32) }, { pubkey: 'ef'.repeat(32) }] };
+  const env = loadAccount('#/account', (p) => (p === '/api/account/repeaters'
+    ? { ok: true, status: 200, data: { repeaters: [rep] } } : { ok: true, status: 200, data: [] }), notifyStub([], full, toggles));
+  env.user.current = ANN;
+  const slot = { getAttribute: (a) => (a === 'data-notify-slot' ? pk : 'Roof') };
+  env.doc.getElementById('myRepList').querySelectorAll = () => [slot];
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  assert.strictEqual(env.els.myRepWatchFull.hidden, false);
+  assert.strictEqual(env.els.myRepWatchFull.textContent, 'You watch the maximum of 2 nodes. To watch another, remove one on the Notifications tab.');
+  assert.strictEqual(typeof toggles[0].onChange, 'function', 'Watch toggles get no onChange');
+  full.watches.pop();
+  toggles[0].onChange(full, { other: true });
+  await tick();
+  assert.strictEqual(env.els.myRepWatchFull.hidden, true, 'the note stays after a watch is removed');
+  assert.strictEqual(toggles.length, 2, 'the other Watch toggles were not redrawn');
+  toggles[0].onChange(full, slot);
+  assert.strictEqual(toggles.length, 2, 'the changed toggle was redrawn and lost its focus');
 });
 
 test('My nodes rows get a Notify me slot; Notifications loads after them and marks them as yours', async () => {

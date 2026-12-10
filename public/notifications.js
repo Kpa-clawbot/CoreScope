@@ -49,6 +49,7 @@
   // toggleHtml: the node page's Notify me button. opts.watch draws it as
   // the account page's Watch / Watching button beside Unclaim, in the words
   // of the watched-nodes list; opts.name names the node for screen readers.
+  // After a change, the button calls opts.onChange(state, slot).
   function toggleHtml(state, data, opts) {
     if (state === 'hidden') return '';
     var on = state === 'on', watch = !!(opts && opts.watch);
@@ -62,7 +63,8 @@
       (watch && opts.name ? ' aria-label="' + escapeHtml(label + ' ' + opts.name) + '"' : '') +
       '><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + icon + '"/></svg> ' +
       escapeHtml(label) + '</button>';
-    if (state === 'full') {
+    // The account page shows the limit once above its list (opts.watch).
+    if (state === 'full' && !watch) {
       html += ' <small class="node-notify-hint">' +
         escapeHtml('You watch the maximum of ' + data.limits.maxWatches + ' nodes; remove one on your account page.') + '</small>';
     }
@@ -86,6 +88,7 @@
       return window.CSAuth.request(on ? 'DELETE' : 'PUT', path).then(function (r) {
         if (!r.ok) { btn.disabled = false; say(slot, window.CSAuth.errText(r)); return; }
         render(slot, pubkey, store(r.data), opts);
+        if (opts && opts.onChange) opts.onChange(r.data, slot);
       }, function () { btn.disabled = false; say(slot, 'Network error, try again.'); });
     });
   }
