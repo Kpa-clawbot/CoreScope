@@ -538,7 +538,9 @@
       if (!u) { location.hash = '#/account/login'; return; }
       shown.app = app;
       shown.userId = u.id;
-      app.innerHTML = profileHtml(u, readTab(location.hash).id);
+      // readTab returns one of the fixed TABS ids, never text from the address.
+      var tab = readTab(location.hash).id;
+      app.innerHTML = profileHtml(u, tab);
       document.getElementById('profName').value = u.displayName;
       if (window.CSSettingsSync) window.CSSettingsSync.mountSection(document.getElementById('syncSection'));
       if (proposalsOn()) window.CSProposals.loadMine(document.getElementById('propList'), 'propMsg');
