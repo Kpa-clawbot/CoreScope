@@ -146,9 +146,9 @@
   function pushoverHtml(data) {
     var po = data.pushover;
     if (!po) return '';
-    var html = '<h4>Pushover</h4>';
+    var html = '<section class="notify-group" aria-labelledby="notifyGroupPushover"><h4 id="notifyGroupPushover">Pushover</h4>';
     if (!po.configured) {
-      html += '<p class="account-hint">Get these alerts in the Pushover app too. Pushover uses the events chosen above and has its own on and off, separate from mail.</p>';
+      html += '<p class="account-hint">Get these alerts in the Pushover app too. Pushover uses the events chosen under Mail and has its own on and off.</p>';
       if (po.subscribe) {
         html += '<div class="account-actions"><button type="button" class="account-btn account-btn-primary" id="notifyPushoverConnect">Connect Pushover</button></div>' +
           '<p class="account-hint">Or paste the user key from your pushover.net dashboard:</p>';
@@ -158,27 +158,29 @@
       return html + '<form id="notifyPushoverForm" class="account-form" novalidate>' +
         '<label class="account-field" for="notifyPushoverKey">Pushover user key' +
         '<input type="text" id="notifyPushoverKey" autocomplete="off" spellcheck="false" maxlength="30" inputmode="text"></label>' +
-        '<button type="submit" class="account-btn ' + (po.subscribe ? 'account-btn-secondary' : 'account-btn-primary') + '">Save key</button></form>';
+        '<button type="submit" class="account-btn ' + (po.subscribe ? 'account-btn-secondary' : 'account-btn-primary') + '">Save key</button></form></section>';
     }
     return html + '<p class="account-hint">' + escapeHtml('Pushover user key ending in ' + (po.keyHint || '…') + '.') + '</p>' +
       '<label class="account-check" for="notifyPushoverEnabled"><input type="checkbox" id="notifyPushoverEnabled"' + (po.enabled ? ' checked' : '') +
       '> Send alerts to Pushover</label>' +
       '<div class="account-actions">' +
       '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverTest"' + (po.enabled ? '' : ' disabled') + '>Send test</button>' +
-      '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverRemove">Remove key</button></div>';
+      '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverRemove">Remove key</button></div></section>';
   }
 
   function sectionHtml(data, opts) {
     var lim = data.limits || {};
-    return '<form id="notifyForm" class="account-form" novalidate>' +
+    return '<section class="notify-group" aria-labelledby="notifyGroupMail"><h4 id="notifyGroupMail">Mail</h4>' +
+      '<form id="notifyForm" class="account-form" novalidate>' +
       '<label class="account-check" for="notifyEnabled"><input type="checkbox" id="notifyEnabled"' + (data.enabled ? ' checked' : '') + '> Send me notification mails</label>' +
       '<fieldset class="account-fieldset"><legend>Events</legend>' + eventsHtml(data) + '</fieldset>' +
       '<p class="account-hint">' + escapeHtml('At most ' + lim.perUserPerDay + ' mails per 24 hours; sent in the last 24 hours: ' + lim.mailsLast24h + '.') + '</p>' +
-      '<button type="submit" class="account-btn account-btn-primary">Save</button></form>' +
+      '<button type="submit" class="account-btn account-btn-primary">Save</button></form></section>' +
       pushoverHtml(data) +
-      '<h4>' + escapeHtml('Watched nodes (' + data.watches.length + ' of ' + lim.maxWatches + ')') + '</h4>' +
+      '<section class="notify-group" aria-labelledby="notifyGroupWatches"><h4 id="notifyGroupWatches">' +
+      escapeHtml('Watched nodes (' + data.watches.length + ' of ' + lim.maxWatches + ')') + '</h4>' +
       '<div id="notifyWatches">' + watchesHtml(data, opts) + '</div>' +
-      '<button type="button" class="account-btn account-btn-secondary" id="notifyMyNodes">Watch my nodes</button>';
+      '<button type="button" class="account-btn account-btn-secondary" id="notifyMyNodes">Watch my nodes</button></section>';
   }
 
   function sayIn(msgId, text, ok) { window.CSAuth.say(msgId, text, ok); }

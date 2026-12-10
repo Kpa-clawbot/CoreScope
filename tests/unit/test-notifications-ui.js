@@ -195,6 +195,21 @@ test('toggle: the account page draws Watch / Watching with the node name; the no
 
 console.log('notifications.js: account section');
 
+test('section groups Mail, Pushover and Watched nodes, each a labelled box, in that order', () => {
+  const N = load().N;
+  const groups = (html) => (html.match(/<section class="notify-group" aria-labelledby="(\w+)"><h4 id="\1">([^<]*)<\/h4>/g) || [])
+    .map((g) => g.replace(/.*>([^<]*)<\/h4>$/, '$1'));
+  const opens = (html) => (html.match(/<section/g) || []).length, closes = (html) => (html.match(/<\/section>/g) || []).length;
+  const plain = N.sectionHtml(STATE());
+  assert.deepStrictEqual(groups(plain), ['Mail', 'Watched nodes (0 of 50)']);
+  assert.strictEqual(opens(plain), closes(plain));
+  for (const po of [{ subscribe: true, configured: false, enabled: false }, { configured: true, enabled: true, keyHint: 'ABCD' }]) {
+    const html = N.sectionHtml(STATE({ pushover: po }));
+    assert.deepStrictEqual(groups(html), ['Mail', 'Pushover', 'Watched nodes (0 of 50)'], html);
+    assert.strictEqual(opens(html), closes(html), 'unbalanced sections');
+  }
+});
+
 test('section marks the watched nodes the account claimed as yours, linking to My nodes', () => {
   const N = load().N;
   const other = 'cd'.repeat(32);

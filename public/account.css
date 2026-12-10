@@ -115,7 +115,12 @@ a.account-btn { display: inline-flex; align-items: center; text-decoration: none
 /* Notifications section (notifications.js) on the account page. */
 .account-check { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }
 .account-fieldset { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; }
-#notifyForm + h4 { margin-top: var(--space-lg); }
+/* Notifications tab: Mail, Pushover and Watched nodes, each in its own box. */
+.notify-group { margin-top: 12px; padding: 12px 16px 16px; border: 1px solid var(--border); border-radius: 8px; }
+.notify-group > h4 { margin: 0 0 10px; font-size: var(--fs-md, 15px); }
+.notify-group > .account-actions, .notify-group > #notifyMyNodes { margin-top: 12px; }
+.notify-group > .account-hint + .account-hint, .notify-group > .account-actions + .account-hint { margin-top: 8px; }
+.notify-group > .account-check { margin: 8px 0 0; }
 .account-watches { list-style: none; padding: 0; margin: 0 0 8px; }
 .account-watches li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
 
