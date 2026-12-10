@@ -127,38 +127,45 @@
 
   function profileHtml(u, active) {
     active = active || readTab(location.hash).id;
+    // box: one section of a tab, in a bordered group headed by its h3.
+    function box(heading, inner, extra) {
+      return '<section class="account-group' + (extra ? ' ' + extra : '') + '">' + heading + inner + '</section>';
+    }
     var panels = {
       profile:
-        '<h3>Profile</h3><form id="profileForm" class="account-form" novalidate>' +
-        field('profName', 'Display name', 'text', 'nickname', ' minlength="2" maxlength="32"') +
-        submitBtn('Save') + msgBox('profMsg') + '</form>' +
-        '<h3>Password</h3><form id="pwForm" class="account-form" novalidate>' +
-        field('pwCurrent', 'Current password', 'password', 'current-password') +
-        field('pwNew', 'New password', 'password', 'new-password', ' minlength="10" maxlength="128"') +
-        submitBtn('Change password') + msgBox('pwMsg') + '</form>' +
-        '<h3>Email address</h3><form id="emailForm" class="account-form" novalidate>' +
-        field('emailNew', 'New address', 'email', 'email') +
-        field('emailPw', 'Current password', 'password', 'current-password') +
-        submitBtn('Change address') + msgBox('emailMsg') + '</form>',
+        box('<h3>Profile</h3>', '<form id="profileForm" class="account-form" novalidate>' +
+          field('profName', 'Display name', 'text', 'nickname', ' minlength="2" maxlength="32"') +
+          submitBtn('Save') + msgBox('profMsg') + '</form>') +
+        box('<h3>Password</h3>', '<form id="pwForm" class="account-form" novalidate>' +
+          field('pwCurrent', 'Current password', 'password', 'current-password') +
+          field('pwNew', 'New password', 'password', 'new-password', ' minlength="10" maxlength="128"') +
+          submitBtn('Change password') + msgBox('pwMsg') + '</form>') +
+        box('<h3>Email address</h3>', '<form id="emailForm" class="account-form" novalidate>' +
+          field('emailNew', 'New address', 'email', 'email') +
+          field('emailPw', 'Current password', 'password', 'current-password') +
+          submitBtn('Change address') + msgBox('emailMsg') + '</form>'),
       devices:
-        '<h3>Devices</h3><ul class="account-sessions" id="sessList"></ul>' + msgBox('sessMsg') +
-        '<h3 id="companions">Companions</h3><ul class="account-sessions" id="compList"></ul>' + msgBox('compMsg'),
+        box('<h3>Devices</h3>', '<ul class="account-sessions" id="sessList"></ul>' + msgBox('sessMsg')) +
+        box('<h3 id="companions">Companions</h3>', '<ul class="account-sessions" id="compList"></ul>' + msgBox('compMsg')),
       nodes:
-        '<h3 id="repeaters">My repeaters</h3><ul class="account-sessions" id="myRepList"></ul>' + msgBox('myRepMsg') +
-        (notifyOn() ? '<p class="account-hint">Watch a repeater to get notified when it goes offline or comes back. Your watched nodes and mail, push and Pushover settings are on the ' +
-          '<a href="#/account?tab=notifications" data-tab="notifications">Notifications</a> tab.</p>' : '') +
-        (observerLoginsOn() ? '<h3 id="observers">Observer MQTT login</h3><div id="obsLoginSection"></div>' + msgBox('obsLoginMsg') : ''),
-      notifications: '<h3 id="notifications">Notifications</h3><div id="notifySection"></div>' + msgBox('notifyMsg'),
-      proposals: '<h3>My proposals</h3><div id="propList"></div>' + msgBox('propMsg'),
+        box('<h3 id="repeaters">My repeaters</h3>', '<ul class="account-sessions" id="myRepList"></ul>' + msgBox('myRepMsg') +
+          (notifyOn() ? '<p class="account-hint">Watch a repeater to get notified when it goes offline or comes back. Your watched nodes and mail, push and Pushover settings are on the ' +
+            '<a href="#/account?tab=notifications" data-tab="notifications">Notifications</a> tab.</p>' : '')) +
+        (observerLoginsOn() ? box('<h3 id="observers">Observer MQTT login</h3>', '<div id="obsLoginSection"></div>' + msgBox('obsLoginMsg')) : ''),
+      // The tab names the section, and the section draws its own groups
+      // (notifications.js), so the heading is for screen readers and the
+      // ?section=notifications links only.
+      notifications: '<h3 id="notifications" class="sr-only">Notifications</h3><div id="notifySection"></div>' + msgBox('notifyMsg'),
+      proposals: box('<h3>My proposals</h3>', '<div id="propList"></div>' + msgBox('propMsg')),
       data:
-        (window.CSSettingsSync ? '<h3>Settings sync</h3><div id="syncSection"></div>' : '') +
-        '<h3>My data</h3>' +
-        '<p class="account-hint">One JSON file with everything this instance stores about your account: profile, devices, synced settings, proposals, notifications, and your account and mail history. Passwords and login tokens are not included.</p>' +
-        '<div class="account-actions"><a class="account-btn account-btn-secondary" id="accountExport" href="' + escapeHtml(CSApi.url('/api/account/export')) + '" download>Download my data</a></div>' +
-        '<h3>Delete account</h3><form id="delForm" class="account-form" novalidate>' +
-        '<p class="account-hint">This removes your account permanently. Server backups can still hold a copy for a few days until they rotate out.</p>' +
-        field('delPw', 'Current password', 'password', 'current-password') +
-        submitBtn('Delete my account', true) + msgBox('delMsg') + '</form>'
+        (window.CSSettingsSync ? box('<h3>Settings sync</h3>', '<div id="syncSection"></div>') : '') +
+        box('<h3>My data</h3>',
+          '<p class="account-hint">One JSON file with everything this instance stores about your account: profile, devices, synced settings, proposals, notifications, and your account and mail history. Passwords and login tokens are not included.</p>' +
+          '<div class="account-actions"><a class="account-btn account-btn-secondary" id="accountExport" href="' + escapeHtml(CSApi.url('/api/account/export')) + '" download>Download my data</a></div>') +
+        box('<h3>Delete account</h3>', '<form id="delForm" class="account-form" novalidate>' +
+          '<p class="account-hint">This removes your account permanently. Server backups can still hold a copy for a few days until they rotate out.</p>' +
+          field('delPw', 'Current password', 'password', 'current-password') +
+          submitBtn('Delete my account', true) + msgBox('delMsg') + '</form>', 'account-group-danger')
     };
     var tabs = visibleTabs();
     return '<div class="account-page"><div class="account-card account-card-tabs" id="accountCard"><h2>My account</h2>' +

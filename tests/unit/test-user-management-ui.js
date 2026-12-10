@@ -1376,7 +1376,7 @@ test('profile has the Notifications section only with notifications on', () => {
   const u = { email: 'a@example.org', role: 'user', displayName: 'A' };
   assert.strictEqual(loadAccount('#/account', () => ({})).t.profileHtml(u).indexOf('notifySection'), -1);
   const on = loadAccount('#/account', () => ({}), { CSNotify: { enabled: () => true } });
-  assert(on.t.profileHtml(u).indexOf('<h3 id="notifications">Notifications</h3><div id="notifySection"></div>') !== -1);
+  assert(on.t.profileHtml(u).indexOf('<h3 id="notifications" class="sr-only">Notifications</h3><div id="notifySection"></div>') !== -1);
 });
 
 console.log('account.js: tabs');
@@ -1405,8 +1405,9 @@ test('profile: one tab strip, each section in its tab, only the active tab shown
   assert(html.indexOf('<a id="accTabLink-nodes" data-tab="nodes" class="tab-btn active" href="#/account?tab=nodes" aria-current="page">My nodes</a>') !== -1, html);
   ['profile', 'devices', 'notifications', 'data'].forEach((id) => assert(html.indexOf('href="#/account?tab=' + id + '"') !== -1, id));
   assert.strictEqual(html.indexOf('tab=proposals'), -1, 'Proposals tab with proposals off');
+  // A panel runs from its opening tag to the next panel's (or the end).
   const panel = (id) => {
-    const m = new RegExp('<section class="account-tab" id="accTab-' + id + '"( hidden)?>([\\s\\S]*?)</section>').exec(html);
+    const m = new RegExp('<section class="account-tab" id="accTab-' + id + '"( hidden)?>([\\s\\S]*?)(?=<section class="account-tab"|$)').exec(html);
     assert(m, 'no panel ' + id);
     return { hidden: !!m[1], body: m[2] };
   };
@@ -1419,6 +1420,11 @@ test('profile: one tab strip, each section in its tab, only the active tab shown
   assert(panel('notifications').body.indexOf('id="notifySection"') !== -1);
   ['accountExport', 'delForm'].forEach((id) => assert(panel('data').body.indexOf('id="' + id + '"') !== -1, id));
   assert(html.indexOf('id="accountPageLogout"') < html.indexOf('<nav class="page-tabs"'), 'Log out not above the tabs');
+  assert.strictEqual((html.match(/<section/g) || []).length, (html.match(/<\/section>/g) || []).length, 'unbalanced sections');
+  ['<h3>Profile</h3>', '<h3>Password</h3>', '<h3>Email address</h3>', '<h3>Devices</h3>', '<h3 id="companions">Companions</h3>',
+    '<h3 id="repeaters">My repeaters</h3>', '<h3 id="observers">Observer MQTT login</h3>', '<h3>My data</h3>']
+    .forEach((h) => assert(html.indexOf('<section class="account-group">' + h) !== -1, 'not boxed: ' + h));
+  assert(html.indexOf('<section class="account-group account-group-danger"><h3>Delete account</h3>') !== -1, 'Delete account not marked');
 });
 
 test('a tab click switches the panels in place, puts the tab in the address and reloads Notifications', async () => {

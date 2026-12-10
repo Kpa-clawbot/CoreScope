@@ -19,7 +19,15 @@
 /* The signed-in account page (account.js): wider, its sections in tabs (page-tabs.js). */
 .account-card.account-card-tabs { max-width: 760px; }
 .account-card-tabs .page-tabs { margin-top: 16px; }
-.account-tab > h3:first-child { margin-top: 8px; }
+/* Each section of a tab is a bordered group; the Notifications tab's
+   groups (.notify-group, notifications.js) look the same. */
+.account-group, .notify-group { margin-top: 12px; padding: 12px 16px 16px; border: 1px solid var(--border); border-radius: 8px; }
+.account-group > h3, .notify-group > h4 { margin: 0 0 10px; font-size: 1rem; }
+.account-group-danger { border-color: var(--status-red-text); }
+.account-group .account-sessions li:last-child, .notify-group .account-watches li:last-child { border-bottom: 0; }
+/* An empty status line (kept for aria-live) takes no room at the bottom of a group. */
+.account-group .account-msg:empty, .notify-group .account-msg:empty { min-height: 0; }
+.account-group .account-form > .account-msg:empty { margin-top: -12px; }
 .account-rep-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex-shrink: 0; }
 .account-rep-notify { display: contents; }
 .account-rep-notify .node-notify-hint { flex-basis: 100%; text-align: right; }
@@ -115,9 +123,7 @@ a.account-btn { display: inline-flex; align-items: center; text-decoration: none
 /* Notifications section (notifications.js) on the account page. */
 .account-check { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }
 .account-fieldset { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; }
-/* Notifications tab: Mail, Pushover and Watched nodes, each in its own box. */
-.notify-group { margin-top: 12px; padding: 12px 16px 16px; border: 1px solid var(--border); border-radius: 8px; }
-.notify-group > h4 { margin: 0 0 10px; font-size: var(--fs-md, 15px); }
+/* Notifications tab groups: Mail, Pushover and Watched nodes (border and heading above). */
 .notify-group > .account-actions, .notify-group > #notifyMyNodes { margin-top: 12px; }
 .notify-group > .account-hint + .account-hint, .notify-group > .account-actions + .account-hint { margin-top: 8px; }
 .notify-group > .account-check { margin: 8px 0 0; }
