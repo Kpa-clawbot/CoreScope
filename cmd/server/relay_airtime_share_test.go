@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -45,6 +46,13 @@ func newRelayAirtimeShareTestStore(packets []*StoreTx) *PacketStore {
 	return ps
 }
 
+// setRelayHops gives tx one observation per hop.
+func setRelayHops(tx *StoreTx, hops ...string) {
+	for _, h := range hops {
+		tx.Observations = append(tx.Observations, &StoreObs{TransmissionID: tx.ID, PathJSON: `["` + h + `"]`})
+	}
+}
+
 // makeRelayAirtimeTx builds a synthetic transmission with rawHex sized for the
 // given byte count.
 func makeRelayAirtimeTx(id int, payloadType int, payloadBytes int, distinctRelays int, hashPrefix string) *StoreTx {
@@ -77,10 +85,9 @@ func TestRelayAirtimeShare_ADVERTvsACKDivergence(t *testing.T) {
 		packets = append(packets, ack)
 	}
 	store := newRelayAirtimeShareTestStore(packets)
-	relayPks := []string{"r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08"}
-	store.addToResolvedPubkeyIndex(advert.ID, relayPks)
+	setRelayHops(advert, "01", "02", "03", "04", "05", "06", "07", "08")
 
-	if got := store.distinctRelayCount(advert); got != 8 {
+	if got := distinctRelayCount(advert, new(repeaterUnion)); got != 8 {
 		t.Fatalf("distinctRelayCount(ADVERT) = %d, want 8", got)
 	}
 
@@ -181,8 +188,8 @@ func TestRelayAirtimeShare_ToAReplacesByteProxy(t *testing.T) {
 	ack := makeRelayAirtimeTx(2, PayloadACK, 10, 1, "ac000001")
 
 	store := newRelayAirtimeShareTestStore([]*StoreTx{advert, ack})
-	store.addToResolvedPubkeyIndex(advert.ID, []string{"relay-A"})
-	store.addToResolvedPubkeyIndex(ack.ID, []string{"relay-B"})
+	setRelayHops(advert, "0a")
+	setRelayHops(ack, "0b")
 
 	result := store.computeRelayAirtimeShare(TimeWindow{})
 	rows, ok := result["rows"].([]map[string]interface{})
@@ -239,4 +246,59 @@ func zeroPad(n, width int) string {
 		n /= 10
 	}
 	return s
+}
+
+// A shared or unknown prefix does not say which repeater forwarded, but the
+// transmission still cost airtime (#2586 credits such a hop to nobody).
+func TestRelayAirtimeShare_CountsHopsThatNameNobody(t *testing.T) {
+	a := makeRelayAirtimeTx(1, PayloadACK, 10, 0, "ac000001")
+	a.Observations = []*StoreObs{{PathJSON: `["c0","AA"]`}, {PathJSON: `["c0","aa"]`}, {PathJSON: `["c0","bb"]`}, {PathJSON: "[]"}}
+	if got := distinctRelayCount(a, new(repeaterUnion)); got != 3 {
+		t.Errorf("distinctRelayCount = %d, want 3 (c0, aa, bb)", got)
+	}
+	a.Observations = append(a.Observations, &StoreObs{PathJSON: `["dd"]`})
+	if got := distinctRelayCount(a, new(repeaterUnion)); got != 4 {
+		t.Errorf("after another observation: distinctRelayCount = %d, want 4", got)
+	}
+	store := newRelayAirtimeShareTestStore([]*StoreTx{a})
+	if got := store.computeRelayAirtimeShare(TimeWindow{})["total_score"].(int64); got == 0 {
+		t.Error("total_score = 0, want the airtime of 3 relays")
+	}
+}
+
+// BenchmarkRelayAirtimeShare measures the default window at the size of a
+// large live store. "cold" is the first compute after a restart, "warm" every
+// later one, which is also what the compute holds s.mu for.
+func BenchmarkRelayAirtimeShare(b *testing.B) {
+	const txs, obsPerTx = 300000, 11
+	packets := make([]*StoreTx, txs)
+	for i := range packets {
+		tx := makeRelayAirtimeTx(i, PayloadACK, 40, 0, fmt.Sprintf("h%07d", i))
+		for o := 0; o < obsPerTx; o++ {
+			hops := make([]string, 4+o%6)
+			for h := range hops {
+				hops[h] = fmt.Sprintf("%q", fmt.Sprintf("%04x", (i*7+h*o)%65536))
+			}
+			tx.Observations = append(tx.Observations, &StoreObs{PathJSON: "[" + strings.Join(hops, ",") + "]"})
+		}
+		packets[i] = tx
+	}
+	store := newRelayAirtimeShareTestStore(packets)
+	b.Run("cold", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			for _, tx := range packets {
+				tx.relayCount = 0
+			}
+			b.StartTimer()
+			store.computeRelayAirtimeShare(TimeWindow{})
+		}
+	})
+	b.Run("warm", func(b *testing.B) {
+		store.warmRelayCounts()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			store.computeRelayAirtimeShare(TimeWindow{})
+		}
+	})
 }

@@ -140,18 +140,21 @@ func TestTopologyDropsPathWithUncertainHop(t *testing.T) {
 
 // A prefix shared with a retired repeater (inactive_nodes, not in nodes) is
 // not certain, as in certain liveness: AQUA's 2-byte paths name nobody while
-// its 3-byte paths still count.
+// its 3-byte paths still count. One silent for longer than
+// packetpath.RetiredRelayWindow does not matter.
 func TestTopologyRetiredNamesakeIsNotCertain(t *testing.T) {
-	store := topologyStoreWith(t, [][3]interface{}{
-		{1, 2, `["0735","99aa"]`},
-		{1, 2, `["0735bc","99aabb"]`},
-	},
-		`CREATE TABLE inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT, lat REAL, lon REAL, last_seen TEXT)`,
-		`INSERT INTO inactive_nodes (public_key, name, role) VALUES ('0735ee0000000000aabbccdd', 'OLD', 'Repeater')`,
-	)
-	result := store.computeAnalyticsTopology("", "", TimeWindow{})
-
-	if c := repeaterCounts(result)["AQUA"]; c != 1 {
-		t.Errorf("AQUA counted %d times, want 1: 0735 is shared with a retired repeater", c)
+	for days, want := range map[int]int{13: 1, 15: 2} {
+		store := topologyStoreWith(t, [][3]interface{}{
+			{1, 2, `["0735","99aa"]`},
+			{1, 2, `["0735bc","99aabb"]`},
+		},
+			`CREATE TABLE inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT, lat REAL, lon REAL, last_seen TEXT)`,
+			fmt.Sprintf(`INSERT INTO inactive_nodes (public_key, name, role, last_seen)
+				VALUES ('0735ee0000000000aabbccdd', 'OLD', 'Repeater', strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', 'now', '-%d days'))`, days),
+		)
+		result := store.computeAnalyticsTopology("", "", TimeWindow{})
+		if c := repeaterCounts(result)["AQUA"]; c != want {
+			t.Errorf("namesake retired %d days ago: AQUA counted %d times, want %d", days, c, want)
+		}
 	}
 }

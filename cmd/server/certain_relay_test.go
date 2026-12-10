@@ -138,7 +138,8 @@ func TestCertainRelayGatesAndTimestamps(t *testing.T) {
 		assertCertainRelay(t, s, chC, want)
 	}
 	// The returned map is an independent snapshot, normalized on lookup,
-	// and contains only the requested keys. Unknown membership cannot grow it.
+	// and contains only the requested keys. A hop of a node the prefix map
+	// does not know cannot grow it.
 	snapshot := s.LastCertainRelayMap([]string{strings.ToUpper(chC), chA})
 	if len(snapshot) != 1 || snapshot[strings.ToUpper(chC)].IsZero() {
 		t.Errorf("unexpected snapshot: %v", snapshot)
@@ -146,8 +147,9 @@ func TestCertainRelayGatesAndTimestamps(t *testing.T) {
 	delete(snapshot, strings.ToUpper(chC))
 	assertCertainRelay(t, s, chC, "2026-10-20T12:00:00.101Z")
 	tx := chTx(99, 1, 5, 2, at)
-	s.noteCertainRelays(tx, chObservation(tx, chA), pm)
-	assertCertainRelay(t, s, chA, "")
+	unknown := strings.Repeat("9", 64)
+	s.noteCertainRelays(tx, chObservation(tx, unknown), pm)
+	assertCertainRelay(t, s, unknown, "")
 }
 
 func TestCertainRelayEvictedWithNode(t *testing.T) {
