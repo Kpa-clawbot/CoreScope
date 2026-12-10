@@ -94,6 +94,8 @@
       "tests/e2e/test-live-layout-1178-1179-e2e.js",
       "tests/e2e/test-live-mql-leak-1180-e2e.js",
       "tests/e2e/test-live-multibyte-only-e2e.js",
+      "tests/e2e/test-live-path-dedup-e2e.js",
+      "tests/e2e/test-live-software-render-e2e.js",
       "tests/e2e/test-location-privacy-e2e.js",
       "tests/e2e/test-logo-default-sage-teal-e2e.js",
       "tests/e2e/test-logo-pulse-1173-e2e.js",
@@ -142,6 +144,7 @@
       "tests/e2e/test-user-management-e2e.js",
       "tests/e2e/test-map-providers-harness-e2e.js",
       "tests/e2e/test-map-providers-e2e.js",
+      "tests/e2e/test-map-attribution-2441-e2e.js",
       "tests/e2e/test-map-race-stress-e2e.js",
       "tests/e2e/test-map-ducting-e2e.js"
     ]
@@ -155,7 +158,8 @@
       "tests/e2e/test-observer-neighbors-2270-e2e.js",
       "tests/e2e/test-table-sort.js",
       "tests/e2e/test-map-teardown-races.js",
-      "tests/e2e/test-map-vector-leaflet-zoom.js"
+      "tests/e2e/test-map-vector-leaflet-zoom.js",
+      "tests/e2e/test-map-attribution-2441-dom.js"
     ]
   },
   "playwrightRunner": {

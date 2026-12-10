@@ -270,9 +270,11 @@ func (s *PacketStore) GetRepeaterRelayInfo(pubkey string, windowHours float64) R
 	}
 	key := strings.ToLower(pubkey)
 
-	s.mu.RLock()
-	entries := s.collectRelayEntriesLocked(key)
-	s.mu.RUnlock()
+	entries := func() []relayEntry {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.collectRelayEntriesLocked(key)
+	}()
 
 	return computeRelayInfoFromEntries(entries, windowHours)
 }

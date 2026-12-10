@@ -930,13 +930,21 @@ Per-node RF reach report (two-way link quality). Computes **directional** link c
 path adjacency (a flood path is recorded origin→observer, so in `[A,B]` B received
 A directly). A link is **bidirectional** when both directions have observations;
 the **bottleneck** (weaker direction) rates two-way stability. Read-only; bounded
-to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
-(1-byte prefixes collide and are excluded).
+to a recent window. A 1-, 2- or 3-byte path prefix counts when it resolves uniquely
+to the node among relay-capable nodes. Prefixes shared by multiple candidates
+do not identify an individual relay.
 
 The windowed links, relay counts and direct-observer signal averages exclude
 observations whose direction is `tx` before the scan cap. Other observers can
 still contribute reception evidence for the same transmission. Legacy reports
 with missing or empty direction remain eligible.
+
+The link and direct-observer lists omit blacklisted node or observer keys and
+neighbours whose name in the report matches a hidden prefix. Their counts
+reflect the listed neighbours. Relay observations still count each eligible
+reception with the target in the recorded path. The Reach page shows the
+greatest known distance between reported positions among the links displayed
+for the selected directions and window.
 
 ### Query Parameters
 
@@ -978,14 +986,18 @@ with missing or empty direction remain eligible.
 `reliable_tokens: []` means the node has no unique 1–3 byte prefix and cannot be
 reliably identified in paths; `links`/`direct_observers` will be empty.
 
+`we_hear` and `they_hear` count attributed hop occurrences in each direction.
+If a directed hop repeats in one path, that reception can contribute to the
+same link more than once. It counts once toward `relay_observations`.
+
 ### Caching & limits
 
 - **Response cache:** computed responses are cached for **5 minutes** per
   `pubkey|days`. Polling faster than that returns an identical body — clients
   should not expect sub-5-minute freshness.
-- **Scan cap:** the windowed path scan is hard-capped at **200,000** rows. A node
-  with more matching observations in the window is truncated (counts become a
-  representative sample rather than exhaustive).
+- **Scan cap:** the windowed path scan examines at most **200,000** matching
+  observations. Above that limit the counts describe the rows examined. The
+  scan has no guaranteed sampling order.
 
 ### Response `400`
 

@@ -17,7 +17,7 @@ func TestMyRepeatersEmpty(t *testing.T) {
 	alice := f.registerAndActivate(t, "alice@example.org", "Alice", pw)
 	w := f.do("GET", "/api/account/repeaters", nil, as(alice))
 	expectStatus(t, w, http.StatusOK)
-	if strings.TrimSpace(w.Body.String()) != `{"repeaters":[]}` {
+	if strings.TrimSpace(w.Body.String()) != `{"repeaters":[],"requested":[]}` {
 		t.Fatalf("body = %s", w.Body.String())
 	}
 }

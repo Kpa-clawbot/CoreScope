@@ -384,6 +384,7 @@ type ObservationResp struct {
 	ObserverID     interface{} `json:"observer_id"`
 	ObserverName   interface{} `json:"observer_name"`
 	ObserverIATA   interface{} `json:"observer_iata"`
+	Radio          *string     `json:"radio"`
 	SNR            interface{} `json:"snr"`
 	RSSI           interface{} `json:"rssi"`
 	PathJSON       interface{} `json:"path_json"`

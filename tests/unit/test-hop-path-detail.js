@@ -225,6 +225,30 @@ const rowHtml = (html, dt) => {
     assert(ctx.apiCalls.filter(p => p === '/analytics/neighbor-graph').length === 1, 'a second render reuses it');
   }
 
+
+  console.log('\n=== packet detail uses the selected observation\'s radio ===');
+  {
+    const { _packetsTestAPI: api } = loadPage();
+    const panel = panelStub();
+    const primary = '869.525,62.5,7,5';
+    const secondary = '915,125,9,5';
+    // Older servers put the radio only in packet.observations. Its order may differ.
+    const packet = { id: 7, hash: 'h7', path_json: '[]', radio: primary, observations: [
+      { id: 12, radio: secondary }, { id: 11, radio: secondary }, { id: 13, radio: primary },
+    ] };
+    const observations = [{ id: 11, radio: primary }, { id: '12' }, { id: 13, radio: null }, { id: 14 }];
+    const selectedRadio = () => {
+      const field = panel.innerHTML.match(/<dd data-testid="detail-radio"[^>]*>([^<]*)<\/dd>/);
+      return field ? field[1] : null;
+    };
+    for (const [id, radio] of [[11, primary], [12, secondary], [13, null], [14, null]]) {
+      await api.renderDetail(panel, { packet, observations }, id);
+      assert(selectedRadio() === radio, 'observation ' + id + ' shows its own radio or explicit unknown');
+    }
+    await api.renderDetail(panel, { packet, observations: [{ id: 14 }] }, 14);
+    assert(selectedRadio() === primary, 'a sole legacy row may use the packet radio');
+  }
+
   console.log('\n=== renderDetail does not wait for the neighbour graph ===');
   {
     const ctx = loadPage();
@@ -336,6 +360,27 @@ const rowHtml = (html, dt) => {
     assert(route[1].resolved === false && route[1].unlisted === true && route[1].pubkey === '56',
       'an unlisted hop becomes a placeholder, not the far node sharing its prefix');
     assert(route[2].resolved === false && route[2].gpsless === true && route[2].name === 'NO-GPS-66', 'an unplaced node stays named, without GPS');
+  }
+
+  console.log('\n=== a TRACE route may revisit a node (#2520) ===');
+  {
+    const ctx = loadPage();
+    // C-ONLY is the one "c7" node, ~13 km from B-MID.
+    const nodes = NODES.concat([{ public_key: pad('c700'), name: 'C-ONLY', role: 'repeater', lat: 40.25, lon: -99.85 }]);
+    ctx.HopResolver.init(nodes, { observers: OBSERVERS, iataCoords: {} });
+    const obs = { observer_id: OBS, path_json: '["c7","b1b1","c7"]', resolved_path: null };
+    const names = es => es.map(e => e.name || e.hop).join(' → ');
+    const trace = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, 9);
+    assert(trace[0].name === 'C-ONLY' && trace[2].name === 'C-ONLY' && !trace.some(e => e.unreliable),
+      'inferObservationPath lets a TRACE (payload_type 9) visit a node twice (' + names(trace) + ')');
+    const txt = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, 2);
+    assert(txt.filter(e => e.name === 'C-ONLY').length === 1 && txt.some(e => e.unreliable),
+      'any other payload type keeps one visit per node (' + names(txt) + ')');
+
+    const src = fs.readFileSync(REPO_ROOT + '/public/packets.js', 'utf8');
+    assert(/inferObservationPath\([^)]*pkt\.payload_type\)/.test(src), 'the packet detail passes the packet\'s payload type');
+    const mapSrc = fs.readFileSync(REPO_ROOT + '/public/map.js', 'utf8');
+    assert(/inferObservationPath\(chosen[^)]*pkt\.payload_type\)/.test(mapSrc), 'and so does the map deep link');
   }
 
   console.log('\n=== map.js draws the inferred hops of the chosen observation ===');

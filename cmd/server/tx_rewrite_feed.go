@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"log"
-	"sync"
 )
 
 // tx_rewrite_feed (#2107) is the ingestor's change feed for transmissions it
@@ -97,16 +96,11 @@ func (s *PacketStore) pollTxRewrites(limit int) error {
 		if tx == nil {
 			continue
 		}
-		if r.decoded.Valid && r.decoded.String != tx.DecodedJSON {
-			tx.DecodedJSON = r.decoded.String
+		if r.decoded.Valid && tx.setDecodedJSON(r.decoded.String) {
 			if r.hidden != nil && tx.hidden == nil {
 				// The rewrite revealed a location the loaded JSON did not.
 				tx.RawHex, tx.hidden = "", r.hidden
 			}
-			// ParsedDecoded caches behind a sync.Once; reset both under the
-			// write lock so the next reader parses the new JSON.
-			tx.decodedOnce = sync.Once{}
-			tx.parsedDecoded = nil
 			s.trackedBytes += rechargeTx(tx)
 			if tx.PayloadType != nil && *tx.PayloadType == PayloadGRP_TXT {
 				channelChanged = true

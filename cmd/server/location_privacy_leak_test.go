@@ -710,6 +710,8 @@ var adminOnly = map[string]bool{
 	"/api/admin/proposals":                true,
 	"/api/admin/observer-logins":          true,
 	"/api/admin/notifications/push-relay": true,
+	"/api/admin/notifications/pushover":   true,
+	"/api/admin/repeater-claim-requests":  true,
 }
 
 // Request points: near enough to the fixture nodes for the planner to accept

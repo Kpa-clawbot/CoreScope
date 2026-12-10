@@ -35,10 +35,22 @@ type myRepeaterJSON struct {
 	Status *string `json:"status"`
 	// Comaintainers are the other active claimers, by display name.
 	Comaintainers []string `json:"comaintainers"`
+	// ClaimRequests are pending requests to join the claimers, present when
+	// the caller may approve or decline them.
+	ClaimRequests []repeaterClaimRequestJSON `json:"claimRequests,omitempty"`
+}
+
+// myClaimRequestJSON is one of the caller's own pending requests.
+type myClaimRequestJSON struct {
+	Pubkey      string `json:"pubkey"`
+	Name        string `json:"name"` // "" when unnamed or not in nodes
+	RequestedAt string `json:"requestedAt"`
 }
 
 type myRepeatersJSON struct {
 	Repeaters []myRepeaterJSON `json:"repeaters"`
+	// Requested are the caller's own pending requests, newest first.
+	Requested []myClaimRequestJSON `json:"requested"`
 }
 
 // handleMyRepeaters lists the repeaters the caller claimed, by name (then
@@ -51,7 +63,12 @@ func (s *Server) handleMyRepeaters(w http.ResponseWriter, _ *http.Request, u *us
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	out := myRepeatersJSON{Repeaters: make([]myRepeaterJSON, 0, len(claims))}
+	out := myRepeatersJSON{Repeaters: make([]myRepeaterJSON, 0, len(claims)), Requested: []myClaimRequestJSON{}}
+	if err := s.addMyClaimRequests(&out, u.ID); err != nil {
+		log.Printf("[users] my repeaters %d: requests: %v", u.ID, err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	if len(claims) == 0 {
 		writeJSON(w, out)
 		return
@@ -94,6 +111,14 @@ func (s *Server) handleMyRepeaters(w http.ResponseWriter, _ *http.Request, u *us
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	var reqs map[string][]users.ClaimRequest
+	if !s.auth.claimReviewAdminOnly() || u.Role == users.RoleAdmin {
+		if reqs, err = s.auth.st.PendingClaimRequestsOfUserRepeaters(u.ID); err != nil {
+			log.Printf("[users] my repeaters %d: claim requests: %v", u.ID, err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
 	heard := map[string]time.Time{}
 	var relay map[string]RepeaterRelayInfo
 	if s.store != nil {
@@ -128,6 +153,9 @@ func (s *Server) handleMyRepeaters(w http.ResponseWriter, _ *http.Request, u *us
 				r.Comaintainers = append(r.Comaintainers, o.DisplayName)
 			}
 		}
+		if rq := reqs[c.Pubkey]; len(rq) > 0 {
+			r.ClaimRequests = claimRequestsJSON(rq)
+		}
 		out.Repeaters = append(out.Repeaters, r)
 	}
 	sort.SliceStable(out.Repeaters, func(i, j int) bool {
@@ -142,4 +170,31 @@ func (s *Server) handleMyRepeaters(w http.ResponseWriter, _ *http.Request, u *us
 		return a.Pubkey < b.Pubkey
 	})
 	writeJSON(w, out)
+}
+
+// addMyClaimRequests fills out.Requested with the caller's pending requests,
+// named from the node list when the analyzer DB is there.
+func (s *Server) addMyClaimRequests(out *myRepeatersJSON, userID int64) error {
+	all, err := s.auth.st.ClaimRequestsByUser(userID)
+	if err != nil {
+		return err
+	}
+	var pks []string
+	for _, r := range all {
+		if r.DeclinedAt == nil {
+			pks = append(pks, r.Pubkey)
+			out.Requested = append(out.Requested, myClaimRequestJSON{Pubkey: r.Pubkey, RequestedAt: rfc3339(r.RequestedAt)})
+		}
+	}
+	if len(pks) == 0 || s.db == nil {
+		return nil
+	}
+	nodes, err := s.db.NotifyNodes(pks, false)
+	if err != nil {
+		return err
+	}
+	for i := range out.Requested {
+		out.Requested[i].Name = nodes[out.Requested[i].Pubkey].Name
+	}
+	return nil
 }

@@ -2804,6 +2804,42 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   z-index: 1001;
 }
 
+/* Compact tile credit for small maps (MC_addAttribution, #2441): a collapsed
+ * info button that opens the credit line. */
+.leaflet-container .leaflet-control-attribution.mc-attr-compact {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 0;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.mc-attr-compact .mc-attr-toggle {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mc-attr-compact .mc-attr-toggle:hover { background: var(--surface-2); }
+.mc-attr-compact .mc-attr-text { padding: 4px 8px 4px 0; overflow-wrap: anywhere; }
+.mc-attr-compact .mc-attr-text[hidden] { display: none; }
+.mc-attr-compact a { color: var(--accent-strong); }
+@media (pointer: coarse) {
+  .mc-attr-compact .mc-attr-toggle { width: 32px; height: 32px; }
+}
+
 /* For Leaflet layer control */
 .leaflet-control-layers,
 .leaflet-control-layers-expanded {
@@ -2842,6 +2878,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   height: 44px !important;
   line-height: 44px !important;
   font-size: 20px !important;
+}
+/* No blur without a GPU (see html.cs-software-render in live.css). Matrix
+   mode keeps its own opaque button colours. */
+html.cs-software-render .leaflet-control-zoom a { backdrop-filter: none; }
+html.cs-software-render .leaflet-container:not(.matrix-theme) .leaflet-control-zoom a:not(:hover) {
+  background: var(--surface-1) !important;
 }
 .leaflet-control-zoom a:hover {
   background: rgba(59, 130, 246, 0.2) !important;
@@ -6342,6 +6384,12 @@ body.embed #app.app-fixed {
 .repeater-info-theirs p { margin: 0 0 4px; color: var(--text-muted); }
 .repeater-info-notice, .repeater-info-msg { color: var(--text-muted); font-size: 12px; }
 .repeater-info-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.repeater-info-pending { margin: 0 0 4px; color: var(--text-muted); }
+.repeater-info-requests { border-left: 3px solid var(--border); padding: 2px 0 2px 8px; margin: 8px 0; }
+.repeater-info-requests p { margin: 0 0 4px; color: var(--text-muted); }
+.repeater-info-requests ul { list-style: none; margin: 0; padding: 0; }
+.repeater-info-requests li { padding: 2px 0; }
+.repeater-info-requests .btn-primary { padding: 2px 8px; font-size: 12px; }
 /* Global .btn-primary is white on --accent (2.75:1); same fix as .account-btn-primary. */
 .repeater-info-actions .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
 .repeater-info-actions .btn-primary:hover { background: var(--palette-blue-700); }

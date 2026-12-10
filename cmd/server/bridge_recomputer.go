@@ -92,10 +92,10 @@ func (s *PacketStore) StartBridgeScoreRecomputer(interval time.Duration) func() 
 
 // recomputeBridgeScoresSafe runs ComputeBridgeScores over the current
 // neighbor graph and installs the result. Panics in compute are
-// swallowed (defensive) so the goroutine never dies; the previous
+// recovered and logged so the goroutine never dies; the previous
 // snapshot remains valid.
 func recomputeBridgeScoresSafe(s *PacketStore) {
-	defer func() { _ = recover() }()
+	defer logRecoveredPanic("[bridge-recompute]")
 	graph := s.graph.Load()
 	if graph == nil {
 		// No graph yet — install an empty map so readers get a defined

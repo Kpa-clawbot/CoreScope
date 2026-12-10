@@ -407,7 +407,7 @@ func TestDirectHeardNode_ZeroHopNonAdvertLeavesDecodedCacheCold(t *testing.T) {
 	if got := directHeardNode(tx, obs, pm); got != "" {
 		t.Fatalf("directHeardNode = %q, want \"\"", got)
 	}
-	if tx.parsedDecoded != nil {
+	if tx.decodedCache.Load() != nil {
 		t.Fatalf("decoded JSON was parsed for a zero-hop non-advert")
 	}
 }

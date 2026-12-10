@@ -57,6 +57,7 @@ node tests/unit/test-drag-manager.js
 node tests/unit/test-e2e-coverage.js
 node tests/unit/test-direct-rf-heard-by.js
 node tests/unit/test-embed-mode-1369.js
+node tests/unit/test-software-render.js
 node tests/unit/test-static-build.js
 node tests/unit/test-web-container.js
 node tests/unit/test-theme-url-param-2236.js
@@ -188,6 +189,7 @@ node tests/unit/test-issue-2200-analytics-stale-load.js
 node tests/unit/test-issue-2218-node-analytics-stale-render.js
 node tests/unit/test-issue-2230-account-stale-render.js
 node tests/unit/test-live-anims.js
+node tests/unit/test-live-beacon-composited.js
 node tests/unit/test-live-dt-cap-1524.js
 node tests/unit/test-live-legend-helper.js
 node tests/unit/test-live-multibyte-filter.js
@@ -265,6 +267,7 @@ node tests/unit/test-map-overlays-vector.js
 node tests/unit/test-map-tile-pin.js
 node tests/unit/test-map-ducting.js
 node tests/unit/test-issue-2444-secondary-map-tile-sync.js
+node tests/unit/test-map-attribution-2441.js
 node tests/unit/test-issue-2461-stale-detail-load.js
 
 echo "All standalone frontend suites passed"

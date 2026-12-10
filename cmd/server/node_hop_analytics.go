@@ -319,10 +319,12 @@ func (s *PacketStore) GetNodeHopAnalytics(pubkey string, days int) (*NodeHopAnal
 	now := time.Now().UTC()
 	fromISO := now.Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
 
-	s.mu.RLock()
-	_, pm := s.getCachedNodesAndPM()
-	packets, ambiguous := computeNodeHopPackets(pubkey, s.packets, fromISO, pm, s.graph.Load())
-	s.mu.RUnlock()
+	packets, ambiguous := func() ([]NodeHopPacket, int) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		_, pm := s.getCachedNodesAndPM()
+		return computeNodeHopPackets(pubkey, s.packets, fromISO, pm, s.graph.Load())
+	}()
 
 	return &NodeHopAnalyticsResponse{
 		TimeRange: TimeRangeResp{From: fromISO, To: now.Format(time.RFC3339), Days: days},

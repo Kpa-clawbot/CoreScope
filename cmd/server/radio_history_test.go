@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -178,6 +179,54 @@ func TestGroupedPacketsCarryRadio(t *testing.T) {
 			t.Errorf("grouped row %v (header %v): radio = %v, want %s", p["hash"], p["observer_id"], p["radio"], want)
 		}
 	}
+}
+
+func TestPacketDetailRadioByObservationID(t *testing.T) {
+	srv, router := setupTestServer(t)
+	seedRadioHistory(t, srv)
+	const first = "869.525,62.5,7,5"
+	const second = "915,125,9,5"
+	mustExec(t, srv.db, `UPDATE observer_radios SET radio=? WHERE observer_id='obs1'`, first)
+	mustExec(t, srv.db, `INSERT INTO observer_radios (observer_id, radio_id, radio, first_seen, last_seen)
+		VALUES ('obs2','secondary',?,'2026-01-01T00:00:00Z','2099-01-01T00:00:00Z')`, second)
+	mustExec(t, srv.db, `INSERT INTO observation_radios (observation_id,radio_id) VALUES (2,'secondary')`)
+	refreshRadioHistory(srv.db.conn, true)
+
+	type observationEvidence struct{ radioJSON, direction string }
+	check := func(want map[int]observationEvidence) {
+		t.Helper()
+		var body struct {
+			Observations []struct {
+				ID        int             `json:"id"`
+				Radio     json.RawMessage `json:"radio"`
+				Direction string          `json:"direction"`
+			} `json:"observations"`
+		}
+		getJSON(t, router, "/api/packets/abc123def4567890", &body)
+		got := make(map[int]observationEvidence)
+		for _, obs := range body.Observations {
+			got[obs.ID] = observationEvidence{string(obs.Radio), obs.Direction} // distinguish explicit radio null from a missing field
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("observation radio and direction by ID = %v, want %v", got, want)
+		}
+	}
+	want := map[int]observationEvidence{1: {radioJSON: `"` + first + `"`}, 2: {radioJSON: `"` + second + `"`}}
+	check(want)
+	last := srv.db.GetMaxObservationID()
+	mustExec(t, srv.db, `INSERT INTO observations (id, transmission_id, direction, path_json, timestamp)
+		VALUES (?, 1, 'rx', '[]', strftime('%s','now')), (?, 1, 'tx', '[]', strftime('%s','now'))`, last+1, last+2)
+	srv.store.IngestNewObservations(last, 10)
+	want[last+1] = observationEvidence{"null", "rx"}
+	want[last+2] = observationEvidence{"null", "tx"}
+	check(want)
+	srv.store = NewPacketStore(srv.db, nil)
+	if err := srv.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	check(want)
+	srv.store = nil // packet-detail lookup for a transmission outside the hot store
+	check(want)
 }
 
 func TestRadiosEndpointAndObserverHistory(t *testing.T) {
