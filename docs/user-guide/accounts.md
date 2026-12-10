@@ -696,13 +696,16 @@ enabled.
   `repeater.claim.request` and `repeater.claim.withdraw`, and reviews as
   `repeater.claim.approve` and `repeater.claim.decline` (actor: the reviewer, target: the
   requester).
-- **My repeaters:** *My account, My repeaters* lists the repeaters you claimed, silent ones
+- **My repeaters:** *My account, My nodes* lists the repeaters you claimed, silent ones
   first: when each was last heard (by the same rule as the node pages), its saved status, who
-  else maintains it, pending requests to join its maintainers, and an *Unclaim* button. Your
+  else maintains it, pending requests to join its maintainers, and an *Unclaim* button. With
+  node notifications on, each also has *Watch*, which adds it to your watched nodes (it then
+  reads *Watching*; click again to stop). Your
   own pending requests follow, each with *Withdraw*. A repeater silent longer than
   `retention.nodeDays`, which the analyzer moves to its inactive nodes, stays listed by name as
   silent with its last advert. A repeater the analyzer has no record of at all is listed as no
-  longer in the database until you unclaim it. Deep link: `#/account?section=repeaters`.
+  longer in the database until you unclaim it. Deep link: `#/account?tab=nodes`
+  (`#/account?section=repeaters` still works).
 - **Removing a claim:** *Admin, Users*, open the user, *Remove* next to the claim. Admins use
   this when a claimer left or claimed a repeater that is not theirs.
 - **Mobile apps:** an app logs in at `POST /api/auth/device-token` like CoreDrive RX, but asks
@@ -832,7 +835,14 @@ version N is newer than this binary supports"): run that version or newer. Delet
 - **My account:** change your display name, password or address, see your logged-in
   devices, or delete your account. A new address is confirmed from a link sent to it, and
   your old address gets a notice. Changing your password logs out your other devices.
-- **Download my data:** *My account, My data, Download my data* saves one JSON file with
+  The page is grouped into tabs: *Profile* (display name, password, address), *Devices*
+  (logged-in devices, companions), *My nodes* (claimed repeaters, observer MQTT login),
+  *Notifications*, *Proposals* and *Data* (settings sync, download my data, delete
+  account). *Notifications* and *Proposals* show only when the operator turned them on.
+  Each tab has its own address, `#/account?tab=profile` (or `devices`, `nodes`,
+  `notifications`, `proposals`, `data`); the older `#/account?section=…` links in mails
+  and apps open the tab that holds the section.
+- **Download my data:** *My account, Data, Download my data* saves one JSON file with
   your profile (including when and by whom the account was activated), logged-in devices,
   synced settings, proposals, notification settings and watched nodes, and the history of
   your account and of the mail sent to you (including the address each mail went to).
@@ -853,9 +863,12 @@ version N is newer than this binary supports"): run that version or newer. Delet
   shows the status and the admin's note. Approved channels are readable for every
   visitor of the instance.
 - **Node notifications** (when the operator turned them on): *Notify me* on a node's
-  page watches it; *My account, Notifications* lists your watched nodes, turns mails on
-  or off, chooses the events, and *Watch my nodes* copies your synced My nodes. You get
-  at most one mail per check, and every mail has a link that turns the mails off.
+  page watches it, as does *Watch* on a repeater you claimed (*My account, My nodes*).
+  *My account, Notifications* has three groups: *Mail* turns mails on or off and chooses
+  the events, *Pushover* (when offered) connects the Pushover app, and *Watched nodes*
+  lists your watched nodes, marks the repeaters you claimed as *yours*, and *Watch my
+  nodes* copies your synced My nodes. You get at most one mail per check, and every mail
+  has a link that turns the mails off.
 - **Companions:** log in from the CoreDrive RX app while it is connected to your
   companion, and it is linked to your account: it shows under *My account, Companions*
   (name, short key, linked since, last seen). It is not added to My nodes: a companion is
@@ -876,7 +889,7 @@ version N is newer than this binary supports"): run that version or newer. Delet
   removed. An automatic logout (expired session) keeps everything on the device. On a
   shared computer choose *Remove my settings from this device*: settings kept on the
   device are added to the account of the next person who logs in there.
-- **My account, Settings sync** shows when your settings were last synced, has *Sync now*,
+- **My account, Data, Settings sync** shows when your settings were last synced, has *Sync now*,
   and *Delete synced settings from my account*, which removes the account's copy only.
   The settings on your devices stay, and your next change starts a new copy.
 
