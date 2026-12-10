@@ -7487,6 +7487,23 @@ func (s *PacketStore) InvalidateNodeCache() {
 	s.cacheMu.Unlock()
 }
 
+// certainHopNode returns the node a relay hop names when that is certain:
+// a prefix of at least 2 bytes that only that node has among the nodes that
+// can appear in a path, and no retired one (uniqueHopPrefix, the rule of
+// certain liveness). A 1-byte prefix is never certain here: 256 values are
+// shared by far more relays, and a node that never advertised is unknown to
+// the map. Returns nil otherwise, where resolveWithContext would pick one.
+func certainHopNode(hop string, pm *prefixMap) *nodeInfo {
+	if pm == nil || len(hop) < 4 {
+		return nil
+	}
+	c := pm.relayCandidates(hop)
+	if len(c) != 1 || !uniqueHopPrefix(c[0].PublicKey, len(hop), pm) {
+		return nil
+	}
+	return &c[0]
+}
+
 // relayCandidates returns the nodes whose pubkey starts with hop and that may
 // appear as a path hop.
 //
@@ -7848,14 +7865,9 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	allNodes, pm := s.getCachedNodesAndPM()
-	_ = allNodes // only pm is needed for topology
+	_, pm := s.getCachedNodesAndPM()
 
-	// Materialize the filtered tx slice ONCE — both the context-build pass
-	// and the main aggregation pass need the same window+region predicate.
-	// Two scans of s.packets re-running identical predicates is wasteful at
-	// the 30k+ packet hot-path scale (#1199 item 2). One filter, two passes
-	// over the result.
+	// Materialize the window+region filtered tx slice once.
 	filteredTxs := make([]*StoreTx, 0, len(s.packets))
 	for _, tx := range s.packets {
 		if !window.Includes(tx.FirstSeen) {
@@ -7876,59 +7888,56 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		filteredTxs = append(filteredTxs, tx)
 	}
 
-	// Pre-pass: build the full hop-disambiguation context from all in-window
-	// txs BEFORE any resolveHop call. The earlier shape — populating
-	// contextPubkeys lazily during the main scan and reading it from a
-	// closure — was correct only because the current code never calls
-	// resolveHop inside the scan loop. A future maintainer who adds such a
-	// call inside the loop would silently get partial context AND a
-	// stale-cached result for any hop seen before the context grew. Two
-	// explicit passes remove the hazard. See #1197 (carmack/adversarial r1).
-	var contextPubkeys []string
-	{
-		seen := make(map[string]struct{}, 64)
-		for _, tx := range filteredTxs {
-			for _, pk := range buildHopContextPubkeys(tx, pm) {
-				if _, ok := seen[pk]; ok {
-					continue
-				}
-				seen[pk] = struct{}{}
-				contextPubkeys = append(contextPubkeys, pk)
-			}
-		}
-	}
-
+	// Only a certain hop names a node (certainHopNode), and only a flood
+	// path lists relays that transmitted (PathHopsTransmitted): a direct
+	// route is the remaining route and TRACE path bytes are SNR values. A
+	// path with an uncertain hop still counts in the hop-length statistics,
+	// which need no identity, but names nobody: picking one of several nodes
+	// for a shared prefix would credit traffic to a guess.
 	hopCache := make(map[string]*nodeInfo)
-	graph := s.graph.Load() // hoist out of resolver closure (PR #1208 carmack #1)
 	resolveHop := func(hop string) *nodeInfo {
 		if cached, ok := hopCache[hop]; ok {
 			return cached
 		}
-		r, _, _ := pm.resolveWithContext(hop, contextPubkeys, graph)
+		r := certainHopNode(hop, pm)
 		hopCache[hop] = r
 		return r
 	}
 
+	type reachTally struct{ minDist, maxDist, count int }
 	hopCounts := map[int]int{}
 	var allHopsList []int
-	hopFreq := map[string]int{}
-	pairFreq := map[string]int{}
-	observerMap := map[string]string{} // observer_id → observer_name
-	perObserver := map[string]map[string]*struct{ minDist, maxDist, count int }{}
+	nodeCount := map[string]int{}                        // lower pubkey -> hops counted
+	pairCount := map[string]int{}                        // "pkA|pkB", sorted
+	longestHop := map[string]string{}                    // lower pubkey -> longest prefix seen
+	observerMap := map[string]string{}                   // observer_id -> observer_name
+	perObserverPK := map[string]map[string]*reachTally{} // observer_id -> lower pubkey -> tally
+	nodes := make([]*nodeInfo, 0, 16)
 
 	for _, tx := range filteredTxs {
+		if tx.RouteType == nil || tx.PayloadType == nil ||
+			!packetpath.PathHopsTransmitted(*tx.RouteType, byte(*tx.PayloadType)) {
+			continue
+		}
 		hops := txGetParsedPath(tx)
 		if len(hops) == 0 {
 			continue
 		}
+		nodes = nodes[:0]
+		certain := true
+		for _, h := range hops {
+			r := resolveHop(h)
+			if r == nil {
+				certain = false
+			}
+			nodes = append(nodes, r)
+		}
 
-		// Area filter: skip this tx entirely from hop-count stats if none of its
-		// hops belong to an area node — keeps hopCounts histogram consistent with
-		// hopFreq, which already filters per-hop.
+		// Area filter: a path counts only when one of its hops is certainly
+		// an area node, for the hop-length statistics as well.
 		if areaNodes != nil {
 			hasAreaHop := false
-			for _, h := range hops {
-				r := resolveHop(h)
+			for _, r := range nodes {
 				if r != nil && areaNodes[r.PublicKey] {
 					hasAreaHop = true
 					break
@@ -7942,60 +7951,76 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		n := len(hops)
 		hopCounts[n]++
 		allHopsList = append(allHopsList, n)
-		for _, h := range hops {
-			// Area filter: only count hops belonging to nodes in the area.
-			if areaNodes != nil {
-				r := resolveHop(h)
-				if r == nil || !areaNodes[r.PublicKey] {
-					continue
-				}
-			}
-			hopFreq[h]++
-		}
-		for i := 0; i < len(hops)-1; i++ {
-			a, b := hops[i], hops[i+1]
-			// Area filter: only count pairs where both nodes are in the area.
-			if areaNodes != nil {
-				rA := resolveHop(a)
-				rB := resolveHop(b)
-				if rA == nil || !areaNodes[rA.PublicKey] || rB == nil || !areaNodes[rB.PublicKey] {
-					continue
-				}
-			}
-			if a > b {
-				a, b = b, a
-			}
-			pairFreq[a+"|"+b]++
+		if !certain {
+			continue
 		}
 
 		obsID := tx.ObserverID
 		if obsID != "" {
 			observerMap[obsID] = tx.ObserverName
 		}
-		if _, ok := perObserver[obsID]; !ok {
-			perObserver[obsID] = map[string]*struct{ minDist, maxDist, count int }{}
+		reach := perObserverPK[obsID]
+		if reach == nil {
+			reach = map[string]*reachTally{}
+			perObserverPK[obsID] = reach
 		}
-		for i, h := range hops {
-			if areaNodes != nil {
-				r := resolveHop(h)
-				if r == nil || !areaNodes[r.PublicKey] {
-					continue
-				}
+		for i, r := range nodes {
+			if areaNodes != nil && !areaNodes[r.PublicKey] {
+				continue
 			}
+			pk := strings.ToLower(r.PublicKey)
+			if len(hops[i]) > len(longestHop[pk]) {
+				longestHop[pk] = hops[i]
+			}
+			nodeCount[pk]++
 			dist := n - i
-			entry := perObserver[obsID][h]
-			if entry == nil {
-				entry = &struct{ minDist, maxDist, count int }{dist, dist, 0}
-				perObserver[obsID][h] = entry
+			t := reach[pk]
+			if t == nil {
+				t = &reachTally{dist, dist, 0}
+				reach[pk] = t
 			}
-			if dist < entry.minDist {
-				entry.minDist = dist
+			if dist < t.minDist {
+				t.minDist = dist
 			}
-			if dist > entry.maxDist {
-				entry.maxDist = dist
+			if dist > t.maxDist {
+				t.maxDist = dist
 			}
-			entry.count++
+			t.count++
 		}
+		for i := 0; i < n-1; i++ {
+			rA, rB := nodes[i], nodes[i+1]
+			if areaNodes != nil && (!areaNodes[rA.PublicKey] || !areaNodes[rB.PublicKey]) {
+				continue
+			}
+			a, b := strings.ToLower(rA.PublicKey), strings.ToLower(rB.PublicKey)
+			if a > b {
+				a, b = b, a
+			}
+			pairCount[a+"|"+b]++
+		}
+	}
+
+	// The response names each node by the longest prefix it was seen with.
+	hopFreq := make(map[string]int, len(nodeCount))
+	for pk, c := range nodeCount {
+		hopFreq[longestHop[pk]] = c
+	}
+	pairFreq := make(map[string]int, len(pairCount))
+	for p, c := range pairCount {
+		parts := strings.SplitN(p, "|", 2)
+		a, b := longestHop[parts[0]], longestHop[parts[1]]
+		if a > b {
+			a, b = b, a
+		}
+		pairFreq[a+"|"+b] = c
+	}
+	perObserver := make(map[string]map[string]*reachTally, len(perObserverPK))
+	for obsID, byPK := range perObserverPK {
+		m := make(map[string]*reachTally, len(byPK))
+		for pk, t := range byPK {
+			m[longestHop[pk]] = t
+		}
+		perObserver[obsID] = m
 	}
 
 	// Hop distribution
@@ -8028,103 +8053,6 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	for _, v := range allHopsList {
 		if v > maxHops {
 			maxHops = v
-		}
-	}
-
-	// pmLookup resolves a hop hex string to its prefix-map candidates,
-	// applying the same truncation used during map construction.
-	pmLookup := func(hop string) []nodeInfo {
-		key := strings.ToLower(hop)
-		if len(key) > maxPrefixLen {
-			key = key[:maxPrefixLen]
-		}
-		return pm.m[key]
-	}
-
-	// --- Dedup pass: merge hop prefixes that resolve unambiguously to the same node ---
-	// Only merge when pm.m[hop] has exactly 1 candidate (unique_prefix).
-	// Ambiguous short prefixes (efiten's concern: 1-byte collisions) stay separate.
-	{
-		type dedupInfo struct {
-			totalCount int
-			longestHop string
-		}
-		byPubkey := map[string]*dedupInfo{} // pubkey → merged info
-		ambiguous := map[string]int{}       // hop → count (kept as-is)
-		for h, c := range hopFreq {
-			candidates := pmLookup(h)
-			if len(candidates) == 1 {
-				pk := strings.ToLower(candidates[0].PublicKey)
-				if info, ok := byPubkey[pk]; ok {
-					info.totalCount += c
-					if len(h) > len(info.longestHop) {
-						info.longestHop = h
-					}
-				} else {
-					byPubkey[pk] = &dedupInfo{totalCount: c, longestHop: h}
-				}
-			} else {
-				ambiguous[h] = c
-			}
-		}
-		// Rebuild hopFreq
-		hopFreq = make(map[string]int, len(byPubkey)+len(ambiguous))
-		for _, info := range byPubkey {
-			hopFreq[info.longestHop] = info.totalCount
-		}
-		for h, c := range ambiguous {
-			hopFreq[h] = c
-		}
-	}
-
-	// --- Dedup pass for pairs: merge by resolved pubkey pair ---
-	{
-		type pairDedupInfo struct {
-			totalCount int
-			longestA   string
-			longestB   string
-		}
-		byPubkeyPair := map[string]*pairDedupInfo{} // "pkA|pkB" (sorted) → merged info
-		ambiguousPairs := map[string]int{}
-		for p, c := range pairFreq {
-			parts := strings.SplitN(p, "|", 2)
-			candA := pmLookup(parts[0])
-			candB := pmLookup(parts[1])
-			if len(candA) == 1 && len(candB) == 1 {
-				pkA := strings.ToLower(candA[0].PublicKey)
-				pkB := strings.ToLower(candB[0].PublicKey)
-				// Canonicalize by sorted pubkey
-				if pkA > pkB {
-					pkA, pkB = pkB, pkA
-					parts[0], parts[1] = parts[1], parts[0]
-				}
-				key := pkA + "|" + pkB
-				if info, ok := byPubkeyPair[key]; ok {
-					info.totalCount += c
-					if len(parts[0]) > len(info.longestA) {
-						info.longestA = parts[0]
-					}
-					if len(parts[1]) > len(info.longestB) {
-						info.longestB = parts[1]
-					}
-				} else {
-					byPubkeyPair[key] = &pairDedupInfo{totalCount: c, longestA: parts[0], longestB: parts[1]}
-				}
-			} else {
-				ambiguousPairs[p] = c
-			}
-		}
-		// Rebuild pairFreq
-		pairFreq = make(map[string]int, len(byPubkeyPair)+len(ambiguousPairs))
-		for _, info := range byPubkeyPair {
-			a, b := info.longestA, info.longestB
-			if a > b {
-				a, b = b, a
-			}
-			pairFreq[a+"|"+b] = info.totalCount
-		}
-		for p, c := range ambiguousPairs {
-			pairFreq[p] = c
 		}
 	}
 

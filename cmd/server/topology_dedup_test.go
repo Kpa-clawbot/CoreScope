@@ -51,10 +51,11 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	// Create packets:
-	// - 10 packets with path ["07", "99aa"] (short prefix for AQUA, medium for BETA)
-	// - 5 packets with path ["0735bc", "99"] (medium prefix for AQUA, short for BETA)
-	// - 3 packets with path ["0735bc6dda4d", "99aabb"] (long prefix for both)
+	// Create packets (all hops of one path share a hash size, as on air):
+	// - 10 packets with 2-byte path ["0735", "99aa"]
+	// - 5 packets with 3-byte path ["0735bc", "99aabb"]
+	// - 3 packets with 1-byte path ["07", "99"]: unique here, but a 1-byte
+	//   prefix is never certain (certainHopNode), so these name nobody
 	txID := 1
 	obsID := 1
 	insertTx := func(path string, count int) {
@@ -70,13 +71,12 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 		}
 	}
 
-	insertTx(`["07","99aa"]`, 10)
-	insertTx(`["0735bc","99"]`, 5)
-	insertTx(`["0735bc6d","99aabb"]`, 3)
+	insertTx(`["0735","99aa"]`, 10)
+	insertTx(`["0735bc","99aabb"]`, 5)
+	insertTx(`["07","99"]`, 3)
 
-	// Total: AQUA appears as "07" (10×), "0735bc" (5×), "0735bc6d" (3×) = 18 total
-	// Total: BETA appears as "99aa" (10×), "99" (5×), "99aabb" (3×) = 18 total
-	// After dedup, each should appear ONCE with count=18.
+	// AQUA appears as "0735" (10x) and "0735bc" (5x) = 15; the 1-byte "07"
+	// does not count. Same for BETA. Each appears ONCE with count=15.
 
 	db, err := OpenDB(dbPath)
 	if err != nil {
@@ -125,18 +125,19 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 		t.Errorf("BETA should appear exactly once in topRepeaters after dedup, got %d entries", betaEntries)
 	}
 
-	// Check that the merged count is correct (18 each)
-	if c := pubkeyCounts["0735bc6dda4d1122aabbccdd"]; c != 18 {
-		t.Errorf("AQUA total count should be 18, got %d", c)
+	// Check that the merged count is correct (15 each)
+	if c := pubkeyCounts["0735bc6dda4d1122aabbccdd"]; c != 15 {
+		t.Errorf("AQUA total count should be 15, got %d", c)
 	}
-	if c := pubkeyCounts["99aabb001122334455667788"]; c != 18 {
-		t.Errorf("BETA total count should be 18, got %d", c)
+	if c := pubkeyCounts["99aabb001122334455667788"]; c != 15 {
+		t.Errorf("BETA total count should be 15, got %d", c)
 	}
 }
 
-// TestTopologyDedup_AmbiguousPrefixNotMerged verifies that ambiguous short
-// prefixes (matching multiple nodes) are NOT merged — they stay separate.
-func TestTopologyDedup_AmbiguousPrefixNotMerged(t *testing.T) {
+// TestTopologyDedup_AmbiguousPrefixDropped verifies that a path with a
+// prefix matching several nodes names nobody: it is left out of
+// topRepeaters, while the unique prefix of one of those nodes still counts.
+func TestTopologyDedup_AmbiguousPrefixDropped(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test.db")
 	conn, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL")
@@ -167,22 +168,22 @@ func TestTopologyDedup_AmbiguousPrefixNotMerged(t *testing.T) {
 	exec(`INSERT INTO schema_version (version) VALUES (1)`)
 	exec(`CREATE INDEX idx_tx_first_seen ON transmissions(first_seen)`)
 
-	// Two nodes whose pubkeys share the prefix "ab" — collision!
+	// Two nodes whose pubkeys share the 2-byte prefix "ab11": a collision.
 	exec(`INSERT INTO nodes (public_key, name, role) VALUES ('ab11223344556677aabbccdd', 'NODE_A', 'Repeater')`)
-	exec(`INSERT INTO nodes (public_key, name, role) VALUES ('ab99887766554433aabbccdd', 'NODE_B', 'Repeater')`)
+	exec(`INSERT INTO nodes (public_key, name, role) VALUES ('ab11887766554433aabbccdd', 'NODE_B', 'Repeater')`)
 
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	txID := 1
 	obsID := 1
 
-	// 10 packets with hop "ab" — ambiguous (matches both NODE_A and NODE_B)
+	// 10 packets with 2-byte hop "ab11": ambiguous, matches both nodes
 	for i := 0; i < 10; i++ {
 		ts := base.Add(time.Duration(txID) * time.Minute).Format(time.RFC3339)
 		hash := fmt.Sprintf("h%04d", txID)
 		conn.Exec("INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json) VALUES (?, ?, ?, ?, 0, 4, 1, ?)",
 			txID, "aabb", hash, ts, fmt.Sprintf(`{"pubKey":"pk%04d"}`, txID))
 		conn.Exec("INSERT INTO observations (id, transmission_id, observer_id, observer_name, direction, snr, rssi, score, path_json, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			obsID, txID, "obs1", "Obs1", "RX", -10.0, -80.0, 5, `["ab"]`, ts)
+			obsID, txID, "obs1", "Obs1", "RX", -10.0, -80.0, 5, `["ab11"]`, ts)
 		txID++
 		obsID++
 	}
@@ -212,18 +213,13 @@ func TestTopologyDedup_AmbiguousPrefixNotMerged(t *testing.T) {
 	result := store.computeAnalyticsTopology("", "", TimeWindow{})
 	topRepeaters := result["topRepeaters"].([]map[string]interface{})
 
-	// "ab" is ambiguous — should NOT be merged with "ab1122"
-	// We expect two separate entries: one for "ab" (count=10) and one for "ab1122" (count=5)
-	foundAb := false
+	// "ab11" is ambiguous: no entry. "ab1122" is NODE_A's alone: count 5.
 	foundAb1122 := false
 	for _, entry := range topRepeaters {
 		hop := entry["hop"].(string)
 		count := entry["count"].(int)
-		if hop == "ab" {
-			foundAb = true
-			if count != 10 {
-				t.Errorf("ambiguous hop 'ab' should have count=10, got %d", count)
-			}
+		if hop == "ab11" {
+			t.Errorf("ambiguous hop 'ab11' is listed (count %d), want it left out", count)
 		}
 		if hop == "ab1122" {
 			foundAb1122 = true
@@ -232,11 +228,11 @@ func TestTopologyDedup_AmbiguousPrefixNotMerged(t *testing.T) {
 			}
 		}
 	}
-	if !foundAb {
-		t.Error("ambiguous hop 'ab' should remain as separate entry")
-	}
 	if !foundAb1122 {
-		t.Error("unambiguous hop 'ab1122' should remain as separate entry (not merged with ambiguous 'ab')")
+		t.Error("unambiguous hop 'ab1122' should be listed")
+	}
+	if got := result["avgHops"].(float64); got != 1 {
+		t.Errorf("avgHops = %v, want 1: dropped paths still count in hop statistics", got)
 	}
 }
 
@@ -292,12 +288,10 @@ func TestTopologyDedup_PairsMergeByPubkey(t *testing.T) {
 		}
 	}
 
-	// Path ["07","99aa"] → pair "07|99aa", 10 times
-	// Path ["0735bc","99"] → pair "0735bc|99" but sorted = "0735bc|99", 5 times
-	// Wait: pair sorting is by string comparison: "07" < "99aa", "0735bc" < "99"
-	// After dedup both should merge to AQUA|BETA pair with count=15
-	insertTx(`["07","99aa"]`, 10)
-	insertTx(`["0735bc","99"]`, 5)
+	// 2-byte path ["0735","99aa"] 10 times and 3-byte ["0735bc","99aabb"]
+	// 5 times both name AQUA|BETA: one pair with count=15.
+	insertTx(`["0735","99aa"]`, 10)
+	insertTx(`["0735bc","99aabb"]`, 5)
 
 	db, err := OpenDB(dbPath)
 	if err != nil {
