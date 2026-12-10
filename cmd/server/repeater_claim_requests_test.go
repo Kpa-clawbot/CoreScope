@@ -221,20 +221,67 @@ func TestMyRepeatersClaimRequests(t *testing.T) {
 	}
 }
 
-func TestClaimRequestReviewIsBrowserOnly(t *testing.T) {
+func TestClaimRequestReviewFromApp(t *testing.T) {
 	f := repeaterFixture(t)
 	f.srv.auth.set.claimApproval = claimApprovalClaimers
 	alice := f.registerAndActivate(t, "alice@example.org", "Alice", pw)
 	bob := f.registerAndActivate(t, "bob@example.org", "Bob", pw)
+	carol := f.registerAndActivate(t, "carol@example.org", "Carol", pw)
 	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(alice)), http.StatusOK)
 	tok := f.scopedToken(t, "bob@example.org", "Phone", deviceScopeRepeaterClaim, deviceScopeRepeaterEdit)
-	// A claim token can still ask to join.
+	// A claim token can ask to join.
 	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, bearer(tok)), http.StatusAccepted)
 	if rows := auditOf(t, f, bob.me.ID, "repeater.claim.request"); len(rows) != 1 || rows[0].Detail["via"] != "device" {
 		t.Fatalf("device request audit = %+v", rows)
 	}
-	aliceTok := f.scopedToken(t, "alice@example.org", "Tablet", deviceScopeRepeaterClaim, deviceScopeRepeaterEdit)
-	expectStatus(t, f.do("POST", claimReqPath(rpkA, bob.me.ID, "approve"), nil, bearer(aliceTok)), http.StatusForbidden)
+	expectStatus(t, f.do("POST", repPath(rpkA, "claim"), nil, as(carol)), http.StatusAccepted)
+
+	// An edit-only token may not review; a claim token of a claimer may.
+	editTok := f.scopedToken(t, "alice@example.org", "Laptop", deviceScopeRepeaterEdit)
+	expectStatus(t, f.do("POST", claimReqPath(rpkA, bob.me.ID, "approve"), nil, bearer(editTok)), http.StatusForbidden)
+	aliceTok := f.scopedToken(t, "alice@example.org", "Tablet", deviceScopeRepeaterClaim)
+	my := decode[myRepeatersJSON](t, f.do("GET", "/api/account/repeaters", nil, bearer(aliceTok)))
+	if len(my.Repeaters) != 1 || len(my.Repeaters[0].ClaimRequests) != 2 {
+		t.Fatalf("claimer's app sees requests: %+v", my)
+	}
+	w := f.do("POST", claimReqPath(rpkA, bob.me.ID, "approve"), nil, bearer(aliceTok))
+	expectStatus(t, w, http.StatusOK)
+	if got := decode[repeaterInfoJSON](t, w); len(got.ClaimRequests) != 1 || got.ClaimRequests[0].UserID != carol.me.ID {
+		t.Fatalf("after approving from the app: %+v", got.ClaimRequests)
+	}
+	expectStatus(t, f.do("POST", claimReqPath(rpkA, carol.me.ID, "decline"), nil, bearer(aliceTok)), http.StatusOK)
+	if rows := auditOf(t, f, alice.me.ID, "repeater.claim.approve"); len(rows) != 1 || rows[0].Detail["via"] != "device" {
+		t.Fatalf("device approve audit = %+v", rows)
+	}
+	if rows := auditOf(t, f, alice.me.ID, "repeater.claim.decline"); len(rows) != 1 || rows[0].Detail["via"] != "device" {
+		t.Fatalf("device decline audit = %+v", rows)
+	}
+	got := decode[repeaterInfoJSON](t, f.do("GET", repPath(rpkA, "info"), nil, as(bob)))
+	if !boolField(t, "claimedByMe", got.ClaimedByMe) {
+		t.Fatal("bob is not a claimer after the app approved him")
+	}
+
+	// A token of someone who may not review gets the same 403 as the browser.
+	carolTok := f.scopedToken(t, "carol@example.org", "Phone", deviceScopeRepeaterClaim)
+	expectStatus(t, f.do("POST", claimReqPath(rpkA, alice.me.ID, "approve"), nil, bearer(carolTok)), http.StatusForbidden)
+}
+
+func TestRepeaterRouteReview(t *testing.T) {
+	for path, want := range map[string]string{
+		"/api/repeaters/" + rpkA + "/claim-requests/5/approve": "review",
+		"/api/repeaters/" + rpkA + "/claim-requests/5/decline": "review",
+		"/api/repeaters/" + rpkA + "/claim-requests/5/other":   "",
+		"/api/repeaters/" + rpkA + "/claim-requests//approve":  "",
+		"/api/repeaters/" + rpkA + "/claim-requests":           "",
+		"/api/repeaters/" + rpkA + "/claim":                    "claim",
+	} {
+		if got := repeaterRoute(path); got != want {
+			t.Errorf("repeaterRoute(%q) = %q; want %q", path, got, want)
+		}
+	}
+	if got := bearerScopesFor(http.MethodGet, "/api/repeaters/"+rpkA+"/claim-requests/5/approve"); got != nil {
+		t.Fatalf("GET on a review route takes a token: %v", got)
+	}
 }
 
 func TestAdminDetailAndExportListClaimRequests(t *testing.T) {

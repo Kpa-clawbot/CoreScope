@@ -3,7 +3,7 @@ package users
 // Push relay state shared by every server replica (#2396). Before this, the
 // server kept it in files next to users.db (<users.db>.push-relay.json,
 // -lifecycle.json, -pending-<hash>.json) and in memory, which only works
-// with one server process. These tables (schema v15) hold it for both
+// with one server process. These tables (schema v16) hold it for both
 // backends; cmd/server imports the old files once on SQLite.
 //
 // Invariants (the tests in relay_state_test.go pin each one):

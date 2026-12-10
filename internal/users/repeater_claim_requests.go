@@ -125,6 +125,31 @@ func (s *Store) ClaimOrRequestRepeater(userID int64, pubkey string, approval boo
 	return ClaimOutcome{Result: ClaimRequested}, tx.Commit()
 }
 
+// ClaimRequestMailDue reports whether the reviewers should be mailed about
+// requesterID's request for pubkey, and if so records the mail at now: true
+// unless one was recorded within window. The check and the record are one
+// statement, so of two requests at once only one mails. Records older than
+// window are removed on the way.
+func (s *Store) ClaimRequestMailDue(pubkey string, requesterID int64, window time.Duration) (bool, error) {
+	pk, err := NormalizePubkey(pubkey)
+	if err != nil {
+		return false, err
+	}
+	now := unix(s.now())
+	cutoff := now - int64(window/time.Second)
+	if _, err := s.db.Exec(`DELETE FROM claim_request_mails WHERE mailed_at <= ?`, cutoff); err != nil {
+		return false, err
+	}
+	res, err := s.db.Exec(`INSERT INTO claim_request_mails (pubkey, requester_user_id, mailed_at) VALUES (?, ?, ?)
+		ON CONFLICT (pubkey, requester_user_id) DO UPDATE SET mailed_at = excluded.mailed_at
+		WHERE claim_request_mails.mailed_at <= ?`, pk, requesterID, now, cutoff)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // WithdrawClaimRequest removes the user's pending request; ErrNotFound when
 // there is none. A declined request cannot be withdrawn, so the cooldown
 // stays.

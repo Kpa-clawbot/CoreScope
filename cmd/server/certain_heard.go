@@ -12,12 +12,12 @@ import (
 func (s *PacketStore) LastCertainRelayMap(pubkeys []string) map[string]time.Time {
 	latest := make(map[string]time.Time, len(pubkeys))
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, pk := range pubkeys {
 		if ts := s.certainRelayed[strings.ToLower(pk)]; !ts.IsZero() {
 			latest[pk] = ts
 		}
 	}
-	s.mu.RUnlock()
 	return latest
 }
 

@@ -170,7 +170,7 @@ func seedUsers(t testing.TB) (path string, adminPW string) {
 	must(st.CreateMQTTLogin(users.MQTTLogin{UserID: bob.ID, Username: "u_bob", PasswordHash: "h", PasswordEnc: "e", CreatedAt: time.Now()}))
 	_, _, err = st.BindObserver(strings.Repeat("ee55", 16), bob.ID, "admin")
 	must(err)
-	// The push relay, Pushover and rate-limit tables (schema v11-v14), in
+	// The push relay, Pushover and rate-limit tables and claim_request_mails (schema v11-v16), in
 	// raw SQL: the store would need a relay round trip for most of them.
 	// notification_pushover_sent gets two identical rows, as it can hold:
 	// it has no key, so the copy must keep both.
@@ -198,6 +198,8 @@ func seedUsers(t testing.TB) (path string, adminPW string) {
 		{`INSERT INTO rate_limits (key, window_start, hits) VALUES ('k', 1, 2)`, nil},
 		{`INSERT INTO repeater_claim_requests (pubkey, user_id, requested_at, declined_at, declined_by) VALUES (?, ?, 7, 8, ?)`,
 			[]any{strings.Repeat("ab12", 16), bob.ID, bob.ID}},
+		{`INSERT INTO claim_request_mails (pubkey, requester_user_id, mailed_at) VALUES (?, ?, 9)`,
+			[]any{strings.Repeat("ab12", 16), bob.ID}},
 	} {
 		_, err := raw.Exec(q.sql, q.args...)
 		must(err)
@@ -210,7 +212,8 @@ var usersSeededTables = []string{"users", "sessions", "tokens", "audit_log", "ma
 	"companion_links", "link_challenges", "mqtt_logins", "observer_bindings",
 	"notification_pushover", "notification_pushover_jobs", "notification_pushover_sent",
 	"notification_pushover_subscriptions", "notification_push_bindings", "notification_push_intents",
-	"notification_push_jobs", "push_relay_state", "push_relay_pending", "rate_limits", "repeater_claim_requests"}
+	"notification_push_jobs", "push_relay_state", "push_relay_pending", "rate_limits", "repeater_claim_requests",
+	"claim_request_mails"}
 
 func TestCopyUsersToPostgres(t *testing.T) {
 	pgURL := usersPGTarget(t)

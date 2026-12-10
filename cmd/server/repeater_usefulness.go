@@ -131,26 +131,29 @@ func (s *PacketStore) GetRepeaterNodeStatsBatch(pubkeys []string, windowHours fl
 		relayed int // distinct non-advert txs in full-key list only (for usefulness score)
 	}
 
-	s.mu.RLock()
-
 	totalNonAdvert := 0
-	for pt, list := range s.byPayloadType {
-		if pt != payloadTypeAdvert {
-			totalNonAdvert += len(list)
+	var snaps map[string]nodeSnap
+	func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		for pt, list := range s.byPayloadType {
+			if pt != payloadTypeAdvert {
+				totalNonAdvert += len(list)
+			}
 		}
-	}
 
-	snaps := make(map[string]nodeSnap, len(pubkeys))
-	var ids []int
-	for _, pk := range pubkeys {
-		key := strings.ToLower(pk)
-		entries := s.collectRelayEntriesLocked(key)
-		var relayed int
-		relayed, ids = countDistinctNonAdvert(s.byPathHop[key], ids)
-		snaps[pk] = nodeSnap{entries: entries, relayed: relayed}
-	}
+		snaps = make(map[string]nodeSnap, len(pubkeys))
+		var ids []int
+		for _, pk := range pubkeys {
+			key := strings.ToLower(pk)
+			entries := s.collectRelayEntriesLocked(key)
+			var relayed int
+			relayed, ids = countDistinctNonAdvert(s.byPathHop[key], ids)
+			snaps[pk] = nodeSnap{entries: entries, relayed: relayed}
+		}
 
-	s.mu.RUnlock()
+	}()
 
 	for _, pk := range pubkeys {
 		snap := snaps[pk]

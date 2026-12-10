@@ -3,8 +3,6 @@
 ## [Unreleased]
 
 ### Added
-- **Pushover status for admins** - Admin → Notifications gets a read-only Pushover card under Mobile push: whether Pushover is configured, how many active users have it on, messages sent in the last 30 days against `maxPerMonth` (with a warning near and at the cap, where new messages expire unsent), messages waiting and the last send. New admin-only `GET /api/admin/notifications/pushover`; it never returns the application token or user keys. Without Pushover configured, the card names the setting to add.
-- **Tropospheric ducting overlay** - off by default; enable with `"ducting": { "enabled": true }`. The server fetches a pressure-level forecast from Open-Meteo (the public API works for non-commercial sites within its free limits; a self-hosted Open-Meteo set in `ducting.baseUrl` is recommended, has no call limits, and is required only for commercial sites), computes refractivity and duct type per grid cell, and serves it at `GET /api/ducting`. A new "Tropospheric ducting" overlay on the Map, Live and Repeater Planner pages draws colour bands of the mean refractivity gradient over the lowest 1.5 km above ground across the bounding box of your nodes plus a margin (clear for normal air, then above normal, high and very high), outlines the cells that may carry LoRa at the site's frequency (`los.frequencyMhz`, else 868 and 915 MHz) with a dashed line (a model estimate: thin ducts are not visible to it), marks the edge of the forecast area with a dotted line, has a forecast-time slider, and flags a forecast that is out of date. Keys: `model` (`gfs`, `icon`, `rrfs-conus`), `area`, `marginDeg` (default 5 degrees around the nodes' bounding box), `gridStepDeg`, `maxPoints` (default 450), `refreshMinutes`, `forecastHours`, `baseUrl`. See docs/deployment.md.
 - **PostgreSQL as an alternative database** - set `db.driver` to `postgres` and `db.dsn` (or `DB_DRIVER` / `DB_DSN`). SQLite stays the default and nothing migrates automatically. The ingestor is the only writer; the server connects with a read-only role and refuses to start if its role can write. Optional user accounts stay in the SQLite `users.db` unless you opt in to keeping them in PostgreSQL (`userManagement.dsn` / `DB_DSN_ACCOUNTS`, their own role, several server replicas; `corescope-migrate copy-users` moves an existing `users.db`). See [docs/postgresql.md](docs/postgresql.md).
 - `corescope-migrate copy -from <db> -to <db>` and `corescope-migrate verify -a <db> -b <db>` move an installation between SQLite and Postgres in either direction and compare the result. `<db>` is `sqlite:<path>` or a `postgres://` URL. The copy refuses a non-empty target and is verified before it commits. See [cmd/migrate/README.md](cmd/migrate/README.md).
 - The Docker image takes `DB_DSN_INGESTOR` (writer role) and `DB_DSN_SERVER` (read-only role), so the server process never sees the writer credentials.
@@ -14,21 +12,12 @@
 - `db.statementTimeoutSec` caps each statement the server runs on PostgreSQL (default 120 seconds, `0` disables).
 - `docker-compose.postgres.yml` adds PostgreSQL to the Compose deployment, and `scripts/postgres-roles.sh` creates the writer and read-only roles.
 - The ingestor on Postgres refuses to start on an empty database while the SQLite file at `dbPath` still holds transmissions, so a forgotten copy cannot silently start a fresh history.
-- **Packet detail** (#2539) - Each stored observation shows its own radio setting when available. Reports stored without a receiver ID are counted separately, including historical MQTT redeliveries stored as distinct rows.
 
 ### Fixed
-- **Decoded packet updates** (#2252) - Analytics now reads a consistent version of a packet's decoded fields during an update. The store budgets 48 extra bytes up front per retained transmission, about 10.5 MiB for 230,000 transmissions. A fixed `packetStore.maxMemoryMB` limit can therefore retain slightly fewer transmissions.
-- **USGS Imagery tiles** - The National Map retired its `USGSImageryTopo` service, so the `usgs-imagery` base map (USGS group, opt-in) showed no tiles. It now uses `USGSImageryOnly`; the id is unchanged, so saved map picks keep working.
-- **Pinned maps** (#2444) - a load with a saved map pick no longer starts the theme's Auto tiles first; a pick made in another tab reaches the maps already open there (the Home mini-map, Analytics route maps and node maps follow it, and **Auto** in one tab clears it in the others).
 - `corescope-decrypt` printed empty observer names; the join is fixed.
 - The server dropped observations with fractional scores on both backends.
 - The Docker image failed to build after the Postgres modules were added: the build stages lacked `internal/dbx`. `tests/unit/test-dockerfile-modules.js` now checks every stage.
 - The shared file queues (prune requests, multibyte snapshot) followed planted symlinks; they no longer do.
-- **Startup load on a busy mesh no longer goes quadratic** - the resolved-path index checked for duplicates by scanning a repeater's whole list of packets, so each packet through a busy repeater cost more than the last. It now checks the packet's own few hops: 200K packets through three repeaters index in 0.23 s instead of 14.8 s. Path queries for a node use the same check.
-- **Startup load stays within `packetStore.maxMemoryMB` on a mesh with many observers** (#2547) - the load sized its window as if every transmission had ten observations, so a mesh with more observers per transmission loaded up to twice the budget and more. The window now follows the observations actually in it: it still keeps the newest transmissions, the cap is never larger than before, and older data is still served from the database. One extra index-only query at startup (about 0.13 s for a 512 MB budget on 2M observations); the load itself is shorter because it reads fewer rows. A capped store now holds fewer transmissions on such a mesh; raise `maxMemoryMB` to keep more.
-
-### Upgrade notes
-- **Observation directions** (#2550) - The ingestor rebuilds its deduplication index before MQTT intake starts. Allow additional startup time on slower storage, including Raspberry Pi SD cards. To roll back, restore a consistent pre-upgrade database backup with the old ingestor. Starting the old binary against the new index fails with `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`.
 
 ### Security
 - **Container boundary for the writer DSN.** With the Postgres Compose override the ingestor is its own non-root container and the main container (caddy, mosquitto, server) has only the read-only DSN (`DISABLE_INGESTOR=true`). Running both in one container on Postgres still works but is not recommended and logs a warning; there the server runs as a separate unprivileged user (`SERVER_RUN_AS_UID`, default 1001). The container selects Postgres only from its environment, never from `config.json`, and refuses a `config.json` that carries a `dsn`. The server's environment is an allow-list, and the files it writes live in `/app/data/shared` (share group 61001; the ingestor stats file is mode 0640 there).
@@ -39,8 +28,27 @@
 ### Changed
 - `GET /api/perf` `sqlite` block gains `engine` (`"sqlite"` or `"postgres"`). On Postgres `dbSizeMB` is the database size, `rows` are planner estimates, and the WAL and freelist figures are 0. The Perf page labels the card and hides the WAL and freelist rows accordingly.
 - On Postgres, `GET /api/perf/sqlite` answers 404 and `GET /api/backup` answers 501 (use `pg_dump`).
-- `users.db` migrates to schema v14 with user accounts on (a `rate_limits` table, shared by several server replicas for the account rate limits and notification claims, and the push relay state and Pushover connect tokens, which move out of the `users.db.push-relay*.json` files). A v3.19.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- `users.db` migrates from schema v14 to v16 with user accounts on: v15 adds a `rate_limits` table, shared by several server replicas for the account rate limits and notification claims; v16 holds the push relay state and Pushover connect tokens, which move out of the `users.db.push-relay*.json` files. A v3.20.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
 - CI runs the Go tests and every E2E shard against both SQLite and Postgres, and a new musl job tests the static build.
+
+## [3.20.1] - 2026-12-09
+
+See [docs/release-notes/v3.20.1.md](docs/release-notes/v3.20.1.md) for the full notes. 6 commits since v3.20.0: 5 fix, 1 docs. Security release.
+
+### Highlights
+- **One unauthenticated request with a negative `offset` could freeze the server until a restart** (v3.15.0 to v3.20.0) - fixed; reported privately by inwmesh-dev. **Upgrade every public instance.**
+- **A panic can no longer leave the packet-store lock held** - 29 request regions release it by `defer`, and five background recomputers log the panics they recover.
+
+## [3.20.0] - 2026-12-08
+
+See [docs/release-notes/v3.20.0.md](docs/release-notes/v3.20.0.md) for the full notes. 72 commits since v3.19.0: 38 fix, 16 feat, 6 perf, 6 docs, 4 test, 1 ci, 1 refactor.
+
+### Highlights
+- **The ingestor rebuilds the observation dedup index before it ingests** (#2551) - measured 6 min 44 s on 6.4M observations and 19 min 01 s on 19.9M; no ingest meanwhile. A rollback needs a pre-upgrade copy of the analyzer database. **Plan a quiet hour on a large database.**
+- **`users.db` migrates from schema v10 to v14 with user accounts on** (#2447, #2455, #2568, #2570) - a v3.19.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- **`packetStore.maxMemoryMB` keeps the newest packets and sizes its window by their observations** (#2523, #2558, #2545) - a capped store can hold fewer packets on a mesh with many observers.
+- **Broken frames, TX reports and undecryptable channel packets no longer count as evidence** (#2538, #2491, #2486, #2497, #2397) - some counts and Last Heard change.
+- **Mobile push and Pushover alerts** (#2447, #2455, #2528), **approval for additional repeater claimers** (#2568, #2570), **tropospheric ducting overlay** (#2436), **observer comparison** (#2492), **Neighbor Rank** (#2457), **catalogue keys** (#2366). All opt-in.
 
 ## [3.19.0] - 2026-11-24
 

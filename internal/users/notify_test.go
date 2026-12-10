@@ -87,7 +87,7 @@ func TestNotifyPrefsDefaultsAndToken(t *testing.T) {
 		a := mustCreate(t, st, "a@example.org", "A")
 		b := mustCreate(t, st, "b@example.org", "B")
 		p := mustPrefs(t, st, a.ID)
-		if !p.Enabled || !reflect.DeepEqual(p.Events, []string{NotifyNodeOffline, NotifyNodeBattery}) ||
+		if !p.Enabled || !reflect.DeepEqual(p.Events, []string{NotifyNodeOffline, NotifyNodeBattery, NotifyRepeaterClaimRequest}) ||
 			len(p.UnsubToken) != 43 || !p.UpdatedAt.Equal(clk.Now()) {
 			t.Fatalf("defaults = %+v", p)
 		}
@@ -350,7 +350,8 @@ func TestNotifyMailCounts(t *testing.T) {
 func TestDefaultNotifyPrefs(t *testing.T) {
 	forEachBackend(t, func(t *testing.T, newTestStore storeFactory) {
 		p := DefaultNotifyPrefs(7)
-		if p.UserID != 7 || !p.Enabled || !reflect.DeepEqual(p.Events, NodeNotifyEvents) || p.UnsubToken != "" {
+		wantEvents := []string{NotifyNodeOffline, NotifyNodeBattery, NotifyRepeaterClaimRequest}
+		if p.UserID != 7 || !p.Enabled || !reflect.DeepEqual(p.Events, wantEvents) || p.UnsubToken != "" {
 			t.Fatalf("DefaultNotifyPrefs = %+v", p)
 		}
 		p.Events[0] = "changed"

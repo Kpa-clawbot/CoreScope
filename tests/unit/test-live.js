@@ -860,7 +860,7 @@ console.log('\n=== live.js: source-level safety checks ===');
   });
 
   test('animatePath guards MAX_CONCURRENT_ANIMS', () => {
-    assert.ok(src.includes('if (activeAnims >= MAX_CONCURRENT_ANIMS) return;'),
+    assert.ok(src.includes('if (activeAnims >= MAX_CONCURRENT_ANIMS) { animStats.pathsDropped++; return; }'),
       'animatePath must respect concurrent animation limit');
   });
 
@@ -1155,6 +1155,150 @@ console.log('\n=== live.js: clickable paths ===');
     // FIFO: the 2 oldest (addedAt now-5100 and now-5000) were shifted off; now-4900 is oldest remaining
     assert.strictEqual(clickablePaths[0].addedAt, now - 49 * 100, 'oldest remaining should have addedAt = now-4900');
   });
+}
+
+// ===== Drawn-path index: each segment of a packet is animated once =====
+// A packet heard by dozens of observers arrives as dozens of WS messages,
+// most of them sharing the first hops of their paths. The live map must only
+// animate what a new observation adds.
+console.log('\n=== live.js: drawn-path index (one animation per segment per packet) ===');
+{
+  const ctx = makeLiveSandbox();
+  const createIndex = ctx.window._liveCreateDrawnPathIndex;
+  const claimSegmentsRaw = ctx.window._liveClaimSegments;
+  // Copy into this realm: arrays made inside the vm sandbox have another
+  // Array prototype, which deepStrictEqual rejects.
+  const claimSegments = claimSegmentsRaw && ((rec, path) => Array.from(claimSegmentsRaw(rec, path)));
+  const claimNode = ctx.window._liveClaimNode;
+  const finishedLeadRaw = ctx.window._liveFinishedLead;
+  const markDrawn = ctx.window._liveMarkSegmentDrawn;
+  const hp = (...keys) => keys.map((k) => ({ key: k, pos: [0, 0] }));
+  const node = (key) => ({ key, pos: [0, 0] });
+  // An unresolved hop placed between its path's known neighbours.
+  const ghost = (key, lat, lon) => ({ key, pos: [lat, lon], ghost: true });
+
+  test('drawn-path helpers are exposed', () => {
+    assert.strictEqual(typeof createIndex, 'function', '_liveCreateDrawnPathIndex must be exposed');
+    assert.strictEqual(typeof claimSegmentsRaw, 'function', '_liveClaimSegments must be exposed');
+    assert.strictEqual(typeof claimNode, 'function', '_liveClaimNode must be exposed');
+    assert.strictEqual(typeof finishedLeadRaw, 'function', '_liveFinishedLead must be exposed');
+    assert.strictEqual(typeof markDrawn, 'function', '_liveMarkSegmentDrawn must be exposed');
+  });
+
+  if (createIndex && claimSegments && claimNode) {
+    test('same path twice: the second observation adds no segment', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'C')), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'C')), [false, false]);
+    });
+
+    test('a path sharing the first hops only adds its tail', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      claimSegments(rec, hp('A', 'B', 'C'));
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'D', 'E')), [false, true, true]);
+    });
+
+    test('segments are directed: B>A is not A>B', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      claimSegments(rec, hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(rec, hp('B', 'A')), [true]);
+    });
+
+    test('different packets keep separate records', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(idx.get('h2', 1000), hp('A', 'B')), [true]);
+    });
+
+    test('claimNode is true once per node per packet', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.strictEqual(claimNode(rec, node('A')), true);
+      assert.strictEqual(claimNode(rec, node('A')), false);
+      assert.strictEqual(claimNode(rec, node('B')), true);
+    });
+
+    // A ghost hop's position is interpolated between its own path's known
+    // neighbours, so the same unresolved prefix sits in a different place on
+    // each path. Each placement is its own segment end and its own marker.
+    test('a ghost hop between different neighbours is a different segment end', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      const A = node('A'), C = node('C'), D = node('D');
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 1), C]), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 2), D]), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 1), C]), [false, false]);
+    });
+
+    test('a ghost hop in a new place gets its own marker', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), true);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 2)), true);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), false);
+    });
+
+    // A later observation whose first segments were already drawn, and have
+    // finished drawing, starts at its first new segment; while the earlier
+    // drawing is still running it waits, so the paths stay in step.
+    if (finishedLeadRaw && markDrawn) {
+      const finishedLead = (rec, path) => finishedLeadRaw(rec, path, claimSegmentsRaw(rec, path));
+      test('finishedLead counts the leading segments already drawn to the end', () => {
+        const rec = createIndex(30000, 10).get('h1', 1000);
+        const first = hp('A', 'B', 'C');
+        claimSegments(rec, first);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'D')), 0, 'nothing finished yet');
+        markDrawn(rec, first, 0);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'E')), 1, 'A>B finished, B>C still drawing');
+        markDrawn(rec, first, 1);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'F')), 2);
+      });
+
+      test('finishedLead stops at the first new segment', () => {
+        const rec = createIndex(30000, 10).get('h1', 1000);
+        const first = hp('A', 'B', 'C');
+        claimSegments(rec, first);
+        markDrawn(rec, first, 0); markDrawn(rec, first, 1);
+        assert.strictEqual(finishedLead(rec, hp('X', 'B', 'C')), 0, 'X>B is new');
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'Y', 'C')), 1, 'B>Y is new');
+      });
+    }
+
+    test('a packet without a hash has no record (not deduplicated)', () => {
+      const idx = createIndex(30000, 10);
+      assert.strictEqual(idx.get(null, 1000), null);
+      assert.strictEqual(idx.get('', 1000), null);
+      assert.strictEqual(idx.size(), 0);
+    });
+
+    test('a record expires after the window', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1000 + 29999), hp('A', 'B')), [false]);
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1000 + 30000), hp('A', 'B')), [true]);
+    });
+
+    test('expired records are evicted when new ones arrive', () => {
+      const idx = createIndex(30000, 10);
+      idx.get('old1', 0); idx.get('old2', 10);
+      idx.get('new', 40000);
+      assert.strictEqual(idx.size(), 1);
+    });
+
+    test('the index holds at most maxPackets records, evicting the oldest', () => {
+      const idx = createIndex(30000, 3);
+      for (let i = 0; i < 5; i++) claimSegments(idx.get('h' + i, 1000 + i), hp('A', 'B'));
+      assert.strictEqual(idx.size(), 3);
+      // h0 was evicted, so its segment is new again; h4 is still remembered.
+      assert.deepStrictEqual(claimSegments(idx.get('h4', 1010), hp('A', 'B')), [false]);
+      assert.deepStrictEqual(claimSegments(idx.get('h0', 1010), hp('A', 'B')), [true]);
+    });
+
+    test('clear() forgets every packet', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      idx.clear();
+      assert.strictEqual(idx.size(), 0);
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1001), hp('A', 'B')), [true]);
+    });
+  }
 }
 
 // ===== SUMMARY =====

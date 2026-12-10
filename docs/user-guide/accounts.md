@@ -417,6 +417,11 @@ CoreScope checks every key with Pushover before saving it.
   for several changes, to the notification settings. CoreScope sends Pushover the
   instance's host name as the title and the same lines a mail would contain: node
   names, what changed and when.
+- `title` sets that title instead, for example `"title": "Example Mesh"`. An empty string
+  (`"title": ""`) sends no title, so Pushover shows the application's name from
+  pushover.net; a title of only spaces counts as empty. Leave it out to keep the host
+  name. The title must be one line of at most 250 characters: a longer one, or one with
+  a line break, stops the server at startup with an error naming the setting.
 - Messages wait in `users.db` and are sent within seconds. A message Pushover can't take
   is retried with backoff for up to an hour, then dropped. If Pushover rejects a user's
   key, CoreScope turns Pushover off for that user; saving the key again turns it back on.
@@ -698,6 +703,12 @@ enabled.
   only admins do). Admins also see every pending request at the top of *Admin, Users*, and
   each user's requests in the user's details, where a declined request has *Approve* to
   overrule the decline.
+- **Request mails:** when notifications are enabled, each reviewer gets a mail when someone
+  asks to join (the active claimers, or with `admin` the active admins), linking to the
+  repeater's page. It is the notification event *Someone asks to help maintain a repeater I
+  can approve requests for* (`repeater.claim_request`), chosen by default and offered while
+  `repeaterClaimApproval` is `claimers` or `admin`; untick it under *My account,
+  Notifications* to stop these mails. They count toward the notification mail limits.
 - **Audit log:** edits are recorded as `repeater.edit` (with the old and new value of each
   changed field), claims as `repeater.claim` and `repeater.unclaim`, requests as
   `repeater.claim.request` and `repeater.claim.withdraw`, and reviews as
@@ -714,11 +725,13 @@ enabled.
   this when a claimer left or claimed a repeater that is not theirs.
 - **Mobile apps:** an app logs in at `POST /api/auth/device-token` like CoreDrive RX, but asks
   for the scopes it needs: `repeater:claim` to claim a repeater and remove its own claim (or
-  send and withdraw a request: the claim answers `202` with `claimPending: true`),
+  send and withdraw a request: the claim answers `202` with `claimPending: true`), and to
+  approve or decline requests on repeaters the account may review (the repeater info and
+  *My repeaters* list them as `claimRequests`),
   `repeater:edit` to edit details (still only where the account may edit, as above). Either
   scope also lets the app read the account's own *My repeaters* list
-  (`GET /api/account/repeaters`). The token shows under *My account, Devices*, and its claims and edits are recorded with `via: device`.
-  Admin claim removal and approving or declining requests stay in the browser. There is no separate switch. An admin's
+  (`GET /api/account/repeaters`). The token shows under *My account, Devices*, and its claims, reviews and edits are recorded with `via: device`.
+  Admin claim removal stays in the browser. There is no separate switch. An admin's
   `repeater:edit` token can edit the details of every repeater, as an admin can in the browser,
   for as long as the token lives (90 days, renewed with use); log it out under *Devices* when the
   device is lost or changes hands.

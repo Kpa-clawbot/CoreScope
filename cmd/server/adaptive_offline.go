@@ -62,9 +62,12 @@ type certainActivity struct {
 func (s *PacketStore) CertainActivity(pubkeys []string, now time.Time) map[string]certainActivity {
 	now = now.UTC() // FirstSeen is UTC; a local offset breaks the string bounds
 	_, pm := s.getCachedNodesAndPM()
-	s.mu.RLock()
-	covered, _ := s.coverageStart(now)
-	s.mu.RUnlock()
+	covered := func() time.Time {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		c, _ := s.coverageStart(now)
+		return c
+	}()
 	covered = covered.UTC()
 	out := make(map[string]certainActivity, len(pubkeys))
 	for _, pk := range pubkeys {

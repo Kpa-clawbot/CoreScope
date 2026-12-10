@@ -165,6 +165,116 @@ async function run() {
     assert(count === 2, `Expected 2 items for no-hash packets, got ${count}`);
   });
 
+  // A busy packet is heard by dozens of observers over several seconds, and
+  // each observation arrives as its own WS message. Repeat observations must
+  // update the existing row where it is: hiding it again (live-feed-enter is
+  // opacity 0) and moving it to the top made the feed flicker.
+  //
+  // burst() delivers n observations of one hash synchronously in the page,
+  // the way a WS backlog does, and returns the time the page spent on them.
+  function burst(hash, n, startTs) {
+    return page.evaluate(({hash, n, startTs}) => {
+      const wsList = window.__capturedWS || [];
+      let ws = null;
+      for (let i = wsList.length - 1; i >= 0; i--) {
+        if (wsList[i].onmessage && wsList[i].readyState === 1) { ws = wsList[i]; break; }
+      }
+      if (!ws) throw new Error('No active WebSocket found');
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) {
+        ws.onmessage({ data: JSON.stringify({ type: 'packet', data: {
+          id: hash + '-burst-' + i,
+          hash: hash,
+          raw: 'AABB' + hash.slice(0, 4),
+          timestamp: new Date(startTs + i * 100).toISOString(),
+          decoded: {
+            header: { payloadTypeName: 'GRP_TXT' },
+            payload: { text: 'burst' },
+            path: { hops: ['ab', 'cd'] }
+          },
+          snr: 10, rssi: -85, observer_name: 'burst-obs-' + i
+        }})});
+      }
+      return performance.now() - t0;
+    }, {hash, n, startTs});
+  }
+
+  function clearFeed() {
+    return page.evaluate(() => {
+      document.getElementById('liveFeed').querySelectorAll('.live-feed-item').forEach(el => el.remove());
+    });
+  }
+
+  await clearFeed();
+
+  await test('Repeat observations update the row in place: no fade, no move', async () => {
+    const BUSY = 'f1f1f1f1aaaa0001';
+    const NEWER = 'f2f2f2f2bbbb0002';
+    const t0 = Date.now();
+    await burst(BUSY, 1, t0);
+    await burst(NEWER, 1, t0 + 50);
+    await page.waitForTimeout(300); // let the entry animation of both rows finish
+
+    // Watch the busy row from here on: it must never be re-inserted and must
+    // never get live-feed-enter (opacity 0) back.
+    await page.evaluate((hash) => {
+      const feed = document.querySelector('#liveFeed .panel-content');
+      const row = feed.querySelector(`.live-feed-item[data-hash="${hash}"]`);
+      window.__rowWatch = { reinserted: 0, hidden: 0 };
+      window.__rowObs = new MutationObserver((ms) => {
+        for (const m of ms) {
+          if (m.type === 'childList') {
+            for (const n of m.addedNodes) if (n === row) window.__rowWatch.reinserted++;
+          } else if (m.target === row && row.classList.contains('live-feed-enter')) {
+            window.__rowWatch.hidden++;
+          }
+        }
+      });
+      window.__rowObs.observe(feed, { childList: true });
+      window.__rowObs.observe(row, { attributes: true, attributeFilter: ['class'] });
+    }, BUSY);
+
+    const ms = await burst(BUSY, 50, t0 + 1000);
+    await page.waitForTimeout(300);
+    console.log(`     (50 repeat observations took ${ms.toFixed(1)} ms in the page)`);
+
+    const watch = await page.evaluate(() => { window.__rowObs.disconnect(); return window.__rowWatch; });
+    assert(watch.reinserted === 0, `Row was re-inserted ${watch.reinserted} times`);
+    assert(watch.hidden === 0, `Row got live-feed-enter (opacity 0) ${watch.hidden} times`);
+
+    const rows = await page.$$eval('#liveFeed .live-feed-item', els => els.map(e => e.dataset.hash));
+    assert(rows.filter(h => h === BUSY).length === 1, `Expected 1 row for ${BUSY}, got ${rows.join(',')}`);
+    assert(rows[0] === NEWER && rows[1] === BUSY,
+      `Busy row should stay below the newer packet, order was ${rows.slice(0, 2).join(',')}`);
+
+    const badgeText = await page.$eval(`.live-feed-item[data-hash="${BUSY}"] .badge-obs`, el => el.textContent);
+    assert(badgeText.includes('51'), `Badge should show 51, got "${badgeText}"`);
+    const ts = await page.$eval(`.live-feed-item[data-hash="${BUSY}"] .feed-time`, el => Number(el.dataset.ts));
+    const lastTs = new Date(new Date(t0 + 1000 + 49 * 100).toISOString()).getTime();
+    assert(ts === lastTs, `Row time should be the latest observation (${lastTs}), got ${ts}`);
+  });
+
+  await clearFeed();
+
+  await test('Repeat observation of a trimmed row brings it back at the top, feed stays at 25', async () => {
+    const OLD = 'f3f3f3f3cccc0003';
+    const t0 = Date.now();
+    await burst(OLD, 1, t0);
+    for (let i = 0; i < 25; i++) {
+      await burst('f4f4f4f4dddd' + String(i).padStart(4, '0'), 1, t0 + 10 + i);
+    }
+    let present = await page.$$eval(`.live-feed-item[data-hash="${OLD}"]`, els => els.length);
+    assert(present === 0, `Row should have been trimmed after 25 newer packets, found ${present}`);
+
+    await burst(OLD, 1, t0 + 500);
+    await page.waitForTimeout(300);
+    const rows = await page.$$eval('#liveFeed .live-feed-item', els => els.map(e => e.dataset.hash));
+    assert(rows[0] === OLD, `Trimmed row should come back at the top, first was ${rows[0]}`);
+    assert(rows.length === 25, `Feed should stay at 25 rows, has ${rows.length}`);
+    const badgeText = await page.$eval(`.live-feed-item[data-hash="${OLD}"] .badge-obs`, el => el.textContent);
+    assert(badgeText.includes('2'), `Badge should show 2, got "${badgeText}"`);
+  });
+
   await browser.close();
 
   const passed = results.filter(r => r.pass).length;

@@ -156,6 +156,18 @@ function makeSandbox(opts) {
       const glMap = makeEvented({ removed: 0, options, lib, workerUrl: lib.workerUrl });
       glMap.remove = function () { glMap.removed++; };
       glMap.jumpTo = function () {};
+      // MapLibre 5 applies the style's own projection when the style loads;
+      // VersaTiles styles declare { type: 'globe' }.
+      glMap.styleLoaded = !!opts.styleLoadedAtAdd;
+      glMap.projection = { type: opts.styleProjection || 'globe' };
+      glMap.isStyleLoaded = () => glMap.styleLoaded;
+      glMap.getProjection = () => glMap.projection;
+      glMap.setProjection = function (p) { glMap.projection = p; };
+      glMap.loadStyle = function (projection) {
+        glMap.styleLoaded = true;
+        glMap.projection = { type: projection || 'globe' };
+        glMap.fire('style.load');
+      };
       stats.glMaps.push(glMap);
       layer._map = map;
       layer._glMap = glMap;
@@ -503,6 +515,42 @@ test('GL context lost: fallback', async () => {
   assert.strictEqual(sb.stats.fallbacks, 1);
   assert.strictEqual(sb.stats.glMaps[0].removed, 1);
   assert.ok(sb.stats.warns.some((w) => /context-lost/.test(w)));
+});
+
+// ── projection (#2573) ───────────────────────────────────────────────────
+// Leaflet draws markers and overlays in Web Mercator; a globe basemap drifts
+// away from them at low zoom, so the style's projection is never honoured.
+test('a style declaring a globe projection is forced to Web Mercator on load', async () => {
+  const sb = makeSandbox();
+  const g = sb.build();
+  sb.map.addLayer(g);
+  sb.runScripts('ok'); await flush();
+  const glMap = sb.stats.glMaps[0];
+  glMap.loadStyle('globe');
+  assert.strictEqual(glMap.getProjection().type, 'mercator');
+  glMap.loadStyle('globe');
+  assert.strictEqual(glMap.getProjection().type, 'mercator', 'every style load, not just the first');
+});
+
+test('a style already loaded when the layer is wired is forced to Web Mercator at once', async () => {
+  const sb = makeSandbox({ styleLoadedAtAdd: true });
+  const g = sb.build();
+  sb.map.addLayer(g);
+  sb.runScripts('ok'); await flush();
+  assert.strictEqual(sb.stats.glMaps[0].getProjection().type, 'mercator');
+});
+
+test('a re-added layer forces Web Mercator on its new MapLibre map', async () => {
+  const sb = makeSandbox();
+  const g = sb.build();
+  sb.map.addLayer(g);
+  sb.runScripts('ok'); await flush();
+  sb.map.removeLayer(g);
+  sb.map.addLayer(g);
+  const glMap = sb.stats.glMaps[sb.stats.glMaps.length - 1];
+  assert.notStrictEqual(glMap, sb.stats.glMaps[0], 'a fresh MapLibre map');
+  glMap.loadStyle('globe');
+  assert.strictEqual(glMap.getProjection().type, 'mercator');
 });
 
 test('MapLibre constructor throws: fallback instead of an exception', async () => {

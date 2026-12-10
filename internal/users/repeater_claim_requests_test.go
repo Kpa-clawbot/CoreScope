@@ -425,3 +425,33 @@ func TestPendingClaimRequestsOfUserRepeaters(t *testing.T) {
 		}
 	})
 }
+
+func TestClaimRequestMailDue(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, newTestStore storeFactory) {
+		st, clk := newTestStore(t)
+		bob := activeUser(t, st, "bob@example.org", "Bob")
+		due := func() bool {
+			t.Helper()
+			ok, err := st.ClaimRequestMailDue(revPK, bob.ID, 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		}
+		if !due() {
+			t.Fatal("first request not due")
+		}
+		clk.Advance(23 * time.Hour)
+		if due() {
+			t.Fatal("a second request within the window was due")
+		}
+		// The refused check did not move the window.
+		clk.Advance(time.Hour + time.Second)
+		if !due() {
+			t.Fatal("a request after the window was not due")
+		}
+		if due() {
+			t.Fatal("due twice in a row")
+		}
+	})
+}

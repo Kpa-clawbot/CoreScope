@@ -569,3 +569,81 @@ func TestPushoverPerUserDailyLimit(t *testing.T) {
 		t.Fatalf("test a day later: %d", w.Code)
 	}
 }
+
+// pushover.title: left out, messages are titled with the host name; a value
+// replaces it; "" sends no title, so Pushover shows the application's name.
+func TestPushoverTitle(t *testing.T) {
+	env := func(k string) string {
+		if k == pushoverTokenEnv {
+			return testPushoverToken
+		}
+		return ""
+	}
+	str := func(s string) *string { return &s }
+	if ps, err := resolvePushover(&PushoverConfig{}, env); err != nil || ps.title != nil {
+		t.Fatalf("left out: %+v, %v", ps, err)
+	}
+	if ps, err := resolvePushover(&PushoverConfig{Title: str("  Example Mesh ")}, env); err != nil || ps.title == nil || *ps.title != "Example Mesh" {
+		t.Fatalf("set: %+v, %v", ps, err)
+	}
+	if ps, err := resolvePushover(&PushoverConfig{Title: str("")}, env); err != nil || ps.title == nil || *ps.title != "" {
+		t.Fatalf("empty: %+v, %v", ps, err)
+	}
+	// The limit counts characters, not bytes, as Pushover does.
+	if ps, err := resolvePushover(&PushoverConfig{Title: str(strings.Repeat("é", pushoverMaxTitle))}, env); err != nil || ps.title == nil {
+		t.Fatalf("%d two-byte characters: %+v, %v", pushoverMaxTitle, ps, err)
+	}
+	if ps, err := resolvePushover(&PushoverConfig{Title: str("   ")}, env); err != nil || ps.title == nil || *ps.title != "" {
+		t.Fatalf("only spaces counts as empty: %+v, %v", ps, err)
+	}
+	for _, bad := range []string{strings.Repeat("x", pushoverMaxTitle+1), strings.Repeat("é", pushoverMaxTitle+1),
+		"two\nlines", "tab\there", "line\u2028separator", "paragraph\u2029separator"} {
+		if _, err := resolvePushover(&PushoverConfig{Title: str(bad)}, env); err == nil {
+			t.Errorf("accepted title %q", bad)
+		}
+	}
+
+	// Both paths that send a configured title, checked at the fake Pushover
+	// server: Send test, and an alert through the queue worker.
+	fake := newFakePushover(t)
+	f := newNotifyFixture(t, pushoverNotifySettings(fake, 100))
+	ps := f.srv.auth.set.notify.pushover
+	pat := f.registerAndActivate(t, "pat@example.org", "Pat", pw)
+	if _, err := f.st.SetPushoverKey(pat.me.ID, testPushoverKey); err != nil {
+		t.Fatal(err)
+	}
+	base, _ := url.Parse(testBase)
+	for _, c := range []struct {
+		title *string
+		want  string
+	}{{nil, base.Host}, {str("Example Mesh"), "Example Mesh"}, {str(""), ""}} {
+		ps.title = c.title
+		// before is the count ahead of the path, so a path that sends nothing
+		// can't pass on the previous message.
+		check := func(path string, before int) {
+			t.Helper()
+			sent := fake.sent()
+			if len(sent) != before+1 {
+				t.Fatalf("%s, title %v: sent %d messages, want 1", path, c.title, len(sent)-before)
+			}
+			got, ok := sent[len(sent)-1]["title"]
+			if c.want == "" && ok {
+				t.Errorf("%s: sent a title %q when none is configured", path, got)
+			}
+			if c.want != "" && got != c.want {
+				t.Errorf("%s: sent title = %q, want %q", path, got, c.want)
+			}
+		}
+		before := len(fake.sent())
+		if w := f.do(http.MethodPost, "/api/account/notifications/pushover/test", nil, as(pat)); w.Code != http.StatusNoContent {
+			t.Fatalf("Send test: %d %s", w.Code, w.Body.String())
+		}
+		check("Send test", before)
+		before = len(fake.sent())
+		queuePushoverJob(t, f, pat.me.ID)
+		if err := pushoverDest(f.n).dispatch(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		check("queued alert", before)
+	}
+}
