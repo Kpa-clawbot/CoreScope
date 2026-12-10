@@ -127,10 +127,16 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 // a companion's prefix could otherwise be "unique" while pointing at an unrelated
 // relay — which would then credit that relay's traffic to the companion.
 func reliableTokens(pubkey string, pm *prefixMap) map[string]bool {
+	return reliableTokensMin(pubkey, pm, 1)
+}
+
+// reliableTokensMin is reliableTokens restricted to prefixes of at least
+// minBytes bytes (pathTrust.minHashBytesForMapping).
+func reliableTokensMin(pubkey string, pm *prefixMap, minBytes int) map[string]bool {
 	out := map[string]bool{}
 	lpk := strings.ToLower(pubkey)
 	for _, l := range []int{2, 4, 6} { // hex chars = 1,2,3 bytes
-		if len(lpk) < l {
+		if len(lpk) < l || l/2 < minBytes {
 			continue
 		}
 		p := lpk[:l]
@@ -186,12 +192,21 @@ func parsePathTokens(pj string) []string {
 // same hop tokens across thousands of rows, so caching collapses the repeated
 // ToLower + prefix-map lookups to once per distinct token.
 func newResolver(pm *prefixMap) func(string) string {
+	return newResolverMin(pm, 1)
+}
+
+// newResolverMin is newResolver that leaves hops shorter than minBytes bytes
+// unattributed (pathTrust.minHashBytesForMapping).
+func newResolverMin(pm *prefixMap, minBytes int) func(string) string {
 	cache := make(map[string]string)
 	return func(tok string) string {
 		if pk, ok := cache[tok]; ok {
 			return pk
 		}
-		pk := uniqueResolve(pm, tok)
+		pk := ""
+		if len(tok)/2 >= minBytes {
+			pk = uniqueResolve(pm, tok)
+		}
 		cache[tok] = pk
 		return pk
 	}
@@ -295,6 +310,7 @@ type NodeReachResponse struct {
 	Node            NodeReachInfo       `json:"node"`
 	Window          NodeReachWindow     `json:"window"`
 	ReliableTokens  []string            `json:"reliable_tokens"`
+	MinPrefixBytes  int                 `json:"min_prefix_bytes"`
 	Importance      NodeReachImportance `json:"importance"`
 	DirectObservers []NodeReachObserver `json:"direct_observers"`
 	Links           []NodeReachLink     `json:"links"`
@@ -503,7 +519,8 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 	// The visibility generation (hidden prefixes, geo_filter, blacklist) is
 	// part of the key too: the card's rank is placed among visible nodes, so
 	// a rule change must not serve a rank computed under the old rules.
-	cacheKey := pubkey + "|" + strconv.Itoa(days) + "|g" + strconv.FormatUint(gen, 10) + "|v" + s.nodeVisibilityGen()
+	cacheKey := pubkey + "|" + strconv.Itoa(days) + "|g" + strconv.FormatUint(gen, 10) + "|v" + s.nodeVisibilityGen() +
+		"|m" + strconv.Itoa(reachMinPrefixBytes(s.cfg))
 	if raw, ok := s.reachCacheGet(cacheKey); ok {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(raw)
@@ -570,6 +587,13 @@ func (s *Server) handleNodeReach(w http.ResponseWriter, r *http.Request) {
 	w.Write(raw)
 }
 
+// reachMinPrefixBytes is the shortest hop prefix Reach accepts: the
+// pathTrust.minHashBytesForMapping setting (1 = every length, the default).
+func reachMinPrefixBytes(cfg *Config) int {
+	pt := cfg.GetPathTrust()
+	return pt.MinHashBytesOrDefault()
+}
+
 // computeNodeReach does the read-only scan + assembly. ok=false → 404
 // (target node not present / inputs unavailable). A non-nil error signals a
 // real backend failure (e.g. DB scan exploded) — caller should render 500,
@@ -584,7 +608,8 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		return NodeReachResponse{}, false, nil
 	}
 	_, pm := s.store.getCachedNodesAndPM()
-	tokens := reliableTokens(pubkey, pm)
+	minBytes := reachMinPrefixBytes(s.cfg)
+	tokens := reliableTokensMin(pubkey, pm, minBytes)
 
 	since := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
 	sinceEpoch := since.Unix()
@@ -595,7 +620,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		if err != nil {
 			return NodeReachResponse{}, false, err
 		}
-		d = attributeDirections(rows, tokens, pubkey, newResolver(pm))
+		d = attributeDirections(rows, tokens, pubkey, newResolverMin(pm, minBytes))
 	} else {
 		d = dirCounts{we: map[string]int{}, they: map[string]int{}, obs: map[string]obsAgg{}}
 	}
@@ -694,6 +719,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 			DefaultScope: defScope, ConfiguredScope: confScope, ConfiguredScopeAt: confAt},
 		Window:         NodeReachWindow{Days: days, Since: since.Format(time.RFC3339)},
 		ReliableTokens: toks,
+		MinPrefixBytes: minBytes,
 		Importance: NodeReachImportance{
 			NeighborDegree: degree, DegreeRank: rank, NodesWithEdges: nodesWithEdges,
 			RelayObservations: d.relay, BidirectionalLinks: bidir, DirectObservers: len(directObs),

@@ -363,3 +363,53 @@ func TestAttributeDirections_SkipsDirectRouteAndTrace(t *testing.T) {
 		t.Fatalf("flood row not attributed: %+v", d.obs)
 	}
 }
+
+func TestReliableTokensMin_DropsShortPrefixes(t *testing.T) {
+	pm := buildPrefixMap([]nodeInfo{{PublicKey: "01fa326b0000", Role: "repeater"}})
+	cases := []struct {
+		minBytes int
+		want     []string
+		absent   []string
+	}{
+		{1, []string{"01", "01FA", "01FA32"}, nil},
+		{2, []string{"01FA", "01FA32"}, []string{"01"}},
+		{3, []string{"01FA32"}, []string{"01", "01FA"}},
+	}
+	for _, c := range cases {
+		toks := reliableTokensMin("01fa326b0000", pm, c.minBytes)
+		for _, w := range c.want {
+			if !toks[w] {
+				t.Errorf("minBytes=%d: want %s in %v", c.minBytes, w, toks)
+			}
+		}
+		for _, a := range c.absent {
+			if toks[a] {
+				t.Errorf("minBytes=%d: %s must be excluded, got %v", c.minBytes, a, toks)
+			}
+		}
+	}
+}
+
+func TestNewResolverMin_ShortHopsUnattributed(t *testing.T) {
+	pm := buildPrefixMap([]nodeInfo{{PublicKey: "01fa326b0000", Role: "repeater"}})
+	if got := newResolverMin(pm, 1)("01"); got != "01fa326b0000" {
+		t.Fatalf("minBytes=1 should resolve 1-byte hop, got %q", got)
+	}
+	r := newResolverMin(pm, 2)
+	if got := r("01"); got != "" {
+		t.Fatalf("minBytes=2 must not attribute a 1-byte hop, got %q", got)
+	}
+	if got := r("01FA"); got != "01fa326b0000" {
+		t.Fatalf("minBytes=2 should still resolve a 2-byte hop, got %q", got)
+	}
+}
+
+func TestReachMinPrefixBytes_Config(t *testing.T) {
+	if got := reachMinPrefixBytes(nil); got != 1 {
+		t.Fatalf("nil config: want 1, got %d", got)
+	}
+	cfg := &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 2}}
+	if got := reachMinPrefixBytes(cfg); got != 2 {
+		t.Fatalf("want 2, got %d", got)
+	}
+}

@@ -623,7 +623,7 @@ func componentSchemas() map[string]interface{} {
 			},
 		},
 		"NodeReachResponse": openAPISchema{
-			Type: "object", Required: []string{"node", "window", "reliable_tokens", "importance", "direct_observers", "links"},
+			Type: "object", Required: []string{"node", "window", "reliable_tokens", "min_prefix_bytes", "importance", "direct_observers", "links"},
 			Properties: map[string]openAPISchema{
 				"node": {
 					Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "first_seen"},
@@ -641,6 +641,7 @@ func componentSchemas() map[string]interface{} {
 					"since": {Type: "string", Format: "date-time", Description: "Inclusive UTC cutoff used to select observations. Retained history and the scan cap can limit the evidence available."},
 				}},
 				"reliable_tokens": {Type: "array", Items: &openAPISchema{Type: "string", Pattern: "^([0-9A-F]{2}){1,3}$"}, Description: "Sorted 1-, 2- or 3-byte uppercase hex prefixes that resolve uniquely to this node among relay-capable nodes."},
+				"min_prefix_bytes": {Type: "integer", Description: "Shortest path prefix, in bytes, that Reach accepts (pathTrust.minHashBytesForMapping; 1 = all lengths)."},
 				"importance": {Type: "object", Required: []string{"neighbor_degree", "degree_rank", "nodes_with_edges", "relay_observations", "bidirectional_links", "direct_observers"}, Properties: map[string]openAPISchema{
 					"neighbor_degree":     {Type: "integer", Description: "All-time neighbor degree."},
 					"degree_rank":         {Type: "integer", Description: "All-time degree rank. Ties share a rank and zero means unranked."},

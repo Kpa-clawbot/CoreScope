@@ -7864,6 +7864,22 @@ console.log('\n=== node-reach.js: scopeLineHtml (#1865) ===');
     assert.strictEqual(farthest([{}, { distance_km: null }, { distance_km: -1 }, { distance_km: Infinity }]), null);
   });
 
+  test('the prefix note follows the configured minimum prefix length', () => {
+    const t = ctx.__meshcoreReachInternals.prefixRangeText;
+    assert.strictEqual(t(undefined), '1, 2 or 3 bytes');
+    assert.strictEqual(t(1), '1, 2 or 3 bytes');
+    assert.strictEqual(t(2), '2 or 3 bytes');
+    assert.strictEqual(t(3), '3 bytes');
+  });
+
+  test('the empty-state prefix wording follows the configured minimum', () => {
+    const t = ctx.__meshcoreReachInternals.uniquePrefixText;
+    assert.strictEqual(t(undefined), '1–3 byte');
+    assert.strictEqual(t(1), '1–3 byte');
+    assert.strictEqual(t(2), '2–3 byte');
+    assert.strictEqual(t(3), '3-byte');
+  });
+
   test('no scope data at all renders nothing', () => {
     assert.strictEqual(scopeLineHtml({}), '');
   });
