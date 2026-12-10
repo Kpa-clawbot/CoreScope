@@ -46,13 +46,7 @@
   }
 
   function tabsHtml(active) {
-    var html = '<nav class="admin-tabs" aria-label="Admin sections">';
-    visibleTabs().forEach(function (t) {
-      var on = t.id === active;
-      html += '<a class="tab-btn' + (on ? ' active' : '') + '" href="#/admin?tab=' + t.id + '"' +
-        (on ? ' aria-current="page"' : '') + '>' + t.label + '</a>';
-    });
-    return html + '</nav>';
+    return window.CSPageTabs.html(visibleTabs(), active, { base: '#/admin', label: 'Admin sections', className: 'admin-tabs' });
   }
 
   function page(inner) { return '<div class="um-page admin-page">' + inner + '</div>'; }
