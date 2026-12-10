@@ -463,14 +463,23 @@ type PushSummary struct {
 	Users        int        // active users with at least one live device link
 	Devices      int        // live device links
 	ExpiringSoon int        // live links that end within the soon window unless the app renews them
-	Queued       int        // unexpired alerts waiting to go to the relay
+	Queued       int        // unexpired deliveries (one per device) waiting to go to the relay
 	Delivered    int        // deliveries (one per device) the relay took since the given time
 	Failed       int        // deliveries dropped after errors since the given time
 	LastSent     *time.Time // newest delivery the relay took since the given time
 }
 
+// pushSentSummary reads an analyzer's delivery log since a time in one pass:
+// delivered, failed and the newest delivered sent_at. Arguments: since (unix
+// seconds), analyzer ID.
+const pushSentSummary = `SELECT COALESCE(SUM(delivered), 0) AS delivered, COALESCE(SUM(1 - delivered), 0) AS failed,
+	MAX(CASE WHEN delivered = 1 THEN sent_at END) AS last
+	FROM notification_push_sent WHERE sent_at >= ? AND analyzer_id = ?`
+
 // PushSummaryFor counts analyzerID's push users, links, queue and deliveries
-// since since. It reads no device or subscription identifiers.
+// since since. It reads no device or subscription identifiers. The delivery
+// log is read in one pass over the covering index (sent_at, analyzer_id,
+// delivered): the query holds the store's only connection.
 func (s *Store) PushSummaryFor(analyzerID string, since time.Time, soon time.Duration) (PushSummary, error) {
 	var p PushSummary
 	var last sql.NullInt64
@@ -482,11 +491,10 @@ func (s *Store) PushSummaryFor(analyzerID string, since time.Time, soon time.Dur
 		(SELECT COUNT(*) `+live+`),
 		(SELECT COUNT(*) `+live+` AND b.expires_at <= ?),
 		(SELECT COUNT(*) FROM notification_push_jobs WHERE analyzer_id = ? AND operation = 'deliver' AND expires_at > ?),
-		(SELECT COUNT(*) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1 AND sent_at >= ?),
-		(SELECT COUNT(*) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 0 AND sent_at >= ?),
-		(SELECT MAX(sent_at) FROM notification_push_sent WHERE analyzer_id = ? AND delivered = 1 AND sent_at >= ?)`,
+		sent.delivered, sent.failed, sent.last
+		FROM (`+pushSentSummary+`) AS sent`,
 		analyzerID, now, analyzerID, now, analyzerID, now, now+int64(soon/time.Second),
-		analyzerID, now, analyzerID, unix(since), analyzerID, unix(since), analyzerID, unix(since)).
+		analyzerID, now, unix(since), analyzerID).
 		Scan(&p.Users, &p.Devices, &p.ExpiringSoon, &p.Queued, &p.Delivered, &p.Failed, &last)
 	p.LastSent = fromNullUnix(last)
 	return p, err

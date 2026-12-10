@@ -152,7 +152,7 @@
           ' within 7 days. The mobile app renews a link when its user opens their account in the app.</p>';
       }
       if (n(u.failed30d) * 10 > n(u.sent30d) + n(u.failed30d)) {
-        html += '<p class="admin-notification-description" role="status">Over 10% of deliveries in the last 30 days could not be sent to the relay. ' +
+        html += '<p class="admin-notification-description" role="status">Over 10% of deliveries in the last 30 days were refused or failed. ' +
           'Check the server log for <code>drop push deliver</code>.</p>';
       }
       return html;
