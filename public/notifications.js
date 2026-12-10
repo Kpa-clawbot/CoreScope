@@ -320,6 +320,21 @@
     return PUSHOVER_OUTCOMES[m[1]];
   }
 
+  // refreshWatches redraws only the watched-nodes list and its count from
+  // the cached state, so unsaved input in the rest of the section stays.
+  // Resolves to false when the section is not drawn yet. opts as for
+  // watchesHtml.
+  function refreshWatches(opts) {
+    var list = document.getElementById('notifyWatches'), head = document.getElementById('notifyGroupWatches');
+    if (!list || !head) return Promise.resolve(false);
+    return load().then(function (data) {
+      if (!data) return false;
+      list.innerHTML = watchesHtml(data, opts);
+      head.textContent = 'Watched nodes (' + data.watches.length + ' of ' + (data.limits || {}).maxWatches + ')';
+      return true;
+    });
+  }
+
   // mountSection loads the caller's state (always fresh) into el; opts as
   // for watchesHtml.
   function mountSection(el, msgId, opts) {
@@ -335,5 +350,5 @@
   window.addEventListener('cs-auth-changed', function () { cache.userId = null; cache.promise = null; });
 
   window.CSNotify = { enabled: enabled, load: load, store: store, toggleState: toggleState, toggleHtml: toggleHtml, mount: mount,
-    sectionHtml: sectionHtml, mountSection: mountSection, pushoverOutcome: pushoverOutcome };
+    sectionHtml: sectionHtml, mountSection: mountSection, refreshWatches: refreshWatches, pushoverOutcome: pushoverOutcome };
 })();

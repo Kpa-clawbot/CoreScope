@@ -247,6 +247,21 @@ test('node.external is labelled with the instance label and escaped', () => {
   assert(html.indexOf('data-notify-event="node.external" checked> A watched node gets a &lt;b&gt;Coverage&lt;/b&gt; alert or it clears') !== -1, html);
 });
 
+test('refreshWatches redraws only the watched list and count, from the cache, and keeps the form', async () => {
+  const env = load();
+  await env.N.mountSection(env.document.getElementById('notifySection'), 'notifyMsg');
+  const section = env.els.notifySection.innerHTML;
+  env.N.store(STATE({ watches: [{ pubkey: PK, name: '<b>Roof</b>', known: true }] }));
+  const drawn = await env.N.refreshWatches({ isOwned: (pk) => pk === PK });
+  assert.strictEqual(drawn, true);
+  assert.strictEqual(env.calls.length, 1, 'refreshWatches sent a request');
+  assert.strictEqual(env.els.notifySection.innerHTML, section, 'the form was redrawn (unsaved input lost)');
+  const list = env.els.notifyWatches.innerHTML;
+  assert(list.indexOf('&lt;b&gt;Roof&lt;/b&gt;') !== -1 && list.indexOf('<b>') === -1, list);
+  assert(list.indexOf('account-owned') !== -1, 'no yours chip: ' + list);
+  assert.strictEqual(env.els.notifyGroupWatches.textContent, 'Watched nodes (1 of 50)');
+});
+
 test('Save sends enabled and the checked events; the answer redraws', async () => {
   const env = load({ routes: (m) => ({ ok: true, status: 200, data: m === 'GET' ? STATE() : STATE({ enabled: false, events: ['node.battery'] }) }) });
   await env.N.mountSection(env.document.getElementById('notifySection'), 'notifyMsg');

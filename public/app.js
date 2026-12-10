@@ -1418,6 +1418,15 @@ function navigate() {
     moreBtn.classList.toggle('active', !!hasActiveMore);
   }
 
+  // A page that can show the new address in place (Back between the tabs
+  // of one page changes only the query) does so in update and returns
+  // true; it stays mounted, with its data and form input, instead of a
+  // destroy and init.
+  if (currentPage === basePage && pages[basePage]?.update && pages[basePage].update(routeParam) === true) {
+    setRouteTitle(basePage, routeParam);
+    return;
+  }
+
   _viewGeneration++;
   if (currentPage && pages[currentPage]?.destroy) {
     pages[currentPage].destroy();

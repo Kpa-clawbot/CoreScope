@@ -294,7 +294,9 @@
         (others.length ? ' · also maintained by ' + escapeHtml(others.join(', ')) : '') + '</small>' +
         reviewHtml(r) +
         '</span><span class="account-rep-actions">' +
-        (withNotify ? '<span class="account-rep-notify" data-notify-slot="' + escapeHtml(r.pubkey) + '" data-notify-name="' + escapeHtml(name) + '"></span>' : '') +
+        // Only a node in the node list can be watched (an unknown or inactive
+        // one answers 404), the same rows that link to a node page.
+        (withNotify && linked ? '<span class="account-rep-notify" data-notify-slot="' + escapeHtml(r.pubkey) + '" data-notify-name="' + escapeHtml(name) + '"></span>' : '') +
         '<button type="button" class="account-btn account-btn-secondary" data-unclaim="' + escapeHtml(r.pubkey) +
         '" aria-label="Unclaim ' + escapeHtml(name) + '">Unclaim</button></span></li>';
     });
@@ -398,7 +400,8 @@
   }
 
   // The profile view on screen, so an auth change can redirect or re-render.
-  var shown = { app: null, userId: null };
+  // showTab: the profile view's tab switch, while it is on screen.
+  var shown = { app: null, userId: null, showTab: null };
 
   var views = {
     login: function (app) {
@@ -539,6 +542,7 @@
       if (!u) { location.hash = '#/account/login'; return; }
       shown.app = app;
       shown.userId = u.id;
+      shown.showTab = null;
       // readTab returns one of the fixed TABS ids, never text from the address.
       var tab = readTab(location.hash).id;
       app.innerHTML = profileHtml(u, tab);
@@ -550,9 +554,21 @@
       // the Notifications tab marks the watched ones as yours.
       var owned = {};
       function isOwned(pk) { return Object.prototype.hasOwnProperty.call(owned, String(pk || '').toLowerCase()); }
+      var notifyOpts = { isOwned: isOwned }, notifyLoading = null;
       function loadNotify() {
         if (!notifyOn()) return Promise.resolve();
-        return window.CSNotify.mountSection(document.getElementById('notifySection'), 'notifyMsg', { isOwned: isOwned });
+        notifyLoading = window.CSNotify.mountSection(document.getElementById('notifySection'), 'notifyMsg', notifyOpts);
+        return notifyLoading.then(function () { notifyLoading = null; });
+      }
+      // showNotify, on showing the tab again, redraws only the watched-nodes
+      // list from the cached state (My nodes may have changed it), so unsaved
+      // input in the rest of the section stays. An earlier message is
+      // cleared. The section loads in full only if it is not drawn yet.
+      function showNotify() {
+        if (!notifyOn() || notifyLoading) return;
+        window.CSNotify.refreshWatches(notifyOpts).then(function (drawn) {
+          if (drawn) CSAuth.say('notifyMsg', '', true); else loadNotify();
+        });
       }
       // mountWatchToggles fills each claimed repeater's slot with Watch /
       // Watching, and says once above the list when the watch limit is
@@ -561,7 +577,7 @@
       // changed one keeps its button and focus.
       function mountWatchToggles(state, changed) {
         var list = document.getElementById('myRepList'), full = document.getElementById('myRepWatchFull');
-        if (!notifyOn() || !list || !list.querySelectorAll) return;
+        if (!notifyOn() || !list) return;
         Array.prototype.forEach.call(list.querySelectorAll('[data-notify-slot]'), function (slot) {
           if (slot === changed) return;
           window.CSNotify.mount(slot, slot.getAttribute('data-notify-slot'),
@@ -577,9 +593,11 @@
       }
 
       // showTab switches the panels in place (every tab's content is already
-      // loaded) and puts the tab in the address. Both My nodes and
-      // Notifications change watches, so each redraws them when shown.
-      function showTab(id) {
+      // loaded) and, for a click, puts the tab in the address; Back and
+      // Forward arrive through update with the address already set.
+      // Both My nodes and Notifications change watches, so each redraws them
+      // when shown.
+      function showTab(id, fromAddress) {
         // Clicking the open tab does nothing: no history entry, no reload.
         if (id === tab) return;
         tab = id;
@@ -591,10 +609,11 @@
           link.classList.toggle('active', on);
           if (on) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
         });
-        history.pushState(null, '', '#/account?tab=' + id);
-        if (id === 'notifications') loadNotify();
+        if (!fromAddress) history.pushState(null, '', '#/account?tab=' + id);
+        if (id === 'notifications') showNotify();
         if (id === 'nodes') mountWatchToggles();
       }
+      shown.showTab = showTab;
       // Tab links and the links between tabs (data-tab) switch in place; a
       // modified click (new tab or window) keeps the browser's default.
       document.getElementById('accountCard').addEventListener('click', function (e) {
@@ -758,8 +777,18 @@
   function destroy() {
     shown.app = null;
     shown.userId = null;
+    shown.showTab = null;
   }
 
-  registerPage('account', { init: init, destroy: destroy });
+  // update: Back or Forward between two profile tabs changes only the
+  // query, so the router lets the page switch tabs in place (app.js
+  // navigate). Any other account address gets a fresh init.
+  function update(routeParam) {
+    if (routeParam || !shown.showTab || currentView() !== 'profile') return false;
+    shown.showTab(readTab(location.hash).id, true);
+    return true;
+  }
+
+  registerPage('account', { init: init, destroy: destroy, update: update });
   window.CSAccount = { _test: { readTab: readTab, profileHtml: profileHtml, sessionsHtml: sessionsHtml, companionsHtml: companionsHtml, myRepeatersHtml: myRepeatersHtml, observerLoginHtml: observerLoginHtml, renewLinkHtml: renewLinkHtml, views: views, checkMailHtml: checkMailHtml } };
 })();

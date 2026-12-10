@@ -699,8 +699,8 @@ enabled.
 - **My repeaters:** *My account, My nodes* lists the repeaters you claimed, silent ones
   first: when each was last heard (by the same rule as the node pages), its saved status, who
   else maintains it, pending requests to join its maintainers, and an *Unclaim* button. With
-  node notifications on, each also has *Watch*, which adds it to your watched nodes (it then
-  reads *Watching*; click again to stop). Your
+  node notifications on, each repeater in the node list also has *Watch*, which adds it to your
+  watched nodes (it then reads *Watching*; click again to stop). Your
   own pending requests follow, each with *Withdraw*. A repeater silent longer than
   `retention.nodeDays`, which the analyzer moves to its inactive nodes, stays listed by name as
   silent with its last advert. A repeater the analyzer has no record of at all is listed as no
@@ -841,7 +841,8 @@ version N is newer than this binary supports"): run that version or newer. Delet
   account). *Notifications* and *Proposals* show only when the operator turned them on.
   Each tab has its own address, `#/account?tab=profile` (or `devices`, `nodes`,
   `notifications`, `proposals`, `data`); the older `#/account?section=…` links in mails
-  and apps open the tab that holds the section.
+  and apps open the tab that holds the section. Switching tabs, also with Back and Forward,
+  keeps what you typed in the other tabs.
 - **Download my data:** *My account, Data, Download my data* saves one JSON file with
   your profile (including when and by whom the account was activated), logged-in devices,
   synced settings, proposals, notification settings and watched nodes, and the history of

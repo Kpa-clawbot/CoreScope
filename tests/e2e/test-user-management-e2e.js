@@ -208,6 +208,24 @@ async function until(fn, label) {
     await d2.waitForFunction((pk) => !(localStorage.getItem('meshcore-favorites') || '').includes(pk), SYNC_FAV);
   });
 
+  await step('account tabs: Back and Forward switch tabs in place and keep unsaved input', async () => {
+    await d2.goto(BASE + '/#/account');
+    await d2.waitForSelector('#accTab-profile:not([hidden]) #emailNew');
+    await d2.fill('#emailNew', 'draft@e2e.test');
+    await d2.click('#accTabLink-devices');
+    await d2.waitForSelector('#accTab-devices:not([hidden])');
+    await d2.goBack();
+    await d2.waitForSelector('#accTab-profile:not([hidden])');
+    assert(await d2.evaluate(() => location.hash) === '#/account', 'Back did not restore the address');
+    assert(await d2.inputValue('#emailNew') === 'draft@e2e.test', 'Back reloaded the page and lost the typed address');
+    await d2.goForward();
+    await d2.waitForSelector('#accTab-devices:not([hidden])');
+    assert(await d2.isHidden('#emailNew'), 'Profile still shown after Forward');
+    await d2.goBack();
+    await d2.waitForSelector('#accTab-profile:not([hidden])');
+    await d2.fill('#emailNew', '');
+  });
+
   await step('settings sync: axe on the section and the logout dialog; Remove keeps the channel key', async () => {
     // Settings sync is on the Data tab: the tab link switches in place.
     await d2.click('#accTabLink-data');
