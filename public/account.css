@@ -28,7 +28,10 @@
 /* An empty status line (kept for aria-live) takes no room at the bottom of a group. */
 .account-group .account-msg:empty, .notify-group .account-msg:empty { min-height: 0; }
 .account-group .account-form > .account-msg:empty { margin-top: -12px; }
-.account-rep-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex-shrink: 0; }
+/* A claimed repeater's row: on a narrow screen Watch and Unclaim move below its details. */
+#myRepList > li { flex-wrap: wrap; }
+#myRepList > li > span:first-child { flex: 1 1 16em; min-width: 0; }
+.account-rep-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; }
 .account-rep-notify { display: contents; }
 .account-rep-notify .node-notify-hint { flex-basis: 100%; text-align: right; }
 .account-watch-btn { display: inline-flex; align-items: center; gap: 6px; }
