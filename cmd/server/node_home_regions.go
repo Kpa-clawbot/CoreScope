@@ -247,7 +247,7 @@ func (o *StoreObs) receivedDirectAdvert(tx *StoreTx) bool {
 	return o.reception.kind == advertMissingFrame && len(tx.Observations) == 1 &&
 		tx.AdvertRouteEvidence&packetpath.AdvertFlood == 0 &&
 		!o.isOwnTransmission() && emptyOrMissingPath(o.PathJSON) &&
-		packetpath.AdvertRouteEvidence(tx.RawHex) == packetpath.AdvertDirectEmptyPath
+		tx.frameRouteEvidence() == packetpath.AdvertDirectEmptyPath
 }
 
 // A later TX cannot supply direct evidence for a reception. Folding two
