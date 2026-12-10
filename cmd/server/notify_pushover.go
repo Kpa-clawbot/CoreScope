@@ -68,6 +68,12 @@ type pushoverSettings struct {
 	title            *string // nil: the instance's host name
 }
 
+// titleLineBreak reports characters that would split a title over lines:
+// control characters and the Unicode line and paragraph separators.
+func titleLineBreak(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
+}
+
 func resolvePushover(c *PushoverConfig, getenv func(string) string) (*pushoverSettings, error) {
 	if c == nil {
 		return nil, nil
@@ -86,7 +92,7 @@ func resolvePushover(c *PushoverConfig, getenv func(string) string) (*pushoverSe
 	var title *string
 	if c.Title != nil {
 		t := strings.TrimSpace(*c.Title)
-		if utf8.RuneCountInString(t) > pushoverMaxTitle || strings.ContainsFunc(t, unicode.IsControl) {
+		if utf8.RuneCountInString(t) > pushoverMaxTitle || strings.ContainsFunc(t, titleLineBreak) {
 			return nil, fmt.Errorf("userManagement.notifications.pushover.title must be one line of at most %d characters", pushoverMaxTitle)
 		}
 		title = &t
