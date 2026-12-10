@@ -113,10 +113,10 @@ type Store struct {
 	// neighbor-edges builder tick (60s).
 	prefixIdx prefixIdxHolder
 
-	// neighborGraph holds the in-memory NeighborGraph snapshot used
-	// by the context-aware resolver (#1560). Rebuilt on startup and
-	// once per neighbor-edges builder tick (60s).
-	neighborGraph neighborGraphHolder
+	// pathTrust is the operator's threshold for a hop prefix in
+	// resolved_path (#1784). Set once at startup; the zero value is the
+	// default, every length counts.
+	pathTrust packetpath.TrustConfig
 
 	// relayTouched is the debounce map for touchRelayNodesLocked:
 	// pubkey -> rxTime of the last last_seen write (#1598). Guarded by
@@ -1259,21 +1259,18 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		epochTs = t.Unix()
 	}
 
-	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`.
-	// Per #1547: this writer was lost in the #1289 refactor and lives in
-	// the ingestor now. Per #1560: use the context-aware resolver so
-	// 1-byte prefix collisions are disambiguated via NeighborGraph
-	// adjacency (anchored on from_pubkey for ADVERTs, previous hop
-	// otherwise). A TRACE route may revisit a node (#2520). Empty resolved
-	// JSON → NULL via nilIfEmpty.
+	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`
+	// (#1547): only hops that certainly name one node (resolveCertainPath).
+	// A TRACE route may revisit a node (#2520). Empty resolved JSON → NULL
+	// via nilIfEmpty.
 	hops := parsePathArray(data.PathJSON)
 	prefixIdx := s.prefixIdx.load()
-	resolved := resolvePathWithContext(
+	resolved := resolveCertainPath(
 		hops,
-		strings.ToLower(data.FromPubkey),
-		s.neighborGraph.load(),
+		data.FromPubkey,
 		prefixIdx,
-		packetpath.PathMayRevisit(byte(data.PayloadType)),
+		&s.pathTrust,
+		byte(data.PayloadType),
 	)
 	resolvedJSON := marshalResolvedPath(resolved)
 
@@ -1293,9 +1290,9 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		s.Stats.ObservationsInserted.Add(1)
 		s.recordObservationRadio(obsID, data.RxRadioID)
 		// #1598: refresh last_seen from flood relay activity, not just ADVERTs.
-		// #2329: adjacency can resolve a path for display but cannot prove
-		// which colliding node transmitted. Use only unique prefixes for
-		// liveness, with the same prefix snapshot as the stored path.
+		// #2329: only a unique prefix proves which node transmitted. Liveness
+		// takes one of any length, pathTrust limits mapping evidence only,
+		// with the same prefix snapshot as the stored path.
 		if pathHopsTransmitted(data) {
 			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
 		}
@@ -2202,8 +2199,7 @@ func pathHopsTransmitted(data *PacketData) bool {
 // cmd/server/readonly_invariant_test.go now guards against reintroduction.
 //
 // Callers pass only unique-prefix results from resolvePath, deduplicated by
-// resolvedPubkeys. Contextual resolution for observations.resolved_path must
-// not refresh liveness for a colliding prefix.
+// resolvedPubkeys. A colliding prefix must not refresh liveness.
 //
 // Never inserts: the UPDATE matches an existing row or does nothing.
 // Never rewinds: the last_seen guard makes out-of-order ingest a no-op.

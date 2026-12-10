@@ -79,11 +79,6 @@ func (s *Store) StartNeighborEdgesBuilder(interval time.Duration, trust *packetp
 	if err := s.RefreshPrefixIndex(); err != nil {
 		log.Printf("[neighbor-build] initial prefix-index refresh error: %v", err)
 	}
-	// Prime the neighbor graph (#1560) so the context-aware resolver
-	// has adjacency data on the very first InsertTransmission.
-	if err := s.RefreshNeighborGraph(); err != nil {
-		log.Printf("[neighbor-build] initial neighbor-graph refresh error: %v", err)
-	}
 	for {
 		n, err := s.buildAndPersistNeighborEdges(trust)
 		if err != nil {
@@ -112,12 +107,6 @@ func (s *Store) StartNeighborEdgesBuilder(interval time.Duration, trust *packetp
 					log.Printf("[neighbor-build] prefix-index refresh error: %v", err)
 				}
 				n, err := s.buildAndPersistNeighborEdges(trust)
-				// Refresh the neighbor-graph snapshot after the edges
-				// build (#1560) so the context-aware resolver picks up
-				// newly persisted adjacencies on the next ingest.
-				if grErr := s.RefreshNeighborGraph(); grErr != nil {
-					log.Printf("[neighbor-build] neighbor-graph refresh error: %v", grErr)
-				}
 				dur := time.Since(start)
 				if err != nil {
 					log.Printf("[neighbor-build] tick error after %s: %v", dur, err)
@@ -321,37 +310,61 @@ func parsePathArray(s string) []string {
 	return arr
 }
 
-// prefixIndex maps a hop prefix (lowercase) → all full pubkeys whose
-// public_key starts with that prefix. Prefixes with > 1 candidate are
+// prefixIndex maps a hop prefix (lowercase) → the full pubkeys of the nodes
+// that can be a path hop with that prefix. Prefixes with > 1 candidate are
 // considered ambiguous and skipped during resolution.
 type prefixIndex map[string][]string
 
-// buildPrefixIndex reads nodes.public_key and builds the prefix → pubkey
-// map. We index every 1-byte (2 hex char) prefix length the firmware
-// uses (1, 2, 3, 4, 6, 8). Memory cost is O(nodes × len(prefixLens)).
+// buildPrefixIndex builds the prefix → pubkey map under the server's rule
+// (certainHopNode), so a stored path names the nodes the server would:
+// nodes of a relaying role, without the listeners (observers that reported
+// repeat:off, #1290), and no prefix a recently retired relay shares
+// (inactive_nodes, packetpath.RetiredRelayWindow: it may still relay). We
+// index every prefix length the firmware uses (1, 2, 3 bytes) plus longer
+// legacy ones. Memory cost is O(nodes × len(prefixLens)).
 func buildPrefixIndex(db *sql.DB) (prefixIndex, error) {
-	rows, err := db.Query(`SELECT public_key FROM nodes`)
+	idx := make(prefixIndex, 1024)
+	err := eachRelayPrefix(db, `SELECT public_key, COALESCE(role, '') FROM nodes
+		WHERE lower(public_key) NOT IN (SELECT lower(id) FROM observers
+			WHERE COALESCE(can_relay, 1) = 0 AND (inactive IS NULL OR inactive = 0))`,
+		func(prefix, pk string) { idx[prefix] = append(idx[prefix], pk) })
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	idx := make(prefixIndex, 1024)
-	var prefixLens = []int{1 * 2, 2 * 2, 3 * 2, 4 * 2, 6 * 2, 8 * 2}
-	for rows.Next() {
-		var pk string
-		if err := rows.Scan(&pk); err != nil {
-			continue
-		}
-		pkLower := strings.ToLower(pk)
-		for _, n := range prefixLens {
-			if len(pkLower) < n {
-				continue
-			}
-			prefix := pkLower[:n]
-			idx[prefix] = append(idx[prefix], pkLower)
-		}
+	err = eachRelayPrefix(db, `SELECT public_key, COALESCE(role, '') FROM inactive_nodes
+		WHERE last_seen >= ? AND lower(public_key) NOT IN (SELECT lower(public_key) FROM nodes)`,
+		func(prefix, _ string) { delete(idx, prefix) }, packetpath.RetiredRelayCutoff(time.Now()))
+	if err != nil {
+		return nil, err
 	}
 	return idx, nil
+}
+
+// eachRelayPrefix calls fn for every hop prefix of every relay-capable node
+// in query's (public_key, role) rows.
+func eachRelayPrefix(db *sql.DB, query string, fn func(prefix, pk string), args ...any) error {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	prefixLens := []int{1 * 2, 2 * 2, 3 * 2, 4 * 2, 6 * 2, 8 * 2}
+	for rows.Next() {
+		var pk, role string
+		if err := rows.Scan(&pk, &role); err != nil {
+			return err
+		}
+		if !packetpath.CanAppearInPath(role) {
+			continue
+		}
+		pk = strings.ToLower(pk)
+		for _, n := range prefixLens {
+			if len(pk) >= n {
+				fn(pk[:n], pk)
+			}
+		}
+	}
+	return rows.Err()
 }
 
 // resolvePrefix returns the single resolved pubkey if exactly one
