@@ -2478,8 +2478,8 @@
       if (VCR.mode === 'LIVE') updateVCRClock(Date.now());
     }, 1000);
 
-    // Prune stale nodes every 60 seconds
-    _pruneInterval = setInterval(pruneStaleNodes, 60000);
+    // Prune stale nodes every 60 seconds, and reload the hop nodes when they are due
+    _pruneInterval = setInterval(() => { pruneStaleNodes(); ensureHopResolver(); }, 60000);
 
     // Refresh relative timestamps in feed every 10 seconds (#701)
     _feedTimestampInterval = setInterval(function() {

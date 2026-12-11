@@ -357,6 +357,13 @@ const rowHtml = (html, dt) => {
     assert(empty.HopResolver.certainNode('b1b1').name === 'B-MID', 'after 10 minutes it loads again without making the caller wait');
     await flush();
     assert(loads === 2 && empty.HopResolver.certainNode('b1b1') === null, 'and a new relay then takes the name of its prefix away');
+    empty.clock += 11 * 60 * 1000;
+    empty.fetchAllNodes = () => { loads++; return Promise.reject(new Error('offline')); };
+    await empty.ensureHopResolver();
+    await flush();
+    await empty.ensureHopResolver();
+    await flush();
+    assert(loads === 3 && empty.HopResolver.ready(), 'a failed reload keeps the list and waits for the next round');
   }
 
   console.log('\n=== a TRACE route may revisit a node (#2520) ===');

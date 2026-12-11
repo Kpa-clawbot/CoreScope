@@ -122,10 +122,12 @@ window.ensureHopResolver = function ensureHopResolver() {
       api('/iata-coords', { ttl: 300000 }).catch(function () { return {}; }),
     ]).then(function (r) {
       window.HopResolver.init(r[0].nodes || [], { observers: r[1].observers || r[1] || [], iataCoords: r[2].coords || {} });
-      hopResolverAt = Date.now();
     }).catch(function (e) {
       console.warn('[hops] loading the nodes failed:', e);
-    }).then(function () { hopResolverLoad = null; });
+    }).then(function () {
+      hopResolverLoad = null;
+      hopResolverAt = Date.now(); // also after a failed reload: the old list stays for another round
+    });
   }
   return ready ? Promise.resolve() : hopResolverLoad;
 };
