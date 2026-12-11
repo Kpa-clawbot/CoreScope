@@ -171,6 +171,15 @@ function makeLiveSandbox({ withAppJs = false } = {}) {
   return ctx;
 }
 
+// The real HopResolver with these nodes, in a live sandbox.
+function withHopNodes(ctx, nodes) {
+  loadInCtx(ctx, 'public/hop-resolver.js');
+  ctx.window.HopResolver.init(nodes.map(([public_key, name, role]) => ({ public_key, name, role: role || 'repeater' })));
+}
+const NODE_A = 'abcdef12' + 'a'.repeat(56);
+const NODE_A2 = 'abcdef99' + 'b'.repeat(56); // shares the 3-byte prefix of NODE_A
+const NODE_C = 'c0ffee12' + 'c'.repeat(56);
+
 // ===== dbPacketToLive =====
 console.log('\n=== live.js: dbPacketToLive ===');
 {
@@ -550,16 +559,15 @@ console.log('\n=== live.js: packetInvolvesFavorite ===');
     assert.strictEqual(involves(pkt), true);
   });
 
-  test('matches hop prefix', () => {
-    ctx.localStorage.setItem('meshcore-favorites', '["abcdef1234567890"]');
-    const pkt = { decoded: { header: {}, payload: {}, path: { hops: ['abcd'] } } };
-    assert.strictEqual(involves(pkt), true);
-  });
-
-  test('does not match unrelated hop', () => {
-    ctx.localStorage.setItem('meshcore-favorites', '["abcdef1234567890"]');
-    const pkt = { decoded: { header: {}, payload: {}, path: { hops: ['ffff'] } } };
-    assert.strictEqual(involves(pkt), false);
+  test('a relayed packet matches on the path its observer reported, when the hop is certain', () => {
+    withHopNodes(ctx, [[NODE_A, 'A'], [NODE_A2, 'A2'], [NODE_C, 'C']]);
+    ctx.localStorage.setItem('meshcore-favorites', JSON.stringify([NODE_C]));
+    assert.strictEqual(involves({ path_json: '["abcdef","c0ffee"]', decoded: { payload: {} } }), true);
+    assert.strictEqual(involves({ decoded: { payload: {}, path: { hops: ['c0ffee'] } } }), true);
+    assert.strictEqual(involves({ path_json: '["abcdef"]', decoded: { payload: {} } }), false);
+    ctx.localStorage.setItem('meshcore-favorites', JSON.stringify([NODE_A]));
+    assert.strictEqual(involves({ path_json: '["abcdef"]', decoded: { payload: {} } }), false,
+      'two repeaters share this prefix');
   });
 
   test('handles missing decoded fields gracefully', () => {
@@ -745,6 +753,174 @@ console.log('\n=== live.js: resolveHopPositions ===');
   });
 }
 
+// ===== gaps in a drawn path =====
+console.log('\n=== live.js: splitAtGaps ===');
+{
+  const ctx = makeLiveSandbox();
+  withHopNodes(ctx, [[NODE_A, 'A'], [NODE_C, 'C'], ['dd00ff' + 'd'.repeat(58), 'D']]);
+  const nodeData = ctx.window._liveNodeData();
+  for (const [i, pk] of [NODE_A, NODE_C, 'dd00ff' + 'd'.repeat(58)].entries()) {
+    nodeData[pk] = { public_key: pk, lat: 51 + i / 10, lon: 5 };
+  }
+  const runs = (hops) => ctx.window._liveSplitAtGaps(ctx.window._liveResolveHopPositions(hops, {}))
+    .map(run => run.map(h => h.key.slice(0, 6)).join('>')).join(' | ');
+
+  test('without inferred hops no line crosses a hop that has no place', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(false);
+    assert.strictEqual(runs(['abcdef', 'c0ffee', 'dd00ff']), 'abcdef>c0ffee>dd00ff');
+    assert.strictEqual(runs(['abcdef', '1111', 'c0ffee', 'dd00ff']), 'abcdef | c0ffee>dd00ff');
+  });
+
+  test('a TRACE is split at the hop it got to, also with a hop missing', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(false);
+    const path = (hops) => ctx.window._liveResolveHopPositions(hops, { type: 'TRACE' });
+    const split = (hops, n) => {
+      const p = ctx.window._liveSplitTrace(path(hops), n);
+      return [p.done, p.rest].map(x => x.map(h => h.key.slice(0, 2)).join('>')).join(' / ');
+    };
+    assert.strictEqual(split(['abcdef', 'c0ffee', 'dd00ff'], 1), 'ab>c0 / c0>dd');
+    assert.strictEqual(split(['abcdef', 'c0ffee', 'dd00ff'], 3), 'ab>c0>dd / ');
+    assert.strictEqual(split(['abcdef', '1111', 'c0ffee', 'dd00ff'], 2), 'ab>c0 / c0>dd', 'the missing hop counts');
+  });
+
+  test('with inferred hops the path stays whole', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(true);
+    assert.strictEqual(runs(['abcdef', '1111', 'c0ffee']), 'abcdef>hop-11>c0ffee');
+  });
+}
+
+// ===== packet counting =====
+console.log('\n=== live.js: seenOnce ===');
+{
+  const ctx = makeLiveSandbox();
+  test('a packet counts once, and only the last hashes are remembered', () => {
+    const seen = ctx.window._liveSeenOnce(2);
+    assert.deepStrictEqual(['a', 'a', 'b', 'a', 'c', 'a'].map(seen.first), [true, false, true, false, true, true]);
+    assert.strictEqual(seen.first(undefined) && seen.first(undefined), true, 'no hash: every call is a packet');
+  });
+}
+
+// ===== replay =====
+console.log('\n=== live.js: replay pages ===');
+{
+  // A server with one packet a minute from T0 on, read in pages of `limit`.
+  function replayCtx(total, pageSize) {
+    const ctx = makeLiveSandbox();
+    const now = Date.now();
+    const packets = Array.from({ length: total }, (_, i) => ({
+      id: i, hash: 'h' + i, path_json: '[]', decoded_json: '{}',
+      timestamp: new Date(now - (total - i) * 60000).toISOString(),
+    }));
+    const calls = [];
+    ctx.CSApi = ctx.window.CSApi = { fetch(url) {
+      const q = new URLSearchParams(url.split('?')[1]);
+      if (!q.has('since') || q.get('order') !== 'asc') return Promise.resolve({ ok: false, json: async () => ({}) });
+      calls.push(q);
+      const from = packets.filter(p => p.timestamp > q.get('since'));
+      return Promise.resolve({ ok: true, json: async () => ({ packets: from.slice(+q.get('offset'), +q.get('offset') + pageSize) }) });
+    } };
+    const timers = [];
+    ctx.setTimeout = ctx.window.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+    ctx.clearTimeout = ctx.window.clearTimeout = (id) => { timers[id - 1] = null; };
+    const settle = () => new Promise(r => setImmediate(() => setImmediate(r)));
+    async function runTimers(max) {
+      for (let i = 0; i < max; i++) {
+        await settle();
+        const fn = timers.find(Boolean);
+        if (!fn) return;
+        timers[timers.indexOf(fn)] = null;
+        fn();
+      }
+    }
+    return { ctx, calls, settle, runTimers, VCR: ctx.window._liveVCR, now };
+  }
+
+  test('rewind plays from the start of the span, page after page, then goes live', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'REPLAY');
+    assert.strictEqual(t.VCR().buffer[0].pkt.hash, 'h0', 'the replay starts at the oldest packet');
+    await t.runTimers(200);
+    assert.deepStrictEqual(t.calls.map(q => q.get('offset')), ['0', '10', '20', '25']);
+    assert.strictEqual(new Set(t.calls.map(q => q.get('since'))).size, 1);
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 0, 'the live buffer does not keep the replayed page');
+  });
+
+  test('a replay holds one page at a time', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    for (let i = 0; i < 40; i++) {
+      await t.runTimers(1);
+      assert.ok(t.VCR().buffer.length <= 10, 'buffer ' + t.VCR().buffer.length);
+    }
+  });
+
+  test('a packet that arrives during a replay stays out of its page', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.settle();
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 10);
+  });
+
+  test('going live while a page loads drops that page', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    t.ctx.window._liveVcrResumeLive();
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 0);
+  });
+
+  test('pause and play go on from the same packet', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.runTimers(4);
+    const at = t.VCR().replayTs;
+    t.ctx.window._liveVcrTogglePause();
+    assert.strictEqual(t.VCR().mode, 'PAUSED');
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 10, 'a live packet stays out of the page');
+    t.ctx.window._liveVcrTogglePause();
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'REPLAY');
+    assert.strictEqual(Date.parse(t.calls[t.calls.length - 1].get('since')), at);
+    assert.strictEqual(t.VCR().replayTs, at + 60000);
+  });
+
+  test('a live packet does not shorten a paused replay page', async () => {
+    const t = replayCtx(2500, 2500);
+    t.ctx.window._liveVcrRewind(2500.5 * 60000);
+    for (let i = 0; i < 20; i++) await t.settle();
+    await t.runTimers(30);
+    assert.strictEqual(t.VCR().buffer.length, 2500);
+    t.ctx.window._liveVcrTogglePause();
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 2500);
+  });
+
+  test('a rewind that fails goes live and keeps the live packets', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveBufferPacket({ hash: 'kept', decoded: { payload: {} } });
+    t.ctx.CSApi.fetch = t.ctx.window.CSApi.fetch = () => Promise.resolve({ ok: false, status: 429, json: async () => ({}) });
+    t.ctx.window._liveVcrRewind(60000);
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 1);
+  });
+
+  test('a speed change goes on from the same packet', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.runTimers(4);
+    const at = t.VCR().replayTs;
+    t.ctx.window._liveVcrSpeedCycle();
+    assert.strictEqual(t.VCR().replayTs, at + 60000);
+  });
+}
+
 // ===== bufferPacket and VCR buffer management =====
 console.log('\n=== live.js: bufferPacket / VCR buffer ===');
 {
@@ -769,6 +945,31 @@ console.log('\n=== live.js: bufferPacket / VCR buffer ===');
     bufferPacket(pkt);
     const after = Date.now();
     assert.ok(pkt._ts >= before && pkt._ts <= after, `_ts should be between ${before} and ${after}, got ${pkt._ts}`);
+  });
+
+  test('converted database packets keep what the multibyte filter reads', () => {
+    const p = ctx.window._liveDbPacketToLive({ raw_hex: '15aa', route_type: 1 });
+    assert.strictEqual(p.raw_hex, '15aa');
+    assert.strictEqual(p.route_type, 1);
+  });
+
+  test('bufferPacket counts a packet once, live and paused', () => {
+    const el = { textContent: '' };
+    const realGet = ctx.document.getElementById;
+    ctx.document.getElementById = (id) => id === 'livePktCount' ? el : realGet(id);
+    const pkt = (hash) => ({ hash, decoded: { header: {}, payload: {} } });
+    bufferPacket(pkt('count1'));
+    const n = el.textContent;
+    bufferPacket(pkt('count1'));
+    bufferPacket(pkt('count2'));
+    assert.strictEqual(el.textContent, n + 1);
+    ctx.window._liveVcrSetMode('PAUSED');
+    VCR().missedCount = 0;
+    ['count2', 'count3', 'count3'].forEach(h => bufferPacket(pkt(h)));
+    assert.strictEqual(VCR().missedCount, 1, 'a late observation of a packet already counted is not missed');
+    assert.strictEqual(el.textContent, n + 2);
+    ctx.window._liveVcrSetMode('LIVE');
+    ctx.document.getElementById = realGet;
   });
 
   test('VCR buffer caps at ~2000 entries', () => {
@@ -957,11 +1158,6 @@ console.log('\n=== live.js: source-level safety checks ===');
       'orientation change handler should retry resize at multiple intervals');
   });
 
-  test('VCR rewind deduplicates buffer entries by ID', () => {
-    assert.ok(src.includes('const existingIds = new Set(VCR.buffer.map(b => b.pkt.id)'),
-      'vcrRewind should dedup by packet ID');
-  });
-
   test('feed items include transport badge', () => {
     const count = (src.match(/transportBadge\(pkt\.route_type\)/g) || []).length;
     assert.ok(count >= 3,
@@ -981,30 +1177,36 @@ console.log('\n=== live.js: node filter ===');
   const pktInvolvesFilter = ctx.window._livePacketInvolvesFilterNode;
   assert.ok(pktInvolvesFilter, '_livePacketInvolvesFilterNode must be exposed');
 
-  const makePkt = (hops) => ({ decoded: { path: { hops }, payload: {} } });
+  withHopNodes(ctx, [[NODE_A, 'Alpha'], [NODE_A2, 'Alpha Two'], [NODE_C, 'Coffee Hill']]);
+  const makePkt = (hops, payload) => ({ path_json: JSON.stringify(hops), decoded: { payload: payload || {} } });
 
   test('packetInvolvesFilterNode returns true when filter is empty', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['abcd1234']), []), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0ffee']), []), true);
   });
 
-  test('packetInvolvesFilterNode matches hop by prefix', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['abcd1234', 'ef012345']), ['abcd1234567890ab']), true);
+  test('a picked node matches a hop that can only be that node', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff', 'c0ffee']), [NODE_C]), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0']), [NODE_C]), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff']), [NODE_C]), false);
+    assert.strictEqual(pktInvolvesFilter(makePkt([]), [NODE_C]), false);
   });
 
-  test('packetInvolvesFilterNode matches full key against short hop', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['abcd']), ['abcd1234567890ab']), true);
+  test('a picked node does not match a prefix it shares', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt(['abcdef']), [NODE_A]), false);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ab']), [NODE_A]), false);
   });
 
-  test('packetInvolvesFilterNode returns false when no hop matches', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff1234', '00001111']), ['abcd1234567890ab']), false);
+  test('a packet matches on its sender', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt([], { pubKey: NODE_A }), [NODE_A]), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt([], { pubKey: NODE_A, name: 'Alpha' }), ['alph']), true);
   });
 
-  test('packetInvolvesFilterNode matches any of multiple filter keys (OR logic)', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff0000']), ['abcd1234', 'ffff0000']), true);
-  });
-
-  test('packetInvolvesFilterNode returns false for packet with no hops', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt([]), ['abcd1234']), false);
+  test('typed text searches names, pubkeys and raw hops', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0ffee']), ['coffee']), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0ffee']), ['C0FFEE12']), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['abcdef']), ['abcd']), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['abcdef']), ['alpha']), false, 'the name of a shared prefix is not known');
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff']), ['0000', 'ffff']), true);
   });
 
   const getNodeFilterKeys = ctx.window._liveGetNodeFilterKeys;
