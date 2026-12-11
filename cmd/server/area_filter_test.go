@@ -114,6 +114,54 @@ func TestResolveAreaNodes_UnknownKey(t *testing.T) {
 	}
 }
 
+// An area without nodes is an empty set, not nil: nil means "no filter".
+func TestEmptyAreaFiltersEverything(t *testing.T) {
+	srv, router := setupTestServer(t)
+	cfg := &Config{Areas: map[string]AreaEntry{
+		"NONE": {Label: "No nodes", Polygon: [][2]float64{{10, 10}, {11, 10}, {11, 11}}},
+	}}
+	srv.store.config = cfg
+	srv.cfg.Areas = cfg.Areas
+
+	if m := srv.store.resolveAreaNodes("NONE"); m == nil || len(m) != 0 {
+		t.Fatalf("resolveAreaNodes = %v, want an empty set", m)
+	}
+	list := func(area string) int {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes?limit=100&area="+area, nil))
+		var got NodeListResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return len(got.Nodes)
+	}
+	if list("") == 0 || list("NONE") != 0 {
+		t.Errorf("/api/nodes: %d nodes without a filter, %d in an empty area; want some and 0", list(""), list("NONE"))
+	}
+	if n := len(srv.store.GetBulkHealth(100, "", "NONE")); n != 0 {
+		t.Errorf("bulk health of an empty area has %d nodes", n)
+	}
+}
+
+// A failed query keeps the last known set and is tried again on the next call.
+func TestResolveAreaNodes_QueryFails(t *testing.T) {
+	db := setupTestDBv2(t)
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, lat, lon) VALUES ('pk1', 50.85, 4.35)`)
+	bel := AreaEntry{Label: "Belgium", Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}}
+	s := newTestStoreWithDB(t, db, &Config{Areas: map[string]AreaEntry{"BEL": bel}})
+	s.resolveAreaNodes("BEL")
+	mustExecDB(t, db, `ALTER TABLE nodes RENAME TO nodes_gone`)
+	if m := s.loadAreaNodes("BEL", bel); !m["pk1"] {
+		t.Errorf("after a failed query: %v, want the last known set", m)
+	}
+	if m := s.loadAreaNodes("OTHER", bel); m != nil {
+		t.Errorf("never read: %v, want nil", m)
+	}
+	if _, cached := s.areaNodeCacheTimes["OTHER"]; cached {
+		t.Error("a failed query must not be cached")
+	}
+}
+
 func TestResolveAreaNodes_CacheHit(t *testing.T) {
 	db := setupTestDBv2(t)
 	mustExecDB(t, db, `INSERT INTO nodes (public_key, lat, lon) VALUES ('pk1', 50.85, 4.35)`)

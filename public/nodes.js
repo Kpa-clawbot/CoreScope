@@ -1620,11 +1620,8 @@
           // blacklisted / hidden / out-of-geofilter rows after the SQL LIMIT,
           // so one filtered node in page 1 used to strand the whole rest of
           // the list — including nodes that are actively relaying right now.
-          // Empty page ends it unconditionally (nothing here, nothing behind
-          // it); otherwise has_more decides, falling back to empty-page on a
-          // server that predates the flag.
-          if (data.nodes.length === 0) break;
-          if (typeof data.has_more === 'boolean' && !data.has_more) break;
+          // An empty page is no end either: an area filter can drop every row.
+          if (typeof data.has_more === 'boolean' ? !data.has_more : data.nodes.length === 0) break;
           offset += PAGE_SIZE;
         }
         // TODO(m2): per-page cache invalidation — currently each page uses

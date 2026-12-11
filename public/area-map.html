@@ -160,7 +160,8 @@ async function load() {
     const areasResp = await fetch(`${baseUrl}/api/config/areas/polygons`);
     if (!areasResp.ok) throw new Error(`areas/polygons: ${areasResp.status}`);
 
-    areas = await areasResp.json();
+    // A config comment ("_comment") comes back as an entry with nothing in it.
+    areas = (await areasResp.json()).filter(a => a.label || getLatLngs(a).length);
     allNodes = await fetchAllNodesPaged('');
 
     buildSidebar();
@@ -244,10 +245,9 @@ async function fetchAllNodesPaged(extra) {
     const page = Array.isArray(d) ? d : (d.nodes || []);
     out.push.apply(out, page);
     // has_more, not page length: /api/nodes filters rows out AFTER the SQL
-    // LIMIT, so a short page can still have pages behind it. Zero-length is
-    // the fallback for a server that predates the flag.
-    if (page.length === 0) break;
-    if (typeof d.has_more === 'boolean' && !d.has_more) break;
+    // LIMIT, so a short or empty page can still have pages behind it. Zero-length
+    // is the fallback for a server that predates the flag.
+    if (typeof d.has_more === 'boolean' ? !d.has_more : page.length === 0) break;
   }
   // Dedup by public_key; rows missing one get a unique key so they aren't collapsed.
   const seen = new Map();

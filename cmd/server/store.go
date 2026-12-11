@@ -4050,7 +4050,9 @@ func (s *PacketStore) queryRegionObs(region string) map[string]bool {
 const areaNodeTTL = 30 * time.Second
 
 // resolveAreaNodes returns a set of node pubkeys whose GPS coordinates fall
-// inside the named area polygon. Returns nil if the area key is not in config.
+// inside the named area polygon. Returns nil (callers then do not filter) if the
+// area key is not in config or its nodes were never read; an area without nodes
+// is an empty set.
 // Results are cached per key. An entry past its TTL is served as-is while one
 // background refresh re-queries it (#2146). A key seen for the first time is
 // queried inline, so callers resolve it before taking s.mu (#2219).
@@ -4078,16 +4080,19 @@ func (s *PacketStore) resolveAreaNodes(areaKey string) map[string]bool {
 }
 
 // loadAreaNodes queries the node set for an area outside any lock and stores
-// it under areaNodeMu.
+// it under areaNodeMu. When the query fails the last known set stays.
 func (s *PacketStore) loadAreaNodes(areaKey string, entry AreaEntry) map[string]bool {
 	s.beforeCacheLoad("areaNodes")
 	pks, err := s.db.GetNodePubkeysInArea(entry)
-	var m map[string]bool
-	if err == nil && len(pks) > 0 {
-		m = make(map[string]bool, len(pks))
-		for _, pk := range pks {
-			m[pk] = true
-		}
+	if err != nil {
+		log.Printf("[area] reading the nodes of area %q: %v", areaKey, err)
+		s.areaNodeMu.RLock()
+		defer s.areaNodeMu.RUnlock()
+		return s.areaNodeCache[areaKey]
+	}
+	m := make(map[string]bool, len(pks))
+	for _, pk := range pks {
+		m[pk] = true
 	}
 
 	s.areaNodeMu.Lock()

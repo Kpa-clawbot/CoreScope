@@ -165,6 +165,20 @@ test('has_more=false ends the loop even on a full page', async () => {
   assert.strictEqual(m.calls.length, 1, 'a full final page with has_more=false must not be followed, got ' + m.calls.length);
 });
 
+test('an empty page with has_more=true does not end it (area filter)', async () => {
+  // The area filter drops every row of page 1; the one node of the area is on page 2.
+  const dropIndexes = Array.from({ length: 1200 }, (_, i) => i).filter(i => i !== 700);
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  ctx.fetch = makeNodesFetch(1200, 500, { dropIndexes, hasMore: true }).fetch;
+  const out = await ctx.fetchAllNodes('&area=x');
+  assert.deepStrictEqual(Array.from(out.nodes, n => n.public_key), ['pk700']);
+  const m = makeNodesFetch(1200, 500, { dropIndexes, hasMore: true });
+  const list = await loadAreaMapHelper(m.fetch)('&area=x');
+  assert.deepStrictEqual(list.map(n => n.public_key), ['pk700'], 'area-map has the same rule');
+  assert.strictEqual(m.calls.length, 3);
+});
+
 test('stops on an EMPTY page when the server predates has_more', async () => {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/app.js');
