@@ -51,10 +51,11 @@ type obsAgg struct {
 }
 
 type dirCounts struct {
-	we    map[string]int
-	they  map[string]int
-	obs   map[string]obsAgg // value map — no per-observer heap alloc
-	relay int
+	we     map[string]int
+	they   map[string]int
+	obs    map[string]obsAgg // value map — no per-observer heap alloc
+	proven map[string]bool   // neighbours seen in a path with packetpath.FarLinkHashBytes hashes
+	relay  int
 }
 
 // attributeDirections walks each path and attributes directional evidence for
@@ -68,9 +69,10 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 	// modest fan-out.
 	const hint = 64
 	d := dirCounts{
-		we:   make(map[string]int, hint),
-		they: make(map[string]int, hint),
-		obs:  make(map[string]obsAgg, hint),
+		we:     make(map[string]int, hint),
+		they:   make(map[string]int, hint),
+		obs:    make(map[string]obsAgg, hint),
+		proven: make(map[string]bool, hint),
 	}
 	for _, r := range rows {
 		n := len(r.path)
@@ -83,6 +85,11 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 		if !packetpath.PathHopsTransmitted(r.routeType, byte(r.payloadType)) {
 			continue
 		}
+		// A node is not in the path of its own flood: that hop is a namesake.
+		if r.fromPubkey == ourPK {
+			continue
+		}
+		proven := len(r.path[0]) >= 2*packetpath.FarLinkHashBytes // one hash size per packet
 		hit := false
 		for i, tok := range r.path {
 			if !ourTokens[tok] {
@@ -93,17 +100,29 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 			if i > 0 {
 				if pk := resolve(r.path[i-1]); pk != "" && pk != ourPK {
 					d.we[pk]++
+					if proven {
+						d.proven[pk] = true
+					}
 				}
 			} else if r.payloadType == PayloadADVERT && r.fromPubkey != "" && r.fromPubkey != ourPK {
 				d.we[r.fromPubkey]++
+				if proven {
+					d.proven[r.fromPubkey] = true
+				}
 			}
 			// successor → it heard us; or if we're the last hop, the observer did
 			if i < n-1 {
 				if pk := resolve(r.path[i+1]); pk != "" && pk != ourPK {
 					d.they[pk]++
+					if proven {
+						d.proven[pk] = true
+					}
 				}
 			} else if r.observerPK != "" && r.observerPK != ourPK {
 				d.they[r.observerPK]++
+				if proven {
+					d.proven[r.observerPK] = true
+				}
 				a := d.obs[r.observerPK] // value copy; read-modify-write
 				a.count++
 				if r.snrValid {
@@ -120,9 +139,28 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 	return d
 }
 
+// heardDirectly reports whether the observer received an advert of the node
+// without a hop in between, in the packets in memory. Pubkeys are lower case.
+func (s *PacketStore) heardDirectly(node, observer string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, tx := range s.byNode[node] {
+		if tx.RouteType == nil || tx.PayloadType == nil || *tx.PayloadType != PayloadADVERT ||
+			!packetpath.EmptyPathHeardOriginator(*tx.RouteType, byte(*tx.PayloadType)) ||
+			tx.noEvidence() || !strings.EqualFold(extractFromNode(tx), node) {
+			continue
+		}
+		for _, o := range tx.Observations {
+			if strings.EqualFold(o.ObserverID, observer) && !o.isOwnTransmission() && len(parsePathJSON(o.PathJSON)) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // reliableTokens returns the uppercase hex prefixes (1, 2, 3 byte) of pubkey
-// that are UNIQUE among relay-capable nodes in pm AND resolve to pubkey itself.
-// 1-byte prefixes almost always collide and are excluded. The self-check matters
+// that certainly name pubkey as a path hop (certainHopNode). The self-check matters
 // for non-relay targets (companion/sensor): pm only holds path-capable roles, so
 // a companion's prefix could otherwise be "unique" while pointing at an unrelated
 // relay — which would then credit that relay's traffic to the companion.
@@ -134,24 +172,20 @@ func reliableTokens(pubkey string, pm *prefixMap) map[string]bool {
 			continue
 		}
 		p := lpk[:l]
-		if pm != nil && len(pm.m[p]) == 1 && strings.EqualFold(pm.m[p][0].PublicKey, pubkey) {
+		if n := certainHopNode(p, pm); n != nil && strings.EqualFold(n.PublicKey, pubkey) {
 			out[strings.ToUpper(p)] = true
 		}
 	}
 	return out
 }
 
-// uniqueResolve returns the single relay pubkey (lowercase) for a hop token, or
-// "" when the token resolves to zero or multiple candidates (conservative).
+// uniqueResolve returns the lowercase pubkey a hop token certainly names
+// (certainHopNode), "" otherwise.
 // Callers should memoize across a request (see newResolver) so the per-hop
 // ToLower + map lookup runs once per distinct token, not once per row.
 func uniqueResolve(pm *prefixMap, token string) string {
-	if pm == nil {
-		return ""
-	}
-	cands := pm.m[strings.ToLower(token)]
-	if len(cands) == 1 {
-		return strings.ToLower(cands[0].PublicKey)
+	if n := certainHopNode(token, pm); n != nil {
+		return strings.ToLower(n.PublicKey)
 	}
 	return ""
 }
@@ -298,6 +332,9 @@ type NodeReachResponse struct {
 	Importance      NodeReachImportance `json:"importance"`
 	DirectObservers []NodeReachObserver `json:"direct_observers"`
 	Links           []NodeReachLink     `json:"links"`
+	// FarLinksLeftOut counts neighbours over packetpath.FarLinkKm away that no
+	// 3-byte hash proves.
+	FarLinksLeftOut int `json:"far_links_left_out"`
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -619,7 +656,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 
 	// assemble links
 	links := make([]NodeReachLink, 0, len(d.we)+len(d.they))
-	bidir := 0
+	bidir, farLeftOut := 0, 0
 	seen := make(map[string]bool, len(d.we)+len(d.they))
 	for pk := range d.we {
 		seen[pk] = true
@@ -640,6 +677,11 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		var dist *float64
 		if self.HasGPS && info.HasGPS {
 			dist = fptr(haversineKm(self.Lat, self.Lon, info.Lat, info.Lon))
+		}
+		if dist != nil && *dist > packetpath.FarLinkKm && !d.proven[pk] && !s.store.heardDirectly(pubkey, pk) && !s.store.heardDirectly(pk, pubkey) {
+			delete(d.obs, pk)
+			farLeftOut++
+			continue
 		}
 		b := we > 0 && they > 0
 		if b {
@@ -700,6 +742,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		},
 		DirectObservers: directObs,
 		Links:           links,
+		FarLinksLeftOut: farLeftOut,
 	}, true, nil
 }
 

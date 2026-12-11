@@ -412,28 +412,20 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// that semantic by starting one below SQLite's minimum rowid (-1).
 	var cursorID int64 = -1
 
-	// Relay-hop fallback inputs, fetched ONCE before the chunk-query loop.
-	// getCachedNodesAndPM issues its own DB query, so calling it while a
-	// chunk cursor is open would deadlock on a single-connection SQLite
-	// pool. resolved_path is never persisted post-#1287, so scanAndMergeChunk
-	// re-resolves relay hops from path_json using these snapshots.
-	// PR #1643 R1 munger #1: cold load uses unique_prefix-only gate, so
-	// the neighbor graph is no longer consulted here (affinity-tier
-	// resolution against ≤168h-old observations would silently mis-attribute).
+	// The prefix map resolves the relay hops (relayLoader), fetched ONCE
+	// before the chunk-query loop: getCachedNodesAndPM issues its own DB
+	// query, so calling it while a chunk cursor is open would deadlock on a
+	// single-connection SQLite pool.
 	s.mu.RLock()
 	_, relayPM := s.getCachedNodesAndPM()
 	s.mu.RUnlock()
-	var coldLoadAmbiguousHopsSkipped int
+	relays := newRelayLoader(relayPM)
 
 	for {
 		conds := append([]string{}, loadConditions...)
 		conds = append(conds, fmt.Sprintf("t2.id > %d", cursorID))
 		whereClause := "WHERE " + strings.Join(conds, " AND ")
 
-		rpCol := ""
-		if s.db.hasResolvedPath {
-			rpCol = ", o.resolved_path"
-		}
 		obsRawHexCol := ""
 		if s.db.hasObsRawHex {
 			obsRawHexCol = ", o.raw_hex"
@@ -450,7 +442,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 					t.payload_type, t.payload_version, t.decoded_json,
 					o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-					o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + rpCol + scopeNameCol + `
+					o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
 				FROM (SELECT * FROM transmissions t2 ` + whereClause + ` ORDER BY t2.id ASC LIMIT ` + fmt.Sprintf("%d", chunkSize) + `) AS t
 				LEFT JOIN observations o ON o.transmission_id = t.id
 				LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -459,7 +451,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 					t.payload_type, t.payload_version, t.decoded_json,
 					o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, ''), o.direction,
-					o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + rpCol + scopeNameCol + `
+					o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 				FROM (SELECT * FROM transmissions t2 ` + whereClause + ` ORDER BY t2.id ASC LIMIT ` + fmt.Sprintf("%d", chunkSize) + `) AS t
 				LEFT JOIN observations o ON o.transmission_id = t.id
 				LEFT JOIN observers obs ON obs.id = o.observer_id
@@ -484,7 +476,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			s.chunkQueriedHook(chunkIdx + 1)
 		}
 
-		chunkTxCount, lastID, err := s.scanAndMergeChunk(rows, relayPM, &coldLoadAmbiguousHopsSkipped)
+		chunkTxCount, lastID, err := s.scanAndMergeChunk(rows, relays)
 		rows.Close()
 		s.advertEvidenceMu.Unlock()
 		if err != nil {
@@ -561,9 +553,9 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	elapsed := time.Since(t0)
 	log.Printf("[store] LoadChunked: %d transmissions (%d observations) across %d chunk(s) in %v (chunkSize=%d, DB total=%d)",
 		totalLoaded, s.totalObs, chunkIdx, elapsed, chunkSize, totalInDB)
-	if coldLoadAmbiguousHopsSkipped > 0 {
+	if relays.skipped > 0 {
 		log.Printf("[store] LoadChunked: skipped %d relay hops that do not certainly name one node",
-			coldLoadAmbiguousHopsSkipped)
+			relays.skipped)
 	}
 	s.loadMultibyteCapFromDB()
 	// Mark complete on the success path only — see the function-level
@@ -577,7 +569,8 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 // scanAndMergeChunk consumes one chunk's rows under s.mu.Lock and
 // returns the number of distinct transmissions seen + the max
 // transmission id (cursor for the next chunk).
-func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, coldLoadAmbiguousHopsSkipped *int) (int, int64, error) {
+func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (int, int64, error) {
+	relayPM := relays.pm
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -595,7 +588,6 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
-	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
 
 	scanArgs := []interface{}{&txID, &rawHex, &hash, &firstSeen, &routeType, &payloadType,
@@ -604,9 +596,6 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 		&snr, &rssi, &score, &pathJSON, &obsTimestamp}
 	if s.db.hasObsRawHex {
 		scanArgs = append(scanArgs, &obsRawHex)
-	}
-	if s.db.hasResolvedPath {
-		scanArgs = append(scanArgs, &resolvedPathStr)
 	}
 	if s.db.hasScopeName {
 		scanArgs = append(scanArgs, &scopeName)
@@ -681,21 +670,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				reception:      reception,
 			}
 
-			rpStr := nullStrVal(resolvedPathStr)
-			if rpStr != "" {
-				pks := resolvedPubkeysFromJSON(rpStr)
-				s.indexResolvedPathHops(tx, pks, hopsSeen, relayPM, obs)
-			} else if relayPM != nil && obsPJ != "" && obsPJ != "[]" {
-				// resolved_path is NULL on live (since #1287 relay data is
-				// persisted as neighbor_edges, not per-observation). Re-resolve
-				// relay-hop attribution from path_json so relay nodes keep their
-				// analytics history across a restart instead of rebuilding only
-				// from post-restart live traffic. relayPM is passed in from
-				// LoadChunked (fetched before any chunk cursor opened).
-				// byNode ONLY, as in Load().
-				rp := resolvePathForObs(obsPJ, tx, relayPM, coldLoadAmbiguousHopsSkipped)
-				s.indexColdLoadRelayHops(tx, extractResolvedPubkeys(rp), relayPM, obs)
-			}
+			s.indexResolvedPathHops(tx, relays.relays(obsPJ, tx), hopsSeen, relayPM, obs)
 
 			tx.addObservation(obs)
 			if obs.Timestamp > tx.LatestSeen {

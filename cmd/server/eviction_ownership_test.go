@@ -91,7 +91,7 @@ func TestEvictionAfterLocalPathResolution(t *testing.T) {
 		t.Run(producer, func(t *testing.T) {
 			relay := strings.Repeat("a", 64)
 			other := strings.Repeat("b", 64)
-			dsn := createTestDBWithResolvedPath(t, 2, nil)
+			dsn := createTestDBWithRelays(t, 2, nil)
 			w, err := sql.Open("sqlite3", dsn+"?_journal_mode=WAL")
 			if err != nil {
 				t.Fatal(err)

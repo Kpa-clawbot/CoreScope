@@ -160,6 +160,10 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 	if err != nil {
 		return 0, fmt.Errorf("build prefix index: %w", err)
 	}
+	positions, err := nodePositions(s.db)
+	if err != nil {
+		return 0, fmt.Errorf("node positions: %w", err)
+	}
 
 	// Derive the watermark from the existing edges table. RFC3339
 	// → epoch seconds so it can be compared against observations.timestamp
@@ -240,13 +244,17 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 			continue
 		}
 		if hasFullOriginator && fromNode != "" {
-			if resolved, ok := resolvePrefix(prefixIdx, path[0], trust); ok && resolved != fromNode {
+			notFirst := "" // the observer is not the last hop it heard
+			if len(path) == 1 {
+				notFirst = observerPK
+			}
+			if resolved, ok := neighbourHop(prefixIdx, path[0], trust, fromNode, notFirst); ok && !positions.unprovenFar(fromNode, resolved, path[0]) {
 				edges = append(edges, canonEdge(fromNode, resolved, ts))
 			}
 		}
 		if observerPK != "" {
 			last := path[len(path)-1]
-			if resolved, ok := resolvePrefix(prefixIdx, last, trust); ok && resolved != observerPK {
+			if resolved, ok := neighbourHop(prefixIdx, last, trust, observerPK, ""); ok && !positions.unprovenFar(observerPK, resolved, last) {
 				edges = append(edges, canonEdge(observerPK, resolved, ts))
 			}
 		}
@@ -286,6 +294,42 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 		return 0, err
 	}
 	return inserted, nil
+}
+
+// nodePositionMap holds the advertised position of each node that has one, by
+// lower-case pubkey.
+type nodePositionMap map[string][2]float64
+
+func nodePositions(db *sql.DB) (nodePositionMap, error) {
+	rows, err := db.Query(`SELECT lower(public_key), lat, lon FROM nodes
+		WHERE lat IS NOT NULL AND lon IS NOT NULL AND NOT (lat = 0 AND lon = 0)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := nodePositionMap{}
+	for rows.Next() {
+		var pk string
+		var p [2]float64
+		if err := rows.Scan(&pk, &p[0], &p[1]); err != nil {
+			return nil, err
+		}
+		m[pk] = p
+	}
+	return m, rows.Err()
+}
+
+// unprovenFar reports whether a and b are further apart than
+// packetpath.FarLinkKm while hop, the hash that links them, is too short to
+// prove it. neighbor_edges does not keep the hash size, so every observation
+// of a far link is judged by itself.
+func (m nodePositionMap) unprovenFar(a, b, hop string) bool {
+	if len(hop) >= 2*packetpath.FarLinkHashBytes {
+		return false
+	}
+	p, okA := m[a]
+	q, okB := m[b]
+	return okA && okB && packetpath.HaversineKm(p[0], p[1], q[0], q[1]) > packetpath.FarLinkKm
 }
 
 // canonEdge orders the pair so node_a <= node_b (matches the existing
@@ -365,6 +409,27 @@ func eachRelayPrefix(db *sql.DB, query string, fn func(prefix, pk string), args 
 		}
 	}
 	return rows.Err()
+}
+
+// neighbourHop returns the node a hop names as the neighbour of known, when no
+// other relay has that prefix. known itself is no candidate, because a packet
+// does not revisit a node, and neither is not ("" for none). Same rule as the
+// server's neighbour graph (upsertEdgeWithCandidates).
+func neighbourHop(idx prefixIndex, hop string, trust *packetpath.TrustConfig, known, not string) (string, bool) {
+	if !packetpath.MeetsPathTrust(len(hop)/2, trust) {
+		return "", false
+	}
+	found := ""
+	for _, pk := range idx[strings.ToLower(hop)] {
+		if pk == known || pk == not {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = pk
+	}
+	return found, found != ""
 }
 
 // resolvePrefix returns the single resolved pubkey if exactly one
