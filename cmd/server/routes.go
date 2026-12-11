@@ -1209,7 +1209,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		Region:             r.URL.Query().Get("region"),
 		Node:               r.URL.Query().Get("node"),
 		Channel:            r.URL.Query().Get("channel"),
-		Area:               r.URL.Query().Get("area"),
+		Area:               s.areaParam(r),
 		Radio:              canonicalRadio(r.URL.Query().Get("radio")),
 		Order:              "DESC",
 		ExpandObservations: r.URL.Query().Get("expand") == "observations",
@@ -1977,7 +1977,7 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		results := s.store.GetBulkHealth(lim, region, area)
 		// Filter blacklisted nodes + hidden-prefix nodes (#1181).
 		needsBlacklist := len(s.cfg.NodeBlacklist) > 0
@@ -2371,12 +2371,33 @@ func (s *Server) handleObserverClockSkew(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, s.store.GetObserverCalibrations())
 }
 
+// areaParam returns the area query parameter when it names a configured area,
+// else "". An unknown key filters nothing (resolveAreaNodes returns nil), so
+// it gets the unfiltered answer, served from the recomputed snapshots, instead
+// of a full computation and a cache entry of its own per key.
+// The areas are those resolveAreaNodes filters by: the store's config, or the
+// server's without a store.
+func (s *Server) areaParam(r *http.Request) string {
+	area := r.URL.Query().Get("area")
+	cfg := s.cfg
+	if s.store != nil {
+		cfg = s.store.config
+	}
+	if area == "" || cfg == nil {
+		return ""
+	}
+	if _, ok := cfg.Areas[area]; !ok {
+		return ""
+	}
+	return area
+}
+
 func (s *Server) handleFleetClockSkew(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeJSON(w, []*NodeClockSkew{})
 		return
 	}
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	writeJSON(w, s.store.GetFleetClockSkew(area))
 }
 
@@ -2384,7 +2405,7 @@ func (s *Server) handleFleetClockSkew(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAnalyticsRF(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	window := ParseTimeWindow(r)
 	if s.store != nil {
 		// Issue #1659: gate the default-shape request behind first-pass
@@ -2434,7 +2455,7 @@ func (s *Server) handleAnalyticsRelayAirtimeShare(w http.ResponseWriter, r *http
 
 func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	window := ParseTimeWindow(r)
 	if s.store != nil {
 		// #1659 warmup gate (see handleAnalyticsRF for rationale).
@@ -2468,7 +2489,7 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAnalyticsChannels(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		window := ParseTimeWindow(r)
 		// #1659 warmup gate (see handleAnalyticsRF for rationale).
 		if region == "" && area == "" && window.IsZero() {
@@ -2499,7 +2520,7 @@ func (s *Server) handleAnalyticsChannels(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	if s.store != nil {
 		// A completed hot window remains usable if its later background fill
 		// fails, part of one is not.
@@ -2529,7 +2550,7 @@ func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		writeJSON(w, s.store.GetAnalyticsHashSizes(region, area))
 		return
 	}
@@ -2546,7 +2567,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAnalyticsHashCollisions(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		writeJSON(w, s.store.GetAnalyticsHashCollisions(region, area))
 		return
 	}
