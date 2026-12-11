@@ -637,7 +637,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		d = dirCounts{we: map[string]int{}, they: map[string]int{}, obs: map[string]obsAgg{}}
 	}
 
-	// importance: neighbor_edges degree + rank (all-time). Served from a
+	// importance: neighbor_edges degree + rank (whatever the window). Served from a
 	// coarse-TTL snapshot so the full UNION+GROUP-BY aggregate runs at most
 	// once per snapshotTTL, not on every cache miss.
 	degree, rank, nodesWithEdges := s.reachDegreeRank(ctx, pubkey)
@@ -758,7 +758,7 @@ type degreeSnapshot struct {
 	deg map[string]int // lowercase pubkey → neighbour count
 }
 
-// reachDegreeRank returns the node's own all-time degree (counted even when a
+// reachDegreeRank returns the node's own neighbour degree (counted even when a
 // neighbour is hidden), its placement in the shared visible rank view (0 when
 // it is not in the view: no edges, or hidden), and the view size. The same
 // view serves /api/nodes/neighbor-rank, so the card and the list agree.

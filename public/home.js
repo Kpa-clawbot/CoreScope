@@ -443,13 +443,15 @@
       const hoursAgo = Math.floor((now - t) / 3600000);
       if (hoursAgo >= 0 && hoursAgo < 24) buckets[23 - hoursAgo]++;
     });
+    const shown = buckets.reduce((a, b) => a + b, 0);
+    const label = !shown ? 'No packets in 24h' : (shown === 1 ? 'Last packet' : `Last ${shown} packets`) + ', by hour (24h)';
     const max = Math.max(...buckets, 1);
     const bars = buckets.map(v => {
       const h = Math.max(2, Math.round((v / max) * 24));
       const opacity = v > 0 ? 0.4 + (v / max) * 0.6 : 0.1;
       return `<div class="home-spark-bar" style="height:${h}px;opacity:${opacity}"></div>`;
     }).join('');
-    return `<div class="home-spark-label">${packets.length === 1 ? 'Last packet' : `Last ${packets.length} packets`}, by hour (24h)</div><div class="home-spark-bars">${bars}</div>`;
+    return `<div class="home-spark-label">${label}</div><div class="home-spark-bars">${bars}</div>`;
   }
 
   // ==================== STATS ====================
@@ -524,7 +526,7 @@
               const obsId = p.observer_name || p.observer_id || '?';
               return `<div class="timeline-item" tabindex="0" role="button" data-pkt='${JSON.stringify({
                 from: node.name || truncate(pubkey, 12),
-                sent: decoded.pubKey === pubkey,
+                sent: String(decoded.pubKey || '').toLowerCase() === pubkey.toLowerCase(),
                 observers: [obsId],
                 type: p.payload_type,
                 time: p.timestamp || p.created_at

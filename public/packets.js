@@ -1545,7 +1545,7 @@
   }
 
   function capNote(cap) {
-    return `from the newest ${cap.shown.toLocaleString()} of ${cap.total.toLocaleString()} packets in this window`;
+    return `from the newest ${cap.shown.toLocaleString()} of ${cap.total.toLocaleString()} packets in this selection`;
   }
 
   async function loadPackets() {

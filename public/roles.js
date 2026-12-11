@@ -645,24 +645,35 @@
     flasher: 'https://flasher.meshcore.io/'
   };
 
-  // ─── Fetch server overrides ───
   /**
-   * Drops the time windows that reach further back than the packets the server
-   * keeps: they would show the same as the longest one. The selected option
-   * stays, and "" (all data) gets the period it stands for.
-   * @param {HTMLSelectElement} select
+   * Fits a list of time windows to the packets the server keeps
+   * (PACKET_RETENTION_HOURS, an upper bound: the server may hold less). Windows
+   * beyond it all show the same, so one entry stands for them: "" when the list
+   * has one, else the first window that covers everything. With a "" entry, a
+   * longer window that is selected (a shared link) stays.
+   * @param {HTMLSelectElement} select - ordered from short to long
    * @param {(value: string) => number} hoursOf - hours of an option value
    */
   window.limitWindowsToRetention = function (select, hoursOf) {
     return window.MeshConfigReady.then(function () {
       var kept = window.PACKET_RETENTION_HOURS;
       if (!kept) return;
-      Array.from(select.options).forEach(function (o) {
-        if (o.value === '') o.textContent = 'All data (' + (kept < 48 ? Math.round(kept) + ' hours' : Math.round(kept / 24) + ' days') + ')';
-        else if (hoursOf(o.value) > kept && !o.selected) o.remove();
+      var options = Array.from(select.options);
+      var none = options.find(function (o) { return o.value === ''; });
+      var all = none || options.find(function (o) { return hoursOf(o.value) >= kept; });
+      if (all) all.textContent = 'All data (up to ' + (kept < 48 ? Math.ceil(kept) + ' hours' : Math.ceil(kept / 24) + ' days') + ')';
+      options.forEach(function (o) {
+        if (o === all || o.value === '' || hoursOf(o.value) <= kept) return;
+        if (!o.selected) return o.remove();
+        if (none) return;
+        o.remove();
+        select.value = all.value;
+        select.dispatchEvent(new Event('change'));
       });
     });
   };
+
+  // ─── Fetch server overrides ───
   window.MeshConfigReady = CSApi.fetch('/api/config/client').then(function (r) { return r.json(); }).then(function (cfg) {
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
     window.MC_CLIENT_RF_SAMPLES = cfg.clientRfSamples === true;

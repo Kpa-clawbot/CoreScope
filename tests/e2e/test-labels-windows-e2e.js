@@ -52,20 +52,28 @@ async function run() {
     assert.strictEqual((await texts('#pktCapNote'))[0], '');
     total = 123456;
     await open('/#/packets?timeWindow=0');
-    await page.waitForFunction(() => /^from the newest [\d.,\s]+ of 123.456 packets in this window$/.test(document.getElementById('pktCapNote')?.textContent || ''), null, { timeout: 20000 });
+    await page.waitForFunction(() => /^from the newest [\d.,\s]+ of 123.456 packets in this selection$/.test(document.getElementById('pktCapNote')?.textContent || ''), null, { timeout: 20000 });
     assert.ok((await texts('#fTimeWindow option')).includes('Everything loaded'));
   });
 
   await test('Analytics offers no window beyond the retention', async () => {
     await open('/#/analytics');
-    await page.waitForFunction(() => document.querySelector('#analyticsTimeWindow option')?.textContent === 'All data (14 days)', null, { timeout: 20000 });
-    assert.deepStrictEqual(await texts('#analyticsTimeWindow option'), ['All data (14 days)', 'Last 1 hour', 'Last 24 hours', 'Last 7 days']);
+    await page.waitForFunction(() => document.querySelector('#analyticsTimeWindow option')?.textContent === 'All data (up to 14 days)', null, { timeout: 20000 });
+    assert.deepStrictEqual(await texts('#analyticsTimeWindow option'), ['All data (up to 14 days)', 'Last 1 hour', 'Last 24 hours', 'Last 7 days']);
   });
 
   await test('a shared link with a longer window keeps its selection', async () => {
     await open('/#/analytics?window=30d');
-    await page.waitForFunction(() => document.querySelector('#analyticsTimeWindow option')?.textContent === 'All data (14 days)', null, { timeout: 20000 });
+    await page.waitForFunction(() => document.querySelector('#analyticsTimeWindow option')?.textContent === 'All data (up to 14 days)', null, { timeout: 20000 });
     assert.strictEqual(await page.inputValue('#analyticsTimeWindow'), '30d');
+  });
+
+  await test('observer detail keeps one entry for everything the server has', async () => {
+    const id = (await (await page.request.get(BASE + '/api/observers')).json()).observers[0].id;
+    await open('/#/observers/' + encodeURIComponent(id));
+    await page.waitForFunction(() => document.querySelector('#obsDaysSelect option:last-child')?.textContent === 'All data (up to 14 days)', null, { timeout: 20000 });
+    assert.deepStrictEqual(await texts('#obsDaysSelect option'), ['24 Hours', '3 Days', '7 Days', 'All data (up to 14 days)']);
+    assert.strictEqual(await page.inputValue('#obsDaysSelect'), '7');
   });
 
   await test('the Distance histogram follows the unit of the page', async () => {
