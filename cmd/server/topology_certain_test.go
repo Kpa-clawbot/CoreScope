@@ -167,9 +167,11 @@ func TestTopologyFollowsOneVisitRule(t *testing.T) {
 		{1, 2, `["0735","99aa","0735"]`}, // AQUA twice
 	})
 	flood, advert := 1, 4
+	store.mu.Lock() // Load still builds its indexes in the background
 	store.packets = append(store.packets, &StoreTx{ID: 3, Hash: "own", RouteType: &flood, PayloadType: &advert,
 		FirstSeen: store.packets[0].FirstSeen, PathJSON: `["99aa","0735"]`,
 		DecodedJSON: `{"type":"ADVERT","pubKey":"0735BC6DDA4D1122AABBCCDD"}`}) // AQUA's own advert
+	store.mu.Unlock()
 	result := store.computeAnalyticsTopology("", "", TimeWindow{})
 	if c := repeaterCounts(result); c["AQUA"] != 1 || c["BETA"] != 1 {
 		t.Errorf("counts = %v, want AQUA 1 and BETA 1: only the first path is certain", c)
