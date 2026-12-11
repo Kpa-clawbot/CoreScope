@@ -3,16 +3,14 @@ package packetpath
 import "testing"
 
 func TestMeetsPathTrust_DefaultThreshold(t *testing.T) {
-	// nil cfg → DefaultMinHashBytesForMapping (1): everything is trusted, which
-	// is the pre-#1784 behaviour. This test is the guard on that promise: if the
-	// default is ever raised, upgrading instances silently lose a large share of
-	// their mapping evidence with no UI control to opt back out.
+	// nil cfg → DefaultMinHashBytesForMapping (2): a 1-byte hop, or one of
+	// unknown length, is not evidence unless the config asks for 1.
 	cases := []struct {
 		prefixBytes int
 		want        bool
 	}{
-		{0, true},
-		{1, true},
+		{0, false},
+		{1, false},
 		{2, true},
 		{3, true},
 	}

@@ -54,8 +54,8 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 	// Create packets (all hops of one path share a hash size, as on air):
 	// - 10 packets with 2-byte path ["0735", "99aa"]
 	// - 5 packets with 3-byte path ["0735bc", "99aabb"]
-	// - 3 packets with 1-byte path ["07", "99"]: unique here, but a 1-byte
-	//   prefix is never certain (certainHopNode), so these name nobody
+	// - 3 packets with 1-byte path ["07", "99"]: unique here, and named at
+	//   the pathTrust of 1 byte this test sets (the default, 2, ignores them)
 	txID := 1
 	obsID := 1
 	insertTx := func(path string, count int) {
@@ -85,6 +85,7 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 	defer db.conn.Close()
 
 	store := NewPacketStore(db, &PacketStoreConfig{MaxMemoryMB: 100})
+	trustOneByteHops(store)
 	if err := store.Load(); err != nil {
 		t.Fatal(err)
 	}

@@ -385,8 +385,14 @@ test('[r2 MAJOR] live.js packetInvolvesFilterNode: node-filter search is INDEPEN
   ctx.HopResolver.init([{ public_key: key, name: 'N', role: 'repeater' }]);
   const filterKeys = [key];
 
-  // Toggle OFF — must match (baseline).
+  // At the default path trust (2) a 1-byte hop names no node, toggle or not.
   ctx.window.MC_setHide1ByteHops(false);
+  assert.strictEqual(fn(pkt, filterKeys), false,
+    'default trust: a 1-byte hop is not evidence for the filter node');
+  // The operator trusts 1-byte hops from here on.
+  ctx.window.PATH_TRUST = 1;
+
+  // Toggle OFF — must match (baseline).
   assert.strictEqual(fn(pkt, filterKeys), true,
     'baseline: match a filter-key whose prefix overlaps a 1-byte hop');
 
@@ -456,18 +462,14 @@ test('[kb #1] anti-tautology: tests reference the actual production files (not i
 
 console.log('\n=== #1784: path trust threshold ===');
 
-test('#1784: MC_getPathTrustThreshold defaults to 1 (backward compatible)', () => {
-  // Deliberately 1, matching DefaultMinHashBytesForMapping in
-  // internal/packetpath/trust.go. There is no UI control for this threshold —
-  // it is config.json only and needs a restart — so a stricter default would
-  // silently tighten every instance on upgrade with nothing in the UI saying
-  // why the neighbour graph shrank. Operators opt in with
-  // pathTrust.minHashBytesForMapping: 2 or 3.
+test('#1784: MC_getPathTrustThreshold defaults to 2 before the config is in', () => {
+  // Matches DefaultMinHashBytesForMapping in internal/packetpath/trust.go:
+  // a 1-byte hop is not evidence unless pathTrust.minHashBytesForMapping is 1.
   const ctx = makeSandbox();
   load(ctx, 'public/hop-filter.js');
   delete ctx.window.PATH_TRUST;
-  assert.strictEqual(ctx.window.MC_getPathTrustThreshold(), 1,
-    'default path trust threshold must be 1 so an upgrade changes nothing');
+  assert.strictEqual(ctx.window.MC_getPathTrustThreshold(), 2,
+    'default path trust threshold must match the server default of 2');
 });
 
 test('#1784: MC_getPathTrustThreshold reads window.PATH_TRUST', () => {

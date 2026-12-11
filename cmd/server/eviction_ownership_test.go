@@ -117,6 +117,7 @@ func TestEvictionAfterLocalPathResolution(t *testing.T) {
 			}
 			defer db.Close()
 			s := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 24})
+			trustOneByteHops(s)
 			now := time.Now().UTC()
 			if producer == "cold-missing" {
 				if err := s.loadChunk(now.Add(-72*time.Hour), now); err != nil {

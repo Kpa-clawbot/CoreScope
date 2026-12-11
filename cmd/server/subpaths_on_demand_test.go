@@ -62,6 +62,7 @@ func loadedSubpathStore(t *testing.T) *PacketStore {
 	db := setupSubpathCountDB(t)
 	t.Cleanup(func() { db.Close() })
 	store := NewPacketStore(db, nil)
+	trustOneByteHops(store) // 1-byte hops; the default (2) would ignore them
 	if err := store.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +146,7 @@ func TestEvictStaleDropsEvictedPathsFromTotals(t *testing.T) {
 			{PublicKey: "bb11223344556677", Role: "repeater"},
 			{PublicKey: "cc11223344556677", Role: "repeater"},
 		})
+		pm.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 1} // makeTestStore paths are 1-byte hops
 		_, counted, _ := store.tallyRoutes(pathScope{}, []subpathGroup{{MinLen: 2, MaxLen: 8, Limit: 10}}, newRouteNodes(pm))
 		return counted
 	}

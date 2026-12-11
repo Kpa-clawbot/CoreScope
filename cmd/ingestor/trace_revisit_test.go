@@ -23,6 +23,7 @@ func TestInsertTransmissionTraceRevisitWritesBothVisits(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	defer store.Close()
+	store.pathTrust = *trustAllPrefixes() // 1-byte hops below; the default (2) would ignore them
 
 	if _, err := store.db.Exec(
 		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,

@@ -175,8 +175,9 @@ func TestNeighborGraphLeavesOutNodesTheHopCannotBe(t *testing.T) {
 		if tc.extra != "" {
 			nodes = append(nodes, nodeInfo{Role: "repeater", PublicKey: tc.extra})
 		}
-		g := BuildFromStore(ngTestStore(nodes, []*StoreTx{
-			ngMakeTx(1, PayloadADVERT, ngFromNodeJSON(origin), []*StoreObs{ngMakeObs(obs, tc.path, nowStr, nil)})}))
+		g := BuildFromStoreWithOptions(ngTestStore(nodes, []*StoreTx{
+			ngMakeTx(1, PayloadADVERT, ngFromNodeJSON(origin), []*StoreObs{ngMakeObs(obs, tc.path, nowStr, nil)})}),
+			BuildOptions{MaxEdgeKm: DefaultMaxEdgeKm, PathTrust: &packetpath.TrustConfig{MinHashBytesForMapping: 1}})
 		want := map[edgeKey]bool{}
 		if tc.from != "" {
 			want[makeEdgeKey(origin, tc.from)] = true

@@ -99,12 +99,12 @@ func checkReachSchema(t *testing.T, schema map[string]any, typ reflect.Type, pat
 	}
 }
 
-// A unique one-byte token is evidence in the wire report, not just a
-// descriptive prefix. When another repeater shares it, that evidence drops.
+// At pathTrust 1 a unique one-byte token is evidence in the wire report, not
+// just a descriptive prefix. When another repeater shares it, that evidence drops.
 func TestNodeReachDocumentedTokens(t *testing.T) {
 	db, pk := newReachIntegrationDB(t, `["AA","01"]`)
 	defer db.Close()
-	cfg := &Config{}
+	cfg := &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 1}}
 	read := func() NodeReachResponse {
 		t.Helper()
 		server := NewServer(db, cfg, NewHub())

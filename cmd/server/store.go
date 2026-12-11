@@ -6940,9 +6940,9 @@ func (s *PacketStore) InvalidateNodeCache() {
 // a prefix only that node has among the nodes that can appear in a path, and
 // no recently retired one (uniqueHopPrefix, the rule of certain liveness), at
 // least pathTrust.minHashBytesForMapping bytes long. Returns nil otherwise,
-// where resolveWithContext would pick one. At the default of 1 byte a repeater
-// that never advertised can still share the prefix unnoticed; on a dense mesh,
-// where 256 values are not enough, the operator sets 2.
+// where resolveWithContext would pick one. At a threshold of 1 byte a repeater
+// that never advertised can still share the prefix unnoticed, which is why the
+// default is 2.
 func certainHopNode(hop string, pm *prefixMap) *nodeInfo {
 	if pm == nil || !packetpath.MeetsPathTrust(len(hop)/2, pm.trust) {
 		return nil
