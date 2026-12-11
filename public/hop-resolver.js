@@ -10,7 +10,7 @@
 window.HopResolver = (function() {
   'use strict';
 
-  const MAX_HOP_DIST = 1.8; // ~200km in degrees
+  const MAX_HOP_KM = 200;
   const FAR_PROOF_HEX = 6; // a 3-byte hash proves a hop of any length
 
   // Only repeaters and room servers can appear as path hops per protocol.
@@ -27,10 +27,6 @@ window.HopResolver = (function() {
   let observerIataMap = {}; // observer_id → iata
   let iataCoords = {};  // iata → {lat, lon}
   let affinityMap = {}; // pubkey → { neighborPubkey → score }
-
-  function dist(lat1, lon1, lat2, lon2) {
-    return Math.sqrt((lat1 - lat2) ** 2 + (lon1 - lon2) ** 2);
-  }
 
   function haversineKm(lat1, lon1, lat2, lon2) {
     const R = 6371;
@@ -94,18 +90,6 @@ window.HopResolver = (function() {
     return !window.MC_meetsPathTrust || window.MC_meetsPathTrust(h);
   }
 
-  // The node of a hop the server resolved to pubkey, null unless the node list
-  // agrees. A node missing from the list goes by the start of its pubkey.
-  function confirmedNode(hop, pubkey) {
-    if (!pubkey) return null;
-    const pk = String(pubkey).toLowerCase(), h = String(hop).toLowerCase();
-    if (!prefixIdx[h] && !pubkeyIdx[h]) {
-      return !trusted(h) ? null : pubkeyIdx[pk] || { public_key: pubkey, name: pk.slice(0, 8), role: null, lat: null, lon: null };
-    }
-    const n = certainNode(h);
-    return n && n.public_key.toLowerCase() === pk ? n : null;
-  }
-
   // The certain node of every hop, null where there is none. Options as in
   // resolvePath.
   function certainNodes(hops, opts) {
@@ -113,7 +97,8 @@ window.HopResolver = (function() {
     const out = [];
     const from = opts.from ? String(opts.from).toLowerCase() : '';
     hops.forEach((hop, i) => {
-      const n = rp ? confirmedNode(hop, rp[i]) : certainNode(hop);
+      let n = certainNode(hop);
+      if (rp && n && String(rp[i]).toLowerCase() !== n.public_key.toLowerCase()) n = null;
       const earlier = opts.allowRevisit ? out.slice(Math.max(0, i - 1)) : out;
       const visited = n && (earlier.indexOf(n) !== -1 ||
         ((!opts.allowRevisit || i === 0) && n.public_key.toLowerCase() === from));
@@ -157,7 +142,7 @@ window.HopResolver = (function() {
     const odd = min => entries.filter((e, i) => {
       if (!e.located || e.unreliable || String(e.hop).length >= FAR_PROOF_HEX) return false;
       const near = around(i);
-      return near.length >= min && near.every(n => dist(e.lat, e.lon, n.lat, n.lon) > MAX_HOP_DIST);
+      return near.length >= min && near.every(n => haversineKm(e.lat, e.lon, n.lat, n.lon) > MAX_HOP_KM);
     });
     [2, 1].forEach(min => odd(min).forEach(e => { e.unreliable = true; }));
     return entries;

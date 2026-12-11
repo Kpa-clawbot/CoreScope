@@ -1414,6 +1414,7 @@
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
                 path_json: p.path_json,
+                resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
                 raw_hex: p.raw_hex,
                 decoded_json: p.decoded_json,

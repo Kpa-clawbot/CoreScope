@@ -103,14 +103,18 @@ window.inferObservationPath = function inferObservationPath(obs, observer, origi
 };
 
 /**
- * Fill HopResolver with every node, once. A page must not fill it with its own
- * filtered list: a prefix would look unique that is not.
+ * Fill HopResolver with every node, and again in the background when that list
+ * is over 10 minutes old: a new relay can share a prefix that was unique. A
+ * page must not fill it with its own filtered list, for the same reason.
  *
  * @returns {Promise<void>} settles either way; without nodes the hops stay hex
  */
 var hopResolverLoad = null;
+var hopResolverAt = 0;
+var HOP_NODES_MAX_AGE_MS = 10 * 60 * 1000;
 window.ensureHopResolver = function ensureHopResolver() {
-  if (window.HopResolver.ready()) return Promise.resolve();
+  var ready = window.HopResolver.ready();
+  if (ready && (!hopResolverAt || Date.now() - hopResolverAt < HOP_NODES_MAX_AGE_MS)) return Promise.resolve();
   if (!hopResolverLoad) {
     hopResolverLoad = Promise.all([
       fetchAllNodes('', { ttl: 60000 }),
@@ -118,11 +122,12 @@ window.ensureHopResolver = function ensureHopResolver() {
       api('/iata-coords', { ttl: 300000 }).catch(function () { return {}; }),
     ]).then(function (r) {
       window.HopResolver.init(r[0].nodes || [], { observers: r[1].observers || r[1] || [], iataCoords: r[2].coords || {} });
+      hopResolverAt = Date.now();
     }).catch(function (e) {
       console.warn('[hops] loading the nodes failed:', e);
     }).then(function () { hopResolverLoad = null; });
   }
-  return hopResolverLoad;
+  return ready ? Promise.resolve() : hopResolverLoad;
 };
 
 /**

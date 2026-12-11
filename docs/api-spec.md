@@ -2985,7 +2985,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 The nodes behind path hop hex prefixes. A hop has a name only when its node is
 certain: one relay has the prefix, no relay retired in the last 14 days shares
-it, and the prefix has at least `pathTrust.minHashBytesForMapping` bytes. Nodes
+it, and the prefix has at least `pathTrust.minHashBytesForMapping` bytes. Each
+prefix is looked up on its own: that a path visits a node once is not used. Nodes
 that are blacklisted or have a hidden name are left out.
 
 ### Query Parameters

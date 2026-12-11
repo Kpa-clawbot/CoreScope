@@ -774,7 +774,7 @@ console.log('\n=== hop-resolver.js ===');
   test('with an aligned resolvedPath a hop needs both', () => {
     HR.init([A, B, A2]);
     const other = 'cc11111111111111';
-    assert.deepStrictEqual(names(['12', 'cc'], { resolvedPath: [B.public_key.toUpperCase(), other] }), ['NodeB', 'cc111111'], 'a node missing from the list goes by its pubkey');
+    assert.deepStrictEqual(names(['12', 'cc'], { resolvedPath: [B.public_key.toUpperCase(), other] }), ['NodeB', null], 'it never adds a name');
     assert.deepStrictEqual(names(['12'], { resolvedPath: [null] }), [null], 'the server knows why it is not certain');
     assert.deepStrictEqual(names(['ab'], { resolvedPath: [A2.public_key] }), [null], 'a stored guess for a shared prefix');
     assert.deepStrictEqual(names(['12'], { resolvedPath: [other] }), [null], 'two opinions');

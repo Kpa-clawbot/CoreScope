@@ -23,7 +23,13 @@ Distance, region and neighbour links never name a hop.
 | `certainHopNode` (`cmd/server`) | analytics and `GET /api/resolve-hops` |
 | `HopResolver.resolvePath` (`public/hop-resolver.js`) | every path in the UI |
 
-The UI applies rules 1, 3 and 4 to the full node list. When an observation has a `resolved_path`, a hop needs a name there too, because the server also knows the retired relays. It never adds a name: rows stored before the ingestor had this rule can hold a guess.
+The UI applies rules 1, 3 and 4 to the full node list. When an observation comes with a `resolved_path`, a hop needs a name there too, because the server also knows the retired relays. It never adds a name: rows stored before the ingestor had this rule can hold a guess.
+
+So the UI can still differ from the analytics in three places:
+
+- The grouped packets list gets no `resolved_path`, and the ingestor stores none when no hop of a path is certain. Those hops follow the UI's own rules, without rule 2.
+- The server leaves out repeaters that run as an observer with `repeat:off`. The UI does not know which those are, so it can show a prefix where the analytics count a node.
+- "Paths through this node" shows the stored `resolved_path` as it is.
 
 ## What the UI shows
 
