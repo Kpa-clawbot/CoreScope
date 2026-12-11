@@ -26,8 +26,8 @@ func (s *PacketStore) LastCertainRelayMap(pubkeys []string) map[string]time.Time
 //
 //   - its own packets (decoded pubKey / srcPubKey), and
 //   - flood relay hops whose prefix, at the packet's path hash size, matches
-//     exactly one node that can appear in a path, and no retired one
-//     (inactive_nodes) that may still relay.
+//     exactly one node that can appear in a path, and no recently retired
+//     one (inactive_nodes) that may still relay.
 //
 // A 1-byte hop shared by several repeaters is not evidence: the resolver may
 // still attribute it (affinity, geography) for analytics, but a silent node
@@ -40,8 +40,8 @@ func (s *PacketStore) LastCertainRelayMap(pubkeys []string) map[string]time.Time
 // for SNR, so neither proves a hop transmitted.
 //
 // Liveness reads it: Last Heard, the node status, the nodes list and the
-// notify offline check. One entry per node that was ever certainly heard,
-// dropped with the node's byNode list on eviction.
+// notify offline check. At most one entry per node that was certainly heard;
+// eviction drops it when the node's byNode list empties.
 
 // noteCertainHeard records tx as certain evidence for pubkey. Caller holds
 // s.mu for writing.
@@ -139,7 +139,8 @@ func observedRelayHopHexLen(raw, pathJSON string) uint8 {
 
 // noteCertainRelays records only hops actually present in this eligible
 // observation, using the same membership/uniqueness rule as certainFor.
-// Caller holds s.mu for writing and has indexed the relay attribution.
+// It does not depend on byNode: pathTrust limits which hops credit a node
+// with a packet, not which prove it alive. Caller holds s.mu for writing.
 func (s *PacketStore) noteCertainRelays(tx *StoreTx, obs *StoreObs, pm *prefixMap) {
 	if tx == nil || obs == nil || obs.relayHopHexLen == 0 || pm == nil || tx.noEvidence() {
 		return
@@ -164,7 +165,7 @@ func (s *PacketStore) noteCertainRelays(tx *StoreTx, obs *StoreObs, pm *prefixMa
 		c := pm.relayCandidates(hop)
 		if len(c) == 1 {
 			pk := strings.ToLower(c[0].PublicKey)
-			if s.nodeHasTx(pk, tx) && uniqueHopPrefix(pk, int(obs.relayHopHexLen), pm) {
+			if uniqueHopPrefix(pk, int(obs.relayHopHexLen), pm) {
 				s.noteCertainHeard(pk, tx)
 				// Originating an advert proves transmission, not forwarding.
 				// A different node's observed hop can forward that same advert.
@@ -182,7 +183,7 @@ func (s *PacketStore) noteCertainRelays(tx *StoreTx, obs *StoreObs, pm *prefixMa
 
 // uniqueHopPrefix reports whether pk's first n hex characters, a relay hop
 // at that hash size, match exactly one path-capable node in pm, pk itself,
-// and no retired one. A repeater that never advertised is unknown to both
+// and no recently retired one. A repeater that never advertised is unknown to both
 // and cannot be ruled out.
 func uniqueHopPrefix(pk string, n int, pm *prefixMap) bool {
 	if pm == nil || n == 0 || len(pk) < n {
@@ -197,8 +198,9 @@ func uniqueHopPrefix(pk string, n int, pm *prefixMap) bool {
 }
 
 // markRetired loads the hop prefixes (1 to 3 bytes) of the path-capable
-// nodes in inactive_nodes into pm.retired. Rows of nodes also in nodes are
-// skipped: retention copies a node there and nothing removes it when the
+// nodes in inactive_nodes that were heard within
+// packetpath.RetiredRelayWindow into pm.retired. Rows of nodes also in nodes
+// are skipped: retention copies a node there and nothing removes it when the
 // node is heard again, and a node is no namesake of itself. A database
 // without the table leaves it empty.
 func (pm *prefixMap) markRetired(db *DB) error {
@@ -206,7 +208,8 @@ func (pm *prefixMap) markRetired(db *DB) error {
 		return nil
 	}
 	rows, err := db.conn.Query(`SELECT public_key, COALESCE(role, '') FROM inactive_nodes
-		WHERE lower(public_key) NOT IN (SELECT lower(public_key) FROM nodes)`)
+		WHERE last_seen >= ? AND lower(public_key) NOT IN (SELECT lower(public_key) FROM nodes)`,
+		packetpath.RetiredRelayCutoff(time.Now()))
 	if err != nil {
 		return err
 	}

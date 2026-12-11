@@ -76,10 +76,10 @@ func TestRelayAirtimeShare_AdvertSplitConservesMetric(t *testing.T) {
 		makeRelayAirtimeTx(5, PayloadACK, 10, 0, "ack"),
 	}
 	store := newRelayAirtimeShareTestStore(packets)
-	store.addToResolvedPubkeyIndex(1, []string{"relay-a", "relay-b", "relay-a"})
-	store.addToResolvedPubkeyIndex(3, []string{"relay-c"}) // Do not force direct evidence to zero.
-	store.addToResolvedPubkeyIndex(4, []string{"relay-d"})
-	store.addToResolvedPubkeyIndex(5, []string{"relay-e"})
+	setRelayHops(packets[0], "01", "02", "01")
+	setRelayHops(packets[2], "03") // Do not force direct evidence to zero.
+	setRelayHops(packets[3], "04")
+	setRelayHops(packets[4], "05")
 	result := store.computeRelayAirtimeShare(TimeWindow{})
 	rows := result["rows"].([]map[string]interface{})
 	if len(rows) != 4 {
@@ -136,9 +136,9 @@ func TestRelayAirtimeShare_AdvertWindowDedupCacheAndZeroRelays(t *testing.T) {
 	ack := makeRelayAirtimeTx(4, PayloadACK, 10, 1, "ack")
 	store := newRelayAirtimeShareTestStore([]*StoreTx{first, duplicate, outside, ack})
 	store.rfCacheTTL = time.Minute
-	store.addToResolvedPubkeyIndex(2, []string{"relay-a"})
-	store.addToResolvedPubkeyIndex(3, []string{"relay-b"})
-	store.addToResolvedPubkeyIndex(4, []string{"relay-c"})
+	setRelayHops(duplicate, "01")
+	setRelayHops(outside, "02")
+	setRelayHops(ack, "03")
 	window := TimeWindow{Since: "2026-01-01T00:00:00Z", Until: "2026-01-02T00:00:00Z", Label: "test"}
 	result := store.GetRelayAirtimeShareWithWindow(window)
 	cached := store.GetRelayAirtimeShareWithWindow(window)
@@ -192,7 +192,7 @@ func BenchmarkRelayAirtimeShare30K(b *testing.B) {
 	store := newRelayAirtimeShareTestStore(packets)
 	for _, tx := range packets {
 		if tx.ID%4 != 0 {
-			store.addToResolvedPubkeyIndex(tx.ID, []string{"relay-a", "relay-b", "relay-c"})
+			setRelayHops(tx, "01", "02", "03")
 		}
 	}
 	b.ReportAllocs()

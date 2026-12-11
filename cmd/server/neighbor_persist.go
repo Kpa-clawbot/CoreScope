@@ -21,6 +21,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // ─── neighbor_edges loader (read-only) ─────────────────────────────────────────
@@ -115,87 +117,43 @@ func neighborEdgesTableExists(conn *sql.DB) bool {
 
 // ─── resolved_path helpers (read-only / in-memory only) ────────────────────────
 
-// resolvePathForObs resolves hop prefixes to full pubkeys for an
-// observation. Pure compute — does NOT persist (the ingestor owns
-// writes to observations.resolved_path).
-func resolvePathForObs(pathJSON, observerID string, tx *StoreTx, pm *prefixMap, graph *NeighborGraph) []*string {
-	hops := parsePathJSON(pathJSON)
-	if len(hops) == 0 {
-		return nil
-	}
-	contextPKs := make([]string, 0, 3)
-	if observerID != "" {
-		contextPKs = append(contextPKs, strings.ToLower(observerID))
-	}
-	fromNode := extractFromNode(tx)
-	if fromNode != "" {
-		contextPKs = append(contextPKs, strings.ToLower(fromNode))
-	}
-	resolved := make([]*string, len(hops))
-	// Reuse a single ctx buffer across hops instead of allocating per hop.
-	// Capacity +2 for the previous-hop resolved PK that may be appended.
-	ctx := make([]string, len(contextPKs), len(contextPKs)+2)
-	copy(ctx, contextPKs)
-	ctxLen := len(ctx)
-	for i, hop := range hops {
-		// Reset to base context (trim any previously appended resolved PK)
-		ctx = ctx[:ctxLen]
-		if i > 0 && resolved[i-1] != nil {
-			ctx = append(ctx, *resolved[i-1])
-		}
-		node, _, _ := pm.resolveWithContext(hop, ctx, graph)
-		if node != nil {
-			pk := strings.ToLower(node.PublicKey)
-			resolved[i] = &pk
-		}
-	}
-	return resolved
+// resolvePathForObs maps each relay hop of an observation to the pubkey it
+// certainly names (certainHopNode), nil otherwise, under the one-visit rule
+// of packetpath.ResolveHops. Live ingest and cold load share it, so a restart
+// does not change which packets a node is credited with. Under-attribute >
+// mis-attribute (PR #1643).
+//
+// skipped, when not nil, counts the hops left nil although some node matches
+// the prefix; the loaders log the total. Pure compute, does not persist (the
+// ingestor owns writes to observations.resolved_path).
+func resolvePathForObs(pathJSON string, tx *StoreTx, pm *prefixMap, skipped *int) []*string {
+	return resolveCertainHops(parsePathJSON(pathJSON), tx, pm, skipped)
 }
 
-// resolvePathForObsColdLoad is the cold-load (Load / loadChunk / scanAndMergeChunk)
-// variant of resolvePathForObs that gates hop resolution on `unique_prefix`
-// only. Live ingest uses the affinity/observation-count tiebreak via
-// resolvePathForObs because it has roughly-current state. Cold load runs
-// against observations up to retentionHours (168h) old, where today's
-// affinity winner ≠ historical affinity winner for that prefix — silently
-// mis-attributing the relay (PR #1643 R1 munger #1, "time-travel attribution
-// gate").
-//
-// Behavior: hops whose prefix maps to exactly one repeater resolve as
-// usual; hops whose prefix maps to multiple candidates return nil and
-// increment skipped (caller-owned counter for observability — a single
-// summary log line at the end of Load surfaces the total).
-//
-// Under-attribute > mis-attribute (reviewer consensus on PR #1643).
-func resolvePathForObsColdLoad(pathJSON, observerID string, tx *StoreTx, pm *prefixMap, skipped *int) []*string {
-	hops := parsePathJSON(pathJSON)
-	if len(hops) == 0 {
+// resolveCertainHops is resolvePathForObs for an already parsed path of tx.
+func resolveCertainHops(hops []string, tx *StoreTx, pm *prefixMap, skipped *int) []*string {
+	if len(hops) == 0 || pm == nil {
 		return nil
 	}
-	resolved := make([]*string, len(hops))
-	for i, hop := range hops {
-		// unique_prefix iff the prefix maps to exactly one candidate
-		// after the observer-known nonRelay filter. Mirrors the
-		// `len(candidates) == 1 → "unique_prefix"` arm of
-		// resolveWithContext (store.go ~6380). Calling resolveWithContext
-		// with a nil graph and empty context skips the affinity/
-		// observation-count tiers entirely — but tier-4
-		// observation_count_fallback would still pick a winner for
-		// ambiguous prefixes, which is exactly what we must NOT do.
-		// Hence the explicit candidate-count check here.
-		candidates := pm.relayCandidates(hop)
-		if len(candidates) == 1 {
-			pk := strings.ToLower(candidates[0].PublicKey)
-			resolved[i] = &pk
-			continue
+	var from string
+	var payloadType byte
+	if tx != nil && tx.PayloadType != nil {
+		payloadType = byte(*tx.PayloadType)
+		// Only an advert proves its originator's pubkey; other payloads are
+		// not decoded here, so they stay out of the decode cache.
+		if payloadType == packetpath.PayloadADVERT {
+			from, _ = tx.ParsedDecoded()["pubKey"].(string)
 		}
-		// Ambiguous (len > 1) or no_match (len == 0). Under-attribute.
-		if len(candidates) > 1 && skipped != nil {
+	}
+	return packetpath.ResolveHops(hops, from, payloadType, func(hop string) (string, bool) {
+		if n := certainHopNode(hop, pm); n != nil {
+			return strings.ToLower(n.PublicKey), true
+		}
+		if skipped != nil && len(pm.relayCandidates(hop)) > 0 {
 			*skipped++
 		}
-		// resolved[i] stays nil; extractResolvedPubkeys filters it out.
-	}
-	return resolved
+		return "", false
+	})
 }
 
 // marshalResolvedPath converts []*string to JSON for in-memory caching.

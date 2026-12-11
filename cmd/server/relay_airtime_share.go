@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/meshcore-analyzer/lora"
@@ -106,20 +107,56 @@ func presetJSON(p lora.Preset) presetResponse {
 	}
 }
 
-// distinctRelayCount returns the number of distinct repeater pubkeys that
-// forwarded `tx`, unioned across ALL observations of that transmission_id.
+// distinctRelayCount returns the number of distinct hop prefixes in the
+// observed paths of tx, the repeaters that forwarded it. It counts hops and
+// not nodes: a shared prefix does not say which repeater forwarded, but it
+// does say one did. Repeaters that share a prefix count once, so this is a
+// lower bound. u is scratch reused across transmissions.
 //
-// Source: the resolved-pubkey reverse index — populated by
-// indexResolvedPathHops / addToResolvedPubkeyIndex from every observation's
-// resolved_path. Each entry is one distinct pubkey hash for THIS tx (the
-// indexer dedups (hash, txID) pairs before appending).
+// The count is kept on tx until it gets another observation, so a compute
+// costs one pass over the transmissions and not over all their observations.
 //
 // Caller MUST hold s.mu at least RLock.
-func (s *PacketStore) distinctRelayCount(tx *StoreTx) int {
-	if tx == nil || !s.useResolvedPathIndex {
+func distinctRelayCount(tx *StoreTx, u *repeaterUnion) int {
+	if tx == nil {
 		return 0
 	}
-	return len(s.resolvedPubkeyReverse[tx.ID])
+	n := uint64(len(tx.Observations))
+	if memo := atomic.LoadUint64(&tx.relayCount); memo>>32 == n {
+		return int(uint32(memo))
+	}
+	u.reset()
+	last := ""
+	for _, obs := range tx.Observations {
+		if obs != nil && obs.PathJSON != last {
+			last = obs.PathJSON
+			u.addPath(last)
+		}
+	}
+	atomic.StoreUint64(&tx.relayCount, n<<32|uint64(u.count()))
+	return u.count()
+}
+
+// relayCountBatch bounds how many transmissions warmRelayCounts reads under
+// one hold of s.mu.
+const relayCountBatch = 2000
+
+// warmRelayCounts fills the distinctRelayCount memos in short holds of s.mu,
+// so the compute that follows does not read every observation under one. A
+// packet that moves between batches is counted by the compute itself.
+func (s *PacketStore) warmRelayCounts() {
+	var union repeaterUnion
+	for from := 0; ; from += relayCountBatch {
+		s.mu.RLock()
+		if from >= len(s.packets) {
+			s.mu.RUnlock()
+			return
+		}
+		for _, tx := range s.packets[from:min(from+relayCountBatch, len(s.packets))] {
+			distinctRelayCount(tx, &union)
+		}
+		s.mu.RUnlock()
+	}
 }
 
 // computeRelayAirtimeShare aggregates by payload_type, splitting only ADVERT
@@ -135,6 +172,7 @@ func (s *PacketStore) distinctRelayCount(tx *StoreTx) int {
 //	  "cached":      false (overwritten by cached wrapper),
 //	}
 func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]interface{} {
+	s.warmRelayCounts()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -188,6 +226,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 	}
 	totalCount := 0
 	var totalScore int64
+	var union repeaterUnion
 	for _, tx := range selected {
 		if tx.Hash != "" {
 			if seenHash[tx.Hash]&128 != 0 {
@@ -216,7 +255,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 		// LoRa Time-on-Air (nanoseconds) × distinct relays — see
 		// resolveLoRaPreset for the assumed PHY block (issue #1768).
 		payloadBytes := len(tx.RawHex) / 2
-		relays := s.distinctRelayCount(tx)
+		relays := distinctRelayCount(tx, &union)
 		toa := lora.TimeOnAir(payloadBytes, preset)
 		score := int64(toa) * int64(relays)
 		b.score += score

@@ -130,7 +130,7 @@ func assertAdvertEvidenceViews(t *testing.T, s *PacketStore, want string) {
 	tx := s.packets[0]
 	// Classification must not change the established airtime formula, even
 	// when evidence includes zero-hop and the packet has a resolved relay.
-	wantScore := int64(lora.TimeOnAir(len(tx.RawHex)/2, defaultLoRaPreset())) * int64(s.distinctRelayCount(tx))
+	wantScore := int64(lora.TimeOnAir(len(tx.RawHex)/2, defaultLoRaPreset())) * int64(distinctRelayCount(tx, new(repeaterUnion)))
 	if result["total_score"] != wantScore {
 		t.Errorf("airtime changed: %v, want %d", result["total_score"], wantScore)
 	}
@@ -449,8 +449,8 @@ func TestRelayAirtimeShareAdvertDuplicateHashEvidenceUnion(t *testing.T) {
 		}
 		s := newRelayAirtimeShareTestStore(packets)
 		// Keep relay evidence identical so only classification changes.
-		s.addToResolvedPubkeyIndex(1, []string{"fixture-relay"})
-		s.addToResolvedPubkeyIndex(2, []string{"fixture-relay"})
+		setRelayHops(first, "06")
+		setRelayHops(second, "06")
 		result := s.computeRelayAirtimeShare(TimeWindow{})
 		rows := result["rows"].([]map[string]interface{})
 		if len(rows) != 1 || rows[0]["advert_kind"] != "mixed" || rows[0]["count"] != 1 || result["total_count"] != 1 {
@@ -469,8 +469,8 @@ func TestRelayAirtimeShareAdvertEvidenceIndependentOfReportWindow(t *testing.T) 
 	outside.Hash = inside.Hash
 	outside.FirstSeen = "2025-12-01T00:00:00Z"
 	s := newRelayAirtimeShareTestStore([]*StoreTx{inside, outside})
-	s.addToResolvedPubkeyIndex(inside.ID, []string{"fixture-relay"})
-	s.addToResolvedPubkeyIndex(outside.ID, []string{"fixture-relay", "excluded-relay"})
+	setRelayHops(inside, "06")
+	setRelayHops(outside, "06", "07")
 	result := s.computeRelayAirtimeShare(TimeWindow{Since: "2026-01-01T00:00:00Z", Until: "2026-01-02T00:00:00Z"})
 	rows := result["rows"].([]map[string]interface{})
 	if len(rows) != 1 || rows[0]["advert_kind"] != "mixed" || result["total_count"] != 1 {

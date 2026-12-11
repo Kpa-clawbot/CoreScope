@@ -562,7 +562,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	log.Printf("[store] LoadChunked: %d transmissions (%d observations) across %d chunk(s) in %v (chunkSize=%d, DB total=%d)",
 		totalLoaded, s.totalObs, chunkIdx, elapsed, chunkSize, totalInDB)
 	if coldLoadAmbiguousHopsSkipped > 0 {
-		log.Printf("[store] LoadChunked: skipped %d ambiguous-prefix relay hops (unique_prefix gate, PR #1643 R1)",
+		log.Printf("[store] LoadChunked: skipped %d relay hops that do not certainly name one node",
 			coldLoadAmbiguousHopsSkipped)
 	}
 	s.loadMultibyteCapFromDB()
@@ -692,10 +692,8 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				// analytics history across a restart instead of rebuilding only
 				// from post-restart live traffic. relayPM is passed in from
 				// LoadChunked (fetched before any chunk cursor opened).
-				// byNode ONLY — see the Load() counterpart for why the
-				// resolved_path/path-hop indexes must NOT be populated here.
-				// PR #1643 R1 munger #1: unique_prefix-only gate.
-				rp := resolvePathForObsColdLoad(obsPJ, obsIDStr, tx, relayPM, coldLoadAmbiguousHopsSkipped)
+				// byNode ONLY, as in Load().
+				rp := resolvePathForObs(obsPJ, tx, relayPM, coldLoadAmbiguousHopsSkipped)
 				s.indexColdLoadRelayHops(tx, extractResolvedPubkeys(rp), relayPM, obs)
 			}
 

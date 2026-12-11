@@ -75,8 +75,8 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 	insertTx(`["0735bc","99aabb"]`, 5)
 	insertTx(`["07","99"]`, 3)
 
-	// AQUA appears as "0735" (10x) and "0735bc" (5x) = 15; the 1-byte "07"
-	// does not count. Same for BETA. Each appears ONCE with count=15.
+	// AQUA appears as "0735" (10x), "0735bc" (5x) and "07" (3x), each a
+	// prefix only it has = 18. Same for BETA. Each appears ONCE.
 
 	db, err := OpenDB(dbPath)
 	if err != nil {
@@ -125,12 +125,12 @@ func TestTopologyDedup_RepeatersMergeByPubkey(t *testing.T) {
 		t.Errorf("BETA should appear exactly once in topRepeaters after dedup, got %d entries", betaEntries)
 	}
 
-	// Check that the merged count is correct (15 each)
-	if c := pubkeyCounts["0735bc6dda4d1122aabbccdd"]; c != 15 {
-		t.Errorf("AQUA total count should be 15, got %d", c)
+	// Check that the merged count is correct (18 each)
+	if c := pubkeyCounts["0735bc6dda4d1122aabbccdd"]; c != 18 {
+		t.Errorf("AQUA total count should be 18, got %d", c)
 	}
-	if c := pubkeyCounts["99aabb001122334455667788"]; c != 15 {
-		t.Errorf("BETA total count should be 15, got %d", c)
+	if c := pubkeyCounts["99aabb001122334455667788"]; c != 18 {
+		t.Errorf("BETA total count should be 18, got %d", c)
 	}
 }
 

@@ -70,6 +70,9 @@ type StoreTx struct {
 	// Dedup maps, built only once a transmission passes obsIndexThreshold
 	// observations (see obs_dedup.go); nil below it.
 	obsIndex *observationIndex
+	// relayCount memoises distinctRelayCount as observations<<32 | count.
+	// Atomic access only: readers fill it under s.mu.RLock.
+	relayCount uint64
 	// accountedBytes is what trackedBytes was last charged for this tx
 	// (observations excluded). See rechargeTx.
 	accountedBytes int64
@@ -306,7 +309,7 @@ type PacketStore struct {
 	byNode         map[string][]*StoreTx       // pubkey → transmissions
 	nodeHashes     map[string]map[int]struct{} // pubkey → set of tx IDs listed in byNode[pubkey]
 	certainHeard   map[string]string           // pubkey → newest FirstSeen certainly from that node (certain_heard.go)
-	certainRelayed map[string]time.Time        // newest valid FirstSeen of a certain observed relay; bounded/evicted with byNode
+	certainRelayed map[string]time.Time        // newest valid FirstSeen of a certain observed relay; at most one entry per relay
 	byPathHop      map[string][]*StoreTx       // lowercase hop/pubkey → transmissions with that hop in path
 	byPayloadType  map[int][]*StoreTx          // payload_type → transmissions
 	loaded         bool
@@ -1142,15 +1145,11 @@ func (s *PacketStore) Load() error {
 			} else if relayPM != nil && obsPJ != "" && obsPJ != "[]" {
 				// resolved_path not persisted — reconstruct relay hops from
 				// path_json so relay-node analytics history survives a restart.
-				// Index into byNode ONLY: the resolved_path / path-hop indexes
-				// (indexResolvedPathHops) are cross-checked by handleNodePaths
-				// against the persisted resolved_path column, which is NULL
-				// here — populating them would make that SQL confirmation fail
-				// and wrongly drop the tx from paths-through (#1352). byNode is
-				// what the node-analytics activity timeline reads.
-				// PR #1643 R1 munger #1: gate on unique_prefix only — ambiguous
-				// hops are silently dropped (skipped counter logged at end).
-				rp := resolvePathForObsColdLoad(obsPJ, obsIDStr, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
+				// Index into byNode ONLY, which the node-analytics activity
+				// timeline reads; handleNodePaths decides from the hops
+				// themselves when no resolved_path is stored (#1352).
+				// Uncertain hops are dropped (skipped counter logged at end).
+				rp := resolvePathForObs(obsPJ, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
 				s.indexColdLoadRelayHops(tx, extractResolvedPubkeys(rp), relayPM, obs)
 			}
 
@@ -1235,7 +1234,7 @@ func (s *PacketStore) Load() error {
 	}
 	s.loadMultibyteCapFromDB()
 	if coldLoadAmbiguousHopsSkipped > 0 {
-		log.Printf("[store] cold load: skipped %d ambiguous-prefix relay hops (unique_prefix gate, PR #1643 R1)",
+		log.Printf("[store] cold load: skipped %d relay hops that do not certainly name one node",
 			coldLoadAmbiguousHopsSkipped)
 	}
 	// Kick off background subpath + path-hop index builds (#1008).
@@ -1493,12 +1492,9 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				// path_json so the older retention window keeps relay-node
 				// history across a restart (mirrors the hot-window fix in
 				// scanAndMergeChunk and the live ingest path). These go into a
-				// SEPARATE accumulator indexed into byNode ONLY at merge — they
-				// must not enter the resolved_path/path-hop indexes, which
-				// handleNodePaths cross-checks against the NULL resolved_path
-				// column (#1352).
-				// PR #1643 R1 munger #1: unique_prefix-only gate.
-				rp := resolvePathForObsColdLoad(obsPJ, obsIDStr, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
+				// SEPARATE accumulator indexed into byNode ONLY at merge, as in
+				// Load().
+				rp := resolvePathForObs(obsPJ, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
 				pks := extractResolvedPubkeys(rp)
 				accumulateDedup(localByNodePKsByTx, localByNodeSeenByTx, txID, pks)
 			}
@@ -1665,7 +1661,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 
 	log.Printf("[store] background chunk [%s, %s) merged: %d tx, %d obs", fromStr, toStr, len(localPackets), localTotalObs)
 	if coldLoadAmbiguousHopsSkipped > 0 {
-		log.Printf("[store] background chunk: skipped %d ambiguous-prefix relay hops (unique_prefix gate, PR #1643 R1)",
+		log.Printf("[store] background chunk: skipped %d relay hops that do not certainly name one node",
 			coldLoadAmbiguousHopsSkipped)
 	}
 	return nil
@@ -2024,13 +2020,15 @@ func skipPlainJSONString(s string, i int) (int, bool) {
 //   - pm and obs decide which hops are certain liveness evidence (#2266);
 //     nil obs indexes attribution only (a background chunk's union).
 func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen map[string]bool, pm *prefixMap, obs *StoreObs) {
+	// Before the empty check: a hop too short to credit a node (pathTrust)
+	// still proves the only node that can have it alive.
+	s.noteCertainRelays(tx, obs, pm)
 	if len(pks) == 0 {
 		return
 	}
 	for _, pk := range pks {
 		s.addToByNode(tx, pk)
 	}
-	s.noteCertainRelays(tx, obs, pm)
 	s.addResolvedPubkeysToPathHopIndex(tx, pks, hopsSeen)
 	s.addToResolvedPubkeyIndex(tx.ID, pks)
 }
@@ -3111,7 +3109,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 	}
 
 	// NOTE: The SQL query intentionally does NOT select resolved_path from the DB.
-	// New ingests always resolve fresh using the current prefix map and neighbor graph.
+	// New ingests always resolve fresh using the current prefix map (resolvePathForObs).
 	// On restart, Load() handles reading persisted resolved_path values. (review item #7)
 	var querySQL string
 	obsRHCol := ""
@@ -3265,9 +3263,6 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 	// Hoist getCachedNodesAndPM() once before the observation loop to avoid
 	// per-observation function calls (review item #1).
 	_, cachedPM := s.getCachedNodesAndPM()
-	// Hoist atomic graph.Load() out of the per-row loop too (PR #1208
-	// carmack #1) — one Load per ingest call, not one per row.
-	cachedGraph := s.graph.Load()
 
 	// Keep resolved paths until the broadcast maps for this batch are built.
 	// The ingestor owns persistence of resolved paths and neighbor_edges (#1287).
@@ -3346,12 +3341,12 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				reception:      r.reception,
 			}
 
-			// Resolve path at ingest time using neighbor graph — decode-window discipline:
+			// Resolve the certain hops at ingest time — decode-window discipline:
 			// decode once, feed consumers, never store on struct.
 			var resolvedPubkeys []string
 			var rpForBroadcast []*string
 			if r.pathJSON != "" && r.pathJSON != "[]" && cachedPM != nil {
-				rpForBroadcast = resolvePathForObs(r.pathJSON, r.observerID, tx, cachedPM, cachedGraph)
+				rpForBroadcast = resolvePathForObs(r.pathJSON, tx, cachedPM, nil)
 				resolvedPubkeys = extractResolvedPubkeys(rpForBroadcast)
 				// Single point of truth — see indexResolvedPathHops doc + #1558.
 				s.indexResolvedPathHops(tx, resolvedPubkeys, hopsSeen, cachedPM, obs)
@@ -3639,7 +3634,6 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 
 	// Hoist getCachedNodesAndPM() before the loop — same pattern as IngestNewFromDB (review fix #1).
 	_, pm := s.getCachedNodesAndPM()
-	graphRef := s.graph.Load()
 
 	hopsSeen := make(map[string]bool) // reused across observations; cleared per use
 
@@ -3681,7 +3675,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" {
 			if pm != nil {
-				obsResolvedPath = resolvePathForObs(r.pathJSON, r.observerID, tx, pm, graphRef)
+				obsResolvedPath = resolvePathForObs(r.pathJSON, tx, pm, nil)
 				pks := extractResolvedPubkeys(obsResolvedPath)
 				// Single point of truth — see indexResolvedPathHops doc + #1558.
 				s.indexResolvedPathHops(tx, pks, hopsSeen, pm, obs)
@@ -7333,11 +7327,14 @@ type prefixMap struct {
 	// candidates without them; markNonRelay builds it so relayCandidates,
 	// called per hop of every observation resolved, never copies.
 	relay map[string][]nodeInfo
-	// retired holds the prefixes of path-capable nodes that retention moved
-	// to inactive_nodes. They are no resolver candidates, but such a
+	// retired holds the prefixes of path-capable nodes in inactive_nodes that
+	// were last heard within packetpath.RetiredRelayWindow. They are no resolver candidates, but such a
 	// repeater may still relay, so a hop on its prefix is not certain
 	// evidence for anyone (#2260, uniqueHopPrefix).
 	retired map[string]struct{}
+	// trust is the operator's pathTrust threshold: certainHopNode names no
+	// node for a shorter prefix. nil means the default, every length counts.
+	trust *packetpath.TrustConfig
 }
 
 // markNonRelay registers a set of lowercase pubkeys as listener-only.
@@ -7391,8 +7388,7 @@ const maxPrefixLen = 8
 // path hop.  Only repeaters, room servers, and rooms can forward packets;
 // companions and sensors originate but never relay.
 func canAppearInPath(role string) bool {
-	r := strings.ToLower(role)
-	return strings.Contains(r, "repeater") || strings.Contains(r, "room_server") || r == "room"
+	return packetpath.CanAppearInPath(role)
 }
 
 func buildPrefixMap(nodes []nodeInfo) *prefixMap {
@@ -7450,6 +7446,8 @@ func (s *PacketStore) rebuildNodeCache() ([]nodeInfo, *prefixMap) {
 	s.beforeCacheLoad("nodes")
 	nodes := s.getAllNodes()
 	pm := buildPrefixMap(nodes)
+	trust := s.config.GetPathTrust()
+	pm.trust = &trust
 	// Issue #1290: exclude observers that advertised `repeat:off` from
 	// the path-hop candidate set. Failure is non-fatal — we log via the
 	// schema-degradation channel and proceed with an empty filter (i.e.
@@ -7488,13 +7486,14 @@ func (s *PacketStore) InvalidateNodeCache() {
 }
 
 // certainHopNode returns the node a relay hop names when that is certain:
-// a prefix of at least 2 bytes that only that node has among the nodes that
-// can appear in a path, and no retired one (uniqueHopPrefix, the rule of
-// certain liveness). A 1-byte prefix is never certain here: 256 values are
-// shared by far more relays, and a node that never advertised is unknown to
-// the map. Returns nil otherwise, where resolveWithContext would pick one.
+// a prefix only that node has among the nodes that can appear in a path, and
+// no recently retired one (uniqueHopPrefix, the rule of certain liveness), at least
+// pathTrust.minHashBytesForMapping bytes long. Returns nil otherwise, where
+// resolveWithContext would pick one. At the default of 1 byte a repeater that
+// never advertised can still share the prefix unnoticed; on a dense mesh,
+// where 256 values are not enough, the operator sets 2.
 func certainHopNode(hop string, pm *prefixMap) *nodeInfo {
-	if pm == nil || len(hop) < 4 {
+	if pm == nil || !packetpath.MeetsPathTrust(len(hop)/2, pm.trust) {
 		return nil
 	}
 	c := pm.relayCandidates(hop)

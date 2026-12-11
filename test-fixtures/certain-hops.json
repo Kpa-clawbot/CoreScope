@@ -1,0 +1,37 @@
+{
+  "_comment": "Which node a path hop certainly names. Read by cmd/server (certainHopNode) and cmd/ingestor (buildPrefixIndex + resolvePrefix), which build their candidates from the same tables with separate code: a rule changed in one must change here and in the other. days = days since last heard, for retired nodes.",
+  "nodes": [
+    {"pubkey": "a1b2000001", "role": "repeater"},
+    {"pubkey": "a1b2000002", "role": "companion"},
+    {"pubkey": "b1b2000001", "role": "room_server"},
+    {"pubkey": "c1b2000001", "role": "companion"},
+    {"pubkey": "D1B2000001", "role": "repeater"},
+    {"pubkey": "e1b2000001", "role": "repeater"},
+    {"pubkey": "f1b2000001", "role": "repeater"},
+    {"pubkey": "0102000001", "role": "repeater"},
+    {"pubkey": "0304000001", "role": "repeater"},
+    {"pubkey": "0304ff0001", "role": "repeater"}
+  ],
+  "listeners": ["D1B2000001"],
+  "retired": [
+    {"pubkey": "e1b2000009", "role": "repeater", "days": 10},
+    {"pubkey": "f1b2000009", "role": "repeater", "days": 20},
+    {"pubkey": "a1b2000009", "role": "companion", "days": 10},
+    {"pubkey": "0102000001", "role": "repeater", "days": 10}
+  ],
+  "hops": [
+    {"hop": "a1", "names": "a1b2000001", "why": "a companion does not relay"},
+    {"hop": "A1B2", "names": "a1b2000001", "why": "case does not matter"},
+    {"hop": "a1b2", "minBytes": 3, "names": "", "why": "below pathTrust"},
+    {"hop": "a1b200", "minBytes": 3, "names": "a1b2000001", "why": "at pathTrust"},
+    {"hop": "b1b2", "names": "b1b2000001", "why": "a room server relays"},
+    {"hop": "c1b2", "names": "", "why": "only a companion has it"},
+    {"hop": "d1b2", "names": "", "why": "only a repeat:off listener has it"},
+    {"hop": "e1b2", "names": "", "why": "shared with a relay heard 10 days ago"},
+    {"hop": "f1b2", "names": "f1b2000001", "why": "the other relay is silent for 20 days"},
+    {"hop": "0102", "names": "0102000001", "why": "a returned node is not its own namesake"},
+    {"hop": "0304", "names": "", "why": "two relays share it"},
+    {"hop": "0304ff", "names": "0304ff0001", "why": "unique at 3 bytes"},
+    {"hop": "ffff", "names": "", "why": "unknown"}
+  ]
+}

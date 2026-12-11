@@ -2094,7 +2094,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 
 		// Post-filter: verify target node actually appears in each candidate's resolved_path.
 		// The byPathHop index uses short prefixes which can collide (e.g. "c0" matches multiple nodes).
-		// We lean on resolved_path (from neighbor affinity graph) to disambiguate.
+		// We lean on resolved_path to disambiguate.
 		//
 		// Collect candidate IDs and index membership under the read lock, then release
 		// the lock before reading the stored resolved paths (disk I/O).
@@ -2131,28 +2131,19 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	// canonical resolved_path — not a re-resolution biased by passing the
 	// queried node as hopContext anchor.
 	//
-	// Falls back to biased re-resolve only when a tx has no persisted
-	// resolved_path (older data / async backfill incomplete); in that case
-	// there's no canonical answer to be consistent with.
+	// A tx without a persisted resolved_path is resolved as live ingest does
+	// (resolveCertainHops).
 	canonicalRP := s.store.loadCanonicalResolvedPaths(rpSnapshots)
 
 	// Collision check for candidates found through the resolved-pubkey hash
 	// index (hasReverse). A candidate with a canonical path needs none: the
 	// aggregation below keeps it only if that path names the node, and if no
-	// stored path names it the canonical one does not either. Only one without
-	// a canonical path is checked against SQL, as before.
-	confirmedBySQL := make(map[int]bool)
+	// stored path names it the canonical one does not either. Without one the
+	// fallback below decides from the hops, as it does after a restart.
 	filtered := candidates[:0]
 	for _, cc := range checks {
-		if cc.inIndex {
+		if cc.inIndex || cc.hasReverse {
 			filtered = append(filtered, cc.tx)
-		} else if cc.hasReverse {
-			if _, ok := canonicalRP[cc.tx.ID]; ok {
-				filtered = append(filtered, cc.tx)
-			} else if s.store.confirmResolvedPathContains(cc.tx.ID, lowerPK) {
-				filtered = append(filtered, cc.tx)
-				confirmedBySQL[cc.tx.ID] = true
-			}
 		}
 		// else: not in index → exclude
 	}
@@ -2171,26 +2162,6 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
 
-		hopCache := make(map[string]*nodeInfo)
-		// Anchor the resolver with the node being queried so tier-1/2 hop-context
-		// resolution lights up when a hop prefix matches the destination node
-		// (handleNodePaths aggregates paths terminating at lowerPK). Passing nil
-		// here re-introduced regression #1197 in production. See
-		// resolve_context_callsites_test.go.
-		//
-		// NOTE (#1278): this biased resolver is only consulted for the FALLBACK
-		// path — txs with no persisted resolved_path. Txs with a canonical
-		// resolved_path use the persisted pubkeys directly (see canonicalRP),
-		// which keeps results consistent with the packets page.
-		hopContext := []string{lowerPK}
-		resolveHop := func(hop string) *nodeInfo {
-			if cached, ok := hopCache[hop]; ok {
-				return cached
-			}
-			r, _, _ := pm.resolveWithContext(hop, hopContext, s.store.graph.Load())
-			hopCache[hop] = r
-			return r
-		}
 		// nodeByPK caches pubkey → *nodeInfo lookups when rendering canonical
 		// resolved_path entries. Cheap O(1) hit against pm.m (the prefix map
 		// stores the full pubkey as a key for pubkeys >= maxPrefixLen).
@@ -2217,128 +2188,39 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			sigParts := make([]string, len(hops))
 			containsTarget := false
 
-			if rp, ok := canonicalRP[tx.ID]; ok {
-				// Option A: render hops + decide membership from the CANONICAL
-				// persisted resolved_path. resolved_path is parallel to the
-				// best-obs path_json which may be longer than tx.PathJSON used by
-				// txGetParsedPath; align by the shorter length.
-				rpLen := len(rp)
-				for i, hop := range hops {
-					entry := PathHopResp{Prefix: hop, Name: hop}
-					var resolvedPK string
-					if i < rpLen && rp[i] != nil {
-						resolvedPK = strings.ToLower(*rp[i])
-					}
-					if resolvedPK != "" {
-						if n := lookupNode(resolvedPK); n != nil {
-							entry.Name = n.Name
-							entry.Pubkey = n.PublicKey
-							if n.HasGPS {
-								entry.Lat = n.Lat
-								entry.Lon = n.Lon
-							}
-							sigParts[i] = n.PublicKey
-						} else {
-							entry.Pubkey = resolvedPK
-							sigParts[i] = resolvedPK
+			// Option A: render hops + decide membership from the CANONICAL
+			// persisted resolved_path. It is parallel to the best-obs
+			// path_json which may be longer than tx.PathJSON used by
+			// txGetParsedPath; align by the shorter length.
+			//
+			// Without one, resolve the hops as live ingest does: those that
+			// certainly mean one node. The packet then also goes through the
+			// target when another observation's path was indexed for it (#1352).
+			rp, ok := canonicalRP[tx.ID]
+			if !ok {
+				rp = resolveCertainHops(hops, tx, pm, nil)
+				containsTarget = confirmedByFullKey[tx.ID]
+			}
+			for i, hop := range hops {
+				entry := PathHopResp{Prefix: hop, Name: hop}
+				sigParts[i] = hop
+				if i < len(rp) && rp[i] != nil {
+					resolvedPK := strings.ToLower(*rp[i])
+					entry.Pubkey = resolvedPK
+					if n := lookupNode(resolvedPK); n != nil {
+						entry.Name = n.Name
+						entry.Pubkey = n.PublicKey
+						if n.HasGPS {
+							entry.Lat = n.Lat
+							entry.Lon = n.Lon
 						}
-						if resolvedPK == lowerPK {
-							containsTarget = true
-						}
-					} else {
-						sigParts[i] = hop
 					}
-					resolvedHops[i] = entry
+					sigParts[i] = resolvedPK
+					if resolvedPK == lowerPK {
+						containsTarget = true
+					}
 				}
-			} else {
-				// Fallback: no canonical resolved_path persisted (older data /
-				// async backfill incomplete). Use biased re-resolve and the
-				// legacy containsTarget heuristics (preserves #1197 behavior
-				// and the #929 prefix-collision exclusion test).
-				//
-				// #1352: When a hop prefix has MULTIPLE candidates (sibling
-				// prefix collisions), the biased resolver — anchored on the
-				// queried target via hopContext=[lowerPK] — will preferentially
-				// resolve to the target via tier-2 geo / tier-3 GPS. This
-				// causes the SAME tx to be attributed to every prefix sibling
-				// when each is queried in turn. To prevent wrong-node
-				// attribution, we ONLY accept a resolver match as evidence of
-				// target membership when:
-				//   (a) the tx was already pre-confirmed via
-				//       confirmedByFullKey (resolved_path index hit) or
-				//       confirmedBySQL (verified pubkey in resolved_path), OR
-				//   (b) the hop's prefix candidate set is UNIQUE — no
-				//       collision, so the resolver had no choice to bias.
-				// Multi-candidate hops with no SQL/index confirmation are
-				// treated as ambiguous and excluded from paths-through.
-				containsTarget = confirmedByFullKey[tx.ID] || confirmedBySQL[tx.ID]
-				// preconfirmed: SNAPSHOT of containsTarget BEFORE the per-hop
-				// loop runs. Captures only the SQL/full-key index pre-confirmation
-				// signal (independent of biased-resolver output). MUST NOT be
-				// reassigned inside the loop — doing so would let a biased-
-				// resolver match in hop[i] silently authorize a later ambiguous
-				// hop[j], re-opening the #1352 wrong-node attribution path.
-				//
-				// Note: today the loop only ever transitions containsTarget
-				// false → true, so the snapshot is functionally redundant for
-				// the preconfirmed==true case (containsTarget is already true).
-				// We keep the snapshot + the `preconfirmed ||` clauses below
-				// as a structural invariant: future edits that flip
-				// containsTarget back to false inside the loop (e.g. an
-				// "exclude if last hop doesn't match" tweak) would otherwise
-				// silently lose the SQL/index confirmation. The snapshot is
-				// the documented contract.
-				preconfirmed := containsTarget
-				for i, hop := range hops {
-					resolved := resolveHop(hop)
-					entry := PathHopResp{Prefix: hop, Name: hop}
-					lowerHop := strings.ToLower(hop)
-					// #1352 guard helper. We treat as "unique/safe" when the
-					// hop's prefix candidate set has EXACTLY ONE member: no
-					// sibling collision, so the biased resolver had no choice
-					// to bias. len(pm.m[lowerHop]) == 0 is also accepted as
-					// safe-by-default in the resolvable arm because the
-					// resolver returned a non-nil candidate from somewhere
-					// (e.g. a full-pubkey hop longer than maxPrefixLen, or a
-					// hop indexed under a different prefix length); there's
-					// no collision to resolve away. In the unresolvable arm
-					// below, len==0 is the ONLY reachable case (resolveHop
-					// returns nil iff pm.m[lowerHop] is empty — see
-					// resolveWithContext priority chain), so the guard there
-					// is intentionally permissive on len==0 and the
-					// `preconfirmed ||` clause is the meaningful gate.
-					uniquePrefix := len(pm.m[lowerHop]) <= 1
-					if resolved != nil {
-						entry.Name = resolved.Name
-						entry.Pubkey = resolved.PublicKey
-						if resolved.HasGPS {
-							entry.Lat = resolved.Lat
-							entry.Lon = resolved.Lon
-						}
-						sigParts[i] = resolved.PublicKey
-						if strings.ToLower(resolved.PublicKey) == lowerPK {
-							// #1352: only attribute when unambiguous OR
-							// already pre-confirmed via SQL/full-key index.
-							if preconfirmed || uniquePrefix {
-								containsTarget = true
-							}
-						}
-					} else {
-						sigParts[i] = hop
-						// Unresolvable hop: keep conservative if prefix could
-						// be the target AND there's no sibling collision.
-						// If multiple candidates share this prefix, attribution
-						// is ambiguous — don't claim membership without SQL
-						// confirmation (#1352). See comment on uniquePrefix
-						// above re: why len==0 is treated as safe here.
-						if strings.HasPrefix(lowerPK, lowerHop) {
-							if preconfirmed || uniquePrefix {
-								containsTarget = true
-							}
-						}
-					}
-					resolvedHops[i] = entry
-				}
+				resolvedHops[i] = entry
 			}
 
 			if !containsTarget {

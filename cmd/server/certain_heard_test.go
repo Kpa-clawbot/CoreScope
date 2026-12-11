@@ -365,12 +365,12 @@ func TestNodeSearchLastHeardIsCertain(t *testing.T) {
 // only one candidate.
 func TestRetiredNamesakeKeepsHopUncertain(t *testing.T) {
 	db := setupTestDB(t)
-	if _, err := db.conn.Exec(`CREATE TABLE IF NOT EXISTS inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT)`); err != nil {
+	if _, err := db.conn.Exec(`CREATE TABLE IF NOT EXISTS inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT, last_seen TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`INSERT INTO inactive_nodes (public_key, role) VALUES ('40bb` + strings.Repeat("9", 60) + `', 'repeater')`,
-		`INSERT INTO inactive_nodes (public_key, role) VALUES ('6700` + strings.Repeat("8", 60) + `', 'companion')`,
+		`INSERT INTO inactive_nodes (public_key, role, last_seen) VALUES ('40bb` + strings.Repeat("9", 60) + `', 'repeater', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days'))`,
+		`INSERT INTO inactive_nodes (public_key, role, last_seen) VALUES ('6700` + strings.Repeat("8", 60) + `', 'companion', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days'))`,
 	} {
 		if _, err := db.conn.Exec(q); err != nil {
 			t.Fatal(err)
@@ -396,12 +396,12 @@ func TestRetiredNamesakeKeepsHopUncertain(t *testing.T) {
 // "retired namesake". That row must not take its certain relays away.
 func TestReturnedNodeIsNotItsOwnRetiredNamesake(t *testing.T) {
 	db := setupTestDB(t)
-	if _, err := db.conn.Exec(`CREATE TABLE IF NOT EXISTS inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT)`); err != nil {
+	if _, err := db.conn.Exec(`CREATE TABLE IF NOT EXISTS inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT, last_seen TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
 		`INSERT INTO nodes (public_key, role) VALUES ('` + chC + `', 'repeater')`,
-		`INSERT INTO inactive_nodes (public_key, role) VALUES ('` + strings.ToUpper(chC) + `', 'repeater')`,
+		`INSERT INTO inactive_nodes (public_key, role, last_seen) VALUES ('` + strings.ToUpper(chC) + `', 'repeater', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days'))`,
 	} {
 		if _, err := db.conn.Exec(q); err != nil {
 			t.Fatal(err)

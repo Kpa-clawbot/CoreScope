@@ -22,7 +22,7 @@
 // left behind is the remaining route. A hop prefix of 2 bytes or more that
 // matches more than one node, or that a retired repeater shares, also
 // attributes to nobody: under-attribute rather than credit the wrong node,
-// as resolvePathForObsColdLoad and uniqueHopPrefix do.
+// as resolvePathForObs and uniqueHopPrefix do.
 package main
 
 import (
