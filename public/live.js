@@ -957,7 +957,7 @@
     const entry = { ts: pkt._ts, pkt };
     if (!VCR.pastPage) VCR.buffer.push(entry);
     // Keep buffer capped at ~2000 — adjust playhead to avoid stale indices (#63)
-    if (VCR.buffer.length > 2000) {
+    if (!VCR.pastPage && VCR.buffer.length > 2000) {
       const trimCount = 500;
       VCR.buffer.splice(0, trimCount);
       if (VCR.playhead >= 0) {

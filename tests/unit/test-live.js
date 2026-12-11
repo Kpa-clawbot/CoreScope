@@ -890,6 +890,17 @@ console.log('\n=== live.js: replay pages ===');
     assert.strictEqual(t.VCR().replayTs, at + 60000);
   });
 
+  test('a live packet does not shorten a paused replay page', async () => {
+    const t = replayCtx(2500, 2500);
+    t.ctx.window._liveVcrRewind(2500.5 * 60000);
+    for (let i = 0; i < 20; i++) await t.settle();
+    await t.runTimers(30);
+    assert.strictEqual(t.VCR().buffer.length, 2500);
+    t.ctx.window._liveVcrTogglePause();
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 2500);
+  });
+
   test('a rewind that fails goes live and keeps the live packets', async () => {
     const t = replayCtx(25, 10);
     t.ctx.window._liveBufferPacket({ hash: 'kept', decoded: { payload: {} } });
