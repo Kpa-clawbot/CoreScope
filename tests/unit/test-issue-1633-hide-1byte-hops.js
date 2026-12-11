@@ -379,7 +379,11 @@ test('[r2 MAJOR] live.js packetInvolvesFilterNode: node-filter search is INDEPEN
 
   // Filter-node appears ONLY in a 1-byte hop.
   const pkt = { decoded: { path: { hops: ['ab'] }, payload: {} } };
-  const filterKeys = ['abcd1234567890ab'];
+  const key = 'abcd1234567890ab'.padEnd(64, '0');
+  vm.runInContext(fs.readFileSync('public/hop-resolver.js', 'utf8'), ctx);
+  ctx.HopResolver = ctx.window.HopResolver;
+  ctx.HopResolver.init([{ public_key: key, name: 'N', role: 'repeater' }]);
+  const filterKeys = [key];
 
   // Toggle OFF — must match (baseline).
   ctx.window.MC_setHide1ByteHops(false);

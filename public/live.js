@@ -47,6 +47,7 @@
   let nodeMarkers = {};
   let nodeData = {};
   let packetCount = 0;
+  const countedHashes = seenOnce(5000);
   let activeAnims = 0;
   // Totals for tests and perf checks: hop segments animated, and paths
   // skipped because MAX_CONCURRENT_ANIMS were already running.
@@ -84,6 +85,8 @@
   let nodeFilterKeys = (localStorage.getItem('live-node-filter') || '').split(',').map(s => s.trim()).filter(Boolean);
   let nodeFilterTotal = 0;
   let nodeFilterShown = 0;
+  const filterTotalHashes = seenOnce(5000);
+  const filterShownHashes = seenOnce(5000);
   // Region filter (#1045): observer_id → IATA code, populated from /api/observers
   let observerIataMap = {};
   let regionFilterChangeHandler = null;
@@ -172,6 +175,9 @@
     timelineScope: 3600000, // 1h default ms
     timelineTimestamps: [], // historical timestamps from DB for sparkline
     timelineFetchedScope: 0, // last fetched scope to avoid redundant fetches
+    replayTick: null,        // plays the next packet of the running replay
+    replayTs: null,          // time of the packet the replay is at
+    replayNext: null,        // { since, offset } of the replay page after the buffer
     replayGen: 0,            // generation counter — incremented on each replay/rewind to discard stale async results
   };
   // #1599 — drop live WS packets during a manual replay handoff without
@@ -452,7 +458,6 @@
 
   function vcrResumeLive() {
     stopReplay();
-    VCR.replayGen++; // invalidate any in-flight async chunk processing
     VCR.playhead = -1;
     VCR.speed = 1;
     VCR.missedCount = 0;
@@ -460,6 +465,8 @@
     VCR.dragPct = null;
     VCR.scrubTs = null;
     drawnPaths.clear();
+    if (VCR.replayNext) VCR.buffer = []; // the buffer held a page of the past
+    VCR.replayNext = null;
     vcrSetMode('LIVE');
     // Reload all nodes (no time filter)
     clearNodeMarkers();
@@ -480,8 +487,6 @@
   function vcrReplayFromTs(targetTs) {
     const fetchFrom = new Date(targetTs).toISOString();
     stopReplay();
-    VCR.replayGen++;
-    var gen = VCR.replayGen;
     vcrSetMode('REPLAY');
 
     // Refresh map nodes to match the replay time. Don't tear every dot down
@@ -493,27 +498,45 @@
     if (pathsLayer) pathsLayer.clearLayers();
     loadNodes(targetTs);
 
-    // Fetch packets from scrub point forward (ASC order, no limit clipping from the wrong end)
-    CSApi.fetch(`/api/packets?limit=10000&grouped=false&expand=observations&since=${encodeURIComponent(fetchFrom)}&order=asc`)
+    VCR.replayTs = targetTs;
+    VCR.replayNext = { since: fetchFrom, offset: 0 };
+    fetchReplayPage().then(function(count) {
+      if (count == null) return; // stale async result — user changed mode
+      VCR.scrubEnd = null;
+      if (count === 0) {
+        vcrSetMode('PAUSED');
+        return;
+      }
+      VCR.scrubTs = null;
+      VCR.dragPct = null;
+      startReplay();
+    }).catch(() => { vcrResumeLive(); });
+  }
+
+  // Loads the next page of the replay into the buffer, oldest packet first.
+  // Resolves to the number of packets, or null when the user moved on meanwhile.
+  const REPLAY_PAGE = 2000; // packets, about 16 MB with their observations
+  function fetchReplayPage() {
+    const gen = VCR.replayGen;
+    const next = VCR.replayNext;
+    return CSApi.fetch(`/api/packets?limit=${REPLAY_PAGE}&offset=${next.offset}&grouped=false&expand=observations&since=${encodeURIComponent(next.since)}&order=asc`)
       .then(r => r.json())
       .then(data => {
         const pkts = data.packets || [];
-        return expandToBufferEntriesAsync(pkts);
+        return expandToBufferEntriesAsync(pkts).then(function(entries) {
+          if (gen !== VCR.replayGen) return null;
+          next.offset += pkts.length;
+          if (pkts.length) {
+            VCR.buffer = entries;
+            VCR.playhead = 0;
+          }
+          return pkts.length;
+        });
       })
-      .then(function(replayEntries) {
-        if (gen !== VCR.replayGen) return; // stale async result — user changed mode
-        if (replayEntries.length === 0) {
-          vcrSetMode('PAUSED');
-          return;
-        }
-        VCR.buffer = replayEntries;
-        VCR.playhead = 0;
-        VCR.scrubEnd = null;
-        VCR.scrubTs = null;
-        VCR.dragPct = null;
-        startReplay();
-      })
-      .catch(() => { vcrResumeLive(); });
+      .catch(e => {
+        if (gen !== VCR.replayGen) return null;
+        throw e;
+      });
   }
 
   function showVCRPrompt(count) {
@@ -540,42 +563,19 @@
   }
 
   function vcrReplayMissed() {
-    const startIdx = VCR.buffer.length - VCR.missedCount;
-    VCR.playhead = Math.max(0, startIdx);
     VCR.missedCount = 0;
     VCR.speed = 2; // slightly fast
-    vcrSetMode('REPLAY');
-    startReplay();
+    vcrReplayFromTs(VCR.frozenNow || Date.now());
   }
 
   function vcrRewind(ms) {
-    stopReplay();
-    VCR.replayGen++;
-    var gen = VCR.replayGen;
-    // Fetch packets from DB for the time window
-    const now = Date.now();
-    const from = new Date(now - ms).toISOString();
-    CSApi.fetch(`/api/packets?limit=${window.LIVE_MAP_MAX_NODES}&grouped=false&expand=observations&since=${encodeURIComponent(from)}`)
-      .then(r => r.json())
-      .then(data => {
-        const pkts = (data.packets || []).reverse(); // oldest first
-        // Prepend to buffer (avoid duplicates by ID)
-        const existingIds = new Set(VCR.buffer.map(b => b.pkt.id).filter(Boolean));
-        const filtered = pkts.filter(p => !existingIds.has(p.id));
-        return expandToBufferEntriesAsync(filtered);
-      })
-      .then(function(newEntries) {
-        if (gen !== VCR.replayGen) return; // stale async result
-        VCR.buffer = [].concat(newEntries, VCR.buffer);
-        VCR.playhead = 0;
-        VCR.speed = 1;
-        vcrSetMode('REPLAY');
-        startReplay();
-        updateTimeline();
-      })
-      .catch(() => {});
+    VCR.speed = 1;
+    vcrReplayFromTs(Date.now() - ms);
   }
 
+  const REPLAY_LIVE_MS = 60000; // a replay this close to now goes live
+
+  // Plays the page in the buffer, then page after page up to now.
   function startReplay() {
     stopReplay();
     // Replay redraws packets the live map may have drawn moments ago.
@@ -599,14 +599,19 @@
     function tick() {
       if (VCR.mode !== 'REPLAY') return;
       if (groupIdx >= replayGroups.length) {
-        fetchNextReplayPage().then(hasMore => {
-          if (hasMore) vcrResumeLive();
+        VCR.replayTimer = null;
+        // Caught up, or nothing left: go live. Otherwise play the next page.
+        if (Date.now() - VCR.replayTs < REPLAY_LIVE_MS) { vcrResumeLive(); return; }
+        fetchReplayPage().then(function(count) {
+          if (count == null || VCR.mode !== 'REPLAY') return;
+          if (count) startReplay();
           else vcrResumeLive();
-        });
+        }).catch(() => { vcrResumeLive(); });
         return;
       }
       const group = replayGroups[groupIdx];
       renderPacketTree(group.packets);
+      VCR.replayTs = group.ts;
       updateVCRClock(group.ts);
       updateVCRLcd();
       VCR.playhead = Math.min(VCR.buffer.length, VCR.playhead + group.packets.length);
@@ -622,31 +627,13 @@
       }
       VCR.replayTimer = setTimeout(tick, delay);
     }
+    VCR.replayTick = tick;
     tick();
-  }
-
-  function fetchNextReplayPage() {
-    // Get timestamp of last packet in buffer to fetch the next page
-    const last = VCR.buffer[VCR.buffer.length - 1];
-    if (!last) return Promise.resolve(false);
-    var gen = VCR.replayGen;
-    const since = new Date(last.ts + 1).toISOString(); // +1ms to avoid dupe
-    return CSApi.fetch(`/api/packets?limit=10000&grouped=false&expand=observations&since=${encodeURIComponent(since)}&order=asc`)
-      .then(r => r.json())
-      .then(data => {
-        const pkts = data.packets || [];
-        if (pkts.length === 0) return false;
-        return expandToBufferEntriesAsync(pkts).then(function(newEntries) {
-          if (gen !== VCR.replayGen) return false; // stale
-          VCR.buffer = VCR.buffer.concat(newEntries);
-          return true;
-        });
-      })
-      .catch(() => false);
   }
 
   function stopReplay() {
     if (VCR.replayTimer) { clearTimeout(VCR.replayTimer); VCR.replayTimer = null; }
+    VCR.replayGen++; // a page still loading is no longer wanted
   }
 
   function buildClickablePathPopupHtml(typeName, color, hopNames, tsMs, hash) {
@@ -709,10 +696,10 @@
     VCR.speed = speeds[(idx + 1) % speeds.length];
     localStorage.setItem('live-vcr-speed', VCR.speed);
     updateVCRUI();
-    // If replaying, restart with new speed
+    // If replaying, go on from the same packet at the new speed
     if (VCR.mode === 'REPLAY' && VCR.replayTimer) {
       stopReplay();
-      startReplay();
+      VCR.replayTick();
     }
   }
 
@@ -968,6 +955,16 @@
   if (typeof window !== 'undefined') window._live_packetTimestamp = packetTimestamp;
 
   function bufferPacket(pkt) {
+    // The counters follow what the mesh sends, also while paused or replaying.
+    const isNewPacket = countedHashes.first(pkt.hash);
+    if (isNewPacket) {
+      packetCount++;
+      pktTimestamps.push(Date.now());
+      const countEl = document.getElementById('livePktCount');
+      if (countEl) countEl.textContent = packetCount;
+    }
+    // A replay plays its own pages and fetches what came in meanwhile.
+    if (VCR.mode === 'REPLAY') return;
     pkt._ts = packetTimestamp(pkt);
     const entry = { ts: pkt._ts, pkt };
     VCR.buffer.push(entry);
@@ -1008,11 +1005,10 @@
       }
       updateTimeline();
     } else if (VCR.mode === 'PAUSED') {
-      VCR.missedCount++;
+      if (isNewPacket) VCR.missedCount++;
       updateVCRUI();
       updateTimeline();
     }
-    // In REPLAY mode, new packets just go to buffer, will be reached when playhead catches up
   }
 
   // === Timeline ===
@@ -1109,36 +1105,6 @@
     }
     playheadEl.style.left = Math.max(0, Math.min(cw - 2, x)) + 'px';
   }
-
-  function handleTimelineClick(e) {
-    const canvas = document.getElementById('vcrTimeline');
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const pct = x / rect.width;
-    const now = Date.now();
-    const targetTs = now - VCR.timelineScope + pct * VCR.timelineScope;
-
-    // Find closest buffer entry
-    let closest = 0;
-    let minDist = Infinity;
-    VCR.buffer.forEach((entry, i) => {
-      const dist = Math.abs(entry.ts - targetTs);
-      if (dist < minDist) { minDist = dist; closest = i; }
-    });
-
-    // If click is before our buffer, fetch from DB
-    if (VCR.buffer.length === 0 || targetTs < VCR.buffer[0].ts - 5000) {
-      vcrRewind(now - targetTs);
-      return;
-    }
-
-    stopReplay();
-    VCR.playhead = closest;
-    vcrSetMode('REPLAY');
-    startReplay();
-  }
-
 
   /** Restore persisted state and attach listeners for the eight persisted
    * live-view toggles: heat, inferred hops, realistic, colour-by-hash,
@@ -1283,7 +1249,7 @@
           </div>
           <div class="live-header-critical" data-live-header-critical>
             <span class="live-beacon" aria-label="WebSocket connection beacon"></span>
-            <div class="live-stat-pill live-stat-pill--critical"><span id="livePktCount">0</span> pkts</div>
+            <div class="live-stat-pill live-stat-pill--critical" title="Packets received since you opened this page, each counted once"><span id="livePktCount">0</span> pkts</div>
           </div>
           <!-- #1234: stats row promoted to a direct child of .live-header so
                the counters are always visible inline on mobile (single-row
@@ -1292,7 +1258,7 @@
           <div class="live-stats-row" data-live-stats-row>
             <div class="live-stat-pill"><span id="liveNodeCount">0</span> nodes</div>
             <div class="live-stat-pill anim-pill"><span id="liveAnimCount">0</span> active</div>
-            <div class="live-stat-pill rate-pill"><span id="livePktRate">0</span>/min</div>
+            <div class="live-stat-pill rate-pill" title="Packets in the last minute, each counted once"><span id="livePktRate">0</span>/min</div>
           </div>
           <button class="live-header-toggle" data-live-header-toggle id="liveHeaderToggle"
                   aria-expanded="false" aria-controls="liveHeaderBody"
@@ -2317,7 +2283,7 @@
     // === VCR event listeners ===
     document.getElementById('vcrPauseBtn').addEventListener('click', () => {
       if (VCR.mode === 'PAUSED') vcrUnpause();
-      else if (VCR.mode === 'REPLAY') { stopReplay(); vcrSetMode('PAUSED'); }
+      else if (VCR.mode === 'REPLAY') { stopReplay(); VCR.scrubTs = VCR.replayTs; vcrSetMode('PAUSED'); }
       else vcrPause();
     });
     document.getElementById('vcrLiveBtn').addEventListener('click', vcrResumeLive);
@@ -2807,61 +2773,74 @@
     return favs.filter(Boolean);
   }
 
-  function packetInvolvesFavorite(pkt) {
-    const favs = getFavoritePubkeys();
-    if (favs.length === 0) return false;
-    const decoded = pkt.decoded || {};
-    const payload = decoded.payload || {};
-    const hops = decoded.path?.hops || [];
+  // The hex hops of one observation: its own path, else the decoded one.
+  function packetHops(pkt) {
+    if (pkt.path_json) return getParsedPath(pkt);
+    return ((pkt.decoded && pkt.decoded.path && pkt.decoded.path.hops) || [])
+      .map(function(h) { return String(h.id || h.public_key || h); });
+  }
 
-    // Full pubkeys: sender
-    if (payload.pubKey && favs.some(f => f === payload.pubKey)) return true;
+  // The hops of one observation, with a node where that is certain. The
+  // "hide 1-byte hops" display preference has no say here (#1689).
+  function packetHopEntries(pkt) {
+    const payload = (pkt.decoded && pkt.decoded.payload) || {};
+    const hops = packetHops(pkt);
+    if (!window.HopResolver) return hops.map(function(hop) { return { hop: hop, pubkey: null, name: null }; });
+    return HopResolver.resolvePath(hops, {
+      resolvedPath: window.getResolvedPath ? getResolvedPath(pkt) : null,
+      from: payload.pubKey, allowRevisit: payload.type === 'TRACE',
+    });
+  }
+
+  function packetInvolvesFavorite(pkt) {
+    const favs = new Set(getFavoritePubkeys().map(f => f.toLowerCase()));
+    if (favs.size === 0) return false;
+    const payload = (pkt.decoded && pkt.decoded.payload) || {};
+    if (payload.pubKey && favs.has(payload.pubKey.toLowerCase())) return true;
 
     // Observer: may be name or pubkey
     const obs = pkt.observer_name || pkt.observer || '';
     if (obs) {
-      if (favs.some(f => f === obs)) return true;
+      if (favs.has(obs.toLowerCase())) return true;
       for (const nd of Object.values(nodeData)) {
-        if ((nd.name === obs || nd.public_key === obs) && favs.some(f => f === nd.public_key)) return true;
+        if ((nd.name === obs || nd.public_key === obs) && favs.has(nd.public_key.toLowerCase())) return true;
       }
     }
-
-    // Hops are truncated hex prefixes — match by prefix in either direction
-    for (const hop of hops) {
-      const h = (hop.id || hop.public_key || hop).toString().toLowerCase();
-      if (favs.some(f => f.toLowerCase().startsWith(h) || h.startsWith(f.toLowerCase()))) return true;
-    }
-
-    return false;
+    return packetHopEntries(pkt).some(e => e.pubkey && !e.unreliable && favs.has(e.pubkey.toLowerCase()));
   }
 
   function isNodeFavorited(pubkey) {
     return getFavoritePubkeys().some(f => f === pubkey);
   }
 
+  // Whether a packet was sent or relayed by a node of the filter. A picked node
+  // is a full pubkey and needs a hop that can only be that node. Typed text is
+  // a search: part of a name, the start of a pubkey, or the start of a raw hop.
   function packetInvolvesFilterNode(pkt, filterKeys) {
     if (!filterKeys.length) return true;
-    // #1689 r2 MAJOR: node-filter search semantics MUST be independent of
-    // the customizer's hide-1-byte-hops display preference. Letting the
-    // display toggle change search results silently fails the principle
-    // of least astonishment (operator searches for a node, hides 1-byte
-    // hops for chart readability, suddenly matches disappear). Chip
-    // rendering filters hops separately via MC_filterPathHops at the
-    // render boundary — see feedHops below.
-    const hops = (pkt.decoded?.path?.hops) || [];
-    for (const hop of hops) {
-      const h = (hop.id || hop.public_key || hop).toString().toLowerCase();
-      if (filterKeys.some(f => f.toLowerCase().startsWith(h) || h.startsWith(f.toLowerCase()))) return true;
-    }
-    return false;
+    const payload = (pkt.decoded && pkt.decoded.payload) || {};
+    const nodes = packetHopEntries(pkt).map(e => e.unreliable ? { hop: e.hop } : e);
+    if (payload.pubKey) nodes.push({ pubkey: payload.pubKey, name: payload.name });
+    return filterKeys.some(function(key) {
+      const k = key.toLowerCase();
+      const full = /^[0-9a-f]{64}$/.test(k);
+      return nodes.some(function(n) {
+        const pk = (n.pubkey || '').toLowerCase();
+        if (full) return pk === k;
+        return pk.startsWith(k) || (n.hop || '').toLowerCase().startsWith(k) || (n.name || '').toLowerCase().includes(k);
+      });
+    });
   }
 
   function setNodeFilter(keys) {
     nodeFilterKeys = keys;
     nodeFilterTotal = 0;
     nodeFilterShown = 0;
+    filterTotalHashes.clear();
+    filterShownHashes.clear();
     localStorage.setItem('live-node-filter', keys.join(','));
     updateNodeFilterUI();
+    rebuildFeedList();
   }
 
   function updateNodeFilterUI() {
@@ -2912,6 +2891,8 @@
     // Aggregate VCR buffer by hash, then create one feed item per unique hash
     const byHash = new Map();
     for (const entry of VCR.buffer) {
+      // A replay has its whole page in the buffer, also what is still to come.
+      if (VCR.replayNext && entry.ts > VCR.replayTs) continue;
       const pkt = entry.pkt;
       const hash = pkt.hash;
       if (hash && byHash.has(hash)) {
@@ -2925,10 +2906,15 @@
     }
 
     // Sort by latest timestamp desc, take top 25
-    const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs).slice(0, 25);
+    const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs);
 
+    let rows = 0;
     for (const group of sorted) {
+      if (rows === FEED_MAX_ITEMS) break;
       if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
+      if (showOnlyFavorites && !group.packets.some(packetInvolvesFavorite)) continue;
+      if (!group.packets.some(p => packetInvolvesFilterNode(p, nodeFilterKeys))) continue;
+      rows++;
       const pkt = Object.assign({}, group.latestPkt, { observation_count: group.count });
       const decoded = pkt.decoded || {};
       const header = decoded.header || {};
@@ -3211,6 +3197,8 @@
   window._liveSetNodeFilter = setNodeFilter;
   window._liveFormatLiveTimestampHtml = formatLiveTimestampHtml;
   window._liveResolveHopPositions = resolveHopPositions;
+  window._liveSplitAtGaps = splitAtGaps;
+  window._liveSeenOnce = seenOnce;
   window._liveCreateDrawnPathIndex = createDrawnPathIndex;
   window._liveClaimSegments = claimSegments;
   window._liveClaimNode = claimNode;
@@ -3220,6 +3208,7 @@
   window._liveSpeedLabel = speedLabel;
   window._liveVcrPause = vcrPause;
   window._liveVcrResumeLive = vcrResumeLive;
+  window._liveVcrRewind = vcrRewind;
   window._liveVcrSetMode = vcrSetMode;
   // #1207 test seams: expose production feed mutators so E2E can exercise
   // the real eviction guard / placeholder re-add path (not a test-local copy).
@@ -3231,6 +3220,7 @@
   // PR #1490 test seams: Expose internal state for Playwright assertions
   window._liveDrawAnimatedLine = drawAnimatedLine;
   window._liveTestSeams = {
+    setShowGhostHops: (v) => { showGhostHops = v; },
     getAnimCount: () => activeAnimations.length,
     isAnimating: () => isAnimating,
     getPathCount: () => (typeof recentPaths !== 'undefined' ? recentPaths.length : 0),
@@ -3327,6 +3317,22 @@
     return false;
   }
 
+  // Remembers the last max packet hashes: first(hash) is true once per packet,
+  // however many observers report it. Without a hash every call is a packet.
+  function seenOnce(max) {
+    const seen = new Set(); // insertion order, oldest first
+    return {
+      first(hash) {
+        if (!hash) return true;
+        if (seen.has(hash)) return false;
+        seen.add(hash);
+        if (seen.size > max) seen.delete(seen.values().next().value);
+        return true;
+      },
+      clear: () => seen.clear(),
+    };
+  }
+
   // === UNIFIED PACKET RENDERER ===
   // ONE function for all rendering: WS arrival, DB load, replay button, VCR playback.
   // Takes an array of observations (same hash) and renders the complete path tree.
@@ -3345,21 +3351,14 @@
     const color = TYPE_COLORS[typeName] || '#6b7280';
     const obsCount = packets.length;
 
-    // --- Counters ---
-    if (!isReplay) {
-      packetCount += obsCount;
-      pktTimestamps.push(Date.now());
-      const _el = document.getElementById('livePktCount'); if (_el) _el.textContent = packetCount;
-    }
-
     // --- Favorites filter ---
     if (showOnlyFavorites && !packets.some(function(p) { return packetInvolvesFavorite(p); })) return;
 
     // --- Node filter ---
     if (nodeFilterKeys.length) {
-      nodeFilterTotal++;
+      if (filterTotalHashes.first(first.hash)) nodeFilterTotal++;
       if (!packets.some(function(p) { return packetInvolvesFilterNode(p, nodeFilterKeys); })) return;
-      nodeFilterShown++;
+      if (filterShownHashes.first(first.hash)) nodeFilterShown++;
       updateNodeFilterUI();
     }
 
@@ -3456,6 +3455,12 @@
     // Prefer path_json (per-observer unique path) over decoded.path.hops (same for all)
     var allPaths = [];
     var seenPathKeys = new Set();
+    function addPaths(positions, raw) {
+      splitAtGaps(positions).forEach(function(run) {
+        if (run.length >= 2) allPaths.push({ hopPositions: run, raw: raw });
+        else pulseOnce(run[0]);
+      });
+    }
     for (var qi = 0; qi < packets.length; qi++) {
       var qpkt = packets[qi];
       var qd = qpkt.decoded || {};
@@ -3470,22 +3475,14 @@
       if (seenPathKeys.has(pathKey)) continue;
       seenPathKeys.add(pathKey);
       var hopPositions = resolveHopPositions(hops, qp, window.getResolvedPath ? getResolvedPath(qpkt) : null);
-      if (hopPositions.length >= 2) {
-        allPaths.push({ hopPositions: hopPositions, raw: qpkt.raw || first.raw });
-      } else if (hopPositions.length === 1) {
-        pulseOnce(hopPositions[0]);
-      }
+      addPaths(hopPositions, qpkt.raw || first.raw);
     }
 
     // If no multi-hop paths found, try the decoded path as fallback
     if (allPaths.length === 0) {
       var fallbackHops = decoded.path?.hops || [];
       var fallbackPositions = resolveHopPositions(fallbackHops, payload);
-      if (fallbackPositions.length >= 2) {
-        allPaths.push({ hopPositions: fallbackPositions, raw: first.raw });
-      } else if (fallbackPositions.length === 1) {
-        pulseOnce(fallbackPositions[0]);
-      }
+      addPaths(fallbackPositions, first.raw);
     }
 
     // --- Animate all unique paths simultaneously ---
@@ -3505,9 +3502,9 @@
       firstPathDone = true;
       // For TRACE packets, split at hopsCompleted: solid for completed, dashed for remaining
       var hopsCompleted = decoded.path && decoded.path.hopsCompleted;
-      if (typeName === 'TRACE' && hopsCompleted != null && hopsCompleted < allPaths[ai].hopPositions.length) {
-        var completedPositions = allPaths[ai].hopPositions.slice(0, hopsCompleted + 1);
-        var remainingPositions = allPaths[ai].hopPositions.slice(hopsCompleted);
+      if (typeName === 'TRACE' && hopsCompleted != null) {
+        var completedPositions = allPaths[ai].hopPositions.filter(function(hp) { return hp.at <= hopsCompleted; });
+        var remainingPositions = allPaths[ai].hopPositions.filter(function(hp) { return hp.at >= hopsCompleted; });
         if (completedPositions.length >= 2) {
           animatePath(completedPositions, typeName, color, allPaths[ai].raw, onHop, pktMeta, drawn);
         } else if (completedPositions.length === 1) {
@@ -3565,7 +3562,7 @@
     const entries = window.HopResolver ? HopResolver.resolvePath(hops, {
       resolvedPath: resolvedPath, from: payload.pubKey, allowRevisit: payload.type === 'TRACE',
     }) : [];
-    const raw = hops.map((hop, i) => {
+    let raw = hops.map((hop, i) => {
       const e = entries[i];
       if (e && e.pubkey && !e.unreliable) {
         const node = nodeData[e.pubkey];
@@ -3584,6 +3581,9 @@
         raw.unshift({ key: payload.pubKey, pos: [payload.lat, payload.lon], name: payload.name || payload.pubKey.slice(0, 8), known: true });
       }
     }
+
+    // Place in the path: where it skips, a hop without a position is missing.
+    raw = raw.map((h, i) => Object.assign(h, { at: i }));
 
     if (!showGhostHops) return raw.filter(h => h.known);
 
@@ -3606,6 +3606,17 @@
       }
     }
     return raw.filter(h => h.pos != null);
+  }
+
+  // Cuts a path where a hop is missing, so no line joins two nodes that did not
+  // hear each other.
+  function splitAtGaps(hopPositions) {
+    const runs = [];
+    hopPositions.forEach(function(hp, i) {
+      if (i && hp.at === hopPositions[i - 1].at + 1) runs[runs.length - 1].push(hp);
+      else runs.push([hp]);
+    });
+    return runs;
   }
 
   // drawn: the packet's drawnPaths record, or null to animate everything.
@@ -4531,8 +4542,6 @@
     const feedPanel = document.getElementById('liveFeed');
     const feed = feedPanel ? feedPanel.querySelector('.panel-content') : null;
     if (!feed) return;
-    if (showOnlyFavorites && !packetInvolvesFavorite(pkt)) return;
-
     const hash = pkt.hash;
     const incomingObs = pkt.observation_count || 1;
 
@@ -4766,10 +4775,11 @@
     activeNodeDetailKey = null;
     recentPaths = [];
     packetCount = 0; activeAnims = 0;
+    countedHashes.clear();
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     drawnPaths.clear();
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayNext = null;
   }
 
   let _themeRefreshHandler = null;
