@@ -2503,7 +2503,11 @@ func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusInternalServerError, "Distance analytics unavailable: initial packet load failed")
 			return
 		}
-		writeJSON(w, s.store.GetAnalyticsDistance(region, area))
+		data := s.store.GetAnalyticsDistance(region, area)
+		if s.subpathFilterActive() {
+			data = s.withoutHiddenLinks(data)
+		}
+		writeJSON(w, data)
 		return
 	}
 	writeJSON(w, newDistanceTally(nil, nil).response())
@@ -3803,8 +3807,24 @@ func (s *Server) keepVisibleEntries(list []map[string]interface{}, pubkeyKey, na
 	return kept
 }
 
-// subpathFilterActive reports whether Route Patterns and topology responses
-// need the nodeBlacklist / hiddenNamePrefixes filter.
+// withoutHiddenLinks returns a copy of data, the store's cached response,
+// without the links and paths that show a blacklisted or hidden-prefix node.
+func (s *Server) withoutHiddenLinks(data *DistanceAnalyticsResponse) *DistanceAnalyticsResponse {
+	hidden := func(pubkey, name string) bool { return s.cfg.IsBlacklisted(pubkey) || s.cfg.IsNameHidden(name) }
+	out := *data
+	out.TopHops = slices.DeleteFunc(slices.Clone(data.TopHops), func(h DistanceHop) bool {
+		return hidden(h.FromPk, h.FromName) || hidden(h.ToPk, h.ToName)
+	})
+	out.TopPaths = slices.DeleteFunc(slices.Clone(data.TopPaths), func(p DistancePath) bool {
+		return slices.ContainsFunc(p.Hops, func(h DistancePathHop) bool {
+			return hidden(h.FromPk, h.FromName) || hidden(h.ToPk, h.ToName)
+		})
+	})
+	return &out
+}
+
+// subpathFilterActive reports whether Route Patterns, topology and distance
+// responses need the nodeBlacklist / hiddenNamePrefixes filter.
 func (s *Server) subpathFilterActive() bool {
 	return s.cfg != nil && (len(s.cfg.NodeBlacklist) > 0 || len(s.cfg.HiddenNamePrefixes) > 0)
 }

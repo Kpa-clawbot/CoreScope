@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -174,5 +176,34 @@ func BenchmarkDistance(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// A blacklisted or hidden node is in no list; the cached response keeps it.
+func TestDistanceHidesBlacklistedAndHiddenNodes(t *testing.T) {
+	store := distStore(t, [][3]interface{}{
+		{1, 2, `["0735","99aa"]`}, {1, 2, `["0735","cc33"]`}, {1, 2, `["99aa","0735","cc33"]`},
+	})
+	for _, tc := range []struct {
+		cfg  *Config
+		want string
+	}{
+		{&Config{}, "AQUA-GAMMA x2, AQUA-BETA x2"},
+		{&Config{NodeBlacklist: []string{"99aabb001122334455667788"}}, "AQUA-GAMMA x2"},
+		{&Config{HiddenNamePrefixes: []string{"GAM"}}, "AQUA-BETA x2"},
+		{&Config{}, "AQUA-GAMMA x2, AQUA-BETA x2"},
+	} {
+		w := httptest.NewRecorder()
+		(&Server{store: store, cfg: tc.cfg}).handleAnalyticsDistance(w, httptest.NewRequest("GET", "/api/analytics/distance", nil))
+		var d DistanceAnalyticsResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.ReplaceAll(strings.ReplaceAll(linkNames(&d), "GAMMA-AQUA", "AQUA-GAMMA"), "BETA-AQUA", "AQUA-BETA"); got != tc.want {
+			t.Errorf("links %s, want %s", got, tc.want)
+		}
+		if want := strings.Count(tc.want, ",")*2 + 1; len(d.TopPaths) != want {
+			t.Errorf("%d paths, want %d with links %s", len(d.TopPaths), want, tc.want)
+		}
 	}
 }
