@@ -561,16 +561,6 @@ test('#1784: map.js references MC_pathBelowTrust for trust-gated route display',
     'map.js must remove a previous trust message before evaluating the next route');
 });
 
-test('#1784: analytics.js references MC_meetsPathTrust for subpath filtering', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'public/analytics.js'), 'utf8');
-  assert.ok(src.indexOf('MC_meetsPathTrust') !== -1,
-    'analytics.js must call MC_meetsPathTrust to filter subpaths by trust');
-  assert.ok(src.indexOf('MC_getPathTrustThreshold') !== -1,
-    'analytics.js must read the trust threshold');
-  assert.ok(src.indexOf('trust threshold') !== -1,
-    'analytics.js must mention trust threshold in filter messages');
-});
-
 test('#1784: route-view.js references MC_meetsPathTrust for speculative annotation', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'public/route-view.js'), 'utf8');
   assert.ok(src.indexOf('MC_meetsPathTrust') !== -1,

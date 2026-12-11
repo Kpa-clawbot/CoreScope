@@ -2598,7 +2598,11 @@ Subpath frequency analysis.
 | `minLen` | number | `2`     | Minimum subpath length (≥2)            |
 | `maxLen` | number | `8`     | Maximum subpath length                 |
 | `limit`  | number | `100`   | Max results                            |
-| `region` | string | —       | Comma-separated IATA codes             |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
+| `window` | string | —       | `1h`, `24h`, `3d`, `7d` or `30d`; or `from` / `to` (RFC 3339) |
+
+Counts flood paths of which every hop names one known relay. A path with an
+uncertain hop is left out as a whole and counted in `uncertainPaths`.
 
 ### Response `200`
 
@@ -2607,13 +2611,14 @@ Subpath frequency analysis.
   "subpaths": [
     {
       "path":    string,        // "Node A → Node B → Node C"
-      "rawHops": [string],      // ["aa", "bb", "cc"]
+      "rawHops": [string],      // ["aa", "bb", "cc"], the longest prefix seen of each node
       "count":   number,
       "hops":    number,        // length of subpath
       "pct":     number         // percentage of totalPaths (0–100)
     }
   ],
-  "totalPaths": number
+  "totalPaths": number,         // counted paths with 2+ hops
+  "uncertainPaths": number      // paths with 2+ hops left out
 }
 ```
 
@@ -2621,13 +2626,16 @@ Subpath frequency analysis.
 
 ## GET /api/analytics/subpath-detail
 
-Detailed stats for a specific subpath.
+Detailed stats for a specific subpath, over the paths `/api/analytics/subpaths`
+counts for the same `region` and `window`: those that pass the same nodes in
+that order, whatever hash size they were sent with.
 
 ### Query Parameters
 
 | Param  | Type   | Required | Description                         |
 |--------|--------|----------|-------------------------------------|
 | `hops` | string | yes      | Comma-separated raw hex hop prefixes |
+| `region`, `window`, `from`, `to` | string | no | As for `/api/analytics/subpaths` |
 
 ### Response `200`
 

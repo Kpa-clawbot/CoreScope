@@ -914,8 +914,9 @@ type SubpathResp struct {
 }
 
 type SubpathsResponse struct {
-	Subpaths   []SubpathResp `json:"subpaths"`
-	TotalPaths int           `json:"totalPaths"`
+	Subpaths       []SubpathResp `json:"subpaths"`
+	TotalPaths     int           `json:"totalPaths"`
+	UncertainPaths int           `json:"uncertainPaths"`
 }
 
 type SubpathNode struct {

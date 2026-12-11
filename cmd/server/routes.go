@@ -2680,7 +2680,7 @@ func (s *Server) handleAnalyticsSubpathDetail(w http.ResponseWriter, r *http.Req
 			writeIndexLoading503(w)
 			return
 		}
-		detail := s.store.GetSubpathDetail(rawHops)
+		detail := s.store.GetSubpathDetail(rawHops, r.URL.Query().Get("region"), ParseTimeWindow(r))
 		// #2184: the raw hops are prefixes, so the check above only catches a
 		// full key. Check the nodes the store resolved them to instead.
 		if s.subpathFilterActive() {

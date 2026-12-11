@@ -255,7 +255,7 @@ The live feed page has its **own independent implementation** that doesn't use `
 | **All candidates lack GPS** | `disambiguateHops()`: name from `prefixIdxName` (first indexed), no position. `HopResolver`: first candidate wins |
 | **Ambiguous after both passes** | First candidate in list wins (effectively random without position data) |
 | **Mixed hash sizes in same path** | Each hop is whatever length the decoder extracted. Prefix index handles variable lengths (indexed at 1, 2, 3 byte prefixes) |
-| **Self-loops in subpaths** | Same prefix appearing twice likely means a collision, not an actual loop. Analytics UI flags these with 🔄 and offers "hide collisions" checkbox |
+| **Self-loops in subpaths** | Same prefix appearing twice likely means a collision, not an actual loop. Route Patterns leaves such a path out, like every path with an uncertain hop |
 | **Unknown observers** | Regional filtering falls back to no filtering; all candidates considered |
 | **0,0 coordinates** | Explicitly excluded everywhere (`!(lat === 0 && lon === 0)`) |
 

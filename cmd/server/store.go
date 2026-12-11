@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"hash/maphash"
 	"log"
 	"maps"
 	"math"
@@ -4571,129 +4570,231 @@ func txGetParsedPath(tx *StoreTx) []string {
 // subpathMaxLen is the longest run of hops counted as a subpath.
 const subpathMaxLen = 8
 
-// subpathTally counts one named subpath while subpaths are counted. It
-// holds no pointers, so the counting map is not scanned by the GC: the run
-// it names is found again through the first transmission that had it.
-type subpathTally struct {
-	count int32
-	tx    int32  // index in s.packets of the first transmission with the run
-	start uint16 // the run's first hop in that transmission's path
-	n     uint16 // the run's length in hops
+// pathScope is the part of the store a path statistic looks at. regionObs
+// nil means every observer.
+type pathScope struct {
+	regionObs map[string]bool
+	window    TimeWindow
 }
 
-// topNamedSubpaths returns, per group, the top g.Limit subpaths of the
-// stored paths keyed by resolved name, for rankSubpaths to format, and the
-// number of paths with at least two hops. It counts
-// every run of 2 to subpathMaxLen hops, once per occurrence; a run counts in
-// every group whose length range holds it. Callers hold s.mu.RLock.
-//
-// Runs are tallied under a 64-bit hash of their resolved name, built in a
-// reused buffer, so counting allocates only the maps; names and raw hops are
-// built for the ranked entries alone. Two names sharing a hash would merge,
-// about a 1 in 10^7 chance for a few million names.
-func (s *PacketStore) topNamedSubpaths(groups []subpathGroup, resolveHop func(string) string) ([]map[string]*subpathAccum, int) {
-	tallies, totalPaths := s.tallyNamedSubpaths(groups, resolveHop)
-	perGroup := make([]map[string]*subpathAccum, len(groups))
-	var named []string
-	for i, g := range groups {
-		top := topSubpathTallies(tallies, g, g.Limit)
-		perGroup[i] = make(map[string]*subpathAccum, len(top))
-		for _, t := range top {
-			hops := txGetParsedPath(s.packets[t.tx])[t.start : t.start+t.n]
-			named = named[:0]
-			raw := make([]string, len(hops))
-			for j, h := range hops {
-				raw[j] = strings.ToLower(h)
-				named = append(named, resolveHop(raw[j]))
-			}
-			perGroup[i][string(appendNamedSubpath(nil, named))] = &subpathAccum{count: int(t.count), raw: strings.Join(raw, ",")}
+// newPathScope resolves region to its observers; it may query SQLite, so call
+// it before taking s.mu (#2146). A region without observers received nothing.
+func (s *PacketStore) newPathScope(region string, window TimeWindow) pathScope {
+	sc := pathScope{window: window}
+	if region != "" {
+		if sc.regionObs = s.resolveRegionObservers(region); sc.regionObs == nil {
+			sc.regionObs = map[string]bool{}
 		}
 	}
-	return perGroup, totalPaths
+	return sc
 }
 
-// tallyNamedSubpaths counts the runs of hops whose lengths any group asks
-// for, keyed by a hash of their resolved name (see topNamedSubpaths), and
-// returns the tallies with the number of paths of at least two hops. A name's
-// length is fixed, so one map serves every group.
-func (s *PacketStore) tallyNamedSubpaths(groups []subpathGroup, resolveHop func(string) string) (map[uint64]subpathTally, int) {
-	seed := maphash.MakeSeed()
+// receivedPath is the path of one transmission as one observer received it.
+type receivedPath struct {
+	hops      []string
+	observer  string
+	snr, rssi *float64
+}
+
+// path returns the path tx counts with: the longest one received within the
+// scope. Another region's observer may hold a longer path of the same packet,
+// over relays this region never heard. ok is false when tx is outside the
+// scope or its path lists no relays that transmitted: a direct route is the
+// remaining route and TRACE path bytes are SNR values. Callers hold s.mu.RLock.
+func (sc pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
+	if tx.RouteType == nil || tx.PayloadType == nil ||
+		!packetpath.PathHopsTransmitted(*tx.RouteType, byte(*tx.PayloadType)) ||
+		!sc.window.Includes(tx.FirstSeen) {
+		return p, false
+	}
+	if sc.regionObs == nil {
+		return receivedPath{txGetParsedPath(tx), tx.ObserverName, tx.SNR, tx.RSSI}, true
+	}
+	var best *StoreObs
+	bestLen := 0
+	for _, obs := range tx.Observations {
+		if !sc.regionObs[obs.ObserverID] {
+			continue
+		}
+		if l := pathLen(obs.PathJSON); best == nil || l > bestLen {
+			best, bestLen = obs, l
+		}
+	}
+	if best == nil {
+		return p, false
+	}
+	p = receivedPath{observer: best.ObserverName, snr: best.SNR, rssi: best.RSSI}
+	if best.PathJSON == tx.PathJSON {
+		p.hops = txGetParsedPath(tx)
+	} else {
+		p.hops = parsePathJSON(best.PathJSON)
+	}
+	return p, true
+}
+
+// routeNode is a node certainly named by a hop, with the longest prefix a
+// counted path named it by.
+type routeNode struct {
+	*nodeInfo
+	prefix string
+}
+
+// label is the node's name, or the hop prefix when it has none.
+func (n routeNode) label() string {
+	if n.Name == "" {
+		return n.prefix
+	}
+	return n.Name
+}
+
+// routeNodes numbers the nodes named by the paths of one request, so a route
+// is compared and counted by node and not by name or by hash size.
+type routeNodes struct {
+	pm    *prefixMap
+	byHop map[string]uint16 // hop as received -> number, 0 when uncertain
+	byPK  map[string]uint16
+	nodes []routeNode // nodes[0] is unused: number 0 is no node
+}
+
+func newRouteNodes(pm *prefixMap) *routeNodes {
+	return &routeNodes{pm: pm, byHop: map[string]uint16{}, byPK: map[string]uint16{}, nodes: make([]routeNode, 1)}
+}
+
+// number returns the number of the node hop certainly names, 0 if none.
+func (r *routeNodes) number(hop string) uint16 {
+	if n, ok := r.byHop[hop]; ok {
+		return n
+	}
+	var n uint16
+	if info := certainHopNode(hop, r.pm); info != nil && len(r.nodes) <= math.MaxUint16 {
+		var known bool
+		if n, known = r.byPK[info.PublicKey]; !known {
+			n = uint16(len(r.nodes))
+			r.byPK[info.PublicKey] = n
+			r.nodes = append(r.nodes, routeNode{nodeInfo: info})
+		}
+	}
+	r.byHop[hop] = n
+	return n
+}
+
+// route appends the node numbers of a whole path to buf. ok is false when one
+// hop is uncertain, or when the path revisits a node or the sender of its
+// advert (the one-visit rule of packetpath.ResolveHops): such a path names
+// nobody, because crediting the rest of it would still rest on a guess.
+func (r *routeNodes) route(buf []uint16, hops []string, from string) (route []uint16, ok bool) {
+	for _, h := range hops {
+		n := r.number(h)
+		if n == 0 || slices.Contains(buf, n) || strings.EqualFold(r.nodes[n].PublicKey, from) {
+			return buf, false
+		}
+		buf = append(buf, n)
+	}
+	for i, n := range buf {
+		if len(hops[i]) > len(r.nodes[n].prefix) {
+			r.nodes[n].prefix = hops[i]
+		}
+	}
+	return buf, true
+}
+
+// labels joins the names of a route.
+func (r *routeNodes) labels(route []uint16) string {
+	names := make([]string, len(route))
+	for i, n := range route {
+		names[i] = r.nodes[n].label()
+	}
+	return strings.Join(names, " → ")
+}
+
+// routeKey is a route of up to subpathMaxLen node numbers, 0-padded. It holds
+// no pointers, so the counting map is not scanned by the GC.
+type routeKey [subpathMaxLen]uint16
+
+func (k routeKey) route() []uint16 {
+	if n := slices.Index(k[:], 0); n >= 0 {
+		return k[:n]
+	}
+	return k[:]
+}
+
+// routeTally is one counted route.
+type routeTally struct {
+	key   routeKey
+	count int32
+}
+
+// before orders tallies by count, and by first appearance where that ties, so
+// equal counts keep their place between requests.
+func (t routeTally) before(o routeTally) bool {
+	if t.count != o.count {
+		return t.count > o.count
+	}
+	return slices.Compare(t.key[:], o.key[:]) < 0
+}
+
+// tallyRoutes counts every run of hops whose length any group asks for, with
+// the number of paths of two or more hops that were counted and that were
+// left out for an uncertain hop. Callers hold s.mu.RLock.
+func (s *PacketStore) tallyRoutes(sc pathScope, groups []subpathGroup, nodes *routeNodes) (tallies map[routeKey]int32, counted, uncertain int) {
 	minL, maxL := subpathMaxLen+1, 0
 	for _, g := range groups {
 		minL, maxL = min(minL, max(2, g.MinLen)), max(maxL, min(subpathMaxLen, g.MaxLen))
 	}
-	tallies := make(map[uint64]subpathTally)
-	totalPaths := 0
-	var named []string
-	var key []byte
-	for ti, tx := range s.packets {
-		hops := txGetParsedPath(tx)
-		if len(hops) < 2 {
+	tallies = make(map[routeKey]int32)
+	var buf []uint16
+	for _, tx := range s.packets {
+		p, ok := sc.path(tx)
+		if !ok || len(p.hops) < 2 {
 			continue
 		}
-		totalPaths++
-		named = named[:0]
-		for _, h := range hops {
-			named = append(named, resolveHop(strings.ToLower(h)))
+		if buf, ok = nodes.route(buf[:0], p.hops, advertOriginator(tx)); !ok {
+			uncertain++
+			continue
 		}
-		for l := minL; l <= min(maxL, len(hops)); l++ {
-			for start := 0; start+l <= len(hops); start++ {
-				key = appendNamedSubpath(key[:0], named[start:start+l])
-				h := maphash.Bytes(seed, key)
-				t, ok := tallies[h]
-				if !ok {
-					t = subpathTally{tx: int32(ti), start: uint16(start), n: uint16(l)}
-				}
-				t.count++
-				tallies[h] = t
+		counted++
+		for l := minL; l <= min(maxL, len(buf)); l++ {
+			for start := 0; start+l <= len(buf); start++ {
+				var key routeKey
+				copy(key[:], buf[start:start+l])
+				tallies[key]++
 			}
 		}
 	}
-	return tallies, totalPaths
+	return tallies, counted, uncertain
 }
 
-// appendNamedSubpath appends the resolved hop names joined by " → ".
-func appendNamedSubpath(buf []byte, named []string) []byte {
-	for i, n := range named {
-		if i > 0 {
-			buf = append(buf, " → "...)
-		}
-		buf = append(buf, n...)
-	}
-	return buf
-}
-
-// topSubpathTallies returns the limit highest counts among the tallies in
-// g's length range, highest first, keeping a min-heap of limit entries
-// instead of sorting every tally.
-func topSubpathTallies(m map[uint64]subpathTally, g subpathGroup, limit int) []subpathTally {
-	if limit <= 0 {
+// topRoutes returns the g.Limit highest counts in g's length range, highest
+// first, keeping a heap of that many entries instead of sorting every tally.
+func topRoutes(tallies map[routeKey]int32, g subpathGroup) []routeTally {
+	if g.Limit <= 0 {
 		return nil
 	}
-	h := make(tallyHeap, 0, limit)
-	for _, t := range m {
-		if int(t.n) < g.MinLen || int(t.n) > g.MaxLen {
+	h := make(tallyHeap, 0, min(g.Limit, len(tallies)))
+	for key, count := range tallies {
+		if n := len(key.route()); n < g.MinLen || n > g.MaxLen {
 			continue
 		}
+		t := routeTally{key, count}
 		switch {
-		case len(h) < limit:
+		case len(h) < g.Limit:
 			heap.Push(&h, t)
-		case t.count > h[0].count:
+		case t.before(h[0]):
 			h[0] = t
 			heap.Fix(&h, 0)
 		}
 	}
-	sort.Slice(h, func(i, j int) bool { return h[i].count > h[j].count })
+	sort.Slice(h, func(i, j int) bool { return h[i].before(h[j]) })
 	return h
 }
 
-// tallyHeap is a min-heap of tallies by count (container/heap).
-type tallyHeap []subpathTally
+// tallyHeap keeps the lowest-ranked tally on top (container/heap).
+type tallyHeap []routeTally
 
 func (h tallyHeap) Len() int           { return len(h) }
-func (h tallyHeap) Less(i, j int) bool { return h[i].count < h[j].count }
+func (h tallyHeap) Less(i, j int) bool { return h[j].before(h[i]) }
 func (h tallyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *tallyHeap) Push(x any)        { *h = append(*h, x.(subpathTally)) }
+func (h *tallyHeap) Push(x any)        { *h = append(*h, x.(routeTally)) }
 func (h *tallyHeap) Pop() any {
 	old := *h
 	t := old[len(old)-1]
@@ -5692,8 +5793,7 @@ func isHexLower(s string) bool {
 // hasUpperASCII reports whether s contains any uppercase ASCII letter.
 // Used by resolveWithContext tier-1 to skip the strings.ToLower allocation
 // when the context pubkeys are already lowercased (the common case — see
-// buildHopContextPubkeys / buildAggregateHopContextPubkeys, which lowercase
-// on the way in). #1247.
+// buildHopContextPubkeys, which lowercases on the way in). #1247.
 func hasUpperASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -5702,34 +5802,6 @@ func hasUpperASCII(s string) bool {
 		}
 	}
 	return false
-}
-
-// buildAggregateHopContextPubkeys gathers context across many txs for hot
-// loops that resolve hops outside any per-tx scope (subpath/topology
-// aggregations). Caller passes the slice of txs to consider; we union the
-// per-tx contexts with de-dup. Used by call sites that read from precomputed
-// indices or that resolve user-supplied hops.
-//
-// Result is order-independent in semantics; iteration order is deterministic
-// only modulo Go's map iteration (acceptable — the resolver's tier-2 averages
-// GPS positions and tier-3 picks the lex-smallest pubkey on ties, so context
-// order does not affect the chosen candidate).
-func buildAggregateHopContextPubkeys(txs []*StoreTx, pm *prefixMap) []string {
-	if len(txs) == 0 || pm == nil {
-		return nil
-	}
-	seen := make(map[string]struct{}, 32)
-	var out []string
-	for _, tx := range txs {
-		for _, pk := range buildHopContextPubkeys(tx, pm) {
-			if _, ok := seen[pk]; ok {
-				continue
-			}
-			seen[pk] = struct{}{}
-			out = append(out, pk)
-		}
-	}
-	return out
 }
 
 // hopResolverPerTx returns (resolveHop, setContext). The cache is allocated
@@ -10567,416 +10639,102 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	}, nil
 }
 
-// GetAnalyticsSubpathsWithWindow is the window-aware variant of
-// GetAnalyticsSubpaths. Issue #1217: the Route Patterns chart on /analytics
-// ignored the Time window filter because callers always reached the unbounded
-// path. With a zero TimeWindow this is byte-equivalent to GetAnalyticsSubpaths.
-//
-// For non-zero windows we iterate the packet list and filter on
-// `tx.FirstSeen`, so the windowed path is O(N_tx · path²), like the
-// region-filtered and unbounded paths. Results are cached by (region|area|window) so repeated
-// renders of the same window don't re-scan.
+// GetAnalyticsSubpathsWithWindow returns the most travelled routes of minLen
+// to maxLen hops: runs of consecutive relays in the flood paths whose hops are
+// all certain (certainHopNode), received in region within window (#1217).
 func (s *PacketStore) GetAnalyticsSubpathsWithWindow(region string, minLen, maxLen, limit int, window TimeWindow) map[string]interface{} {
-	if window.IsZero() {
-		return s.GetAnalyticsSubpaths(region, minLen, maxLen, limit)
-	}
-
-	cacheKey := fmt.Sprintf("%s|%d|%d|%d|w=%s", region, minLen, maxLen, limit, window.CacheKey())
-	s.cacheMu.Lock()
-	if cached, ok := s.subpathCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		s.cacheHits++
-		s.cacheMu.Unlock()
-		return cached.data
-	}
-	s.cacheMisses++
-	s.cacheMu.Unlock()
-
-	result := s.computeAnalyticsSubpathsWindowed(region, minLen, maxLen, limit, window)
-
-	s.cacheMu.Lock()
-	s.subpathCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
-	s.cacheMu.Unlock()
-
-	return result
+	return s.GetAnalyticsSubpathsBulkWithWindow(region, []subpathGroup{{minLen, maxLen, limit}}, window)[0]
 }
 
-// computeAnalyticsSubpathsWindowed iterates s.packets and bounds the result
-// to transmissions whose FirstSeen falls inside `window`. Optionally also
-// region-filters. Mirrors computeSubpathsSlow but with the window predicate
-// inlined and without requiring a non-empty region.
-func (s *PacketStore) computeAnalyticsSubpathsWindowed(region string, minLen, maxLen, limit int, window TimeWindow) map[string]interface{} {
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	_, pm := s.getCachedNodesAndPM()
-	contextPubkeys := buildAggregateHopContextPubkeys(s.packets, pm)
-	hopCache := make(map[string]*nodeInfo)
-	graph := s.graph.Load()
-	resolveHop := func(hop string) string {
-		if cached, ok := hopCache[hop]; ok {
-			if cached != nil {
-				return cached.Name
-			}
-			return hop
-		}
-		r, _, _ := pm.resolveWithContext(hop, contextPubkeys, graph)
-		hopCache[hop] = r
-		if r != nil {
-			return r.Name
-		}
-		return hop
-	}
-
-	subpathCounts := make(map[string]*subpathAccum)
-	totalPaths := 0
-
-	for _, tx := range s.packets {
-		if !window.Includes(tx.FirstSeen) {
-			continue
-		}
-		hops := txGetParsedPath(tx)
-		if len(hops) < 2 {
-			continue
-		}
-		if regionObs != nil {
-			match := false
-			for _, obs := range tx.Observations {
-				if regionObs[obs.ObserverID] {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-		}
-		totalPaths++
-
-		named := make([]string, len(hops))
-		for i, h := range hops {
-			named[i] = resolveHop(h)
-		}
-
-		for l := minLen; l <= maxLen && l <= len(named); l++ {
-			for start := 0; start <= len(named)-l; start++ {
-				sub := strings.Join(named[start:start+l], " → ")
-				raw := strings.Join(hops[start:start+l], ",")
-				entry := subpathCounts[sub]
-				if entry == nil {
-					entry = &subpathAccum{raw: raw}
-					subpathCounts[sub] = entry
-				}
-				entry.count++
-			}
-		}
-	}
-
-	return s.rankSubpaths(subpathCounts, totalPaths, limit)
-}
-
-func (s *PacketStore) GetAnalyticsSubpaths(region string, minLen, maxLen, limit int) map[string]interface{} {
-	cacheKey := fmt.Sprintf("%s|%d|%d|%d", region, minLen, maxLen, limit)
-
-	s.cacheMu.Lock()
-	if cached, ok := s.subpathCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		s.cacheHits++
-		s.cacheMu.Unlock()
-		return cached.data
-	}
-	s.cacheMisses++
-	s.cacheMu.Unlock()
-
-	result := s.computeAnalyticsSubpaths(region, minLen, maxLen, limit)
-
-	s.cacheMu.Lock()
-	s.subpathCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
-	s.cacheMu.Unlock()
-
-	return result
-}
-
-// GetAnalyticsSubpathsBulkWithWindow is the window-aware variant. For a zero
-// TimeWindow it is byte-equivalent to GetAnalyticsSubpathsBulk; for a non-
-// zero window it delegates to GetAnalyticsSubpathsWithWindow per group so
-// the `tx.FirstSeen` filter is honored (issue #1217).
+// GetAnalyticsSubpathsBulkWithWindow is GetAnalyticsSubpathsWithWindow for
+// several length ranges, counted in one scan of the stored paths. Each range
+// is cached on its own.
 func (s *PacketStore) GetAnalyticsSubpathsBulkWithWindow(region string, groups []subpathGroup, window TimeWindow) []map[string]interface{} {
-	if window.IsZero() {
-		return s.GetAnalyticsSubpathsBulk(region, groups)
-	}
+	keys := make([]string, len(groups))
 	results := make([]map[string]interface{}, len(groups))
+	missing := false
+	s.cacheMu.Lock()
 	for i, g := range groups {
-		results[i] = s.GetAnalyticsSubpathsWithWindow(region, g.MinLen, g.MaxLen, g.Limit, window)
-	}
-	return results
-}
-
-// GetAnalyticsSubpathsBulk returns multiple length-range buckets from a single
-// scan of the stored paths, avoiding repeated iterations.
-func (s *PacketStore) GetAnalyticsSubpathsBulk(region string, groups []subpathGroup) []map[string]interface{} {
-	// For region queries or when there are few groups, fall back to individual calls
-	// which benefit from per-key caching.
-	if region != "" {
-		results := make([]map[string]interface{}, len(groups))
-		for i, g := range groups {
-			results[i] = s.GetAnalyticsSubpaths(region, g.MinLen, g.MaxLen, g.Limit)
+		keys[i] = fmt.Sprintf("%s|%d|%d|%d|w=%s", region, g.MinLen, g.MaxLen, g.Limit, window.CacheKey())
+		if cached, ok := s.subpathCache[keys[i]]; ok && time.Now().Before(cached.expiresAt) {
+			results[i] = cached.data
+			s.cacheHits++
+		} else {
+			missing = true
+			s.cacheMisses++
 		}
+	}
+	s.cacheMu.Unlock()
+	if !missing {
 		return results
 	}
 
-	// Check if all groups are cached.
-	allCached := true
-	cachedResults := make([]map[string]interface{}, len(groups))
+	results = s.computeAnalyticsSubpaths(region, groups, window)
+
 	s.cacheMu.Lock()
-	for i, g := range groups {
-		cacheKey := fmt.Sprintf("|%d|%d|%d", g.MinLen, g.MaxLen, g.Limit)
-		if cached, ok := s.subpathCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-			cachedResults[i] = cached.data
-		} else {
-			allCached = false
-			break
-		}
-	}
-	if allCached {
-		s.cacheHits += int64(len(groups))
-		s.cacheMu.Unlock()
-		return cachedResults
+	for i, key := range keys {
+		s.subpathCache[key] = &cachedResult{data: results[i], expiresAt: time.Now().Add(s.rfCacheTTL)}
 	}
 	s.cacheMu.Unlock()
-
-	// Single scan: bucket by hop length into per-group accumulators.
-	perGroup, totalPaths := func() ([]map[string]*subpathAccum, int) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-		_, pm := s.getCachedNodesAndPM()
-		// Aggregate hop-disambiguation context across all packets so the
-		// resolver's tiers 1 and 2 light up even on this bulk-aggregate path
-		// (hops are resolved once per request, not per tx). See #1197.
-		contextPubkeys := buildAggregateHopContextPubkeys(s.packets, pm)
-		hopCache := make(map[string]*nodeInfo)
-		graph := s.graph.Load() // hoist out of resolver closure (PR #1208 carmack #1)
-		resolveHop := func(hop string) string {
-			if cached, ok := hopCache[hop]; ok {
-				if cached != nil {
-					return cached.Name
-				}
-				return hop
-			}
-			r, _, _ := pm.resolveWithContext(hop, contextPubkeys, graph)
-			hopCache[hop] = r
-			if r != nil {
-				return r.Name
-			}
-			return hop
-		}
-
-		return s.topNamedSubpaths(groups, resolveHop)
-	}()
-
-	results := make([]map[string]interface{}, len(groups))
-	for i, g := range groups {
-		results[i] = s.rankSubpaths(perGroup[i], totalPaths, g.Limit)
-	}
-
-	// Cache individual results for future single-key lookups too.
-	s.cacheMu.Lock()
-	for i, g := range groups {
-		cacheKey := fmt.Sprintf("|%d|%d|%d", g.MinLen, g.MaxLen, g.Limit)
-		s.subpathCache[cacheKey] = &cachedResult{data: results[i], expiresAt: time.Now().Add(s.rfCacheTTL)}
-	}
-	s.cacheMu.Unlock()
-
 	return results
 }
 
-// txsWithSubpath returns the stored transmissions whose path holds rawHops
-// as a contiguous run, compared case-insensitively, one entry per occurrence.
-// Runs shorter than 2 or longer than subpathMaxLen hops are not subpaths.
-// Callers hold s.mu.RLock.
-func (s *PacketStore) txsWithSubpath(rawHops []string) []*StoreTx {
-	if len(rawHops) < 2 || len(rawHops) > subpathMaxLen {
-		return nil
-	}
-	var out []*StoreTx
-	for _, tx := range s.packets {
-		hops := txGetParsedPath(tx)
-		for start := 0; start+len(rawHops) <= len(hops); start++ {
-			match := true
-			for i, h := range rawHops {
-				if !strings.EqualFold(hops[start+i], h) {
-					match = false
-					break
-				}
-			}
-			if match {
-				out = append(out, tx)
-			}
-		}
-	}
-	return out
-}
-
-// subpathAccum holds a running count for a single named subpath.
-type subpathAccum struct {
-	count int
-	raw   string // first raw-hop key seen (used for rawHops in the API response)
-}
-
-func (s *PacketStore) computeAnalyticsSubpaths(region string, minLen, maxLen, limit int) map[string]interface{} {
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
-	}
+func (s *PacketStore) computeAnalyticsSubpaths(region string, groups []subpathGroup, window TimeWindow) []map[string]interface{} {
+	sc := s.newPathScope(region, window)
+	_, pm := s.getCachedNodesAndPM()
+	nodes := newRouteNodes(pm)
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	tallies, counted, uncertain := s.tallyRoutes(sc, groups, nodes)
+	s.mu.RUnlock()
 
-	_, pm := s.getCachedNodesAndPM()
-	// Aggregate hop-disambiguation context across all packets — bulk
-	// aggregator and per-tx fallback both need it. See #1197.
-	contextPubkeys := buildAggregateHopContextPubkeys(s.packets, pm)
-	hopCache := make(map[string]*nodeInfo)
-	graph := s.graph.Load() // hoist out of resolver closure (PR #1208 carmack #1)
-	resolveHop := func(hop string) string {
-		if cached, ok := hopCache[hop]; ok {
-			if cached != nil {
-				return cached.Name
+	results := make([]map[string]interface{}, len(groups))
+	for i, g := range groups {
+		top := topRoutes(tallies, g)
+		subpaths := make([]map[string]interface{}, 0, len(top))
+		for _, t := range top {
+			route := t.key.route()
+			raw := make([]string, len(route))
+			for j, n := range route {
+				raw[j] = strings.ToLower(nodes.nodes[n].prefix)
 			}
-			return hop
+			subpaths = append(subpaths, map[string]interface{}{
+				"path":    nodes.labels(route),
+				"rawHops": raw,
+				"count":   int(t.count),
+				"hops":    len(route),
+				"pct":     math.Round(float64(t.count)/float64(counted)*1000) / 10,
+			})
 		}
-		r, _, _ := pm.resolveWithContext(hop, contextPubkeys, graph)
-		hopCache[hop] = r
-		if r != nil {
-			return r.Name
-		}
-		return hop
-	}
-
-	// For region queries fall back to packet iteration (region filtering
-	// requires per-transmission observer checks).
-	if region != "" {
-		return s.computeSubpathsSlow(regionObs, minLen, maxLen, limit, resolveHop)
-	}
-
-	top, totalPaths := s.topNamedSubpaths([]subpathGroup{{MinLen: minLen, MaxLen: maxLen, Limit: limit}}, resolveHop)
-	return s.rankSubpaths(top[0], totalPaths, limit)
-}
-
-// computeSubpathsSlow is the original O(N) packet-iteration path, used only
-// for region-filtered queries where we must check per-transmission observers.
-// regionObs is the region's observer set, resolved before the caller took s.mu.
-func (s *PacketStore) computeSubpathsSlow(regionObs map[string]bool, minLen, maxLen, limit int, resolveHop func(string) string) map[string]interface{} {
-	subpathCounts := make(map[string]*subpathAccum)
-	totalPaths := 0
-
-	for _, tx := range s.packets {
-		hops := txGetParsedPath(tx)
-		if len(hops) < 2 {
-			continue
-		}
-		if regionObs != nil {
-			match := false
-			for _, obs := range tx.Observations {
-				if regionObs[obs.ObserverID] {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-		}
-		totalPaths++
-
-		named := make([]string, len(hops))
-		for i, h := range hops {
-			named[i] = resolveHop(h)
-		}
-
-		for l := minLen; l <= maxLen && l <= len(named); l++ {
-			for start := 0; start <= len(named)-l; start++ {
-				sub := strings.Join(named[start:start+l], " → ")
-				raw := strings.Join(hops[start:start+l], ",")
-				entry := subpathCounts[sub]
-				if entry == nil {
-					entry = &subpathAccum{raw: raw}
-					subpathCounts[sub] = entry
-				}
-				entry.count++
-			}
+		results[i] = map[string]interface{}{
+			"subpaths":       subpaths,
+			"totalPaths":     counted,
+			"uncertainPaths": uncertain,
 		}
 	}
-
-	return s.rankSubpaths(subpathCounts, totalPaths, limit)
-}
-
-// rankSubpaths sorts accumulated subpath counts by frequency, truncates to
-// limit, and builds the API response map.
-func (s *PacketStore) rankSubpaths(counts map[string]*subpathAccum, totalPaths, limit int) map[string]interface{} {
-	type subpathEntry struct {
-		path  string
-		count int
-		raw   string
-	}
-	ranked := make([]subpathEntry, 0, len(counts))
-	for path, data := range counts {
-		ranked = append(ranked, subpathEntry{path, data.count, data.raw})
-	}
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].count > ranked[j].count })
-	if len(ranked) > limit {
-		ranked = ranked[:limit]
-	}
-
-	subpaths := make([]map[string]interface{}, 0, len(ranked))
-	for _, e := range ranked {
-		pct := 0.0
-		if totalPaths > 0 {
-			pct = math.Round(float64(e.count)/float64(totalPaths)*1000) / 10
-		}
-		subpaths = append(subpaths, map[string]interface{}{
-			"path":    e.path,
-			"rawHops": strings.Split(e.raw, ","),
-			"count":   e.count,
-			"hops":    len(strings.Split(e.path, " → ")),
-			"pct":     pct,
-		})
-	}
-
-	return map[string]interface{}{
-		"subpaths":   subpaths,
-		"totalPaths": totalPaths,
-	}
+	return results
 }
 
 // --- Subpath Detail ---
 
-func (s *PacketStore) GetSubpathDetail(rawHops []string) map[string]interface{} {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
+// GetSubpathDetail describes the route rawHops names, over the same paths the
+// list counts in that region and window: those passing the same nodes in that
+// order, whatever hash size they were sent with.
+func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window TimeWindow) map[string]interface{} {
+	sc := s.newPathScope(region, window)
 	_, pm := s.getCachedNodesAndPM()
+	routes := newRouteNodes(pm)
 
-	matchedTxs := s.txsWithSubpath(rawHops)
-
-	// Hop-disambiguation context: union over the matched txs that produced
-	// this subpath. This is the right scope — those are the packets that
-	// witnessed the requested hop sequence. See #1197.
-	contextPubkeys := buildAggregateHopContextPubkeys(matchedTxs, pm)
-	// Hoist atomic graph.Load() once for the whole request (PR #1208
-	// carmack #1) — used by the rawHops loop AND the matched-tx loop below.
-	graph := s.graph.Load()
-
-	// Resolve the requested hops
+	want := make([]uint16, len(rawHops))
 	nodes := make([]map[string]interface{}, len(rawHops))
 	for i, hop := range rawHops {
-		r, _, _ := pm.resolveWithContext(hop, contextPubkeys, graph)
+		want[i] = routes.number(hop)
 		entry := map[string]interface{}{"hop": hop, "name": hop, "lat": nil, "lon": nil, "pubkey": nil}
-		if r != nil {
-			entry["name"] = r.Name
+		if want[i] != 0 {
+			r := routes.nodes[want[i]]
+			if r.Name != "" {
+				entry["name"] = r.Name
+			}
 			entry["pubkey"] = r.PublicKey
 			if r.HasGPS {
 				entry["lat"] = r.Lat
@@ -10985,16 +10743,33 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string) map[string]interface{} 
 		}
 		nodes[i] = entry
 	}
+	// A longer run is not a subpath, and an uncertain hop is in no counted path.
+	listed := len(want) <= subpathMaxLen && !slices.Contains(want, 0)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	hourBuckets := make([]int, 24)
 	var snrSum, rssiSum float64
 	var snrCount, rssiCount int
 	observers := map[string]int{}
 	parentPaths := map[string]int{}
-	matchCount := len(matchedTxs)
+	matchCount := 0
 	var firstSeen, lastSeen string
 
-	for _, tx := range matchedTxs {
+	var route []uint16
+	for _, tx := range s.packets {
+		if !listed {
+			break
+		}
+		p, ok := sc.path(tx)
+		if !ok || len(p.hops) < len(want) {
+			continue
+		}
+		if route, ok = routes.route(route[:0], p.hops, advertOriginator(tx)); !ok || !containsRun(route, want) {
+			continue
+		}
+		matchCount++
 		ts := tx.FirstSeen
 		if ts != "" {
 			if firstSeen == "" || ts < firstSeen {
@@ -11011,33 +10786,18 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string) map[string]interface{} 
 				hourBuckets[t.Hour()]++
 			}
 		}
-		if tx.SNR != nil {
-			snrSum += *tx.SNR
+		if p.snr != nil {
+			snrSum += *p.snr
 			snrCount++
 		}
-		if tx.RSSI != nil {
-			rssiSum += *tx.RSSI
+		if p.rssi != nil {
+			rssiSum += *p.rssi
 			rssiCount++
 		}
-		if tx.ObserverName != "" {
-			observers[tx.ObserverName]++
+		if p.observer != "" {
+			observers[p.observer]++
 		}
-
-		// Full parent path (resolved). Per-tx context so the resolver picks
-		// the right candidate when prefixes are ambiguous. See #1197.
-		txCtx := buildHopContextPubkeys(tx, pm)
-		hops := txGetParsedPath(tx)
-		resolved := make([]string, len(hops))
-		for i, h := range hops {
-			r, _, _ := pm.resolveWithContext(h, txCtx, graph)
-			if r != nil {
-				resolved[i] = r.Name
-			} else {
-				resolved[i] = h
-			}
-		}
-		fullPath := strings.Join(resolved, " → ")
-		parentPaths[fullPath]++
+		parentPaths[routes.labels(route)]++
 	}
 
 	var avgSnr, avgRssi interface{}
@@ -11081,6 +10841,16 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string) map[string]interface{} 
 		"parentPaths":      topParents,
 		"observers":        topObs,
 	}
+}
+
+// containsRun reports whether route holds run as consecutive hops.
+func containsRun(route, run []uint16) bool {
+	for i := 0; i+len(run) <= len(route); i++ {
+		if slices.Equal(route[i:i+len(run)], run) {
+			return true
+		}
+	}
+	return false
 }
 
 // BackgroundLoadError returns the human-readable reason captured the last

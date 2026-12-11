@@ -45,10 +45,10 @@ func TestColdRegionAreaLookupDoesNotStallHealthz(t *testing.T) {
 		{"GetChannelMessages", "regionObs", func(s *PacketStore) { s.GetChannelMessages("#test", 10, 0, "SJC") }},
 		{"computeAnalyticsChannels", "regionObs", func(s *PacketStore) { s.computeAnalyticsChannels("SJC", "", TimeWindow{}) }},
 		{"computeAnalyticsRF", "regionObs", func(s *PacketStore) { s.computeAnalyticsRF("SJC", "", TimeWindow{}) }},
-		{"computeAnalyticsSubpathsWindowed", "regionObs", func(s *PacketStore) {
-			s.computeAnalyticsSubpathsWindowed("SJC", 2, 8, 10, TimeWindow{Since: "2000-01-01T00:00:00Z"})
+		{"computeAnalyticsSubpaths", "regionObs", func(s *PacketStore) {
+			s.computeAnalyticsSubpaths("SJC", []subpathGroup{{2, 8, 10}}, TimeWindow{})
 		}},
-		{"computeAnalyticsSubpaths", "regionObs", func(s *PacketStore) { s.computeAnalyticsSubpaths("SJC", 2, 8, 10) }},
+		{"GetSubpathDetail", "regionObs", func(s *PacketStore) { s.GetSubpathDetail([]string{"aa", "bb"}, "SJC", TimeWindow{}) }},
 	}
 
 	readiness.Store(1)

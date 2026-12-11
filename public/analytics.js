@@ -2284,7 +2284,7 @@
     </div>`;
   }
   function subpathFilters() {
-    return { hideShort: !!window.MC_getHide1ByteHops?.(), trust: window.MC_getPathTrustThreshold?.() ?? 1 };
+    return { hideShort: !!window.MC_getHide1ByteHops?.() };
   }
 
   async function refreshSubpaths() {
@@ -2295,8 +2295,8 @@
     }
     const refresh = document.getElementById('subpathDetail')?.refreshRoute;
     const filters = subpathFilters();
-    // Rows use CSS theme colours. Only a change to the hop filters changes the list.
-    if (filters.hideShort === list.routeFilters.hideShort && filters.trust === list.routeFilters.trust) {
+    // Rows use CSS theme colours. Only a change to the hop filter changes the list.
+    if (filters.hideShort === list.routeFilters.hideShort) {
       if (refresh) refresh();
       return;
     }
@@ -2306,7 +2306,7 @@
     await rendered;
     if (!hops || !refresh || gen !== _subpathGen) return;
     const row = document.querySelector('#subpathList tr[data-hops="' + CSS.escape(hops) + '"]');
-    if (row && row.style.display !== 'none') {
+    if (row) {
       row.classList.add('subpath-selected');
       refresh();
     }
@@ -2322,7 +2322,8 @@
       const twEl = document.getElementById('analyticsTimeWindow');
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
-      const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + rq + tws, { ttl: CLIENT_TTL.analyticsRF });
+      const scope = rq + tws;
+      const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + scope, { ttl: CLIENT_TTL.analyticsRF });
       if (gen !== _subpathGen) return;
       const [d2, d3, d4, d5] = bulk.results;
       const filters = subpathFilters();
@@ -2333,39 +2334,16 @@
         // whose underlying rawHops contain any 1-byte hex token. We filter
         // INPUT (not just CSS-hide) so the displayed % and ordering reflect
         // the surviving population.
-        const _hide1 = filters.hideShort;
-        // #1784 — path trust threshold: filter patterns whose hops are below
-        // the configured minimum hash bytes for mapping. Operators set this
-        // via pathTrust.minHashBytesForMapping in config.json (default 2).
-        const _trustTT = filters.trust;
-        const _hop1 = function (h) { return String(h || '').length === 2; };
-        const _meetsTrust = function (h) {
-          if (_trustTT <= 1) return true;
-          return window.MC_meetsPathTrust ? window.MC_meetsPathTrust(h) : true;
-        };
-        const subpaths = (_hide1 || _trustTT >= 2)
-          ? data.subpaths.filter(function (s) {
-              var rh = s.rawHops || [];
-              for (var k = 0; k < rh.length; k++) {
-                if (_hide1 && _hop1(rh[k])) return false;
-                if (_trustTT >= 2 && !_meetsTrust(rh[k])) return false;
-              }
-              return true;
-            })
+        const subpaths = filters.hideShort
+          ? data.subpaths.filter(s => !(s.rawHops || []).some(h => String(h || '').length === 2))
           : data.subpaths;
         if (!subpaths.length) {
-          var _reason = [];
-          if (_hide1) _reason.push('1-byte hide toggle');
-          if (_trustTT >= 2) _reason.push(_trustTT + '-byte trust threshold');
-          return `<h4>${title}</h4><div class="text-muted">No data (all matching routes filtered: ${_reason.join(' + ')} — adjust in customizer or config.json)</div>`;
+          return `<h4>${title}</h4><div class="text-muted">No data (all matching routes filtered: 1-byte hide toggle, adjust in customizer)</div>`;
         }
         const maxCount = subpaths[0]?.count || 1;
-        var _filterNote = '';
-        if (_hide1 && _trustTT >= 2) _filterNote = ` · showing ${subpaths.length} of ${data.subpaths.length} (1-byte hide + ${_trustTT}-byte trust)`;
-        else if (_hide1) _filterNote = ` · showing ${subpaths.length} of ${data.subpaths.length} (1-byte filtered)`;
-        else if (_trustTT >= 2) _filterNote = ` · showing ${subpaths.length} of ${data.subpaths.length} (${_trustTT}-byte trust threshold applied)`;
+        const _filterNote = filters.hideShort ? ` · showing ${subpaths.length} of ${data.subpaths.length} (1-byte filtered)` : '';
         return `<h4>${title}</h4>
-          <p class="text-muted" style="margin:4px 0 8px">From ${data.totalPaths.toLocaleString()} paths with 2+ hops${_filterNote}</p>
+          <p class="text-muted" style="margin:4px 0 8px">From ${data.totalPaths.toLocaleString()} paths with 2+ hops, all certain${_filterNote}</p>
           <table class="analytics-table"><thead><tr>
             <th scope="col">#</th><th scope="col">Route</th><th scope="col">Occurrences</th><th scope="col">% of paths</th><th scope="col">Frequency</th>
           </tr></thead><tbody>
@@ -2373,28 +2351,27 @@
             const barW = Math.max(2, Math.round(s.count / maxCount * 100));
             const hops = s.path.split(' → ');
             const rawHops = s.rawHops || [];
-            const hasSelfLoop = hops.some((h, j) => j > 0 && h === hops[j - 1]);
             const routeDisplay = hops.map(h => esc(h)).join(' → ');
             const prefixDisplay = rawHops.join(' → ');
-            return `<tr data-hops="${esc(rawHops.join(','))}" ${hasSelfLoop ? 'class="subpath-selfloop"' : ''} style="cursor:pointer">
+            return `<tr data-hops="${esc(rawHops.join(','))}" style="cursor:pointer">
               <td>${i + 1}</td>
-              <td>${routeDisplay}${hasSelfLoop ? ' <span title="Contains self-loop — likely 1-byte prefix collision" style="cursor:help"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrow-clockwise"/></svg></span>' : ''}<br><span class="hop-prefix mono">${esc(prefixDisplay)}</span></td>
+              <td>${routeDisplay}<br><span class="hop-prefix mono">${esc(prefixDisplay)}</span></td>
               <td>${s.count.toLocaleString()}</td>
               <td>${s.pct}%</td>
-              <td><div style="background:${hasSelfLoop ? 'var(--status-yellow)' : 'var(--accent)'};height:14px;border-radius:3px;width:${barW}%;opacity:0.7"></div></td>
+              <td><div style="background:var(--accent);height:14px;border-radius:3px;width:${barW}%;opacity:0.7"></div></td>
             </tr>`;
           }).join('')}
           </tbody></table>`;
       }
 
+      const uncertain = d2.uncertainPaths || 0;
+      const certaintyNote = `A route counts only from flood packets whose whole path is certain: every hop prefix fits one known relay. ${uncertain.toLocaleString()} paths with an uncertain hop are left out.`;
       el.innerHTML = `
         <div class="subpath-layout">
           <div class="subpath-list" id="subpathList">
             <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg> Route Pattern Analysis</h3>
             <p>Click a route to see details. Most common subpaths — reveals backbone routes, bottlenecks, and preferred relay chains.</p>
-            <label style="display:inline-flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;font-size:0.9em">
-              <input type="checkbox" id="hideCollisions" aria-label="Hide likely prefix collisions" ${localStorage.getItem('subpath-hide-collisions') === '1' ? 'checked' : ''}> Hide likely prefix collisions (self-loops)
-            </label>
+            <p class="text-muted" style="font-size:0.9em">${certaintyNote}</p>
             <div class="subpath-jump-nav">
               <span>Jump to:</span>
               <a href="#sp-pairs">Pairs</a>
@@ -2420,7 +2397,7 @@
         if (!tr) return;
         list.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
         tr.classList.add('subpath-selected');
-        loadSubpathDetail(tr.dataset.hops);
+        loadSubpathDetail(tr.dataset.hops, scope);
       });
 
       // Jump nav — scroll within list panel
@@ -2431,31 +2408,22 @@
           if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
       });
-
-      // Collision toggle
-      const toggle = document.getElementById('hideCollisions');
-      function applyCollisionFilter() {
-        const hide = toggle.checked;
-        localStorage.setItem('subpath-hide-collisions', hide ? '1' : '0');
-        el.querySelectorAll('tr.subpath-selfloop').forEach(r => r.style.display = hide ? 'none' : '');
-      }
-      toggle.addEventListener('change', applyCollisionFilter);
-      applyCollisionFilter();
     } catch (e) {
       if (gen !== _subpathGen) return;
       el.innerHTML = `<div id="subpathListError" class="text-muted">Error loading subpath data: ${e.message}</div>`;
     }
   }
 
-  async function loadSubpathDetail(hopsStr, previousRequest) {
+  // scope is the list's region and window, so the detail counts the same paths.
+  async function loadSubpathDetail(hopsStr, scope, previousRequest) {
     const gen = ++_subpathGen;
     const panel = document.getElementById('subpathDetail');
     removeSubpathMap(); // its container goes with the panel's content
     panel.classList.remove('collapsed');
     panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
     try {
-      const request = previousRequest || api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr), { ttl: CLIENT_TTL.analyticsRF });
-      panel.refreshRoute = () => loadSubpathDetail(hopsStr, request);
+      const request = previousRequest || api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr) + (scope || ''), { ttl: CLIENT_TTL.analyticsRF });
+      panel.refreshRoute = () => loadSubpathDetail(hopsStr, scope, request);
       const data = await request;
       if (gen !== _subpathGen) return;
       renderSubpathDetail(panel, data);

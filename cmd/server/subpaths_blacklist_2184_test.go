@@ -12,10 +12,18 @@ import (
 )
 
 // Issue #2184: nodeBlacklist and hiddenNamePrefixes were not applied to Route
-// Patterns. The seeded path ["aa","bb"] resolves its first hop to TestRepeater
-// (aabbccdd11223344), so the subpath "TestRepeater → bb" is listed.
+// Patterns. The first hop of the path ["aa","bb"] is TestRepeater
+// (aabbccdd11223344), so the subpath "TestRepeater → Second" is listed.
 
 const seededRepeaterKey = "aabbccdd11223344"
+
+// seedRoute2184 adds that path, on a packet TestRepeater relayed.
+const seedRoute2184 = `
+	INSERT INTO nodes (public_key, name, role) VALUES ('bb00112233445566', 'Second', 'repeater');
+	INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
+		VALUES (100, '01', 'route2184', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 1, 2, '{}');
+	INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
+		VALUES (100, 1, 5, -80, '["aa","bb"]', strftime('%s', 'now'))`
 
 func subpathPaths(t *testing.T, body []byte) []string {
 	t.Helper()
@@ -89,7 +97,7 @@ func TestSubpathsBlacklist2184(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			srv, _ := setupTestServer(t)
+			srv := setupSubpathServer2184(t, seedRoute2184)
 			if c.blacklist != nil {
 				srv.cfg.NodeBlacklist = c.blacklist
 				srv.cfg.SetNodeBlacklist(c.blacklist)
@@ -129,7 +137,7 @@ func TestSubpathsBlacklist2184(t *testing.T) {
 // The filter must not change the store's cached response: a later request,
 // or one after the blacklist is cleared, still sees the full list.
 func TestSubpathsBlacklistLeavesCacheIntact2184(t *testing.T) {
-	srv, _ := setupTestServer(t)
+	srv := setupSubpathServer2184(t, seedRoute2184)
 	srv.cfg.NodeBlacklist = []string{seededRepeaterKey}
 	srv.cfg.SetNodeBlacklist(srv.cfg.NodeBlacklist)
 	if _, body := getSubpathBody2184(t, srv, "/api/analytics/subpaths?minLen=2&maxLen=8"); anyContains(subpathPaths(t, body), "TestRepeater") {
