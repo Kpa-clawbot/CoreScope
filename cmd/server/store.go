@@ -71,8 +71,8 @@ type StoreTx struct {
 	// observations (see obs_dedup.go); nil below it.
 	obsIndex *observationIndex
 	// relayCount memoises distinctRelayCount as observations<<32 | count.
-	// Atomic access only: readers fill it under s.mu.RLock.
-	relayCount uint64
+	// Atomic: readers fill it under s.mu.RLock.
+	relayCount atomic.Uint64
 	// accountedBytes is what trackedBytes was last charged for this tx
 	// (observations excluded). See rechargeTx.
 	accountedBytes int64
@@ -5485,12 +5485,15 @@ func (s *PacketStore) evictStaleInternal() int {
 		if len(filtered) == 0 {
 			delete(s.byNode, nodeKey)
 			delete(s.nodeHashes, nodeKey)
-			delete(s.certainHeard, nodeKey)
-			delete(s.certainRelayed, nodeKey)
 		} else {
 			s.byNode[nodeKey] = filtered
 		}
 	}
+	oldestKept := ""
+	if cutoffIdx < len(s.packets) {
+		oldestKept = s.packets[cutoffIdx].FirstSeen
+	}
+	s.evictCertainHeard(oldestKept)
 
 	// Remove from distance indexes — filter out records referencing evicted txs
 	evictedTxSet := make(map[*StoreTx]bool, cutoffIdx)
@@ -7487,10 +7490,10 @@ func (s *PacketStore) InvalidateNodeCache() {
 
 // certainHopNode returns the node a relay hop names when that is certain:
 // a prefix only that node has among the nodes that can appear in a path, and
-// no recently retired one (uniqueHopPrefix, the rule of certain liveness), at least
-// pathTrust.minHashBytesForMapping bytes long. Returns nil otherwise, where
-// resolveWithContext would pick one. At the default of 1 byte a repeater that
-// never advertised can still share the prefix unnoticed; on a dense mesh,
+// no recently retired one (uniqueHopPrefix, the rule of certain liveness), at
+// least pathTrust.minHashBytesForMapping bytes long. Returns nil otherwise,
+// where resolveWithContext would pick one. At the default of 1 byte a repeater
+// that never advertised can still share the prefix unnoticed; on a dense mesh,
 // where 256 values are not enough, the operator sets 2.
 func certainHopNode(hop string, pm *prefixMap) *nodeInfo {
 	if pm == nil || !packetpath.MeetsPathTrust(len(hop)/2, pm.trust) {
@@ -7924,8 +7927,15 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		}
 		nodes = nodes[:0]
 		certain := true
+		from := advertOriginator(tx)
 		for _, h := range hops {
 			r := resolveHop(h)
+			// The one-visit rule of packetpath.ResolveHops, without its
+			// allocation per hop: this loop runs over the whole store under
+			// s.mu. TRACE, its exception, is skipped above.
+			if r != nil && (strings.EqualFold(r.PublicKey, from) || slices.Contains(nodes, r)) {
+				r = nil
+			}
 			if r == nil {
 				certain = false
 			}

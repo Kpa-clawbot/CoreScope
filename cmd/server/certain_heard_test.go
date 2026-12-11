@@ -443,3 +443,30 @@ func TestOfflineMailExplainsUncertain(t *testing.T) {
 		t.Fatalf("plain offline line = %q", txt)
 	}
 }
+
+// Evidence lives as long as its packet: evicting the last packet credited to
+// a node keeps evidence from a newer packet that was not credited to it (a
+// hop below pathTrust), and evidence that never had a credited packet goes
+// with its own packet.
+func TestCertainHeardFollowsItsPacketOnEviction(t *testing.T) {
+	now := time.Now().UTC()
+	s := makeTestStore(2, now.Add(-48*time.Hour), 0)
+	kept := makeTestStore(3, now.Add(-time.Hour), 0).packets[2]
+	s.packets = append(s.packets, kept)
+	relayed, _ := parseRelayTS(kept.FirstSeen)
+	s.noteCertainHeard("pk0000", s.packets[0]) // credited in byNode, evicted
+	s.noteCertainHeard("pk0000", kept)         // newer, not credited
+	s.certainRelayed = map[string]time.Time{"pk0000": relayed}
+	s.noteCertainHeard("uncredited", s.packets[1]) // never in byNode, evicted
+	s.retentionHours = 24
+	s.EvictStale()
+	if len(s.packets) != 1 {
+		t.Fatalf("%d packets left; want 1", len(s.packets))
+	}
+	if got := s.certainHeard["pk0000"]; got != kept.FirstSeen || s.certainRelayed["pk0000"].IsZero() {
+		t.Errorf("pk0000 heard %q, relayed %v; want the kept packet's %q", got, s.certainRelayed["pk0000"], kept.FirstSeen)
+	}
+	if got, ok := s.certainHeard["uncredited"]; ok {
+		t.Errorf("uncredited still heard at %q after its packet was evicted", got)
+	}
+}

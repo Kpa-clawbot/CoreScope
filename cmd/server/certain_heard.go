@@ -41,7 +41,22 @@ func (s *PacketStore) LastCertainRelayMap(pubkeys []string) map[string]time.Time
 //
 // Liveness reads it: Last Heard, the node status, the nodes list and the
 // notify offline check. At most one entry per node that was certainly heard;
-// eviction drops it when the node's byNode list empties.
+// evictCertainHeard drops it when neither its packet nor any packet credited
+// to the node is left.
+
+// evictCertainHeard drops the evidence of nodes without a byNode list whose
+// newest packet is older than oldestKept, the FirstSeen of the oldest packet
+// left ("" when none is). The list alone does not decide: pathTrust can keep
+// a packet out of it that does prove the node alive. Caller holds s.mu for
+// writing.
+func (s *PacketStore) evictCertainHeard(oldestKept string) {
+	for pk, at := range s.certainHeard {
+		if _, credited := s.byNode[pk]; !credited && (oldestKept == "" || at < oldestKept) {
+			delete(s.certainHeard, pk)
+			delete(s.certainRelayed, pk)
+		}
+	}
+}
 
 // noteCertainHeard records tx as certain evidence for pubkey. Caller holds
 // s.mu for writing.
@@ -183,8 +198,8 @@ func (s *PacketStore) noteCertainRelays(tx *StoreTx, obs *StoreObs, pm *prefixMa
 
 // uniqueHopPrefix reports whether pk's first n hex characters, a relay hop
 // at that hash size, match exactly one path-capable node in pm, pk itself,
-// and no recently retired one. A repeater that never advertised is unknown to both
-// and cannot be ruled out.
+// and no recently retired one. A repeater that never advertised is unknown to
+// both and cannot be ruled out.
 func uniqueHopPrefix(pk string, n int, pm *prefixMap) bool {
 	if pm == nil || n == 0 || len(pk) < n {
 		return false

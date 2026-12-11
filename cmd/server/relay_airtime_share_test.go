@@ -288,7 +288,7 @@ func BenchmarkRelayAirtimeShare(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			b.StopTimer()
 			for _, tx := range packets {
-				tx.relayCount = 0
+				tx.relayCount.Store(0)
 			}
 			b.StartTimer()
 			store.computeRelayAirtimeShare(TimeWindow{})
