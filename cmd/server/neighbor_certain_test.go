@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
 
 	"github.com/meshcore-analyzer/packetpath"
@@ -151,5 +152,71 @@ func TestReachIgnoresNamesakeInOwnFlood(t *testing.T) {
 	d := attributeDirections(rows, map[string]bool{"01FA": true}, "me", func(string) string { return "other" })
 	if d.relay != 0 || len(d.we) != 0 || len(d.they) != 0 {
 		t.Errorf("own flood counted as relayed: %+v", d)
+	}
+}
+
+// A node is not its own neighbour, and an observer is not the last hop it
+// heard: with one other relay on the prefix, the hop is that relay. The
+// ingestor has the same cases (TestNeighbourHopLeavesOutKnownNodes).
+func TestNeighborGraphLeavesOutNodesTheHopCannotBe(t *testing.T) {
+	const origin, obs, other = "ab110001", "cd220001", "ef330001"
+	for _, tc := range []struct {
+		name, path string
+		extra      string // a second relay on the prefix, if any
+		from, last string // named neighbour of the originator and the observer
+	}{
+		{"namesake of the originator", `["ab","ef"]`, "ab990001", "ab990001", other},
+		{"namesake of the observer", `["ef","cd"]`, "cd990001", other, "cd990001"},
+		{"one hop, only the observer fits", `["cd"]`, "", "", ""},
+		{"one hop, namesake of the observer", `["cd"]`, "cd990001", "cd990001", "cd990001"},
+		{"the observer as an earlier hop", `["cd","ef"]`, "", obs, other},
+	} {
+		nodes := []nodeInfo{{Role: "repeater", PublicKey: origin}, {Role: "repeater", PublicKey: obs}, {Role: "repeater", PublicKey: other}}
+		if tc.extra != "" {
+			nodes = append(nodes, nodeInfo{Role: "repeater", PublicKey: tc.extra})
+		}
+		g := BuildFromStore(ngTestStore(nodes, []*StoreTx{
+			ngMakeTx(1, PayloadADVERT, ngFromNodeJSON(origin), []*StoreObs{ngMakeObs(obs, tc.path, nowStr, nil)})}))
+		want := map[edgeKey]bool{}
+		if tc.from != "" {
+			want[makeEdgeKey(origin, tc.from)] = true
+		}
+		if tc.last != "" {
+			want[makeEdgeKey(obs, tc.last)] = true
+		}
+		got := map[edgeKey]bool{}
+		for k := range g.edges {
+			got[k] = true
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: edges %v, want %v", tc.name, got, want)
+		}
+	}
+}
+
+// Reach keeps a far link when one of the two heard an advert of the other
+// without a hop in between.
+func TestHeardDirectlyProvesFarLink(t *testing.T) {
+	const a, b = "aaaa1111", "bbbb1111"
+	for _, tc := range []struct {
+		name, path, observer, decoded string
+		route                         int
+		want                          bool
+	}{
+		{"direct", `[]`, "BBBB1111", ngFromNodeJSON(a), RouteFlood, true},
+		{"relayed", `["cc"]`, "BBBB1111", ngFromNodeJSON(a), RouteFlood, false},
+		{"another observer", `[]`, "CCCC1111", ngFromNodeJSON(a), RouteFlood, false},
+		{"bad signature", `[]`, "BBBB1111", `{"pubKey":"` + a + `","signatureValid":false}`, RouteFlood, false},
+	} {
+		tx := ngMakeTx(1, PayloadADVERT, tc.decoded, []*StoreObs{ngMakeObs(tc.observer, tc.path, nowStr, nil)})
+		tx.RouteType = &tc.route
+		s := ngTestStore(nil, []*StoreTx{tx})
+		s.byNode = map[string][]*StoreTx{a: {tx}}
+		if got := s.heardDirectly(a, b); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		if s.heardDirectly(b, a) {
+			t.Errorf("%s: the other way round is not heard", tc.name)
+		}
 	}
 }

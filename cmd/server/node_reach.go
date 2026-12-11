@@ -89,7 +89,7 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 		if r.fromPubkey == ourPK {
 			continue
 		}
-		proven := len(r.path[0]) == 2*packetpath.FarLinkHashBytes // one hash size per packet
+		proven := len(r.path[0]) >= 2*packetpath.FarLinkHashBytes // one hash size per packet
 		hit := false
 		for i, tok := range r.path {
 			if !ourTokens[tok] {
@@ -137,6 +137,26 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 		}
 	}
 	return d
+}
+
+// heardDirectly reports whether the observer received an advert of the node
+// without a hop in between, in the packets in memory. Pubkeys are lower case.
+func (s *PacketStore) heardDirectly(node, observer string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, tx := range s.byNode[node] {
+		if tx.RouteType == nil || tx.PayloadType == nil || *tx.PayloadType != PayloadADVERT ||
+			!packetpath.EmptyPathHeardOriginator(*tx.RouteType, byte(*tx.PayloadType)) ||
+			tx.noEvidence() || !strings.EqualFold(extractFromNode(tx), node) {
+			continue
+		}
+		for _, o := range tx.Observations {
+			if strings.EqualFold(o.ObserverID, observer) && !o.isOwnTransmission() && len(parsePathJSON(o.PathJSON)) == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // reliableTokens returns the uppercase hex prefixes (1, 2, 3 byte) of pubkey
@@ -658,7 +678,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		if self.HasGPS && info.HasGPS {
 			dist = fptr(haversineKm(self.Lat, self.Lon, info.Lat, info.Lon))
 		}
-		if dist != nil && *dist > packetpath.FarLinkKm && !d.proven[pk] {
+		if dist != nil && *dist > packetpath.FarLinkKm && !d.proven[pk] && !s.store.heardDirectly(pubkey, pk) && !s.store.heardDirectly(pk, pubkey) {
 			delete(d.obs, pk)
 			farLeftOut++
 			continue

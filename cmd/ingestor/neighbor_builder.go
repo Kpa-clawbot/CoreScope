@@ -244,13 +244,17 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 			continue
 		}
 		if hasFullOriginator && fromNode != "" {
-			if resolved, ok := resolvePrefix(prefixIdx, path[0], trust); ok && resolved != fromNode && !positions.unprovenFar(fromNode, resolved, path[0]) {
+			notFirst := "" // the observer is not the last hop it heard
+			if len(path) == 1 {
+				notFirst = observerPK
+			}
+			if resolved, ok := neighbourHop(prefixIdx, path[0], trust, fromNode, notFirst); ok && !positions.unprovenFar(fromNode, resolved, path[0]) {
 				edges = append(edges, canonEdge(fromNode, resolved, ts))
 			}
 		}
 		if observerPK != "" {
 			last := path[len(path)-1]
-			if resolved, ok := resolvePrefix(prefixIdx, last, trust); ok && resolved != observerPK && !positions.unprovenFar(observerPK, resolved, last) {
+			if resolved, ok := neighbourHop(prefixIdx, last, trust, observerPK, ""); ok && !positions.unprovenFar(observerPK, resolved, last) {
 				edges = append(edges, canonEdge(observerPK, resolved, ts))
 			}
 		}
@@ -405,6 +409,27 @@ func eachRelayPrefix(db *sql.DB, query string, fn func(prefix, pk string), args 
 		}
 	}
 	return rows.Err()
+}
+
+// neighbourHop returns the node a hop names as the neighbour of known, when no
+// other relay has that prefix. known itself is no candidate, because a packet
+// does not revisit a node, and neither is not ("" for none). Same rule as the
+// server's neighbour graph (upsertEdgeWithCandidates).
+func neighbourHop(idx prefixIndex, hop string, trust *packetpath.TrustConfig, known, not string) (string, bool) {
+	if !packetpath.MeetsPathTrust(len(hop)/2, trust) {
+		return "", false
+	}
+	found := ""
+	for _, pk := range idx[strings.ToLower(hop)] {
+		if pk == known || pk == not {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = pk
+	}
+	return found, found != ""
 }
 
 // resolvePrefix returns the single resolved pubkey if exactly one

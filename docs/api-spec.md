@@ -934,7 +934,7 @@ to a recent window. A path prefix counts when it certainly names one relay: at l
 `pathTrust.minHashBytesForMapping` bytes, no other known relay with the same prefix, and
 none that was retired in the last 14 days. Prefixes shared by multiple candidates
 do not identify an individual relay. A neighbour over 100 km away counts only when a
-path with 3-byte prefixes shows it; `far_links_left_out` counts the others.
+path with 3-byte prefixes shows it or one of the two heard an advert of the other directly; `far_links_left_out` counts the others.
 
 The windowed links, relay counts and direct-observer signal averages exclude
 observations whose direction is `tx` before the scan cap. Other observers can

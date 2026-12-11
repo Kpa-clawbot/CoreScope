@@ -286,6 +286,10 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 	// Build prefix map for candidate resolution.
 	// Use cached nodes+PM (avoids DB call if cache is fresh).
 	allNodes, pm := store.getCachedNodesAndPM()
+	trust := opts.PathTrust
+	if trust == nil && pm != nil {
+		trust = pm.trust
+	}
 
 	// Index node geo for upsertEdge geo-sanity checks (issue #1228).
 	geo := make(map[string]nodeGeoInfo, len(allNodes))
@@ -343,6 +347,11 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			if !hopsTransmitted {
 				continue
 			}
+			// The observer is not the last hop it heard.
+			notFirst := ""
+			if len(path) == 1 {
+				notFirst = observerPK
+			}
 
 			// Edge 1: originator ↔ path[0] — ADVERT and ANON_REQ only (#1777).
 			// No SNR: the observer measured its reception of path[last], not
@@ -350,8 +359,8 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			if fromLower != "" {
 				firstHop := cachedToLower(lowerCache, path[0])
 				if fromLower != firstHop { // self-edge guard (shouldn't happen but spec says check)
-					if packetpath.MeetsPathTrust(len(path[0])/2, opts.PathTrust) {
-						g.upsertEdgeWithCandidates(fromLower, firstHop, pm, observerPK, nil, parseTimestamp(obs.Timestamp), lowerCache)
+					if packetpath.MeetsPathTrust(len(path[0])/2, trust) {
+						g.upsertEdgeWithCandidates(fromLower, firstHop, notFirst, pm, observerPK, nil, parseTimestamp(obs.Timestamp), lowerCache)
 					}
 				}
 			}
@@ -359,8 +368,8 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			// Edge 2: observer ↔ path[last] — ALL packet types
 			lastHop := cachedToLower(lowerCache, path[len(path)-1])
 			if observerPK != lastHop { // self-edge guard
-				if packetpath.MeetsPathTrust(len(path[len(path)-1])/2, opts.PathTrust) {
-					g.upsertEdgeWithCandidates(observerPK, lastHop, pm, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
+				if packetpath.MeetsPathTrust(len(path[len(path)-1])/2, trust) {
+					g.upsertEdgeWithCandidates(observerPK, lastHop, "", pm, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
 				}
 			}
 		}
@@ -463,26 +472,34 @@ func (g *NeighborGraph) upsertEdge(pubkeyA, pubkeyB, prefix, observer string, sn
 
 // upsertEdgeWithCandidates records that knownPK and the node prefix names are
 // neighbours. The node is known only when no other relay, a recently retired
-// one included, has the prefix (the rule of certainHopNode); knownPK itself is
-// no candidate, because a packet does not revisit a node. Otherwise the edge
-// is ambiguous and keeps its candidates: nothing picks one of them.
-func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, pm *prefixMap, observer string, snr *float64, ts time.Time, lc map[string]string) {
+// one included, has the prefix (the rule of certainHopNode). knownPK itself is
+// no candidate, because a packet does not revisit a node, and neither is notPK
+// ("" for none). Otherwise the edge is ambiguous and keeps its candidates:
+// nothing picks one of them. The ingestor applies the same rule
+// (neighbourHop), so neighbor_edges names the same neighbours.
+func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix, notPK string, pm *prefixMap, observer string, snr *float64, ts time.Time, lc map[string]string) {
 	candidates := pm.relayCandidates(prefix)
 	_, retired := pm.retired[prefix]
-	filtered := make([]string, 0, len(candidates))
+	others, last := 0, ""
 	for _, c := range candidates {
-		pk := cachedToLower(lc, c.PublicKey)
-		if pk != knownPK {
-			filtered = append(filtered, pk)
+		if pk := cachedToLower(lc, c.PublicKey); pk != knownPK && pk != notPK {
+			others++
+			last = pk
 		}
 	}
 
-	if len(filtered) == 0 && len(candidates) == 1 && !retired {
-		return // only knownPK has this prefix
+	if others == 0 && len(candidates) > 0 && !retired {
+		return // only nodes it cannot be have this prefix
 	}
-	if len(filtered) == 1 && !retired {
-		g.upsertEdge(knownPK, filtered[0], prefix, observer, snr, ts)
+	if others == 1 && !retired {
+		g.upsertEdge(knownPK, last, prefix, observer, snr, ts)
 		return
+	}
+	filtered := make([]string, 0, others)
+	for _, c := range candidates {
+		if pk := cachedToLower(lc, c.PublicKey); pk != knownPK && pk != notPK {
+			filtered = append(filtered, pk)
+		}
 	}
 
 	// Ambiguous or orphan: use prefix-based key
@@ -571,14 +588,6 @@ func parseTimestamp(s string) time.Time {
 	return time.Time{}
 }
 
-// minLen returns the smaller of n and len(s).
-func minLen(s string, n int) int {
-	if len(s) < n {
-		return len(s)
-	}
-	return n
-}
-
 // PruneOlderThan removes all edges with LastSeen before cutoff.
 // Returns the number of edges removed.
 func (g *NeighborGraph) PruneOlderThan(cutoff time.Time) int {
@@ -602,7 +611,8 @@ func (g *NeighborGraph) PruneOlderThan(cutoff time.Time) int {
 
 // dropUnprovenFarEdges removes the edges longer than packetpath.FarLinkKm that
 // no observation proves. The empty prefix of a zero-hop reception names both
-// ends in full and is proof.
+// ends in full and is proof. It counts in bucket 0, where no path hash does:
+// the firmware sends 1 to 3 bytes.
 func (g *NeighborGraph) dropUnprovenFarEdges() {
 	g.mu.Lock()
 	defer g.mu.Unlock()

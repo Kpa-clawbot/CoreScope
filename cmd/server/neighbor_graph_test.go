@@ -894,10 +894,11 @@ func BenchmarkBuildFromStore(b *testing.B) {
 	const numPackets = 1000
 	packets := make([]*StoreTx, 0, numPackets)
 	for i := 0; i < numPackets; i++ {
-		pt := 4 // ADVERT
+		pt, rt := PayloadADVERT, RouteFlood
 		packets = append(packets, &StoreTx{
 			ID:          i,
 			PayloadType: &pt,
+			RouteType:   &rt,
 			DecodedJSON: `{"pubKey":"aaaa1111"}`,
 			Observations: []*StoreObs{
 				{ObserverID: "bbbb2222", PathJSON: `["cccc"]`, Timestamp: nowStr, SNR: ngFloatPtr(-5.0)},

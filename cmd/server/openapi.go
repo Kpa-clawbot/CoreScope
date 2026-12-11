@@ -654,7 +654,7 @@ func componentSchemas() map[string]interface{} {
 					"lat":     {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
 					"distance_km": {Type: "number", Nullable: true, Description: "Distance between reported positions, or null if either is missing."},
 				}}},
-				"far_links_left_out": {Type: "integer", Description: "Possible neighbors over 100 km away left out because no 3-byte path hash proves the link."},
+				"far_links_left_out": {Type: "integer", Description: "Possible neighbors over 100 km away left out because no 3-byte path hash or direct reception proves the link."},
 				"links": {Type: "array", Items: &openAPISchema{Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "we_hear", "they_hear", "bottleneck", "bidir", "distance_km"}, Properties: map[string]openAPISchema{
 					"pubkey": {Type: "string"}, "name": {Type: "string"}, "role": {Type: "string"},
 					"lat": {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},

@@ -476,3 +476,22 @@ func TestNeighborEdgesBuilderFarLinkNeedsThreeBytes(t *testing.T) {
 		}
 	}
 }
+
+// Same cases as TestNeighborGraphLeavesOutNodesTheHopCannotBe in cmd/server.
+func TestNeighbourHopLeavesOutKnownNodes(t *testing.T) {
+	idx := prefixIndex{"ab": {"ab11", "ab99"}, "cd": {"cd22"}, "ee": {"ee11", "ee22", "ee33"}}
+	for _, tc := range []struct{ hop, known, not, want string }{
+		{"AB", "ab11", "", "ab99"},
+		{"ab", "xx", "", ""},
+		{"ab", "xx", "ab99", "ab11"},
+		{"cd", "xx", "", "cd22"},
+		{"cd", "cd22", "", ""},
+		{"cd", "xx", "cd22", ""},
+		{"ee", "ee11", "", ""},
+		{"ff", "xx", "", ""},
+	} {
+		if got, ok := neighbourHop(idx, tc.hop, nil, tc.known, tc.not); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%+v: got %q, %v", tc, got, ok)
+		}
+	}
+}

@@ -38,8 +38,6 @@ type DebugEdge struct {
 
 type DebugResolution struct {
 	Prefix           string           `json:"prefix"`
-	ChosenScore      int              `json:"chosenScore"`
-	ChosenJaccard    float64          `json:"chosenJaccard"`
 	Confidence       string           `json:"confidence"`
 	Candidates       []DebugCandidate `json:"candidates"`
 	Ratio            float64          `json:"ratio"`
@@ -163,7 +161,7 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build resolutions from the graph's disambiguation history
+	// List the candidates of the ambiguous edges
 	resolutions := s.buildResolutions(graph, nodeMap, prefixFilter, nodeFilter)
 
 	// Cold-start coverage: % of 1-byte prefixes with ≥3 observations
@@ -314,8 +312,6 @@ func (s *Server) buildResolutions(graph *NeighborGraph, nodeMap map[string]nodeI
 		dr.Method = "ambiguous"
 		dr.Tier = tier
 		if len(candidates) >= 2 {
-			dr.ChosenScore = candidates[0].Score
-			dr.ChosenJaccard = candidates[0].Jaccard
 			if candidates[1].Jaccard > 0 {
 				dr.Ratio = math.Round(candidates[0].Jaccard/candidates[1].Jaccard*10) / 10
 			}
