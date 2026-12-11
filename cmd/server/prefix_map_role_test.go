@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"testing"
 )
 
@@ -139,78 +138,6 @@ func TestResolveWithContext_PicksRepeaterEvenWhenCompanionHasGPS(t *testing.T) {
 	}
 }
 
-func TestComputeDistancesForTx_CompanionNeverInResolvedChain(t *testing.T) {
-	// Integration test: a path with a prefix matching both a companion and a
-	// repeater. The resolveHop function (using buildPrefixMap) should only
-	// return the repeater.
-	nodes := []nodeInfo{
-		{PublicKey: "7a1234abcdef", Role: "companion", Name: "BadCompanion", Lat: 37.0, Lon: -122.0, HasGPS: true},
-		{PublicKey: "7a5678901234", Role: "repeater", Name: "GoodRepeater", Lat: 38.0, Lon: -123.0, HasGPS: true},
-		{PublicKey: "bb1111111111", Role: "repeater", Name: "OtherRepeater", Lat: 39.0, Lon: -124.0, HasGPS: true},
-	}
-	pm := buildPrefixMap(nodes)
-
-	nodeByPk := make(map[string]*nodeInfo)
-	for i := range nodes {
-		nodeByPk[nodes[i].PublicKey] = &nodes[i]
-	}
-	repeaterSet := map[string]bool{
-		"7a5678901234": true,
-		"bb1111111111": true,
-	}
-
-	// Build a synthetic StoreTx with a path ["7a", "bb"] and a sender with GPS
-	senderPK := "cc0000000000"
-	sender := nodeInfo{PublicKey: senderPK, Role: "repeater", Name: "Sender", Lat: 36.0, Lon: -121.0, HasGPS: true}
-	nodeByPk[senderPK] = &sender
-
-	pathJSON, _ := json.Marshal([]string{"7a", "bb"})
-	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": senderPK})
-
-	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		FirstSeen:   "2026-04-30T12:00",
-	}
-
-	resolveHop := func(hop string) *nodeInfo {
-		return pm.resolve(hop)
-	}
-
-	hops, pathRec := computeDistancesForTx(tx, nodeByPk, repeaterSet, resolveHop)
-
-	// Verify BadCompanion's pubkey never appears in hops
-	badPK := "7a1234abcdef"
-	for i, h := range hops {
-		if h.FromPk == badPK || h.ToPk == badPK {
-			t.Fatalf("hop[%d] contains BadCompanion pubkey: from=%s to=%s", i, h.FromPk, h.ToPk)
-		}
-	}
-
-	// Verify BadCompanion's pubkey never appears in pathRec
-	if pathRec == nil {
-		t.Fatal("expected non-nil path record (3 GPS nodes in chain)")
-	}
-	for i, hop := range pathRec.Hops {
-		if hop.FromPk == badPK || hop.ToPk == badPK {
-			t.Fatalf("pathRec.Hops[%d] contains BadCompanion pubkey: from=%s to=%s", i, hop.FromPk, hop.ToPk)
-		}
-	}
-
-	// Verify GoodRepeater IS in the chain (proves the prefix was resolved to the right node)
-	goodPK := "7a5678901234"
-	foundGood := false
-	for _, hop := range pathRec.Hops {
-		if hop.FromPk == goodPK || hop.ToPk == goodPK {
-			foundGood = true
-			break
-		}
-	}
-	if !foundGood {
-		t.Fatal("expected GoodRepeater (7a5678901234) in pathRec.Hops but not found")
-	}
-}
-
 func TestResolveWithContext_Tier3_PicksHigherObservationCount(t *testing.T) {
 	// Two GPS-having repeater candidates for the same prefix, no useful context.
 	// Tier 3 should pick the one with higher observation count rather than
@@ -226,58 +153,6 @@ func TestResolveWithContext_Tier3_PicksHigherObservationCount(t *testing.T) {
 	}
 	if r.Name != "ActiveLate" {
 		t.Fatalf("tier-3 tiebreak should pick higher observation count; got %s (obs=%d), want ActiveLate (obs=250)", r.Name, r.ObservationCount)
-	}
-}
-
-func TestBuildHopContextPubkeys_IncludesSenderAndUnambiguousAnchors(t *testing.T) {
-	// Sender + unambiguous anchor "bb" (single candidate) should both end up
-	// in the context list. Ambiguous prefix "ab" (multiple candidates) should
-	// NOT be added — only unambiguous prefixes count as anchors.
-	nodes := []nodeInfo{
-		{PublicKey: "ab1111111111", Role: "repeater", Name: "AmbA", Lat: 37.0, Lon: -122.0, HasGPS: true, ObservationCount: 5},
-		{PublicKey: "ab2222222222", Role: "repeater", Name: "AmbB", Lat: 38.0, Lon: -123.0, HasGPS: true, ObservationCount: 5},
-		{PublicKey: "bb3333333333", Role: "repeater", Name: "Anchor", Lat: 37.5, Lon: -122.5, HasGPS: true, ObservationCount: 10},
-	}
-	pm := buildPrefixMap(nodes)
-	senderPK := "cc4444444444"
-	observerPK := "dd5555555555"
-	pathJSON, _ := json.Marshal([]string{"ab", "bb"})
-	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": senderPK})
-	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		ObserverID:  observerPK,
-	}
-
-	got := buildHopContextPubkeys(tx, pm)
-
-	hasSender := false
-	hasAnchor := false
-	hasObserver := false
-	for _, pk := range got {
-		if pk == senderPK {
-			hasSender = true
-		}
-		if pk == "bb3333333333" {
-			hasAnchor = true
-		}
-		if pk == observerPK {
-			hasObserver = true
-		}
-		// Ambiguous-prefix candidates must NOT leak into context — only
-		// unambiguous (single-candidate) prefixes count as anchors.
-		if pk == "ab1111111111" || pk == "ab2222222222" {
-			t.Errorf("ambiguous-prefix candidate leaked into context: %s (full=%v)", pk, got)
-		}
-	}
-	if !hasSender {
-		t.Errorf("expected sender pubkey %s in context, got %v", senderPK, got)
-	}
-	if !hasAnchor {
-		t.Errorf("expected unambiguous-prefix anchor bb3333333333 in context, got %v", got)
-	}
-	if !hasObserver {
-		t.Errorf("expected observer pubkey %s in context, got %v", observerPK, got)
 	}
 }
 

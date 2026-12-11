@@ -3199,7 +3199,8 @@
         <div class="stat-card"><div class="stat-value">${s.totalPaths.toLocaleString()}</div><div class="stat-label">Paths Analyzed</div></div>
         <div class="stat-card"><div class="stat-value">${formatDistance(s.avgDist)}</div><div class="stat-label">Avg Hop Distance</div></div>
         <div class="stat-card"><div class="stat-value">${formatDistance(s.maxDist)}</div><div class="stat-label">Max Hop Distance</div></div>
-      </div>`;
+      </div>
+      <p class="text-muted" style="font-size:0.9em">Links between nodes that passed a flood packet on to each other, with a known position on both ends. ${(s.uncertainPaths || 0).toLocaleString()} paths are left out: a hop fits more than one relay or none, or a link over ${formatDistance(100)} is seen with short prefixes only.</p>`;
 
       // Category stats
       const cats = data.catStats;
@@ -3212,7 +3213,7 @@
       html += `</tbody></table></div>`;
 
       // Histogram
-      if (data.distHistogram && data.distHistogram.bins) {
+      if (data.distHistogram && data.distHistogram.bins && data.distHistogram.bins.length) {
         const buckets = data.distHistogram.bins.map(b => b.count);
         const labels = data.distHistogram.bins.map(b => b.x.toFixed(1));
         html += `<div class="analytics-section"><h3>Hop Distance Distribution</h3>${barChart(buckets, labels, statusGreen())}</div>`;

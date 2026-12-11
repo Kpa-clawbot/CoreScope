@@ -66,7 +66,7 @@ Per-node analytics with sortable metrics across the fleet.
 
 ## Distance
 
-Estimated distances between nodes based on GPS coordinates, correlated with signal quality.
+Distances between nodes that passed a packet on to each other, from their GPS coordinates. A link counts when the whole flood path is certain (see Route Patterns) and both ends have a position. A link over 100 km also needs a packet with 3-byte prefixes or an advert sent by one of the two: a relay that never advertised here can share a shorter prefix with a known one far away. Links over 300 km are left out as position errors. The page states how many paths are left out.
 
 ## Neighbor Graph
 

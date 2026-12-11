@@ -318,13 +318,13 @@ type PacketStore struct {
 	queryCount     int64
 	// Response caches (separate mutex to avoid contention with store RWMutex)
 	cacheMu           sync.RWMutex
-	rfCache           map[string]*cachedResult // region → cached RF result
-	topoCache         map[string]*cachedResult // region → cached topology result
-	hashCache         map[string]*cachedResult // region → cached hash-sizes result
-	collisionCache    map[string]*cachedResult // cached hash-collisions result keyed by region ("" = global)
-	chanCache         map[string]*cachedResult // region → cached channels result
-	distCache         map[string]*cachedResult // region → cached distance result
-	subpathCache      map[string]*cachedResult // params → cached subpaths result
+	rfCache           map[string]*cachedResult   // region → cached RF result
+	topoCache         map[string]*cachedResult   // region → cached topology result
+	hashCache         map[string]*cachedResult   // region → cached hash-sizes result
+	collisionCache    map[string]*cachedResult   // cached hash-collisions result keyed by region ("" = global)
+	chanCache         map[string]*cachedResult   // region → cached channels result
+	distCache         map[string]*cachedDistance // region → cached distance result
+	subpathCache      map[string]*cachedResult   // params → cached subpaths result
 	rfCacheTTL        time.Duration
 	collisionCacheTTL time.Duration
 
@@ -426,34 +426,6 @@ type PacketStore struct {
 	// indexReadyCh / maybeCloseIndexReadyCh in index_ready_1008.go.
 	indexReadyChMu sync.Mutex
 	indexReadyChan chan struct{}
-	// Precomputed distance analytics: hop distances and path totals.
-	// Built LAZILY on first /api/analytics/distance request (#1011) —
-	// previously eager in Load() at startup, which was O(n²) work for
-	// operators who never visit the distance analytics page. After the
-	// initial lazy build, the in-memory index is maintained
-	// incrementally by updateDistanceIndexForTxs on ingest.
-	distHops  []distHopRecord
-	distPaths []distPathRecord
-
-	// Lazy-build gate for the distance index (#1011). distLazyBuilt is
-	// true once the first /api/analytics/distance request has completed
-	// its build (or a debounced rebuild). distLazyBuilding is true
-	// while a build is currently running — concurrent requests in this
-	// window receive 202 + Retry-After rather than racing N parallel
-	// O(n²) computations. distLazyGeneration advances when background
-	// loading invalidates the index; an older build cannot mark it ready.
-	distLazyMu         sync.Mutex
-	distLazyGeneration uint64
-	distLazyBuilt      bool
-	distLazyBuilding   bool
-	distLazyLastBuilt  time.Time
-	distLazyLastObs    int // totalObs at last build, for Δobs debounce
-	// distanceBuildHook, if non-nil, runs at the start of the lazy build
-	// goroutine (after distLazyBuilding is set, before any lock is held). Tests
-	// use it to hold the build open so concurrent requests deterministically
-	// observe the "building" window; nil (and zero overhead) in production.
-	distanceBuildHook func()
-
 	// Cached GetNodeHashSizeInfo result — recomputed at most once every 15s
 	hashSizeInfoMu    sync.Mutex
 	hashSizeInfoCache map[string]*hashSizeNodeInfo
@@ -706,89 +678,6 @@ const (
 	obsPollDone
 )
 
-// Precomputed distance records for fast analytics aggregation.
-type distHopRecord struct {
-	FromName   string
-	FromPk     string
-	ToName     string
-	ToPk       string
-	Dist       float64
-	Type       string // "R↔R", "C↔R", "C↔C"
-	Hash       string
-	Timestamp  string
-	HourBucket string
-	tx         *StoreTx
-}
-
-// dedupeHopsByPair groups hops by unordered node-pair, keeps the max-distance
-// record per pair, and computes obsCount. limit caps the number of returned
-// entries (sorted by distance descending).
-func dedupeHopsByPair(hops []distHopRecord, limit int) []map[string]interface{} {
-	type pairAgg struct {
-		best     *distHopRecord
-		obsCount int
-	}
-	pairMap := make(map[string]*pairAgg)
-	for i := range hops {
-		h := &hops[i]
-		pk1, pk2 := h.FromPk, h.ToPk
-		if pk1 > pk2 {
-			pk1, pk2 = pk2, pk1
-		}
-		key := pk1 + "|" + pk2
-		agg, ok := pairMap[key]
-		if !ok {
-			agg = &pairAgg{}
-			pairMap[key] = agg
-		}
-		agg.obsCount++
-		if agg.best == nil || h.Dist > agg.best.Dist {
-			agg.best = h
-		}
-	}
-	type pairEntry struct {
-		key string
-		agg *pairAgg
-	}
-	pairs := make([]pairEntry, 0, len(pairMap))
-	for k, v := range pairMap {
-		pairs = append(pairs, pairEntry{k, v})
-	}
-	sort.Slice(pairs, func(i, j int) bool { return pairs[i].agg.best.Dist > pairs[j].agg.best.Dist })
-	result := make([]map[string]interface{}, 0, min(limit, len(pairs)))
-	for i, pe := range pairs {
-		if i >= limit {
-			break
-		}
-		h := pe.agg.best
-		result = append(result, map[string]interface{}{
-			"fromName": h.FromName, "fromPk": h.FromPk,
-			"toName": h.ToName, "toPk": h.ToPk,
-			"dist": h.Dist, "type": h.Type,
-			"obsCount": pe.agg.obsCount,
-			"hash":     h.Hash, "timestamp": h.Timestamp,
-		})
-	}
-	return result
-}
-
-type distPathRecord struct {
-	Hash      string
-	TotalDist float64
-	HopCount  int
-	Timestamp string
-	Hops      []distHopDetail
-	tx        *StoreTx
-}
-
-type distHopDetail struct {
-	FromName string
-	FromPk   string
-	ToName   string
-	ToPk     string
-	Dist     float64
-}
-
 type cachedResult struct {
 	data      map[string]interface{}
 	expiresAt time.Time
@@ -838,7 +727,7 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 
 		collisionCache: make(map[string]*cachedResult),
 		chanCache:      make(map[string]*cachedResult),
-		distCache:      make(map[string]*cachedResult),
+		distCache:      make(map[string]*cachedDistance),
 		subpathCache:   make(map[string]*cachedResult),
 		// #1239: 60 seconds by default. rfCacheTTL is the shared TTL for
 		// the RF, topology, distance, hash-sizes, subpath, and channel
@@ -1201,13 +1090,6 @@ func (s *PacketStore) Load() error {
 	// Build path-hop index for O(1) node path lookups
 	// — DEFERRED to a background goroutine (#1008).
 	// s.buildPathHopIndex()
-
-	// Precompute distance analytics (hop distances, path totals)
-	// — DEFERRED to first /api/analytics/distance request (#1011).
-	// At scale (2K+ nodes) this is O(n²) per-pair work that most
-	// operators never trigger. See lazy build via
-	// TriggerDistanceIndexBuild + handleAnalyticsDistance 202 path.
-	// s.buildDistanceIndex()
 
 	// Track oldest loaded timestamp for future SQL fallback queries.
 	// When hotStartupHours > 0 use the SAME cutoff string that was used in
@@ -1797,15 +1679,6 @@ func (s *PacketStore) loadBackgroundChunks() {
 	s.mu.Lock()
 	s.buildPathHopIndex()
 	s.mu.Unlock()
-	// Distance index is now lazy (#1011) — built on first
-	// /api/analytics/distance request, not at background-load
-	// completion. If a previous request already triggered the build,
-	// invalidate the gate so the next request rebuilds against the
-	// fuller dataset.
-	s.distLazyMu.Lock()
-	s.distLazyBuilt = false
-	s.distLazyGeneration++
-	s.distLazyMu.Unlock()
 	// #1008 review m3: flip the ready flags after the synchronous
 	// rebuild for symmetry with startBackgroundIndexBuilds. Safe
 	// today because the chunk loader runs after Load() has already
@@ -2726,7 +2599,7 @@ func (s *PacketStore) invalidateCachesFor(inv cacheInvalidation) {
 		s.hashCache = make(map[string]*cachedResult)
 		s.collisionCache = make(map[string]*cachedResult)
 		s.chanCache = make(map[string]*cachedResult)
-		s.distCache = make(map[string]*cachedResult)
+		s.distCache = make(map[string]*cachedDistance)
 		s.subpathCache = make(map[string]*cachedResult)
 		s.retransCache = nil
 		s.channelsCacheMu.Lock()
@@ -2777,7 +2650,7 @@ func (s *PacketStore) applyCacheInvalidation(inv cacheInvalidation) {
 	}
 	if inv.hasNewPaths {
 		s.topoCache = make(map[string]*cachedResult)
-		s.distCache = make(map[string]*cachedResult)
+		s.distCache = make(map[string]*cachedDistance)
 		s.subpathCache = make(map[string]*cachedResult)
 		s.retransCache = nil
 	}
@@ -3407,35 +3280,6 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		s.invalidateRelayStatsCache()
 	}
 
-	// Incrementally update precomputed distance index with new transmissions
-	if len(broadcastTxs) > 0 {
-		allNodes, pm := s.getCachedNodesAndPM()
-		nodeByPk := make(map[string]*nodeInfo, len(allNodes))
-		repeaterSet := make(map[string]bool)
-		for i := range allNodes {
-			n := &allNodes[i]
-			nodeByPk[n.PublicKey] = n
-			if strings.Contains(strings.ToLower(n.Role), "repeater") {
-				repeaterSet[n.PublicKey] = true
-			}
-		}
-		// Per-tx hop resolver: cache reused across txs, context rebound per
-		// tx via setContext (#1197 perf fix).
-		resolveHop, setContext := s.hopResolverPerTx(pm)
-		for _, tx := range broadcastTxs {
-			// Per-tx context (sender + observer + unambiguous-prefix anchors)
-			// so resolveWithContext tiers 1 and 2 light up. See #1197.
-			setContext(buildHopContextPubkeys(tx, pm))
-			txHops, txPath := computeDistancesForTx(tx, nodeByPk, repeaterSet, resolveHop)
-			if len(txHops) > 0 {
-				s.distHops = append(s.distHops, txHops...)
-			}
-			if txPath != nil {
-				s.distPaths = append(s.distPaths, *txPath)
-			}
-		}
-	}
-
 	// Build broadcast maps (same shape as Node.js WS broadcast), one per observation.
 	result := make([]map[string]interface{}, 0, len(broadcastOrder))
 	for _, txID := range broadcastOrder {
@@ -3802,17 +3646,12 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		s.invalidateRelayStatsCache()
 	}
 
-	// Check if any paths changed (used for distance update and cache invalidation).
 	hasPathChanges := false
-	var changedTxs []*StoreTx
 	for txID, tx := range updatedTxs {
 		if tx.PathJSON != oldPaths[txID] {
 			hasPathChanges = true
-			changedTxs = append(changedTxs, tx)
+			break
 		}
-	}
-	if len(changedTxs) > 0 {
-		s.updateDistanceIndexForTxs(changedTxs)
 	}
 
 	if len(updatedTxs) > 0 {
@@ -4690,15 +4529,25 @@ func (r *routeNodes) number(hop string) uint16 {
 		return n
 	}
 	var n uint16
-	if info := certainHopNode(hop, r.pm); info != nil && len(r.nodes) <= math.MaxUint16 {
-		var known bool
-		if n, known = r.byPK[info.PublicKey]; !known {
-			n = uint16(len(r.nodes))
-			r.byPK[info.PublicKey] = n
-			r.nodes = append(r.nodes, routeNode{nodeInfo: info})
-		}
+	if info := certainHopNode(hop, r.pm); info != nil {
+		n = r.add(info)
 	}
 	r.byHop[hop] = n
+	return n
+}
+
+// add returns info's number, giving it the next one if it has none yet. It
+// returns 0 when all numbers are taken.
+func (r *routeNodes) add(info *nodeInfo) uint16 {
+	if n, ok := r.byPK[info.PublicKey]; ok {
+		return n
+	}
+	if len(r.nodes) > math.MaxUint16 {
+		return 0
+	}
+	n := uint16(len(r.nodes))
+	r.byPK[info.PublicKey] = n
+	r.nodes = append(r.nodes, routeNode{nodeInfo: info})
 	return n
 }
 
@@ -5120,179 +4969,6 @@ func removeTxFromSlice(idx map[string][]*StoreTx, key string, tx *StoreTx) {
 	}
 }
 
-// updateDistanceIndexForTxs removes old distance records for the given
-// transmissions and recomputes them. Builds lookup maps once, amortising the
-// cost across all changed txs in a single ingest cycle. Must be called with
-// s.mu held.
-func (s *PacketStore) updateDistanceIndexForTxs(txs []*StoreTx) {
-	// Remove old records for all changed txs first.
-	removeSet := make(map[*StoreTx]bool, len(txs))
-	for _, tx := range txs {
-		removeSet[tx] = true
-	}
-	// Distance readers borrow these arrays after releasing s.mu. Copy here,
-	// once per changed-path batch, so their O(1) snapshots remain immutable.
-	s.distHops = slices.DeleteFunc(slices.Clone(s.distHops), func(r distHopRecord) bool { return removeSet[r.tx] })
-	s.distPaths = slices.DeleteFunc(slices.Clone(s.distPaths), func(r distPathRecord) bool { return removeSet[r.tx] })
-
-	// Build lookup maps once.
-	allNodes, pm := s.getCachedNodesAndPM()
-	nodeByPk := make(map[string]*nodeInfo, len(allNodes))
-	repeaterSet := make(map[string]bool)
-	for i := range allNodes {
-		nd := &allNodes[i]
-		nodeByPk[nd.PublicKey] = nd
-		if strings.Contains(strings.ToLower(nd.Role), "repeater") {
-			repeaterSet[nd.PublicKey] = true
-		}
-	}
-	// Per-tx hop resolver shared across the recompute loop (#1197 perf).
-	resolveHop, setContext := s.hopResolverPerTx(pm)
-	// Recompute distance records for each changed tx.
-	for _, tx := range txs {
-		// Per-tx context for hop disambiguation (#1197).
-		setContext(buildHopContextPubkeys(tx, pm))
-		txHops, txPath := computeDistancesForTx(tx, nodeByPk, repeaterSet, resolveHop)
-		if len(txHops) > 0 {
-			s.distHops = append(s.distHops, txHops...)
-		}
-		if txPath != nil {
-			s.distPaths = append(s.distPaths, *txPath)
-		}
-	}
-}
-
-// DistanceIndexBuilt reports whether the distance analytics index has
-// been constructed. Used by tests and /api/perf to verify the lazy
-// build invariant from issue #1011 (eager Load() build removed).
-func (s *PacketStore) DistanceIndexBuilt() bool {
-	s.distLazyMu.Lock()
-	defer s.distLazyMu.Unlock()
-	return s.distLazyBuilt
-}
-
-// DistanceIndexBuilding reports whether a lazy distance-index build
-// is currently in flight. Used by the /api/analytics/distance handler
-// to serve 202 + Retry-After to concurrent first-window requests
-// (#1011).
-func (s *PacketStore) DistanceIndexBuilding() bool {
-	s.distLazyMu.Lock()
-	defer s.distLazyMu.Unlock()
-	return s.distLazyBuilding
-}
-
-// TriggerDistanceIndexBuild kicks off a lazy build of the distance
-// index in a background goroutine if one is not already running and
-// the debounce policy permits. Returns immediately. Idempotent:
-// concurrent callers see only one build, admitted under distLazyMu.
-//
-// Debounce policy (#1011 triage Fix path): rebuild if Δobs > 5% since
-// the last build OR at most once per 5 minutes — whichever is more
-// restrictive. The first-ever build always runs.
-func (s *PacketStore) TriggerDistanceIndexBuild() {
-	// HTTP starts after the first chunk, but later initial chunks do not
-	// update this index. Keep requests on the 202 retry path until those
-	// chunks finish, without changing legacy Load() or manual stores.
-	if s.firstChunkSignaled.Load() && !s.LoadComplete() {
-		return
-	}
-	s.distLazyMu.Lock()
-	if s.distLazyBuilding {
-		s.distLazyMu.Unlock()
-		return
-	}
-	// Debounce: if a build has already completed, suppress re-trigger
-	// unless Δobs > 5% or >5min has elapsed.
-	if s.distLazyBuilt {
-		s.mu.RLock()
-		curObs := s.totalObs
-		s.mu.RUnlock()
-		elapsed := time.Since(s.distLazyLastBuilt)
-		deltaPct := 0.0
-		if s.distLazyLastObs > 0 {
-			deltaPct = float64(curObs-s.distLazyLastObs) / float64(s.distLazyLastObs)
-		}
-		if elapsed < 5*time.Minute && deltaPct < 0.05 {
-			s.distLazyMu.Unlock()
-			return
-		}
-		s.distLazyBuilt = false
-	}
-	// Claim the build before launching it. Background invalidation must not
-	// reset an in-use sync.Once or admit another build while this one runs.
-	s.distLazyBuilding = true
-	generation := s.distLazyGeneration
-	s.distLazyMu.Unlock()
-
-	go func() {
-		if s.distanceBuildHook != nil {
-			s.distanceBuildHook() // test seam: hold the build window open
-		}
-
-		s.mu.Lock()
-		s.buildDistanceIndex()
-		obsAtBuild := s.totalObs
-		s.mu.Unlock()
-
-		// The distance recomputer's snapshot was computed from the index
-		// as it was before this build. Refresh it before reporting the
-		// index as built, so the handler does not go from 202 to serving
-		// that older snapshot for up to one recompute interval.
-		s.analyticsRecomputerMu.RLock()
-		rc := s.recompDistance
-		s.analyticsRecomputerMu.RUnlock()
-		if rc != nil {
-			rc.RecomputeNow()
-		}
-
-		s.distLazyMu.Lock()
-		s.distLazyBuilding = false
-		if generation == s.distLazyGeneration {
-			s.distLazyBuilt = true
-			s.distLazyLastBuilt = time.Now()
-			s.distLazyLastObs = obsAtBuild
-		}
-		s.distLazyMu.Unlock()
-	}()
-}
-
-// buildDistanceIndex precomputes haversine distances for all packets.
-// Must be called with s.mu held (Lock).
-func (s *PacketStore) buildDistanceIndex() {
-	allNodes, pm := s.getCachedNodesAndPM()
-	nodeByPk := make(map[string]*nodeInfo, len(allNodes))
-	repeaterSet := make(map[string]bool)
-	for i := range allNodes {
-		n := &allNodes[i]
-		nodeByPk[n.PublicKey] = n
-		if strings.Contains(strings.ToLower(n.Role), "repeater") {
-			repeaterSet[n.PublicKey] = true
-		}
-	}
-
-	hops := make([]distHopRecord, 0, len(s.packets))
-	paths := make([]distPathRecord, 0, len(s.packets)/2)
-
-	// Per-tx hop resolver shared across the per-tx loop (#1197 perf).
-	resolveHop, setContext := s.hopResolverPerTx(pm)
-	for _, tx := range s.packets {
-		// Per-tx context for hop disambiguation (#1197).
-		setContext(buildHopContextPubkeys(tx, pm))
-		txHops, txPath := computeDistancesForTx(tx, nodeByPk, repeaterSet, resolveHop)
-		if len(txHops) > 0 {
-			hops = append(hops, txHops...)
-		}
-		if txPath != nil {
-			paths = append(paths, *txPath)
-		}
-	}
-
-	s.distHops = hops
-	s.distPaths = paths
-	log.Printf("[store] Built distance index: %d hop records, %d path records",
-		len(s.distHops), len(s.distPaths))
-}
-
 // Self-accounting memory estimation constants.
 // These estimate the in-memory cost of StoreTx and StoreObs structs including
 // map/index overhead. They don't need to be exact — just proportional to actual
@@ -5626,25 +5302,6 @@ func (s *PacketStore) evictStaleInternal() int {
 	s.evictCertainHeard(oldestKept)
 
 	// Remove from distance indexes — filter out records referencing evicted txs
-	evictedTxSet := make(map[*StoreTx]bool, cutoffIdx)
-	for _, tx := range evicting {
-		evictedTxSet[tx] = true
-	}
-	// Only copy arrays with evicted records. Preserve arrays borrowed by
-	// unlocked readers; deleting from the copied suffix clears retired pointers.
-	isEvictedHop := func(r distHopRecord) bool { return evictedTxSet[r.tx] }
-	if first := slices.IndexFunc(s.distHops, isEvictedHop); first >= 0 {
-		hops := slices.Clone(s.distHops)
-		filtered := slices.DeleteFunc(hops[first:], isEvictedHop)
-		s.distHops = hops[:first+len(filtered)]
-	}
-	isEvictedPath := func(r distPathRecord) bool { return evictedTxSet[r.tx] }
-	if first := slices.IndexFunc(s.distPaths, isEvictedPath); first >= 0 {
-		paths := slices.Clone(s.distPaths)
-		filtered := slices.DeleteFunc(paths[first:], isEvictedPath)
-		s.distPaths = paths[:first+len(filtered)]
-	}
-
 	// Trim packets slice
 	n := copy(s.packets, s.packets[cutoffIdx:])
 	clear(s.packets[n:])
@@ -5705,103 +5362,6 @@ func (s *PacketStore) StartEvictionTicker() func() {
 	return func() { close(done) }
 }
 
-// computeDistancesForTx computes distance records for a single transmission.
-// buildHopContextPubkeys collects context pubkeys for hop disambiguation:
-// the originator/sender pubkey plus any unambiguous-prefix anchors in the
-// path (single-candidate prefixes — strong context). Used by callers of
-// pm.resolveWithContext to light up tiers 1 and 2 of the resolver. See #1197.
-//
-// Returned pubkeys are de-duplicated and lowercased.
-func buildHopContextPubkeys(tx *StoreTx, pm *prefixMap) []string {
-	if tx == nil || pm == nil {
-		return nil
-	}
-	// A handful of keys: de-duplicate by scanning out rather than with a
-	// map, which cost an allocation per call on every analytics pass.
-	out := make([]string, 0, 8)
-	add := func(pk string) {
-		if pk == "" {
-			return
-		}
-		l := strings.ToLower(pk)
-		for _, have := range out {
-			if have == l {
-				return
-			}
-		}
-		out = append(out, l)
-	}
-
-	// Sender / originator pubkey from decoded payload. Use the cached
-	// ParsedDecoded() (once per source generation) instead of re-unmarshaling — the
-	// helper is hot (3 distance sites + analytics topology, all 30k+ tx
-	// loops). See #1197 (carmack/adversarial r1).
-	if dec := tx.ParsedDecoded(); dec != nil {
-		if pk, ok := dec["pubKey"].(string); ok {
-			add(pk)
-		}
-	}
-
-	// Observer pubkey, where available. ObserverID is the observers.id PRIMARY
-	// KEY from the MQTT topic — it is NOT guaranteed to be a node pubkey hex
-	// (some observers register with arbitrary string ids like "myobserver").
-	// Guard against polluting the context with non-pubkey strings: include
-	// only when it parses as hex AND is long enough to plausibly be a pubkey
-	// prefix. The full prefix-map lookup would also be acceptable, but the
-	// hex+length check is O(len) and avoids one map probe per tx on a hot
-	// path. See #1197 (adversarial r1 #4).
-	if obs := tx.ObserverID; obs != "" && len(obs) >= 4 && isHexAnyCase(obs) {
-		add(obs)
-	}
-
-	// Unambiguous-prefix anchors: any hop in the path whose prefix has exactly
-	// one candidate is a strong context signal. Live hops are upper-case;
-	// they are lowered into a stack buffer for the lookup, which does not
-	// allocate.
-	var buf [64]byte
-	for _, hop := range txGetParsedPath(tx) {
-		var cands []nodeInfo
-		var ok bool
-		if b, ascii := lowerASCII(buf[:0], hop); ascii && len(hop) <= len(buf) {
-			cands, ok = pm.m[string(b)]
-		} else {
-			cands, ok = pm.m[strings.ToLower(hop)]
-		}
-		if ok && len(cands) == 1 {
-			add(cands[0].PublicKey)
-		}
-	}
-
-	return out
-}
-
-// lowerASCII appends hop lower-cased to dst; ascii is false (and dst
-// unusable) if hop has a non-ASCII byte, where strings.ToLower must be used.
-func lowerASCII(dst []byte, hop string) ([]byte, bool) {
-	for i := 0; i < len(hop); i++ {
-		c := hop[i]
-		if c >= 0x80 {
-			return dst, false
-		}
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst = append(dst, c)
-	}
-	return dst, true
-}
-
-// isHexAnyCase reports whether s consists only of hex digits, either case.
-func isHexAnyCase(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
-			return false
-		}
-	}
-	return s != ""
-}
-
 // isHexLower reports whether s consists only of [0-9a-f] (assumes already
 // lowercased by caller). Used to guard ObserverID before adding it to the
 // hop-disambiguation context, since ObserverID is a free-form observers.id
@@ -5821,8 +5381,7 @@ func isHexLower(s string) bool {
 
 // hasUpperASCII reports whether s contains any uppercase ASCII letter.
 // Used by resolveWithContext tier-1 to skip the strings.ToLower allocation
-// when the context pubkeys are already lowercased (the common case — see
-// buildHopContextPubkeys, which lowercases on the way in). #1247.
+// when the context pubkeys are already lowercased (the common case). #1247.
 func hasUpperASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -5831,131 +5390,6 @@ func hasUpperASCII(s string) bool {
 		}
 	}
 	return false
-}
-
-// hopResolverPerTx returns (resolveHop, setContext). The cache is allocated
-// once and cleared between txs; setContext rebinds the per-tx context. Used
-// by all per-tx distance/topology loops to avoid 4× duplicate closure
-// definitions and per-tx map allocation. See #1197 (adversarial r1 #7,
-// carmack r1 #3).
-//
-// CONCURRENCY: NOT safe for concurrent use. The returned closures share
-// mutable captured state — `contextPubkeys` is reassigned by setContext and
-// read by resolveHop, and `hopCache` is mutated by both (resolveHop writes
-// on miss, setContext clears wholesale). Callers MUST invoke both functions
-// from a single goroutine for the lifetime of the (resolveHop, setContext)
-// pair. If a future caller fans out per-tx work across goroutines, allocate
-// a fresh resolver pair per goroutine. See #1199 item 4.
-func (s *PacketStore) hopResolverPerTx(pm *prefixMap) (resolveHop func(string) *nodeInfo, setContext func([]string)) {
-	hopCache := make(map[string]*nodeInfo, 16)
-	var contextPubkeys []string
-	// Hoist the atomic graph.Load() out of the per-hop closure body so we do
-	// one Load per resolver instance, not one per resolveHop call (PR #1208
-	// carmack #1). Pair (resolveHop, setContext) is documented single-
-	// goroutine, single-request scope — pinning the graph here matches that
-	// lifetime.
-	graph := s.graph.Load()
-	resolveHop = func(hop string) *nodeInfo {
-		if cached, ok := hopCache[hop]; ok {
-			return cached
-		}
-		r, _, _ := pm.resolveWithContext(hop, contextPubkeys, graph)
-		hopCache[hop] = r
-		return r
-	}
-	setContext = func(ctx []string) {
-		contextPubkeys = ctx
-		clear(hopCache)
-	}
-	return resolveHop, setContext
-}
-
-func computeDistancesForTx(tx *StoreTx, nodeByPk map[string]*nodeInfo, repeaterSet map[string]bool, resolveHop func(string) *nodeInfo) ([]distHopRecord, *distPathRecord) {
-	pathHops := txGetParsedPath(tx)
-	if len(pathHops) == 0 {
-		return nil, nil
-	}
-
-	resolved := make([]*nodeInfo, len(pathHops))
-	for i, h := range pathHops {
-		resolved[i] = resolveHop(h)
-	}
-
-	var senderNode *nodeInfo
-	if tx.DecodedJSON != "" {
-		if dec := tx.ParsedDecoded(); dec != nil {
-			if pk, ok := dec["pubKey"].(string); ok && pk != "" {
-				senderNode = nodeByPk[pk]
-			}
-		}
-	}
-
-	chain := make([]*nodeInfo, 0, len(pathHops)+1)
-	if senderNode != nil && senderNode.HasGPS {
-		chain = append(chain, senderNode)
-	}
-	for _, r := range resolved {
-		if r != nil && r.HasGPS {
-			chain = append(chain, r)
-		}
-	}
-	if len(chain) < 2 {
-		return nil, nil
-	}
-
-	hourBucket := ""
-	if tx.FirstSeen != "" && len(tx.FirstSeen) >= 13 {
-		hourBucket = tx.FirstSeen[:13]
-	}
-
-	var hopRecords []distHopRecord
-	var hopDetails []distHopDetail
-	pathDist := 0.0
-
-	for i := 0; i < len(chain)-1; i++ {
-		a, b := chain[i], chain[i+1]
-		dist := haversineKm(a.Lat, a.Lon, b.Lat, b.Lon)
-		if dist > 300 {
-			continue
-		}
-
-		aRep := repeaterSet[a.PublicKey]
-		bRep := repeaterSet[b.PublicKey]
-		var hopType string
-		if aRep && bRep {
-			hopType = "R↔R"
-		} else if !aRep && !bRep {
-			hopType = "C↔C"
-		} else {
-			hopType = "C↔R"
-		}
-
-		roundedDist := math.Round(dist*100) / 100
-		hopRecords = append(hopRecords, distHopRecord{
-			FromName: a.Name, FromPk: a.PublicKey,
-			ToName: b.Name, ToPk: b.PublicKey,
-			Dist: roundedDist, Type: hopType,
-			Hash: tx.Hash, Timestamp: tx.FirstSeen,
-			HourBucket: hourBucket, tx: tx,
-		})
-		hopDetails = append(hopDetails, distHopDetail{
-			FromName: a.Name, FromPk: a.PublicKey,
-			ToName: b.Name, ToPk: b.PublicKey,
-			Dist: roundedDist,
-		})
-		pathDist += dist
-	}
-
-	if len(hopRecords) == 0 {
-		return nil, nil
-	}
-
-	pathRec := &distPathRecord{
-		Hash: tx.Hash, TotalDist: math.Round(pathDist*100) / 100,
-		HopCount: len(hopDetails), Timestamp: tx.FirstSeen,
-		Hops: hopDetails, tx: tx,
-	}
-	return hopRecords, pathRec
 }
 
 func filterTxSlice(s []*StoreTx, fn func(*StoreTx) bool) []*StoreTx {
@@ -8371,353 +7805,6 @@ func haversineKm(lat1, lon1, lat2, lon2 float64) float64 {
 		math.Cos(lat1*math.Pi/180)*math.Cos(lat2*math.Pi/180)*
 			math.Sin(dLon/2)*math.Sin(dLon/2)
 	return R * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
-}
-
-// GetAnalyticsDistance returns the distance analytics map. For the
-// default (region="", area="") query, prefer the steady-state recomputer
-// snapshot if one is registered (issue #1240). Region/area-keyed variants
-// continue to use the legacy TTL cache + on-request compute.
-func (s *PacketStore) GetAnalyticsDistance(region, area string) map[string]interface{} {
-	if region == "" && area == "" {
-		s.analyticsRecomputerMu.RLock()
-		rc := s.recompDistance
-		s.analyticsRecomputerMu.RUnlock()
-		if rc != nil {
-			if v := rc.Load(); v != nil {
-				if m, ok := v.(map[string]interface{}); ok {
-					s.cacheMu.Lock()
-					s.cacheHits++
-					s.cacheMu.Unlock()
-					return m
-				}
-			}
-		}
-	}
-	cacheKey := region + "|" + area
-	s.cacheMu.Lock()
-	if cached, ok := s.distCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		s.cacheHits++
-		s.cacheMu.Unlock()
-		return cached.data
-	}
-	s.cacheMisses++
-	s.cacheMu.Unlock()
-
-	result := s.computeAnalyticsDistance(region, area)
-
-	s.cacheMu.Lock()
-	s.distCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
-	s.cacheMu.Unlock()
-
-	return result
-}
-
-// snapshotDistanceIndexLocked borrows immutable record arrays for an unlocked
-// reader. Path updates and eviction filter copies; appends stay beyond the
-// captured length. Hop-detail slices are immutable too. Caller holds s.mu.
-func (s *PacketStore) snapshotDistanceIndexLocked() ([]distHopRecord, []distPathRecord) {
-	return s.distHops, s.distPaths
-}
-
-func (s *PacketStore) computeAnalyticsDistance(region, area string) map[string]interface{} {
-	// #1239: hold s.mu.RLock() only long enough to (a) snapshot the
-	// distHops/distPaths slice headers and (b) build the region match
-	// set (which reads tx.Observations, a field mutated by ingest under
-	// s.mu.Lock). All filtering, sorting, deduping, histogram building
-	// and category stats run on locally-captured slices OUTSIDE the
-	// lock so concurrent ingest writers are not blocked by readers.
-	//
-	// Safety: snapshot slice headers are O(1). Ingest appends beyond the
-	// captured length; path updates and eviction filter copies, never mutate
-	// these borrowed backing arrays. Hop-detail slices are immutable too.
-	var regionObs map[string]bool
-	if region != "" {
-		// resolveRegionObservers uses its own mutex (regionObsMu)
-		// and is safe to call without s.mu held.
-		regionObs = s.resolveRegionObservers(region)
-	}
-	var areaNodes map[string]bool
-	if area != "" {
-		areaNodes = s.resolveAreaNodes(area)
-	}
-
-	var hopsSnap []distHopRecord
-	var pathsSnap []distPathRecord
-	var matchSet map[*StoreTx]bool
-	func() {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-		hopsSnap, pathsSnap = s.snapshotDistanceIndexLocked()
-
-		// Build region match set INSIDE the lock — touches tx.Observations
-		// (slice header mutated by ingest). For non-region calls (the common
-		// cold path) we skip this entirely and the RLock hold is microseconds.
-		if regionObs != nil {
-			matchSet = make(map[*StoreTx]bool)
-			seen := make(map[*StoreTx]bool)
-			for i := range hopsSnap {
-				tx := hopsSnap[i].tx
-				if tx == nil || seen[tx] {
-					continue
-				}
-				seen[tx] = true
-				for _, obs := range tx.Observations {
-					if regionObs[obs.ObserverID] {
-						matchSet[tx] = true
-						break
-					}
-				}
-			}
-			for i := range pathsSnap {
-				tx := pathsSnap[i].tx
-				if tx == nil || seen[tx] {
-					continue
-				}
-				seen[tx] = true
-				for _, obs := range tx.Observations {
-					if regionObs[obs.ObserverID] {
-						matchSet[tx] = true
-						break
-					}
-				}
-			}
-		}
-	}()
-
-	// Everything below operates on hopsSnap / pathsSnap / matchSet —
-	// no s.mu, no s.distHops / s.distPaths access. Safe to run while
-	// ingest writers reallocate the underlying store-owned slices.
-
-	// Additionally filter matchSet by area nodes
-	if areaNodes != nil && matchSet != nil {
-		for tx := range matchSet {
-			d := tx.ParsedDecoded()
-			pk, _ := d["public_key"].(string)
-			if pk == "" {
-				pk, _ = d["pubKey"].(string)
-			}
-			if pk == "" || !areaNodes[pk] {
-				delete(matchSet, tx)
-			}
-		}
-	} else if areaNodes != nil {
-		// No region filter but area filter: build matchSet from area nodes
-		matchSet = make(map[*StoreTx]bool)
-		for i := range hopsSnap {
-			tx := hopsSnap[i].tx
-			if matchSet[tx] {
-				continue
-			}
-			d := tx.ParsedDecoded()
-			pk, _ := d["public_key"].(string)
-			if pk == "" {
-				pk, _ = d["pubKey"].(string)
-			}
-			if pk != "" && areaNodes[pk] {
-				matchSet[tx] = true
-			}
-		}
-		for i := range pathsSnap {
-			tx := pathsSnap[i].tx
-			if matchSet[tx] {
-				continue
-			}
-			d := tx.ParsedDecoded()
-			pk, _ := d["public_key"].(string)
-			if pk == "" {
-				pk, _ = d["pubKey"].(string)
-			}
-			if pk != "" && areaNodes[pk] {
-				matchSet[tx] = true
-			}
-		}
-	}
-
-	// Filter precomputed hop records (copy to avoid mutating precomputed data during sort)
-	filteredHops := make([]distHopRecord, 0, len(hopsSnap))
-	for i := range hopsSnap {
-		if matchSet == nil || matchSet[hopsSnap[i].tx] {
-			filteredHops = append(filteredHops, hopsSnap[i])
-		}
-	}
-
-	// Filter precomputed path records
-	filteredPaths := make([]distPathRecord, 0, len(pathsSnap))
-	for i := range pathsSnap {
-		if matchSet == nil || matchSet[pathsSnap[i].tx] {
-			filteredPaths = append(filteredPaths, pathsSnap[i])
-		}
-	}
-
-	// Build category stats and time series from precomputed data
-	catDists := map[string][]float64{"R↔R": {}, "C↔R": {}, "C↔C": {}}
-	distByHour := map[string][]float64{}
-	for i := range filteredHops {
-		h := &filteredHops[i]
-		catDists[h.Type] = append(catDists[h.Type], h.Dist)
-		if h.HourBucket != "" {
-			distByHour[h.HourBucket] = append(distByHour[h.HourBucket], h.Dist)
-		}
-	}
-
-	topHops := dedupeHopsByPair(filteredHops, 20)
-
-	// Sort and pick top paths
-	sort.Slice(filteredPaths, func(i, j int) bool { return filteredPaths[i].TotalDist > filteredPaths[j].TotalDist })
-	topPaths := make([]map[string]interface{}, 0)
-	for i := range filteredPaths {
-		if i >= 20 {
-			break
-		}
-		p := &filteredPaths[i]
-		hops := make([]map[string]interface{}, len(p.Hops))
-		for j, hd := range p.Hops {
-			hops[j] = map[string]interface{}{
-				"fromName": hd.FromName, "fromPk": hd.FromPk,
-				"toName": hd.ToName, "toPk": hd.ToPk,
-				"dist": hd.Dist,
-			}
-		}
-		topPaths = append(topPaths, map[string]interface{}{
-			"hash": p.Hash, "totalDist": p.TotalDist,
-			"hopCount": p.HopCount, "timestamp": p.Timestamp, "hops": hops,
-		})
-	}
-
-	// Category stats
-	medianF := func(arr []float64) float64 {
-		if len(arr) == 0 {
-			return 0
-		}
-		c := make([]float64, len(arr))
-		copy(c, arr)
-		sort.Float64s(c)
-		return c[len(c)/2]
-	}
-	minF := func(arr []float64) float64 {
-		if len(arr) == 0 {
-			return 0
-		}
-		m := arr[0]
-		for _, v := range arr[1:] {
-			if v < m {
-				m = v
-			}
-		}
-		return m
-	}
-	maxF := func(arr []float64) float64 {
-		if len(arr) == 0 {
-			return 0
-		}
-		m := arr[0]
-		for _, v := range arr[1:] {
-			if v > m {
-				m = v
-			}
-		}
-		return m
-	}
-
-	catStats := map[string]interface{}{}
-	for cat, dists := range catDists {
-		if len(dists) == 0 {
-			catStats[cat] = map[string]interface{}{"count": 0, "avg": 0, "median": 0, "min": 0, "max": 0}
-			continue
-		}
-		sum := 0.0
-		for _, v := range dists {
-			sum += v
-		}
-		avg := sum / float64(len(dists))
-		catStats[cat] = map[string]interface{}{
-			"count":  len(dists),
-			"avg":    math.Round(avg*100) / 100,
-			"median": math.Round(medianF(dists)*100) / 100,
-			"min":    math.Round(minF(dists)*100) / 100,
-			"max":    math.Round(maxF(dists)*100) / 100,
-		}
-	}
-
-	// Distance histogram
-	var distHistogram interface{} = []interface{}{}
-	allDists := make([]float64, len(filteredHops))
-	for i := range filteredHops {
-		allDists[i] = filteredHops[i].Dist
-	}
-	if len(allDists) > 0 {
-		hMin, hMax := minF(allDists), maxF(allDists)
-		binCount := 25
-		binW := (hMax - hMin) / float64(binCount)
-		if binW == 0 {
-			binW = 1
-		}
-		bins := make([]int, binCount)
-		for _, d := range allDists {
-			idx := int(math.Floor((d - hMin) / binW))
-			if idx >= binCount {
-				idx = binCount - 1
-			}
-			if idx < 0 {
-				idx = 0
-			}
-			bins[idx]++
-		}
-		binArr := make([]map[string]interface{}, binCount)
-		for i, c := range bins {
-			binArr[i] = map[string]interface{}{
-				"x":     math.Round((hMin+float64(i)*binW)*10) / 10,
-				"w":     math.Round(binW*10) / 10,
-				"count": c,
-			}
-		}
-		distHistogram = map[string]interface{}{"bins": binArr, "min": hMin, "max": hMax}
-	}
-
-	// Distance over time
-	timeKeys := make([]string, 0, len(distByHour))
-	for k := range distByHour {
-		timeKeys = append(timeKeys, k)
-	}
-	sort.Strings(timeKeys)
-	distOverTime := make([]map[string]interface{}, 0, len(timeKeys))
-	for _, hour := range timeKeys {
-		dists := distByHour[hour]
-		sum := 0.0
-		for _, v := range dists {
-			sum += v
-		}
-		distOverTime = append(distOverTime, map[string]interface{}{
-			"hour":  hour,
-			"avg":   math.Round(sum/float64(len(dists))*100) / 100,
-			"count": len(dists),
-		})
-	}
-
-	// Summary
-	summary := map[string]interface{}{
-		"totalHops":  len(filteredHops),
-		"totalPaths": len(filteredPaths),
-		"avgDist":    0.0,
-		"maxDist":    0.0,
-	}
-	if len(allDists) > 0 {
-		sum := 0.0
-		for _, v := range allDists {
-			sum += v
-		}
-		summary["avgDist"] = math.Round(sum/float64(len(allDists))*100) / 100
-		summary["maxDist"] = math.Round(maxF(allDists)*100) / 100
-	}
-
-	return map[string]interface{}{
-		"summary":       summary,
-		"topHops":       topHops,
-		"topPaths":      topPaths,
-		"catStats":      catStats,
-		"distHistogram": distHistogram,
-		"distOverTime":  distOverTime,
-	}
 }
 
 // --- Hash Sizes Analytics ---

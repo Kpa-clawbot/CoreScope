@@ -2410,13 +2410,15 @@ Channel analytics.
 
 ## GET /api/analytics/distance
 
-Hop distance analytics.
+Hop distance analytics: the links between consecutive nodes in flood paths of
+which every hop names one known relay, where both ends have a position. The
+sender of an advert is the first node of its path.
 
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | —       | Comma-separated IATA codes          |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
 | `area`   | string | —       | Area key — restricts distance calculations to paths where the transmitter GPS falls in the area |
 
 ### Response `200`
@@ -2426,6 +2428,7 @@ Hop distance analytics.
   "summary": {
     "totalHops":  number,
     "totalPaths": number,
+    "uncertainPaths": number,  // left out: an uncertain hop, or a link over 100 km that only 1- or 2-byte prefixes show
     "avgDist":    number,      // km, 2 decimal places
     "maxDist":    number       // km
   },
@@ -2464,7 +2467,7 @@ Hop distance analytics.
     "C↔R": { "count": number, "avg": number, "median": number, "min": number, "max": number },
     "C↔C": { "count": number, "avg": number, "median": number, "min": number, "max": number }
   },
-  "distHistogram": Histogram | [],   // empty array if no data
+  "distHistogram": Histogram,        // empty bins if no data
   "distOverTime": [
     { "hour": string, "avg": number, "count": number }
   ]

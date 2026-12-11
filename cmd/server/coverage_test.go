@@ -2715,17 +2715,6 @@ func TestHandleAnalyticsDistanceWithStore(t *testing.T) {
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 
-	// #1011: lazy distance index — first request returns 202; trigger
-	// the build and wait for it before asserting the 200 shape.
-	store.TriggerDistanceIndexBuild()
-	deadline := time.Now().Add(5 * time.Second)
-	for !store.DistanceIndexBuilt() {
-		if time.Now().After(deadline) {
-			t.Fatal("distance index did not finish building within 5s")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
 	req := httptest.NewRequest("GET", "/api/analytics/distance", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -4549,55 +4538,6 @@ func TestBuildTransmissionWhereMultiObserver(t *testing.T) {
 			t.Errorf("expected [obs1], got %v", args)
 		}
 	})
-}
-
-// --- Distance index incremental update (#365, replaces debounce #557) ---
-
-func TestDistanceIncrementalUpdate(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	seedTestData(t, db)
-	store := NewPacketStore(db, nil)
-	store.Load()
-
-	// Record initial distance index size.
-	initialHops := len(store.distHops)
-	initialPaths := len(store.distPaths)
-
-	// Insert a new observation with a different path to trigger an incremental update.
-	maxObsID := db.GetMaxObservationID()
-	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
-		VALUES (1, 2, 5.0, -100, '["xx","yy","zz"]', ?)`, time.Now().Unix())
-
-	store.IngestNewObservations(maxObsID, 500)
-
-	// Distance index should have been updated incrementally (sizes may differ
-	// if the new path resolves differently, but should not panic or corrupt).
-	_ = len(store.distHops)
-	_ = len(store.distPaths)
-
-	// Insert another observation with yet another path.
-	maxObsID = db.GetMaxObservationID()
-	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
-		VALUES (1, 2, 7.0, -95, '["aa","bb","cc","dd"]', ?)`, time.Now().Unix())
-
-	store.IngestNewObservations(maxObsID, 500)
-
-	// Verify the index is still coherent (no duplicates for the same tx).
-	txSeen := make(map[int]int)
-	for _, r := range store.distPaths {
-		if r.tx != nil {
-			txSeen[r.tx.ID]++
-		}
-	}
-	for txID, count := range txSeen {
-		if count > 1 {
-			t.Errorf("distPaths has %d entries for tx %d (expected at most 1)", count, txID)
-		}
-	}
-
-	t.Logf("Distance index: %d→%d hops, %d→%d paths (incremental)",
-		initialHops, len(store.distHops), initialPaths, len(store.distPaths))
 }
 
 func TestHandleBatchObservations(t *testing.T) {

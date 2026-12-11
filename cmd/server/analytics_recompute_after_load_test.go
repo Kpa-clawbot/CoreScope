@@ -340,26 +340,6 @@ func TestRecomputeNow_ReturnsWhenStopped(t *testing.T) {
 	}
 }
 
-// After a lazy distance-index build, the distance recomputer snapshot
-// must already reflect the new index when the handler stops answering 202.
-func TestDistanceIndexBuild_RefreshesRecomputerBeforeReportingBuilt(t *testing.T) {
-	db := setupRichTestDB(t)
-	defer db.Close()
-	store := NewPacketStore(db, nil)
-	if err := store.Load(); err != nil {
-		t.Fatalf("Load(): %v", err)
-	}
-	stop := store.StartAnalyticsRecomputers(time.Hour)
-	defer stop()
-	before := store.recompDistance.ComputeRuns()
-
-	store.TriggerDistanceIndexBuild()
-	waitForTest(t, "distance index built", store.DistanceIndexBuilt)
-	if runs := store.recompDistance.ComputeRuns(); runs <= before {
-		t.Fatalf("distance index reported built while recomputer still serves the pre-build snapshot (runs %d -> %d)", before, runs)
-	}
-}
-
 // End to end: recomputers started at the first chunk, background fill
 // still pending. Gated endpoints answer 503 until the load is done and
 // then serve data from the whole store without waiting for the interval.

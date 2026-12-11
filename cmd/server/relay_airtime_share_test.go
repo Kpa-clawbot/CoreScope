@@ -27,7 +27,7 @@ func newRelayAirtimeShareTestStore(packets []*StoreTx) *PacketStore {
 		hashCache:      make(map[string]*cachedResult),
 		collisionCache: make(map[string]*cachedResult),
 		chanCache:      make(map[string]*cachedResult),
-		distCache:      make(map[string]*cachedResult),
+		distCache:      make(map[string]*cachedDistance),
 		subpathCache:   make(map[string]*cachedResult),
 		advertPubkeys:  make(map[string]int),
 	}
