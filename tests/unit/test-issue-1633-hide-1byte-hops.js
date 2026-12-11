@@ -6,7 +6,7 @@
  *  1. Defaults OFF (back-compat: no surprise for existing operators).
  *  2. With hide1ByteHops=true a mixed path renders ONLY multi-byte hops.
  *  3. With hide1ByteHops=false the full path renders.
- *  4. HopDisplay.renderPath emits exactly the multi-byte chips when ON.
+ *  4. Rendering the filtered hops emits exactly the multi-byte chips when ON.
  *  5. Map polyline source: positions tagged with 1-byte _hopHex are dropped
  *     from the polyline path when ON; 2/3-byte hops survive; origin /
  *     destination (no _hopHex) are always kept.
@@ -211,12 +211,12 @@ test('filterPathHops: mixed input → only multi-byte kept when ON', () => {
   );
 });
 
-test('HopDisplay.renderPath rendered chips match filtered hops when ON', () => {
+test('rendered chips match filtered hops when ON', () => {
   const ctx = freshSandbox();
   // Apply the filter at the boundary the way every render site will.
   const hops = ['AB', 'CDEF', '12', 'ABCDEF'];
   const filtered = ctx.window.MC_filterPathHops(hops, { hide1ByteHops: true });
-  const html = ctx.window.HopDisplay.renderPath(filtered, {}, { hexMode: true, link: false });
+  const html = filtered.map(h => ctx.window.HopDisplay.renderHop(h)).join(' → ');
   // Filtered chip set: ONLY 2-byte + 3-byte tokens present.
   assert.ok(html.indexOf('CDEF') !== -1,   'CDEF chip must render');
   assert.ok(html.indexOf('ABCDEF') !== -1, 'ABCDEF chip must render');

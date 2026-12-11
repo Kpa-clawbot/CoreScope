@@ -353,7 +353,7 @@ test('hop-display.js data-conflict attribute: single-quote payload escaped', () 
     'escapeHtml output missing &#39; marker: ' + escaped);
   // And the source file still uses this attribute pattern.
   const src = fs.readFileSync('public/hop-display.js', 'utf8');
-  assert.ok(/data-conflict='\$\{(escapeHtml\(JSON\.stringify|conflictData)/.test(src),
+  assert.ok(/data-conflict='\$\{data\}'/.test(src) && /const data = escapeHtml\(JSON\.stringify\(/.test(src),
     'hop-display.js data-conflict attribute pattern changed unexpectedly');
 });
 

@@ -2983,16 +2983,16 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ## GET /api/resolve-hops
 
-Resolve path hop hex prefixes to node names with regional disambiguation.
+The nodes behind path hop hex prefixes. A hop has a name only when its node is
+certain: one relay has the prefix, no relay retired in the last 14 days shares
+it, and the prefix has at least `pathTrust.minHashBytesForMapping` bytes. Nodes
+that are blacklisted or have a hidden name are left out.
 
 ### Query Parameters
 
-| Param       | Type   | Required | Description                              |
-|-------------|--------|----------|------------------------------------------|
-| `hops`      | string | yes      | Comma-separated hex hop prefixes         |
-| `observer`  | string | no       | Observer ID for regional context         |
-| `originLat` | number | no       | Origin latitude for distance-based disambiguation |
-| `originLon` | number | no       | Origin longitude                         |
+| Param  | Type   | Required | Description                      |
+|--------|--------|----------|----------------------------------|
+| `hops` | string | yes      | Comma-separated hex hop prefixes |
 
 ### Response `200`
 
@@ -3000,35 +3000,15 @@ Resolve path hop hex prefixes to node names with regional disambiguation.
 {
   "resolved": {
     "<hop>": {
-      "name":         string | null,
-      "pubkey":       string | null,
-      "ambiguous":    boolean | undefined,   // true if multiple candidates
-      "unreliable":   boolean | undefined,   // true if failed sanity check
-      "candidates":   [Candidate],
-      "conflicts":    [Candidate],
-      "globalFallback": boolean | undefined,
-      "filterMethod": string | undefined,    // "geo" | "observer"
-      "hopBytes":     number | undefined,    // for ambiguous entries
-      "totalGlobal":  number | undefined,
-      "totalRegional": number | undefined,
-      "filterMethods": [string] | undefined
+      "name":       string | null,        // null unless certain
+      "pubkey":     string | undefined,   // absent unless certain
+      "ambiguous":  boolean | undefined,  // true when known relays have the prefix but none is certain
+      "confidence": string,               // "unique_prefix" | "ambiguous" | "no_match"
+      "candidates": [                     // the known relays with this prefix
+        { "name": string, "pubkey": string, "lat": number | null, "lon": number | null }
+      ]
     }
-  },
-  "region": string | null
-}
-```
-
-**Candidate shape:**
-
-```jsonc
-{
-  "name":         string,
-  "pubkey":       string,
-  "lat":          number | null,
-  "lon":          number | null,
-  "regional":     boolean,
-  "filterMethod": string,
-  "distKm":       number | null
+  }
 }
 ```
 

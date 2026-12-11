@@ -700,14 +700,9 @@ console.log('\n=== live.js: resolveHopPositions ===');
     const mockResolver = {
       init() {},
       ready() { return true; },
-      resolve(hops) {
-        const map = {};
-        for (const h of hops) {
-          if (h === 'nodeA') map[h] = { name: 'NodeA', pubkey: 'nodeA_pubkey' };
-          else if (h === 'nodeB') map[h] = { name: 'NodeB', pubkey: 'nodeB_pubkey' };
-          else map[h] = { name: null, pubkey: null };
-        }
-        return map;
+      resolvePath(hops) {
+        const known = { nodeA: { name: 'NodeA', pubkey: 'nodeA_pubkey' }, nodeB: { name: 'NodeB', pubkey: 'nodeB_pubkey' } };
+        return hops.map(h => known[h] || { name: null, pubkey: null });
       },
     };
     ctx.HopResolver = mockResolver;
@@ -731,14 +726,9 @@ console.log('\n=== live.js: resolveHopPositions ===');
     const mockResolver = {
       init() {},
       ready() { return true; },
-      resolve(hops) {
-        const map = {};
-        for (const h of hops) {
-          if (h === 'h1') map[h] = { name: 'N1', pubkey: 'n1' };
-          else if (h === 'h3') map[h] = { name: 'N2', pubkey: 'n2' };
-          else map[h] = { name: null, pubkey: null };
-        }
-        return map;
+      resolvePath(hops) {
+        const known = { h1: { name: 'N1', pubkey: 'n1' }, h3: { name: 'N2', pubkey: 'n2' } };
+        return hops.map(h => known[h] || { name: null, pubkey: null });
       },
     };
     ctx.HopResolver = mockResolver;
@@ -945,9 +935,11 @@ console.log('\n=== live.js: source-level safety checks ===');
       'ghost hops toggle should persist to localStorage');
   });
 
-  test('clearNodeMarkers resets HopResolver', () => {
-    assert.ok(src.includes('if (window.HopResolver) HopResolver.init([])'),
-      'clearNodeMarkers should reset HopResolver');
+  test('Live fills HopResolver with every node, not with its own list', () => {
+    // The live list can be one region and holds nodes with a position only:
+    // in it, a prefix that others share looks unique.
+    assert.ok(/ensureHopResolver\(\);/.test(src), 'loadNodes should call ensureHopResolver');
+    assert.ok(!/HopResolver\.init\(/.test(src), 'live.js should not rebuild the shared index');
   });
 
   test('rescaleMarkers reads zoom from map', () => {

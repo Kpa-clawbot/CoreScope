@@ -70,7 +70,6 @@ node tests/unit/test-hash-color.js
 node tests/unit/test-health-status.js
 node tests/unit/test-hop-path-detail.js
 node tests/unit/test-hop-path-inference.js
-node tests/unit/test-hop-resolver-affinity.js
 node tests/unit/test-issue-1065-gesture-hints-gates.js
 node tests/unit/test-issue-1107-live-layout.js
 node tests/unit/test-issue-1136-observer-iata-map.js
@@ -180,8 +179,6 @@ node tests/unit/test-issue-2042-recent-adverts-label.js
 node tests/unit/test-issue-2001-map-scope-state.js
 node tests/unit/test-issue-2012-clear-filters-selection.js
 node tests/unit/test-issue-2095-channels-client-state.js
-node tests/unit/test-issue-2097-hop-ambiguity-badge.js
-node tests/unit/test-issue-2098-last-hop-region.js
 node tests/unit/test-issue-2206-hop-count.js
 node tests/unit/test-issue-2206-payload-badge.js
 node tests/unit/test-issue-2200-analytics-stale-load.js

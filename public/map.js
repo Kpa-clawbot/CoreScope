@@ -741,8 +741,7 @@
     if (typeof window !== 'undefined') {
       window.__mc_map = map;
       window.__mc_routeLayer = routeLayer;
-      // Expose nodes array for route-view's path-picker isolation
-      // (needs to resolve hop prefixes that aren't in the canonical path).
+      // Exposed for the E2E tests.
       Object.defineProperty(window, '__mc_nodes', { get: function () { return nodes; }, configurable: true });
       window.deconflictLabels = deconflictLabels;
     }
@@ -1085,12 +1084,28 @@
     });
   }
 
-  // Route hops for a path whose hops were inferred (inferObservationPath),
-  // aligned with hopKeys. opts.inferredHops on either renderer takes this
-  // path instead of /api/resolve-hops, which resolves each prefix alone.
-  function inferredRouteHops(hopKeys, inferred) {
-    const roles = new Map((nodes || []).map(n => [n.public_key, n.role]));
-    return hopKeys.map((hop, i) => routeHopFromInferred(inferred[i].hop, inferred[i], roles.get(inferred[i].pubkey)));
+  // Route hops for the hops of one path (prefixes or full pubkeys), aligned
+  // with hopKeys. known: their HopResolver entries when the caller has them
+  // (packetHopEntries). Only a certain node gets a place on the map.
+  async function routeHops(hopKeys, known) {
+    await ensureHopResolver();
+    const entries = known && known.length === hopKeys.length ? known : window.HopResolver.resolvePath(hopKeys);
+    // #1633 — _hopHex is the hop's own prefix, for MC_isVisibleHop.
+    return entries.map(e => Object.assign(routeHopFromInferred(e), { _hopHex: String(e.hop) }));
+  }
+
+  // A route end (sender or recipient) from the packet's payload, null when the
+  // payload does not say for certain which node it is. ref.pubkey is a full
+  // pubkey or the 1-byte hash a message carries.
+  async function payloadRouteEnd(ref, fallbackName) {
+    if (!ref || !ref.pubkey) return null;
+    await ensureHopResolver();
+    const n = window.HopResolver.nodeForKey(ref.pubkey);
+    if (!n) return null;
+    const end = { name: ref.name || n.name || fallbackName, pubkey: n.public_key, role: n.role || 'companion', _fromPayload: true };
+    return n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0)
+      ? Object.assign(end, { lat: n.lat, lon: n.lon, resolved: true })
+      : Object.assign(end, { resolved: false, gpsless: true });
   }
 
   async function drawPacketRoute(hopKeys, origin, opts) {
@@ -1120,11 +1135,7 @@
     if (window.MC_pathBelowTrust && window.MC_pathBelowTrust(hopKeys)) {
       var _t = window.MC_getPathTrustThreshold ? window.MC_getPathTrustThreshold() : 1;
       var _hb = 0;
-      if (hopKeys && hopKeys.length) {
-        for (var _hi = 0; _hi < hopKeys.length; _hi++) {
-          _hb = Math.max(_hb, window.MC_hopByteLen(hopKeys[_hi]));
-        }
-      }
+      for (var _hi = 0; _hi < hopKeys.length; _hi++) _hb = Math.max(_hb, window.MC_hopByteLen(hopKeys[_hi]));
       routeLayer.clearLayers();
       var _trustMsg = L.control({ position: 'topright' });
       _trustMsg.onAdd = function () {
@@ -1136,24 +1147,9 @@
       window.__mc_routeTrustControl = _trustMsg;
       return;
     }
-    const inferred = opts.inferredHops && opts.inferredHops.length === hopKeys.length ? opts.inferredHops : null;
-    // #1422: use the backend's /api/resolve-hops for proper disambiguation
-    // (unique_prefix vs multi-byte vs gps_preference vs affinity scoring).
-    // Falls back to naive nodes.filter() scan if the API is unreachable.
-    let serverResolved = null;
-    if (!inferred) {
-      try {
-        const hopList = (hopKeys || []).join(',');
-        const apiUrl = '/api/resolve-hops?hops=' + encodeURIComponent(hopList);
-        const resp = await CSApi.fetch(apiUrl, { cache: 'no-cache' });
-        if (resp.ok) {
-          const json = await resp.json();
-          serverResolved = json && json.resolved ? json.resolved : null;
-        }
-      } catch (e) {
-        console.warn('resolve-hops API call failed, falling back to local nodes scan', e);
-      }
-    }
+    let positions = await routeHops(hopKeys, opts.hopEntries);
+    const payloadOrigin = await payloadRouteEnd(origin, 'Sender');
+    const destination = await payloadRouteEnd(opts.destination, 'Recipient');
     if (map !== routeMap) return; // page left during the lookup
     // Hide default markers so only the route is visible
     if (markerLayer) map.removeLayer(markerLayer);
@@ -1185,116 +1181,16 @@
     };
     closeBtn.addTo(map);
 
-    // Resolve hop short hashes to node positions with geographic disambiguation.
-    // Unresolvable hops (no matching node) become {resolved:false} sentinels
-    // so the modern renderer (#1374) can render dashed-gray placeholders + a
-    // "X of N hops resolved" badge instead of silently dropping them.
-    //
-    // #1418/#1422: PREFER serverResolved from /api/resolve-hops which does
-    //   - unique_prefix matching (uses multi-byte adverts to disambiguate 1-byte hops)
-    //   - gps_preference (skips nodes with lat=0 sentinel)
-    //   - affinity scoring (neighbor-graph aware)
-    // Fall back to a naive local nodes.filter() scan when the API failed or
-    // the hop wasn't in the server response. When a node MATCHES by
-    // prefix/pubkey but has no GPS coords, we still want its name/role/pubkey
-    // for the sidebar — flag it as {resolved:false, gpsless:true} so the
-    // renderer can label it "no GPS" instead of "unresolved prefix".
-    const raw = inferred
-      ? inferredRouteHops(hopKeys, inferred).map((h, i) => Object.assign(h, { _hopHex: String(hopKeys[i]) }))
-      : hopKeys.map(hop => {
-      const hopLower = String(hop).toLowerCase();
-      // #1633 — tag the original hex token so MC_isVisibleHop can filter
-      // 1-byte hops out of the polyline/sidebar when the customizer toggle
-      // is ON. The hop value stays in place upstream (resolve, fitBounds
-      // ordering) — only the polyline render iterator drops it.
-      const _hopHex = String(hop);
-      // Try server resolution first
-      const srv = serverResolved && (serverResolved[hop] || serverResolved[hopLower] || serverResolved[hop.toUpperCase()]);
-      if (srv && srv.pubkey) {
-        const c = srv.candidates && srv.candidates[0];
-        if (c && c.lat != null && c.lon != null && !(c.lat === 0 && c.lon === 0)) {
-          return { lat: c.lat, lon: c.lon, name: srv.name || c.name || hop.slice(0,8), pubkey: srv.pubkey, role: c.role, resolved: true, _hopHex };
-        }
-        // Server resolved but node has no usable GPS
-        return { name: srv.name || hop.slice(0,8), pubkey: srv.pubkey, role: (c && c.role) || null, resolved: false, gpsless: true, _hopHex };
-      }
-      // Fallback: naive local scan (kept for resilience when API is down).
-      const allMatches = nodes.filter(n => {
-        const pk = n.public_key.toLowerCase();
-        return (pk === hopLower || pk.startsWith(hopLower) || hopLower.startsWith(pk));
-      });
-      const withGps = allMatches.filter(n => n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0));
-      if (withGps.length === 1) {
-        const c = withGps[0];
-        return { lat: c.lat, lon: c.lon, name: c.name || hop.slice(0,8), pubkey: c.public_key, role: c.role, resolved: true, _hopHex };
-      } else if (withGps.length > 1) {
-        return { name: hop.slice(0,8), pubkey: hop, resolved: false, candidates: withGps, _hopHex };
-      } else if (allMatches.length >= 1) {
-        const c = allMatches[0];
-        return { name: c.name || hop.slice(0,8), pubkey: c.public_key, role: c.role, resolved: false, gpsless: true, _hopHex };
-      }
-      return { name: String(hop).slice(0, 8), pubkey: hop, resolved: false, _hopHex };
-    });
-
-    // Disambiguate: pick candidate closest to center of already-resolved hops
-    const knownPos = raw.filter(h => h && h.resolved);
-    if (knownPos.length > 0) {
-      const cLat = knownPos.reduce((s, p) => s + p.lat, 0) / knownPos.length;
-      const cLon = knownPos.reduce((s, p) => s + p.lon, 0) / knownPos.length;
-      const dist = (lat, lon) => Math.sqrt((lat - cLat) ** 2 + (lon - cLon) ** 2);
-      for (const hop of raw) {
-        if (hop && !hop.resolved && hop.candidates) {
-          hop.candidates.sort((a, b) => dist(a.lat, a.lon) - dist(b.lat, b.lon));
-          const best = hop.candidates[0];
-          hop.lat = best.lat; hop.lon = best.lon;
-          hop.name = best.name || hop.name;
-          hop.pubkey = best.public_key; hop.role = best.role;
-          hop.resolved = true;
-        }
-      }
+    // Prepend the sender: its own position when the payload carries one.
+    if (origin && origin.lat != null && origin.lon != null && !(origin.lat === 0 && origin.lon === 0)) {
+      positions.unshift({ lat: origin.lat, lon: origin.lon, name: origin.name || 'Sender', pubkey: origin.pubkey, role: origin.role || 'companion', resolved: true, isOrigin: true, _fromPayload: true });
+    } else if (payloadOrigin) {
+      positions.unshift(Object.assign(payloadOrigin, { isOrigin: true }));
     }
-
-    let positions = raw.filter(h => h != null);
-
-    // Resolve and prepend origin node
-    if (origin) {
-      let originPos = null;
-      const originHasRealGps = (lat, lon) => lat != null && lon != null && !(lat === 0 && lon === 0);
-      if (originHasRealGps(origin.lat, origin.lon)) {
-        originPos = { lat: origin.lat, lon: origin.lon, name: origin.name || 'Sender', pubkey: origin.pubkey, role: origin.role || 'companion', resolved: true, isOrigin: true, _fromPayload: true };
-      } else if (origin.pubkey) {
-        const pk = origin.pubkey.toLowerCase();
-        const match = nodes.find(n => n.public_key.toLowerCase() === pk || n.public_key.toLowerCase().startsWith(pk));
-        if (match) {
-          if (originHasRealGps(match.lat, match.lon)) {
-            originPos = { lat: match.lat, lon: match.lon, name: origin.name || match.name || 'Sender', pubkey: match.public_key, role: match.role || 'companion', resolved: true, isOrigin: true, _fromPayload: true };
-          } else {
-            originPos = { name: origin.name || match.name || 'Sender', pubkey: match.public_key, role: match.role || 'companion', resolved: false, gpsless: true, isOrigin: true, _fromPayload: true };
-          }
-        }
-      }
-      if (originPos) positions.unshift(originPos);
-    }
-
-    // #1418 Phase D: append destination (recipient from decoded.destHash) so
-    // the route view shows: sender → [intermediate hops] → recipient.
-    // GPS-sanity: a lat=0,lon=0 sentinel or null coords means "no real GPS"
-    // — show the node in the sidebar as gpsless rather than drawing it at
-    // (0,0) which would force fitBounds to span the visible route → Africa.
-    // _fromPayload: true so the renderer can visually mark these as "from
-    // payload" (different source-of-truth than path hops).
-    if (opts.destination && opts.destination.pubkey) {
-      const dpk = opts.destination.pubkey.toLowerCase();
-      const dmatch = nodes.find(n => n.public_key.toLowerCase() === dpk || n.public_key.toLowerCase().startsWith(dpk));
-      if (dmatch) {
-        const hasGps = dmatch.lat != null && dmatch.lon != null && !(dmatch.lat === 0 && dmatch.lon === 0);
-        if (hasGps) {
-          positions.push({ lat: dmatch.lat, lon: dmatch.lon, name: opts.destination.name || dmatch.name || 'Recipient', pubkey: dmatch.public_key, role: dmatch.role || 'companion', resolved: true, _fromPayload: true });
-        } else {
-          positions.push({ name: opts.destination.name || dmatch.name || 'Recipient', pubkey: dmatch.public_key, role: dmatch.role || 'companion', resolved: false, gpsless: true, _fromPayload: true });
-        }
-      }
-    }
+    // #1418 Phase D: append the recipient, so the route view shows
+    // sender → [intermediate hops] → recipient. _fromPayload lets the renderer
+    // mark both as "from payload" (another source than the path hops).
+    if (destination) positions.push(destination);
 
     if (positions.length < 1) return;
     // Mark final hop as destination so the renderer applies the dest glyph.
@@ -1397,109 +1293,36 @@
     }
     const totalObservers = paths.length;
 
-    // Count hop & edge occurrences across all paths.
-    const hopCounts = {};
+    // Count edge occurrences across all paths.
     const edgeCounts = {};
     paths.forEach(p => {
       const hops = p.path || [];
-      hops.forEach(h => { hopCounts[h] = (hopCounts[h] || 0) + 1; });
       for (let i = 0; i < hops.length - 1; i++) {
         const key = hops[i] + '\u2192' + hops[i + 1];
         edgeCounts[key] = (edgeCounts[key] || 0) + 1;
       }
     });
 
-    // Resolve canonical hops: the inferred hops when given, else
-    // /api/resolve-hops + naive fallback.
-    const inferred = opts.inferredHops && opts.inferredHops.length === canonicalPath.length ? opts.inferredHops : null;
-    const inferredRaw = inferred ? inferredRouteHops(canonicalPath, inferred) : null;
-    let serverResolved = null;
-    if (!inferred) {
-      try {
-        const apiUrl = '/api/resolve-hops?hops=' + encodeURIComponent(canonicalPath.join(','));
-        const resp = await CSApi.fetch(apiUrl, { cache: 'no-cache' });
-        if (resp.ok) {
-          const json = await resp.json();
-          serverResolved = json && json.resolved ? json.resolved : null;
-        }
-      } catch (e) {}
-    }
+    const canonicalHops = await routeHops(canonicalPath, opts.hopEntries);
+    const payloadOrigin = await payloadRouteEnd(origin, 'Sender');
+    const destination = await payloadRouteEnd(opts.destination, 'Recipient');
     if (map !== routeMap) return; // page left during the lookup
 
-    const raw = canonicalPath.map((hop, i) => {
-      const hopLower = String(hop).toLowerCase();
-      const srv = serverResolved && (serverResolved[hop] || serverResolved[hopLower] || serverResolved[hop.toUpperCase()]);
-      // hopCounts is keyed on the SHORT prefix from observation paths (e.g. "37"),
-      // but canonicalPath may carry full pubkeys when the operator's selected
-      // observation went through the resolver. Compute hop coverage by checking
-      // EVERY path[]: a hop in canonicalPath is "covered" by a path if the path
-      // contains an entry that is either an exact match OR a prefix of the hop's
-      // full pubkey.
-      let coverage = 0;
-      const hopFullKey = inferred ? String(inferred[i].pubkey || hop).toLowerCase()
-        : (srv && srv.pubkey) ? srv.pubkey.toLowerCase() : hopLower;
-      paths.forEach(pth => {
-        const phops = (pth.path || []).map(h => String(h).toLowerCase());
-        const matches = phops.some(ph => ph === hopFullKey || hopFullKey.startsWith(ph) || ph.startsWith(hopFullKey));
-        if (matches) coverage++;
-      });
-      const obsInfo = { observerCount: coverage || (hopCounts[hop] || 1), observerTotal: totalObservers };
-      if (inferredRaw) return Object.assign(inferredRaw[i], obsInfo);
-      if (srv && srv.pubkey) {
-        const c = srv.candidates && srv.candidates[0];
-        if (c && c.lat != null && c.lon != null && !(c.lat === 0 && c.lon === 0)) {
-          return Object.assign({ lat: c.lat, lon: c.lon, name: srv.name || c.name || hop.slice(0,8), pubkey: srv.pubkey, role: c.role, resolved: true }, obsInfo);
-        }
-        return Object.assign({ name: srv.name || hop.slice(0,8), pubkey: srv.pubkey, role: (c && c.role) || null, resolved: false, gpsless: true }, obsInfo);
-      }
-      const allMatches = nodes.filter(n => {
-        const pk = n.public_key.toLowerCase();
-        return (pk === hopLower || pk.startsWith(hopLower) || hopLower.startsWith(pk));
-      });
-      const withGps = allMatches.filter(n => n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0));
-      if (withGps.length >= 1) {
-        const c = withGps[0];
-        return Object.assign({ lat: c.lat, lon: c.lon, name: c.name || hop.slice(0,8), pubkey: c.public_key, role: c.role, resolved: true }, obsInfo);
-      }
-      if (allMatches.length >= 1) {
-        const c = allMatches[0];
-        return Object.assign({ name: c.name || hop.slice(0,8), pubkey: c.public_key, role: c.role, resolved: false, gpsless: true }, obsInfo);
-      }
-      return Object.assign({ name: String(hop).slice(0,8), pubkey: hop, resolved: false }, obsInfo);
+    const raw = canonicalHops.map(h => {
+      // A path covers the hop when it lists its prefix.
+      const key = String(h.pubkey).toLowerCase();
+      const coverage = paths.filter(pth => (pth.path || []).some(p => key.startsWith(String(p).toLowerCase()))).length;
+      return Object.assign(h, { observerCount: coverage || 1, observerTotal: totalObservers });
     });
 
     if (raw.length < 1) return;
-    if (origin && origin.pubkey) {
-      const op = nodes.find(n => n.public_key.toLowerCase() === origin.pubkey.toLowerCase() ||
-                                  n.public_key.toLowerCase().startsWith(origin.pubkey.toLowerCase()));
-      if (op) {
-        const hasGps = op.lat != null && op.lon != null && !(op.lat === 0 && op.lon === 0);
-        if (hasGps) {
-          raw.unshift({ lat: op.lat, lon: op.lon, name: origin.name || op.name || 'Sender', pubkey: op.public_key, role: op.role || 'companion', resolved: true, isOrigin: true, _fromPayload: true, observerCount: totalObservers, observerTotal: totalObservers });
-        } else {
-          raw.unshift({ name: origin.name || op.name || 'Sender', pubkey: op.public_key, role: op.role || 'companion', resolved: false, gpsless: true, isOrigin: true, _fromPayload: true, observerCount: totalObservers, observerTotal: totalObservers });
-        }
-      } else if (origin.name) {
-        raw.unshift({ name: origin.name, pubkey: origin.pubkey, role: 'companion', resolved: false, isOrigin: true, _fromPayload: true, observerCount: totalObservers, observerTotal: totalObservers });
-      }
+    const all = { observerCount: totalObservers, observerTotal: totalObservers };
+    if (payloadOrigin) {
+      raw.unshift(Object.assign(payloadOrigin, all, { isOrigin: true }));
+    } else if (origin && origin.pubkey && origin.name) {
+      raw.unshift(Object.assign({ name: origin.name, pubkey: origin.pubkey, role: 'companion', resolved: false, isOrigin: true, _fromPayload: true }, all));
     }
-    // #1418 Phase D: append destination (recipient from decoded.destHash) so
-    // the route view shows: sender → [intermediate hops] → recipient.
-    // GPS-sanity: a lat=0,lon=0 sentinel or null coords means "no real GPS"
-    // — show the node in the sidebar as gpsless rather than drawing it at
-    // (0,0) which would force fitBounds to span SF→Africa.
-    if (opts.destination && opts.destination.pubkey) {
-      const dp = nodes.find(n => n.public_key.toLowerCase() === opts.destination.pubkey.toLowerCase() ||
-                                  n.public_key.toLowerCase().startsWith(opts.destination.pubkey.toLowerCase()));
-      if (dp) {
-        const hasGps = dp.lat != null && dp.lon != null && !(dp.lat === 0 && dp.lon === 0);
-        if (hasGps) {
-          raw.push({ lat: dp.lat, lon: dp.lon, name: opts.destination.name || dp.name || 'Recipient', pubkey: dp.public_key, role: dp.role || 'companion', resolved: true, _fromPayload: true, observerCount: totalObservers, observerTotal: totalObservers });
-        } else {
-          raw.push({ name: opts.destination.name || dp.name || 'Recipient', pubkey: dp.public_key, role: dp.role || 'companion', resolved: false, gpsless: true, _fromPayload: true, observerCount: totalObservers, observerTotal: totalObservers });
-        }
-      }
-    }
+    if (destination) raw.push(Object.assign(destination, all));
     raw[raw.length - 1].isDest = true;
     if (raw[0]) raw[0].isOrigin = true;
 
@@ -1542,11 +1365,6 @@
       const packetHash = params.get('packet');
       const obsId = params.get('obs');
       if (!packetHash) return;
-      // Wait for nodes to load (drawPacketRoute / Multi rely on `nodes` array
-      // for the local-fallback resolver).
-      if (!nodes || !nodes.length) {
-        await new Promise(r => setTimeout(r, 600));
-      }
       const resp = await CSApi.fetch('/api/packets/' + encodeURIComponent(packetHash));
       if (!resp.ok) {
         console.warn('[deep-link] /api/packets/' + packetHash + ' returned ' + resp.status);
@@ -1582,35 +1400,12 @@
       else if (decoded.srcHash) origin.pubkey = decoded.srcHash;
       if (decoded.adName || decoded.name) origin.name = decoded.adName || decoded.name;
       const destination = decoded.destHash ? { pubkey: decoded.destHash } : null;
-      // Infer the chosen observation's hops as one path, anchored on the
-      // observer that heard it — the same inference as the packet detail pane
-      // (inferObservationPath), with the observation's resolved_path as a
-      // hint. The renderers draw these hops; an unlisted hop stays a
-      // placeholder instead of the nearest node sharing its prefix. Without
-      // the resolver, the raw prefixes go to the renderers' own lookup.
-      let rawHops = [];
-      try { rawHops = JSON.parse(chosen.path_json || '[]'); } catch (_) {}
-      let inferredHops = null;
-      if (rawHops.length && window.HopResolver && window.inferObservationPath) {
-        try {
-          if (!window.HopResolver.ready()) {
-            const coords = await api('/iata-coords', { ttl: 300000 }).catch(() => ({ coords: {} }));
-            window.HopResolver.init(nodes || [], { observers: observers, iataCoords: coords.coords || {} });
-          }
-          await window.ensureHopAffinity();
-          const obsKey = String(chosen.observer_id || '').toLowerCase();
-          const ob = observers.find(o => String(o.id).toLowerCase() === obsKey) ||
-            (nodes || []).find(n => (n.public_key || '').toLowerCase() === obsKey);
-          const obsPos = ob && ob.lat != null && ob.lon != null ? { lat: ob.lat, lon: ob.lon } : null;
-          const senderLat = decoded.lat != null ? decoded.lat : decoded.latitude;
-          const senderLon = decoded.lon != null ? decoded.lon : decoded.longitude;
-          const originPos = senderLat != null && senderLon != null ? { lat: senderLat, lon: senderLon } : null;
-          inferredHops = inferObservationPath(chosen, obsPos, originPos, pkt.payload_type);
-        } catch (e) {
-          console.warn('[deep-link] path inference failed', e);
-        }
-      }
-      const chosenPath = inferredHops ? rawHops.map((h, i) => inferredHops[i].pubkey || h) : rawHops;
+      // The chosen observation's hops, named as on the packets page.
+      let chosenPath = [];
+      try { chosenPath = JSON.parse(chosen.path_json || '[]'); } catch (_) {}
+      await ensureHopResolver();
+      const hopEntries = packetHopEntries({ path_json: chosen.path_json, resolved_path: chosen.resolved_path,
+        payload_type: pkt.payload_type, decoded_json: pkt.decoded_json });
       // All observation paths for multi-path stroke weighting
       const allPaths = observations.map(o => {
         let p = [];
@@ -1620,12 +1415,10 @@
       // #1418 Phase Y: derive packet context for the sidebar fact-list.
       // type comes from decoded.type or pkt.payload_type. Resolve src/dst
       // names from the nodes table when possible.
-      function resolveNameByHash(h) {
-        if (!h || !nodes || !nodes.length) return null;
-        const hL = String(h).toLowerCase();
-        const m = nodes.find(n => n.public_key.toLowerCase().startsWith(hL));
-        return m ? m.name : null;
-      }
+      const resolveNameByHash = h => {
+        const n = window.HopResolver.nodeForKey(h);
+        return n ? n.name : null;
+      };
       // payload_type byte → firmware enum name from the canonical map.
       const inferredType = decoded.type || window.PayloadLabels.api.enumNameById(pkt.payload_type) || 'OTHER';
       // Try to peek at raw_hex bytes to extract src/destHash when decoded is empty.
@@ -1765,14 +1558,14 @@
         return;
       }
       if (allPaths.length === 1) {
-        drawPacketRoute(chosenPath, origin, { destination: destination, packetHash: packetHash, observationId: pick.observationId, packetContext: pktCtx, inferredHops: inferredHops });
+        drawPacketRoute(chosenPath, origin, { destination: destination, packetHash: packetHash, observationId: pick.observationId, packetContext: pktCtx, hopEntries: hopEntries });
       } else {
         drawPacketRouteMulti(allPaths, origin, {
           packetHash: packetHash,
           observationId: pick.observationId,
           initialPathView: pick.pathView,
           canonicalPath: chosenPath,
-          inferredHops: inferredHops,
+          hopEntries: hopEntries,
           destination: destination,
           packetContext: pktCtx
         });

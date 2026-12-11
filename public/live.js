@@ -2787,29 +2787,9 @@
         }
       });
       const _el2 = document.getElementById('liveNodeCount'); if (_el2) _el2.textContent = Object.keys(nodeMarkers).length;
-      // Initialize shared HopResolver with loaded nodes
-      if (window.HopResolver) HopResolver.init(list);
-      // Fetch affinity data for hop disambiguation
-      fetchAffinityData();
-      startAffinityRefresh();
+      // HopResolver needs every node, not this list: it can hold one region only.
+      ensureHopResolver();
     } catch (e) { console.error('Failed to load nodes:', e); }
-  }
-
-  let _affinityInterval = null;
-
-  async function fetchAffinityData() {
-    try {
-      const resp = await CSApi.fetch('/api/analytics/neighbor-graph');
-      const graph = await resp.json();
-      if (window.HopResolver && HopResolver.setAffinity) {
-        HopResolver.setAffinity(graph);
-      }
-    } catch (e) { console.warn('Failed to fetch affinity data:', e); }
-  }
-
-  function startAffinityRefresh() {
-    if (_affinityInterval) clearInterval(_affinityInterval);
-    _affinityInterval = setInterval(fetchAffinityData, 60000);
   }
 
   function clearNodeMarkers() {
@@ -2818,7 +2798,6 @@
     nodeMarkers = {};
     nodeData = {};
     nodeActivity = {};
-    if (window.HopResolver) HopResolver.init([]);
     if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
   }
 
@@ -3196,7 +3175,6 @@
     if (pruned) {
       var _el2 = document.getElementById('liveNodeCount');
       if (_el2) _el2.textContent = Object.keys(nodeMarkers).length;
-      if (window.HopResolver) HopResolver.init(Object.values(nodeData));
     }
     // Prune orphaned nodeActivity entries (nodes removed above or never tracked)
     for (var aKey in nodeActivity) {
@@ -3407,7 +3385,7 @@
           var n = { public_key: key, name: p.name || key.slice(0,8), role: p.role || 'unknown', lat: p.lat, lon: p.lon, _liveSeen: Date.now() };
           nodeData[key] = n;
           addNodeMarker(n);
-          if (window.HopResolver) HopResolver.init(Object.values(nodeData));
+          if (window.HopResolver && HopResolver.ready()) HopResolver.add(n);
         } else if (nodeData[key]) {
           nodeData[key]._liveSeen = Date.now();
         }
@@ -3583,46 +3561,28 @@
   }
 
   function resolveHopPositions(hops, payload, resolvedPath) {
-    // Hoist sender GPS guard once — reject (0,0) as "no GPS"
+    // reject (0,0) as "no GPS"
     const hasValidGps = payload.lat != null && payload.lon != null
       && !(payload.lat === 0 && payload.lon === 0);
-    const senderLat = hasValidGps ? payload.lat : null;
-    const senderLon = hasValidGps ? payload.lon : null;
 
-    // Prefer server-side resolved_path when available
-    var resolvedMap;
-    if (resolvedPath && resolvedPath.length === hops.length && window.HopResolver && HopResolver.ready()) {
-      resolvedMap = HopResolver.resolveFromServer(hops, resolvedPath);
-      // Fill in any null entries from client-side fallback, preserving sender GPS context
-      var nullHops = hops.filter(function(h, i) { return !resolvedPath[i] && !resolvedMap[h]; });
-      if (nullHops.length) {
-        var fallback = HopResolver.resolve(nullHops, senderLat, senderLon, null, null, null);
-        for (var k in fallback) resolvedMap[k] = fallback[k];
-      }
-    } else {
-      // Delegate to shared HopResolver (from hop-resolver.js) instead of reimplementing
-      // Use HopResolver if available and initialized, otherwise fall back to simple lookup
-      resolvedMap = (window.HopResolver && HopResolver.ready())
-        ? HopResolver.resolve(hops, senderLat, senderLon, null, null, null)
-        : {};
-    }
-
-    // Convert HopResolver's map format to the array format live.js expects: {key, pos, name, known}
-    const raw = hops.map(hop => {
-      const r = resolvedMap[hop];
-      if (r && r.name && r.pubkey && !r.unreliable) {
-        // Look up coordinates from nodeData (HopResolver resolves name/pubkey but doesn't return lat/lon directly)
-        const node = nodeData[r.pubkey];
+    // Only a certain node gets a place (HopResolver.resolvePath).
+    const entries = window.HopResolver ? HopResolver.resolvePath(hops, {
+      resolvedPath: resolvedPath, from: payload.pubKey, allowRevisit: payload.type === 'TRACE',
+    }) : [];
+    const raw = hops.map((hop, i) => {
+      const e = entries[i];
+      if (e && e.pubkey && !e.unreliable) {
+        const node = nodeData[e.pubkey];
         if (node && node.lat != null && node.lon != null && !(node.lat === 0 && node.lon === 0)) {
-          return { key: r.pubkey, pos: [node.lat, node.lon], name: r.name, known: true };
+          return { key: e.pubkey, pos: [node.lat, node.lon], name: e.name, known: true };
         }
-        return { key: r.pubkey, pos: null, name: r.name, known: false };
+        return { key: e.pubkey, pos: null, name: e.name, known: false };
       }
       return { key: 'hop-' + hop, pos: null, name: hop, known: false };
     });
 
     // Add sender position as anchor if available
-    if (payload.pubKey && senderLat != null) {
+    if (payload.pubKey && hasValidGps) {
       const existing = raw.find(p => p.key === payload.pubKey);
       if (!existing) {
         raw.unshift({ key: payload.pubKey, pos: [payload.lat, payload.lon], name: payload.name || payload.pubKey.slice(0, 8), known: true });
@@ -4767,7 +4727,6 @@
     if (_rateCounterInterval) { clearInterval(_rateCounterInterval); _rateCounterInterval = null; }
     if (_pruneInterval) { clearInterval(_pruneInterval); _pruneInterval = null; }
     if (_feedTimestampInterval) { clearInterval(_feedTimestampInterval); _feedTimestampInterval = null; }
-    if (_affinityInterval) { clearInterval(_affinityInterval); _affinityInterval = null; }
     // Unsubscribe rather than close: the socket belongs to app.js and the
     // rest of the app still needs it.
     if (wsHandler) { offWS(wsHandler); wsHandler = null; }

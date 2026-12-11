@@ -1073,21 +1073,20 @@ type TraceResponse struct {
 // ─── Resolve Hops ──────────────────────────────────────────────────────────────
 
 type HopCandidate struct {
-	Name          interface{} `json:"name"`
-	Pubkey        string      `json:"pubkey"`
-	Lat           interface{} `json:"lat"`
-	Lon           interface{} `json:"lon"`
-	AffinityScore *float64    `json:"affinityScore"`
+	Name   string   `json:"name"`
+	Pubkey string   `json:"pubkey"`
+	Lat    *float64 `json:"lat"`
+	Lon    *float64 `json:"lon"`
 }
 
+// HopResolution names the node of a hop when it is certain (Name and Pubkey
+// set, Confidence unique_prefix) and lists the relays that share its prefix.
 type HopResolution struct {
-	Name          interface{}    `json:"name"`
-	Pubkey        interface{}    `json:"pubkey,omitempty"`
-	Ambiguous     *bool          `json:"ambiguous,omitempty"`
-	Candidates    []HopCandidate `json:"candidates"`
-	Conflicts     []interface{}  `json:"conflicts"`
-	BestCandidate *string        `json:"bestCandidate,omitempty"`
-	Confidence    string         `json:"confidence,omitempty"`
+	Name       *string        `json:"name"`
+	Pubkey     string         `json:"pubkey,omitempty"`
+	Ambiguous  bool           `json:"ambiguous,omitempty"`
+	Candidates []HopCandidate `json:"candidates"`
+	Confidence string         `json:"confidence"` // unique_prefix, ambiguous or no_match
 }
 
 type ResolveHopsResponse struct {

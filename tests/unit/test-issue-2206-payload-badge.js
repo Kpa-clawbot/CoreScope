@@ -106,27 +106,16 @@ const recipientRow = runRowFor(recipient, 2, iso, isoDists, isoMaxDist);
 assert(recipientRow.indexOf('mc-rt-status-payload') !== -1,
   'recipient row (with _fromPayload) renders the chip');
 
-console.log('\n=== #2206 D: drawPacketRouteMulti flags every sender/recipient entry ===');
+console.log('\n=== #2206 D: both route builders flag the sender and the recipient ===');
 
-const multiMatch = mapSrc.match(/async function drawPacketRouteMulti\s*\([\s\S]*?\n {2}\}/);
-assert(!!multiMatch, 'drawPacketRouteMulti() extracted from map.js');
-const multiSrc = multiMatch ? multiMatch[0] : '';
-
-const originSites = multiSrc.match(/raw\.unshift\(\{[^}]*\}\)/g) || [];
-assert(originSites.length >= 3,
-  'sender branches present in the sequence builder (found ' + originSites.length + ')');
-originSites.forEach(function (site, i) {
-  assert(site.indexOf('isOrigin: true') !== -1 && site.indexOf('_fromPayload: true') !== -1,
-    'sender entry #' + (i + 1) + ' carries isOrigin + _fromPayload');
-});
-
-const destSites = multiSrc.match(/raw\.push\(\{[^}]*\}\)/g) || [];
-assert(destSites.length >= 2,
-  'recipient branches present in the sequence builder (found ' + destSites.length + ')');
-destSites.forEach(function (site, i) {
-  assert(site.indexOf('_fromPayload: true') !== -1,
-    'recipient entry #' + (i + 1) + ' carries _fromPayload');
-});
+assert(/function payloadRouteEnd\([\s\S]*?const end = \{[^}]*_fromPayload: true \}/.test(mapSrc),
+  'payloadRouteEnd() flags the node it finds');
+assert((mapSrc.match(/await payloadRouteEnd\(origin, /g) || []).length === 2 &&
+  (mapSrc.match(/await payloadRouteEnd\(opts\.destination, /g) || []).length === 2,
+  'both builders take sender and recipient from it');
+const ownSites = mapSrc.match(/(?:positions|raw)\.unshift\((?:Object\.assign\()?\{[^}]*\}/g) || [];
+assert(ownSites.length === 2 && ownSites.every(x => /isOrigin: true/.test(x) && /_fromPayload: true/.test(x)),
+  'a sender built from the payload alone is flagged too (found ' + ownSites.length + ')');
 
 console.log('\n=== Summary ===');
 console.log('  passed: ' + passed);

@@ -3283,9 +3283,8 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 
 /* Ambiguous hop indicator */
 .hop-ambiguous { border-bottom: 1px dashed var(--status-yellow, #f59e0b); }
-/* Unlisted hop: no known node with its prefix fits that point in the path */
+/* A hop without a certain node shows its prefix */
 .hop-unlisted { font-family: var(--mono); color: var(--text-muted); }
-.hop-nogps { font-size: 0.85em; color: var(--text-muted); }
 .hop-warn { font-size: 0.7em; margin-left: 2px; vertical-align: super; color: var(--status-yellow, #f59e0b); }
 .hop-conflict-btn { background: var(--status-yellow, #f59e0b); color: #000; border: none; border-radius: 4px; font-size: 11px;
   font-weight: 700; padding: 1px 5px; cursor: pointer; vertical-align: middle; margin-left: 3px; line-height: 1.2; }
@@ -3298,12 +3297,6 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .hop-group .hop-conflict-btn,
 .hop-group .hop-unreliable-btn { margin-left: 2px; }
 
-/* One indicator for a whole path, used by the packets list. The detail pane
-   keeps a badge per hop, because that is where the candidates get read. */
-.hop-path-warn { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; flex: 0 0 auto;
-  background: var(--status-yellow, #f59e0b); color: #000; border-radius: 4px;
-  font-size: 11px; font-weight: 700; padding: 1px 5px; line-height: 1.2;
-  vertical-align: middle; white-space: nowrap; }
 .hop-conflict-popover { position: absolute; z-index: var(--z-popover); background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); width: 260px; max-height: 300px; overflow-y: auto; }
 .hop-conflict-header { padding: 10px 12px; font-size: 12px; font-weight: 700; border-bottom: 1px solid var(--border);
@@ -3324,11 +3317,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .hop-unreliable { font-style: italic; }
 .hop-unreliable-btn { background: none; border: none; color: var(--status-yellow, #f59e0b); font-size: 13px;
   cursor: help; vertical-align: middle; margin-left: 2px; padding: 0 2px; line-height: 1; }
-.hop-global-fallback { border-bottom: 1px dashed var(--status-red); }
 .hop-current {
   display: inline-block;
   padding: 0 4px;
-  /* Outline preserves the shared renderer's dashed ambiguity border. */
   outline: 1px solid var(--link-color);
   border-radius: 4px;
   font-weight: 700 !important;

@@ -2703,151 +2703,43 @@ func (s *Server) handleAnalyticsSubpathDetail(w http.ResponseWriter, r *http.Req
 
 // --- Other Handlers ---
 
+// handleResolveHops names each hop prefix whose node is certain
+// (certainHopNode). Another hop has no name, only the relays that share its
+// prefix. Blacklisted nodes and hidden names are left out (#1181).
 func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
-	hopsParam := r.URL.Query().Get("hops")
-	if hopsParam == "" {
-		writeJSON(w, ResolveHopsResponse{Resolved: map[string]*HopResolution{}})
-		return
-	}
-	hops := strings.Split(hopsParam, ",")
 	resolved := map[string]*HopResolution{}
-
-	// Context for affinity-based disambiguation.
-	fromNode := r.URL.Query().Get("from_node")
-	observer := r.URL.Query().Get("observer")
-	var contextPubkeys []string
-	if fromNode != "" {
-		contextPubkeys = append(contextPubkeys, fromNode)
-	}
-	if observer != "" {
-		contextPubkeys = append(contextPubkeys, observer)
-	}
-
-	// Get the neighbor graph for affinity scoring (may be nil).
-	var graph *NeighborGraph
-	if len(contextPubkeys) > 0 {
-		graph = s.getNeighborGraph()
-	}
-
-	// Get the server's prefix map for resolveWithContext.
 	var pm *prefixMap
 	if s.store != nil {
-		func() {
-			s.store.mu.RLock()
-			defer s.store.mu.RUnlock()
-			_, pm = s.store.getCachedNodesAndPM()
-		}()
+		_, pm = s.store.getCachedNodesAndPM()
 	}
-
-	for _, hop := range hops {
+	for _, hop := range strings.Split(r.URL.Query().Get("hops"), ",") {
 		if hop == "" {
 			continue
 		}
-		hopLower := strings.ToLower(hop)
-
-		// Resolve candidates from the in-memory prefix map instead of
-		// issuing per-hop DB queries (fixes N+1 pattern, see #369).
-		var candidates []HopCandidate
-		if pm != nil {
-			if matched, ok := pm.m[hopLower]; ok {
-				for _, ni := range matched {
-					// Skip blacklisted nodes from resolution results.
-					if s.cfg != nil && s.cfg.IsBlacklisted(ni.PublicKey) {
-						continue
-					}
-					// #1181: skip hidden-prefix nodes too. We have the
-					// name on ni so no extra DB lookup is needed.
-					if s.cfg != nil && s.cfg.IsNameHidden(ni.Name) {
-						continue
-					}
-					c := HopCandidate{Pubkey: ni.PublicKey}
-					if ni.Name != "" {
-						c.Name = ni.Name
-					}
-					if ni.HasGPS {
-						c.Lat = ni.Lat
-						c.Lon = ni.Lon
-					}
-					candidates = append(candidates, c)
-				}
-			}
+		hr := &HopResolution{Candidates: []HopCandidate{}, Confidence: "no_match"}
+		resolved[hop] = hr
+		if pm == nil {
+			continue
 		}
-
-		if len(candidates) == 0 {
-			resolved[hop] = &HopResolution{Name: nil, Candidates: []HopCandidate{}, Conflicts: []interface{}{}, Confidence: "no_match"}
-		} else if len(candidates) == 1 {
-			resolved[hop] = &HopResolution{
-				Name: candidates[0].Name, Pubkey: candidates[0].Pubkey,
-				Candidates: candidates, Conflicts: []interface{}{},
-				Confidence: "unique_prefix",
+		for _, n := range pm.relayCandidates(hop) {
+			if s.cfg != nil && (s.cfg.IsBlacklisted(n.PublicKey) || s.cfg.IsNameHidden(n.Name)) {
+				continue
 			}
-		} else {
-			// Compute affinity scores for each candidate if we have context.
-			if graph != nil && len(contextPubkeys) > 0 {
-				now := time.Now()
-				for i := range candidates {
-					candPK := strings.ToLower(candidates[i].Pubkey)
-					bestScore := 0.0
-					for _, ctxPK := range contextPubkeys {
-						edges := graph.Neighbors(strings.ToLower(ctxPK))
-						for _, e := range edges {
-							if e.Ambiguous {
-								continue
-							}
-							otherPK := e.NodeA
-							if strings.EqualFold(otherPK, ctxPK) {
-								otherPK = e.NodeB
-							}
-							if strings.EqualFold(otherPK, candPK) {
-								sc := e.Score(now)
-								if sc > bestScore {
-									bestScore = sc
-								}
-							}
-						}
-					}
-					if bestScore > 0 {
-						s := bestScore
-						candidates[i].AffinityScore = &s
-					}
-				}
+			c := HopCandidate{Pubkey: n.PublicKey, Name: n.Name}
+			if n.HasGPS {
+				c.Lat, c.Lon = &n.Lat, &n.Lon
 			}
-
-			// Use resolveWithContext for 4-tier disambiguation.
-			var best *nodeInfo
-			var confidence string
-			if pm != nil {
-				best, confidence, _ = pm.resolveWithContext(hopLower, contextPubkeys, graph)
-			}
-
-			ambig := true
-			hr := &HopResolution{
-				Name: candidates[0].Name, Pubkey: candidates[0].Pubkey,
-				Ambiguous: &ambig, Candidates: candidates, Conflicts: hopCandidatesToConflicts(candidates),
-				Confidence: "ambiguous",
-			}
-
-			// Use the resolved node as the default (best-effort pick).
-			// Skip if the best pick is blacklisted or has a hidden-prefix
-			// name (#1181).
-			if best != nil && !(s.cfg != nil && (s.cfg.IsBlacklisted(best.PublicKey) || s.cfg.IsNameHidden(best.Name))) {
-				hr.Name = best.Name
-				hr.Pubkey = best.PublicKey
-			}
-
-			// Only promote to bestCandidate when affinity is confident.
-			if confidence == "neighbor_affinity" && best != nil {
-				pk := best.PublicKey
-				hr.BestCandidate = &pk
-				hr.Confidence = "neighbor_affinity"
-			} else if (confidence == "geo_proximity" || confidence == "gps_preference" || confidence == "observation_count_fallback") && best != nil {
-				// Propagate lower-priority tiers so the API reflects the actual
-				// resolution strategy used, rather than collapsing everything to "ambiguous".
-				hr.Confidence = confidence
-			}
-
-			resolved[hop] = hr
+			hr.Candidates = append(hr.Candidates, c)
 		}
+		if len(hr.Candidates) == 0 {
+			continue
+		}
+		if len(hr.Candidates) == 1 && certainHopNode(hop, pm) != nil {
+			c := hr.Candidates[0]
+			hr.Name, hr.Pubkey, hr.Confidence = &c.Name, c.Pubkey, "unique_prefix"
+			continue
+		}
+		hr.Ambiguous, hr.Confidence = true, "ambiguous"
 	}
 	writeJSON(w, ResolveHopsResponse{Resolved: resolved})
 }
@@ -3621,15 +3513,6 @@ func strVal(v interface{}) string {
 		return s
 	}
 	return fmt.Sprintf("%v", v)
-}
-
-// hopCandidatesToConflicts converts typed candidates to interface slice for JSON.
-func hopCandidatesToConflicts(candidates []HopCandidate) []interface{} {
-	result := make([]interface{}, len(candidates))
-	for i, c := range candidates {
-		result[i] = c
-	}
-	return result
 }
 
 // nullFloatVal extracts float64 from sql.NullFloat64, returning 0 if null.

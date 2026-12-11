@@ -248,7 +248,7 @@ async function main() {
     }
     // A saved desktop preference must be constrained on a new narrow page too.
     // The previous route's sidebar survives the hash-only goto to #/map, and
-    // the new one replaces it only after /api/resolve-hops answers. Waiting
+    // the new one replaces it only after the route has loaded. Waiting
     // for any .mc-rt-sidebar matched the old one, so the checks below could
     // measure it, or measure it just after its removal: a detached element
     // has a 0px rect, which is how this failed intermittently in CI.

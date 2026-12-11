@@ -62,13 +62,11 @@ async function run() {
     (window.__capturedWS || []).some((ws) => ws.onmessage && ws.readyState === 1));
   await page.waitForTimeout(2000); // let the initial replay settle
 
-  // Ten repeaters with GPS and a 1-byte prefix no other loaded repeater shares.
+  // Ten repeaters with GPS whose 1-byte prefix certainly names them.
   const nodes = await page.evaluate(() => {
     const all = Object.values(window._liveNodeData())
       .filter((n) => n.role === 'repeater' && n.lat && n.lon && n.public_key);
-    const count = {};
-    for (const n of all) { const p = n.public_key.slice(0, 2).toLowerCase(); count[p] = (count[p] || 0) + 1; }
-    return all.filter((n) => count[n.public_key.slice(0, 2).toLowerCase()] === 1)
+    return all.filter((n) => window.HopResolver.certainNode(n.public_key.slice(0, 2)) !== null)
       .slice(0, 10).map((n) => n.public_key.toLowerCase());
   });
   if (nodes.length < 10) throw new Error(`fixture needs 10 uniquely-prefixed repeaters with GPS, found ${nodes.length}`);
