@@ -624,7 +624,7 @@ jobs:
           done
 
       - name: Start split frontend (static build + API-only server)
-        # The anonymous static build on :8788 against a stock server on :13591
+        # The anonymous static build on :8788 against a server on :13591 (pathTrust 1, as :13581)
         # that lists that origin in CORS_ALLOWED_ORIGINS, the way a static
         # frontend (Cloudflare Pages) calls the containers. -public on a missing
         # directory is API-only mode, so nothing is served same-origin.
