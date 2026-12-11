@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meshcore-analyzer/packetpath"
 )
@@ -160,5 +161,54 @@ func TestSubpathRequestAllocations(t *testing.T) {
 	}
 	if got := len(res); got != 50 {
 		t.Fatalf("group 2-2 returned %d subpaths, want 50", got)
+	}
+}
+
+// routeBenchStore is subpathFixture as a store of which every path is certain,
+// the worst case: an uncertain path stops at its first uncertain hop. Each
+// packet has three observations, two by the region's observers, and the
+// packet's own path comes from outside the region.
+func routeBenchStore(numTx int) *PacketStore {
+	txs := subpathFixture(numTx, 1)
+	for _, tx := range txs {
+		hops := txGetParsedPath(tx)
+		region, _ := json.Marshal(hops[:len(hops)-1])
+		tx.Observations = []*StoreObs{
+			{ObserverID: "other", PathJSON: tx.PathJSON},
+			{ObserverID: "r1", ObserverName: "R1", PathJSON: string(region)},
+			{ObserverID: "r2", ObserverName: "R2", PathJSON: "[]"},
+		}
+	}
+	prefixes, _ := subpathGraph(rand.New(rand.NewSource(1)), 400)
+	infos := make([]nodeInfo, len(prefixes))
+	for i, p := range prefixes {
+		infos[i] = nodeInfo{PublicKey: strings.ToLower(p) + "00112233445566", Name: p, Role: "repeater"}
+	}
+	return &PacketStore{
+		packets: txs, nodeCache: infos, nodePM: buildPrefixMap(infos), nodeCacheTime: time.Now().Add(time.Hour),
+		regionObsCache:     map[string]map[string]bool{"REG": {"r1": true, "r2": true}},
+		regionObsCacheTime: time.Now().Add(time.Hour),
+	}
+}
+
+func BenchmarkRoutePatterns(b *testing.B) {
+	s := routeBenchStore(41000)
+	groups := []subpathGroup{{2, 2, 50}, {3, 3, 50}, {4, 4, 50}, {5, 8, 50}}
+	hops := txGetParsedPath(s.packets[0])[:2]
+	for _, region := range []string{"", "REG"} {
+		b.Run("list/region="+region, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				s.computeAnalyticsSubpaths(region, groups, TimeWindow{})
+			}
+		})
+		b.Run("detail/region="+region, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if s.GetSubpathDetail(hops, region, TimeWindow{})["totalMatches"].(int) == 0 {
+					b.Fatal("no match")
+				}
+			}
+		})
 	}
 }

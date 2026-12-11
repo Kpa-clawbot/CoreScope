@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Route Patterns names the relays a packet certainly passed, as Topology
@@ -203,5 +206,49 @@ func TestRoutePatternDetailHonorsWindow(t *testing.T) {
 	}
 	if d := getRouteDetail(t, srv, []string{"0735", "99aa"}, q); d.TotalMatches != 1 {
 		t.Errorf("windowed detail: %d matches, the row counts 1", d.TotalMatches)
+	}
+}
+
+// Every listed route has as many matches in its detail, with and without a
+// region.
+func TestRoutePatternDetailCountsWhatTheListCounts(t *testing.T) {
+	s := routeBenchStore(3000)
+	for _, region := range []string{"", "REG"} {
+		list := s.computeAnalyticsSubpaths(region, []subpathGroup{{2, 2, 20}, {5, 8, 20}}, TimeWindow{})
+		for _, group := range list {
+			rows := group["subpaths"].([]map[string]interface{})
+			if len(rows) != 20 {
+				t.Fatalf("region %q: %d rows, want 20", region, len(rows))
+			}
+			for _, row := range rows {
+				detail := s.GetSubpathDetail(row["rawHops"].([]string), region, TimeWindow{})
+				if detail["totalMatches"] != row["count"] {
+					t.Errorf("region %q: %v listed %v times, its detail counts %v", region, row["rawHops"], row["count"], detail["totalMatches"])
+				}
+			}
+		}
+	}
+}
+
+// Containing paths are counted by node: two namesakes are two paths, and a
+// node without a name is one, whatever prefix it was sent with.
+func TestRoutePatternParentPathsAreCountedByNode(t *testing.T) {
+	flood, txtMsg := packetpath.RouteFlood, 2
+	infos := []nodeInfo{
+		{PublicKey: "aaaa01", Name: "A", Role: "repeater"}, {PublicKey: "bbbb01", Name: "B", Role: "repeater"},
+		{PublicKey: "cccc01", Name: "TWIN", Role: "repeater"}, {PublicKey: "dddd01", Name: "TWIN", Role: "repeater"},
+		{PublicKey: "eeee01", Role: "repeater"},
+	}
+	s := &PacketStore{nodeCache: infos, nodePM: buildPrefixMap(infos), nodeCacheTime: time.Now().Add(time.Hour)}
+	for _, path := range []string{
+		`["aaaa","bbbb","cccc"]`, `["aaaa","bbbb","dddd"]`,
+		`["aaaa","bbbb","eeee"]`, `["aaaa01","bbbb01","eeee01"]`,
+	} {
+		s.packets = append(s.packets, &StoreTx{PathJSON: path, RouteType: &flood, PayloadType: &txtMsg})
+	}
+	got := fmt.Sprint(s.GetSubpathDetail([]string{"aaaa", "bbbb"}, "", TimeWindow{})["parentPaths"])
+	want := "[map[count:2 path:A → B → eeee01] map[count:1 path:A → B → TWIN] map[count:1 path:A → B → TWIN]]"
+	if got != want {
+		t.Errorf("parent paths %s, want %s", got, want)
 	}
 }

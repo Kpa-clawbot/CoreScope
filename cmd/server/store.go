@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -1964,6 +1965,25 @@ func countStringArray(s string) (n int, ok bool) {
 		default:
 			return 0, false
 		}
+	}
+}
+
+// appendPathHops appends the hops of a path_json array to dst, as parsePathJSON
+// returns them, except that bytes that are not UTF-8 stay as they are. The
+// usual array of plain strings is split without decoding: the hops are parts of
+// pathJSON and nothing is allocated once dst has grown.
+func appendPathHops(dst []string, pathJSON string) []string {
+	if _, ok := countStringArray(pathJSON); !ok {
+		return append(dst, parsePathJSON(pathJSON)...)
+	}
+	for { // without escapes, every pair of quotes delimits a hop
+		_, rest, found := strings.Cut(pathJSON, `"`)
+		if !found {
+			return dst
+		}
+		var hop string
+		hop, pathJSON, _ = strings.Cut(rest, `"`)
+		dst = append(dst, hop)
 	}
 }
 
@@ -4571,10 +4591,11 @@ func txGetParsedPath(tx *StoreTx) []string {
 const subpathMaxLen = 8
 
 // pathScope is the part of the store a path statistic looks at. regionObs
-// nil means every observer.
+// nil means every observer. One goroutine at a time may use it.
 type pathScope struct {
 	regionObs map[string]bool
 	window    TimeWindow
+	hops      []string // backs the hops of the last path, see path
 }
 
 // newPathScope resolves region to its observers; it may query SQLite, so call
@@ -4600,8 +4621,9 @@ type receivedPath struct {
 // scope. Another region's observer may hold a longer path of the same packet,
 // over relays this region never heard. ok is false when tx is outside the
 // scope or its path lists no relays that transmitted: a direct route is the
-// remaining route and TRACE path bytes are SNR values. Callers hold s.mu.RLock.
-func (sc pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
+// remaining route and TRACE path bytes are SNR values. The hops are valid until
+// the next call. Callers hold s.mu.RLock.
+func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 	if tx.RouteType == nil || tx.PayloadType == nil ||
 		!packetpath.PathHopsTransmitted(*tx.RouteType, byte(*tx.PayloadType)) ||
 		!sc.window.Includes(tx.FirstSeen) {
@@ -4627,7 +4649,8 @@ func (sc pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 	if best.PathJSON == tx.PathJSON {
 		p.hops = txGetParsedPath(tx)
 	} else {
-		p.hops = parsePathJSON(best.PathJSON)
+		sc.hops = appendPathHops(sc.hops[:0], best.PathJSON)
+		p.hops = sc.hops
 	}
 	return p, true
 }
@@ -4660,7 +4683,8 @@ func newRouteNodes(pm *prefixMap) *routeNodes {
 	return &routeNodes{pm: pm, byHop: map[string]uint16{}, byPK: map[string]uint16{}, nodes: make([]routeNode, 1)}
 }
 
-// number returns the number of the node hop certainly names, 0 if none.
+// number returns the number of the node hop certainly names, 0 if none or if
+// all 65,535 numbers are taken.
 func (r *routeNodes) number(hop string) uint16 {
 	if n, ok := r.byHop[hop]; ok {
 		return n
@@ -4724,8 +4748,8 @@ type routeTally struct {
 	count int32
 }
 
-// before orders tallies by count, and by first appearance where that ties, so
-// equal counts keep their place between requests.
+// before orders tallies by count, and by node number where that ties: the
+// order in which the stored packets first name the nodes.
 func (t routeTally) before(o routeTally) bool {
 	if t.count != o.count {
 		return t.count > o.count
@@ -4737,9 +4761,11 @@ func (t routeTally) before(o routeTally) bool {
 // the number of paths of two or more hops that were counted and that were
 // left out for an uncertain hop. Callers hold s.mu.RLock.
 func (s *PacketStore) tallyRoutes(sc pathScope, groups []subpathGroup, nodes *routeNodes) (tallies map[routeKey]int32, counted, uncertain int) {
-	minL, maxL := subpathMaxLen+1, 0
+	var asked [subpathMaxLen + 1]bool
 	for _, g := range groups {
-		minL, maxL = min(minL, max(2, g.MinLen)), max(maxL, min(subpathMaxLen, g.MaxLen))
+		for l := max(2, g.MinLen); l <= min(subpathMaxLen, g.MaxLen); l++ {
+			asked[l] = true
+		}
 	}
 	tallies = make(map[routeKey]int32)
 	var buf []uint16
@@ -4753,7 +4779,10 @@ func (s *PacketStore) tallyRoutes(sc pathScope, groups []subpathGroup, nodes *ro
 			continue
 		}
 		counted++
-		for l := minL; l <= min(maxL, len(buf)); l++ {
+		for l := 2; l <= min(subpathMaxLen, len(buf)); l++ {
+			if !asked[l] {
+				continue
+			}
 			for start := 0; start+l <= len(buf); start++ {
 				var key routeKey
 				copy(key[:], buf[start:start+l])
@@ -10745,6 +10774,10 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window T
 	}
 	// A longer run is not a subpath, and an uncertain hop is in no counted path.
 	listed := len(want) <= subpathMaxLen && !slices.Contains(want, 0)
+	wantNodes := make([]routeNode, len(want))
+	for i, n := range want {
+		wantNodes[i] = routes.nodes[n]
+	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -10753,7 +10786,12 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window T
 	var snrSum, rssiSum float64
 	var snrCount, rssiCount int
 	observers := map[string]int{}
-	parentPaths := map[string]int{}
+	type parentPath struct {
+		route []uint16
+		count int
+	}
+	parentPaths := map[string]*parentPath{} // by the bytes of the node numbers
+	var parentKey []byte
 	matchCount := 0
 	var firstSeen, lastSeen string
 
@@ -10763,7 +10801,9 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window T
 			break
 		}
 		p, ok := sc.path(tx)
-		if !ok || len(p.hops) < len(want) {
+		// Most paths miss the route. Comparing prefixes tells without looking
+		// every hop up; a hop that does name the node always passes.
+		if !ok || !mayContainRun(p.hops, wantNodes) {
 			continue
 		}
 		if route, ok = routes.route(route[:0], p.hops, advertOriginator(tx)); !ok || !containsRun(route, want) {
@@ -10797,7 +10837,15 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window T
 		if p.observer != "" {
 			observers[p.observer]++
 		}
-		parentPaths[routes.labels(route)]++
+		parentKey = parentKey[:0]
+		for _, n := range route {
+			parentKey = binary.BigEndian.AppendUint16(parentKey, n)
+		}
+		if parent := parentPaths[string(parentKey)]; parent != nil {
+			parent.count++
+		} else {
+			parentPaths[string(parentKey)] = &parentPath{slices.Clone(route), 1}
+		}
 	}
 
 	var avgSnr, avgRssi interface{}
@@ -10808,15 +10856,19 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window T
 		avgRssi = rssiSum / float64(rssiCount)
 	}
 
-	topParents := make([]map[string]interface{}, 0)
-	for path, count := range parentPaths {
-		topParents = append(topParents, map[string]interface{}{"path": path, "count": count})
+	parents := make([]*parentPath, 0, len(parentPaths))
+	for _, parent := range parentPaths {
+		parents = append(parents, parent)
 	}
-	sort.Slice(topParents, func(i, j int) bool {
-		return topParents[i]["count"].(int) > topParents[j]["count"].(int)
+	sort.Slice(parents, func(i, j int) bool {
+		if parents[i].count != parents[j].count {
+			return parents[i].count > parents[j].count
+		}
+		return slices.Compare(parents[i].route, parents[j].route) < 0
 	})
-	if len(topParents) > 15 {
-		topParents = topParents[:15]
+	topParents := make([]map[string]interface{}, 0, 15)
+	for _, parent := range parents[:min(15, len(parents))] {
+		topParents = append(topParents, map[string]interface{}{"path": routes.labels(parent.route), "count": parent.count})
 	}
 
 	topObs := make([]map[string]interface{}, 0)
@@ -10841,6 +10893,22 @@ func (s *PacketStore) GetSubpathDetail(rawHops []string, region string, window T
 		"parentPaths":      topParents,
 		"observers":        topObs,
 	}
+}
+
+// mayContainRun reports whether consecutive hops are prefixes of the keys of
+// nodes.
+func mayContainRun(hops []string, nodes []routeNode) bool {
+next:
+	for i := 0; i+len(nodes) <= len(hops); i++ {
+		for j, n := range nodes {
+			h := hops[i+j]
+			if len(h) > len(n.PublicKey) || !strings.EqualFold(h, n.PublicKey[:len(h)]) {
+				continue next
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // containsRun reports whether route holds run as consecutive hops.

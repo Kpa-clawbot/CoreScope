@@ -2602,7 +2602,9 @@ Subpath frequency analysis.
 | `window` | string | —       | `1h`, `24h`, `3d`, `7d` or `30d`; or `from` / `to` (RFC 3339) |
 
 Counts flood paths of which every hop names one known relay. A path with an
-uncertain hop is left out as a whole and counted in `uncertainPaths`.
+uncertain hop is left out as a whole and counted in `uncertainPaths`. So is a path that
+passes a node twice or passes the sender of its own advert: one of its hops must
+be another node.
 
 ### Response `200`
 
