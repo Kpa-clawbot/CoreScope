@@ -134,7 +134,7 @@ async function main() {
     ].sort(), 'both complete fixture routes must be returned, regardless of score order');
     for (const candidate of data.candidates) {
       assert.equal(candidate.path.length, 3);
-      assert.equal(candidate.speculative, false, 'seeded graph must support both normal routes');
+      assert.equal(candidate.speculative, true, 'the middle prefix fits two repeaters, so neither route is certain');
       candidate.path.forEach(pk => assert.ok(POSITIONS[pk], 'candidate must use a seeded GPS repeater'));
       assert.equal(candidate.evidence.perHop.length, 3);
       assert.ok(candidate.evidence.perHop.every(hop => hop.trusted), 'three-byte hops must satisfy the unchanged trust policy');

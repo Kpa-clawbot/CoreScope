@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Issue #1812: per-node hop count, as the repeater's own flood.max check sees
@@ -23,10 +24,6 @@ const (
 	hopOther     = "77aa88bb99cc0011"
 	hopCollider  = "ab99ffee00112233" // shares the 1-byte prefix "ab" with hopTarget
 	hopListener  = "ab12ffff00000000" // shares the 2-byte prefix "ab12", listener only
-	hopBridge    = "88cc000000000000" // neighbor of hopCollider only
-	hopBoth      = "55dd000000000000" // neighbor of hopTarget and hopCollider
-	hopTwinA     = "99aa000000000000" // shares the 1-byte prefix "99" with hopTwinB
-	hopTwinB     = "99bb000000000000"
 	hopTimestamp = "2026-09-10T10:00:00Z"
 )
 
@@ -44,33 +41,7 @@ func hopPM() *prefixMap {
 		{PublicKey: hopTarget, Role: "repeater"},
 		{PublicKey: hopOther, Role: "repeater"},
 		{PublicKey: hopCollider, Role: "repeater"},
-		{PublicKey: hopBridge, Role: "repeater"},
-		{PublicKey: hopBoth, Role: "repeater"},
-		{PublicKey: hopTwinA, Role: "repeater"},
-		{PublicKey: hopTwinB, Role: "repeater"},
 	})
-}
-
-// hopGraph: hopOther and hopTwinB neighbor hopTarget, hopBridge neighbors
-// hopCollider, hopBoth neighbors both, and hopOther and hopBoth neighbor both
-// twins.
-func hopGraph() *NeighborGraph {
-	g := NewNeighborGraph()
-	now := time.Now()
-	for _, e := range [][2]string{
-		{hopOther, hopTarget},
-		{hopTwinB, hopTarget},
-		{hopBridge, hopCollider},
-		{hopBoth, hopTarget},
-		{hopBoth, hopCollider},
-		{hopOther, hopTwinA},
-		{hopOther, hopTwinB},
-		{hopBoth, hopTwinA},
-		{hopBoth, hopTwinB},
-	} {
-		g.upsertEdge(e[0], e[1], "", "obs", nil, now)
-	}
-	return g
 }
 
 func hopsOf(packets []NodeHopPacket) []int {
@@ -95,7 +66,7 @@ func TestNodeHopPackets_IndexIsHopCountAtDifferentPositions(t *testing.T) {
 		hopTx(2, "h2", RouteFlood, PayloadGRP_TXT, `["77AA","AB12"]`),
 		hopTx(3, "h3", RouteTransportFlood, PayloadGRP_TXT, `["77AA","77AA","77AA","AB12","77AA"]`),
 	}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	if got, want := hopsOf(packets), []int{0, 1, 3}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("hops = %v, want %v (zero-based index of the node in the path, no +1)", got, want)
 	}
@@ -114,7 +85,7 @@ func TestNodeHopPackets_Tags(t *testing.T) {
 		hopTx(3, "advert", RouteFlood, PayloadADVERT, `["AB12"]`),
 		hopTx(4, "scoped-advert", RouteTransportFlood, PayloadADVERT, `["AB12"]`),
 	}
-	packets, _ := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
+	packets, _ := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	want := map[string][]string{
 		"unscoped":      {"flood", "unscoped"},
 		"scoped":        {"flood", "scoped"},
@@ -136,7 +107,7 @@ func TestNodeHopPackets_DirectRoutesExcluded(t *testing.T) {
 		hopTx(1, "direct", RouteDirect, PayloadTXT_MSG, `["77AA","AB12"]`),
 		hopTx(2, "tdirect", RouteTransportDirect, PayloadTXT_MSG, `["AB12"]`),
 	}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	if len(packets) != 0 || ambiguous != 0 {
 		t.Fatalf("direct packets must be skipped: packets=%v ambiguous=%d", packets, ambiguous)
 	}
@@ -146,7 +117,7 @@ func TestNodeHopPackets_OneEventPerPacketAcrossObservations(t *testing.T) {
 	txs := []*StoreTx{
 		hopTx(1, "h1", RouteFlood, PayloadGRP_TXT, `["77AA","AB12"]`, `["77AA","AB12","77AA"]`, `["77AA"]`),
 	}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	if got := hopsOf(packets); !reflect.DeepEqual(got, []int{1}) {
 		t.Fatalf("hops = %v, want [1] (one event per packet hash)", got)
 	}
@@ -157,7 +128,7 @@ func TestNodeHopPackets_OneEventPerPacketAcrossObservations(t *testing.T) {
 
 func TestNodeHopPackets_NotInPathIsNeitherCountedNorAmbiguous(t *testing.T) {
 	txs := []*StoreTx{hopTx(1, "h1", RouteFlood, PayloadGRP_TXT, `["77AA"]`, `[]`)}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	if len(packets) != 0 || ambiguous != 0 {
 		t.Fatalf("packets=%v ambiguous=%d, want none", packets, ambiguous)
 	}
@@ -166,60 +137,52 @@ func TestNodeHopPackets_NotInPathIsNeitherCountedNorAmbiguous(t *testing.T) {
 func TestNodeHopPackets_OriginatorNeverForwardsOwnFlood(t *testing.T) {
 	tx := hopTx(1, "own-advert", RouteFlood, PayloadADVERT, `["AB12"]`)
 	tx.DecodedJSON = `{"pubKey":"` + hopTarget + `"}`
-	packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM(), hopGraph())
+	packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
 	if len(packets) != 0 || ambiguous != 0 {
 		t.Fatalf("own advert: packets=%v ambiguous=%d, want none", packets, ambiguous)
 	}
 }
 
-// A colliding prefix counts for the node only under the strict neighbor rule
-// (hopAttributor.strictHopAt): the previous hop is
-// itself identified without a tiebreak, and exactly one candidate is its
-// graph neighbor. The server resolver's pick (affinity, GPS, advert count)
-// plays no part.
-func TestNodeHopPackets_CollisionNeedsStrictNeighborAttribution(t *testing.T) {
-	advert := func(id int, hash, origin string, path string) *StoreTx {
-		tx := hopTx(id, hash, RouteFlood, PayloadADVERT, path)
-		tx.DecodedJSON = `{"pubKey":"` + origin + `"}`
-		return tx
-	}
-	txs := []*StoreTx{
-		hopTx(1, "after-neighbor", RouteFlood, PayloadGRP_TXT, `["77","AB"]`),
-		hopTx(2, "no-previous-hop", RouteFlood, PayloadGRP_TXT, `["AB","77"]`),
-		hopTx(3, "after-collider-neighbor", RouteFlood, PayloadGRP_TXT, `["88","AB"]`),
-		hopTx(4, "after-common-neighbor", RouteFlood, PayloadGRP_TXT, `["55","AB"]`),
-		hopTx(5, "previous-hop-ambiguous", RouteFlood, PayloadGRP_TXT, `["99","AB"]`),
-		hopTx(6, "previous-hop-repeats", RouteFlood, PayloadGRP_TXT, `["77","88","77","AB"]`),
-		advert(7, "advert-from-neighbor", hopOther, `["AB"]`),
-		advert(8, "advert-from-stranger", hopBridge, `["AB"]`),
-		hopTx(9, "observations-disagree", RouteFlood, PayloadGRP_TXT, `["77","AB"]`, `["88","AB"]`),
-		hopTx(10, "one-observation-unresolved", RouteFlood, PayloadGRP_TXT, `["77","AB"]`, `["99","AB"]`),
-		hopTx(11, "observations-without-node", RouteFlood, PayloadGRP_TXT, `["77","88"]`, `["77"]`, `["77","AB"]`),
-		hopTx(12, "chain-broken", RouteFlood, PayloadGRP_TXT, `["77","99","AB"]`),
-		hopTx(13, "origin-of-non-advert", RouteFlood, PayloadTXT_MSG, `["AB"]`),
-		advert(14, "originator-excluded-later", hopTwinA, `["55","99","AB"]`),
-	}
-	txs[12].DecodedJSON = `{"pubKey":"` + hopOther + `"}`
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), hopGraph())
-	got := map[string]int{}
-	for _, p := range packets {
-		got[p.Hash] = p.Hops
-	}
-	want := map[string]int{"after-neighbor": 1, "advert-from-neighbor": 0, "one-observation-unresolved": 1,
-		"observations-without-node": 1, "originator-excluded-later": 2}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("attributed = %v, want %v", got, want)
-	}
-	if ambiguous != 9 {
-		t.Errorf("ambiguous = %d, want 9", ambiguous)
+// A prefix that does not certainly name the node counts for nobody, whatever
+// the hops around it are.
+func TestNodeHopPackets_UncertainPrefixIsAmbiguous(t *testing.T) {
+	trusted := hopPM()
+	trusted.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 2}
+	short := buildPrefixMap([]nodeInfo{{PublicKey: hopTarget, Role: "repeater"}, {PublicKey: hopOther, Role: "repeater"}})
+	short.trust = trusted.trust
+	retired := hopPM()
+	retired.retired = map[string]struct{}{"ab12": {}}
+	for _, tc := range []struct {
+		name, path string
+		pm         *prefixMap
+		want       []int
+		ambiguous  int
+	}{
+		{"shared, after a neighbor", `["77AA","AB"]`, hopPM(), []int{}, 1},
+		{"unique", `["77AA","AB12"]`, hopPM(), []int{1}, 0},
+		{"below pathTrust", `["77","AB"]`, short, []int{}, 1},
+		{"meets pathTrust", `["77AA","AB12"]`, trusted, []int{1}, 0},
+		{"retired namesake", `["77AA","AB12"]`, retired, []int{}, 1},
+		{"longer than the retired prefix", `["77AA88","AB12CD"]`, retired, []int{1}, 0},
+	} {
+		packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{hopTx(1, "h", RouteFlood, PayloadGRP_TXT, tc.path)}, "", tc.pm)
+		if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
+			t.Errorf("%s: hops=%v ambiguous=%d, want %v and %d", tc.name, got, ambiguous, tc.want, tc.ambiguous)
+		}
 	}
 }
 
-func TestNodeHopPackets_CollisionWithoutGraphIsAmbiguous(t *testing.T) {
-	txs := []*StoreTx{hopTx(1, "h1", RouteFlood, PayloadGRP_TXT, `["77","AB"]`)}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
-	if len(packets) != 0 || ambiguous != 1 {
-		t.Fatalf("packets=%v ambiguous=%d, want none and 1", packets, ambiguous)
+// A frame that could not be decoded, a bad signature and a TRACE (its path
+// holds SNR values) say nothing about who relayed.
+func TestNodeHopPackets_NoEvidenceIsSkipped(t *testing.T) {
+	broken := hopTx(1, "broken", RouteFlood, PayloadGRP_TXT, `["AB12"]`)
+	broken.DecodedJSON = `{"type":"UNKNOWN","error":"too short"}`
+	forged := hopTx(2, "forged", RouteFlood, PayloadADVERT, `["AB12"]`)
+	forged.DecodedJSON = `{"type":"ADVERT","signatureValid":false}`
+	trace := hopTx(3, "trace", RouteFlood, PayloadTRACE, `["AB12"]`)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{broken, forged, trace}, "", hopPM())
+	if len(packets) != 0 || ambiguous != 0 {
+		t.Fatalf("packets=%v ambiguous=%d, want none", packets, ambiguous)
 	}
 }
 
@@ -228,7 +191,7 @@ func TestNodeHopPackets_PrefixAtSeveralPositionsIsAmbiguous(t *testing.T) {
 		hopTx(1, "same-path", RouteFlood, PayloadGRP_TXT, `["AB","77","AB"]`),
 		hopTx(2, "across-obs", RouteFlood, PayloadGRP_TXT, `["AB"]`, `["77","AB"]`),
 	}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), hopGraph())
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	if len(packets) != 0 {
 		t.Fatalf("packets = %+v, want none: a node forwards a flood once, so two positions mean a collision", packets)
 	}
@@ -244,7 +207,7 @@ func TestNodeHopPackets_ListenerDoesNotMakePrefixAmbiguous(t *testing.T) {
 	})
 	pm.markNonRelay([]string{hopListener})
 	txs := []*StoreTx{hopTx(1, "h1", RouteFlood, PayloadGRP_TXT, `["AB12","77AA"]`)}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", pm, nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", pm)
 	if got := hopsOf(packets); !reflect.DeepEqual(got, []int{0}) || ambiguous != 0 {
 		t.Fatalf("hops=%v ambiguous=%d, want [0] and 0", got, ambiguous)
 	}
@@ -259,7 +222,7 @@ func TestNodeHopPackets_OnlyRelayCandidateIsAnotherNode(t *testing.T) {
 	})
 	pm.markNonRelay([]string{hopTarget})
 	txs := []*StoreTx{hopTx(1, "h1", RouteFlood, PayloadGRP_TXT, `["AB"]`)}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", pm, nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", pm)
 	if len(packets) != 0 || ambiguous != 1 {
 		t.Fatalf("packets=%v ambiguous=%d, want none and 1", packets, ambiguous)
 	}
@@ -273,7 +236,7 @@ func TestNodeHopPackets_UniquenessIsPerPrefixLength(t *testing.T) {
 		hopTx(3, "two-byte-again", RouteFlood, PayloadGRP_TXT, `["AB12"]`),
 		hopTx(4, "one-byte-again", RouteFlood, PayloadGRP_TXT, `["AB"]`),
 	}
-	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM(), nil)
+	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())
 	if got, want := hashesOf(packets), []string{"two-byte", "two-byte-again"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("attributed = %v, want %v", got, want)
 	}
@@ -347,7 +310,7 @@ func TestNodeHopAnalytics_LiveIngestDoesNotTrustResolverPick(t *testing.T) {
 
 // Live ingest and a cold load of the same DB must give the same answer: hops
 // are read from every observation's raw path and attributed from the prefix
-// map and neighbor graph, not from what each load path indexed.
+// map, not from what each load path indexed.
 func TestNodeHopAnalytics_SameResultAfterRestart(t *testing.T) {
 	db := setupTestDB(t)
 	mustExec(t, db, `CREATE TABLE neighbor_edges (node_a TEXT NOT NULL, node_b TEXT NOT NULL,
@@ -371,7 +334,6 @@ func TestNodeHopAnalytics_SameResultAfterRestart(t *testing.T) {
 	restarted := hopAnalytics(t, hopLoadedStore(t, db), hopTarget)
 
 	want := []NodeHopPacket{
-		{Hash: "after-neighbor", Hops: 1, Tags: hopTagsUnscoped},
 		{Hash: "not-on-longest-path", Hops: 1, Tags: hopTagsUnscoped},
 		{Hash: "three-byte", Hops: 2, Tags: hopTagsUnscoped},
 		{Hash: "two-byte", Hops: 1, Tags: hopTagsScoped},
@@ -381,8 +343,8 @@ func TestNodeHopAnalytics_SameResultAfterRestart(t *testing.T) {
 		for i, p := range resp.Packets {
 			got[i] = NodeHopPacket{Hash: p.Hash, Hops: p.Hops, Tags: p.Tags}
 		}
-		if !reflect.DeepEqual(got, want) || resp.Ambiguous != 1 {
-			t.Errorf("%s: packets=%+v ambiguous=%d, want %+v and 1", name, got, resp.Ambiguous, want)
+		if !reflect.DeepEqual(got, want) || resp.Ambiguous != 2 {
+			t.Errorf("%s: packets=%+v ambiguous=%d, want %+v and 2", name, got, resp.Ambiguous, want)
 		}
 	}
 	if !reflect.DeepEqual(fromLive.Packets, restarted.Packets) || fromLive.Ambiguous != restarted.Ambiguous {
@@ -445,7 +407,7 @@ func TestHandleNodeHopAnalytics(t *testing.T) {
 		t.Errorf("hop_scoped_advert = %+v, want hops 0 tags [flood scoped advert]", p)
 	}
 	if resp.TimeRange.Days != 1 || resp.Ambiguous != 1 {
-		t.Errorf("timeRange.days=%d ambiguous=%d, want 1 and 1 (colliding 1-byte prefix, no neighbor graph)", resp.TimeRange.Days, resp.Ambiguous)
+		t.Errorf("timeRange.days=%d ambiguous=%d, want 1 and 1 (colliding 1-byte prefix)", resp.TimeRange.Days, resp.Ambiguous)
 	}
 
 	if w := get("/api/nodes/" + hopTarget + "/hop_analytics?days=7"); w.Code != http.StatusOK || !json.Valid(w.Body.Bytes()) {
@@ -467,7 +429,7 @@ func TestHandleNodeHopAnalytics(t *testing.T) {
 // as counted in a 1,669-node mesh DB on 2026-09-13: 73,782 flood packets
 // with 1,430,280 observations (19 per packet). A third of the packets pass the
 // node under a unique 2-byte prefix, a sixth under a 1-byte prefix shared with
-// another relay (strict neighbor walk), the rest do not pass it; in each, half
+// another relay, the rest do not pass it; in each, half
 // of the observations contain the node. Observation slices are shared between
 // packets to keep the fixture small; the scan only reads them.
 func BenchmarkNodeHopPackets(b *testing.B) {
@@ -495,10 +457,10 @@ func BenchmarkNodeHopPackets(b *testing.B) {
 			txs[i].Observations = colliding
 		}
 	}
-	pm, graph := hopPM(), hopGraph()
+	pm := hopPM()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		computeNodeHopPackets(hopTarget, txs, "", pm, graph)
+		computeNodeHopPackets(hopTarget, txs, "", pm)
 	}
 }
