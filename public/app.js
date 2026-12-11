@@ -1250,7 +1250,6 @@ function createThrottledRefresher(refresh, opts) {
     request: function () { if (cancelled) return; dirty = true; schedule(); },
     onVisible: function () { if (dirty) schedule(); },
     cancel: function () { cancelled = true; dirty = false; if (timer) clearT(timer); timer = null; },
-    _state: function () { return { dirty: dirty, running: running, scheduled: !!timer, lastRun: lastRun }; },
   };
 }
 

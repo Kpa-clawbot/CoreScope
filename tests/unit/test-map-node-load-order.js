@@ -51,7 +51,7 @@ async function makePage(opts) {
   const markers = [];
   const errors = [];
   let page = null;
-  const hooks = { loaded: false, requests: [], advertRefresh: null, wsBatch: null, areaChange: null, area: '' };
+  const hooks = { loaded: false, requests: [], advertRefresh: null, refresherOpts: null, onVisible: 0, visibilityChange: null, wsBatch: null, areaChange: null, area: '' };
   const obsList = { current: opts.observers || [] };
 
   const L = {};
@@ -76,7 +76,9 @@ async function makePage(opts) {
   const ctx = {
     window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) },
     document: {
-      addEventListener() {}, removeEventListener() {}, getElementById: getEl, querySelector() { return null; }, querySelectorAll() { return []; },
+      hidden: false,
+      addEventListener(type, fn) { if (type === 'visibilitychange') hooks.visibilityChange = fn; },
+      removeEventListener(type, fn) { if (type === 'visibilitychange' && hooks.visibilityChange === fn) hooks.visibilityChange = null; }, getElementById: getEl, querySelector() { return null; }, querySelectorAll() { return []; },
       createElement() { const e = makeFakeEl(''); e.querySelector = () => makeFakeEl(''); return e; }, head: { appendChild() {} }, body: { appendChild() {} },
       documentElement: { getAttribute() { return null; }, style: {} },
     },
@@ -92,8 +94,11 @@ async function makePage(opts) {
     escapeHtml: (s) => (s == null ? '' : String(s)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
     timeAgo: () => 'now', truncate: (s) => s,
     onWS: () => {}, offWS: () => {}, debouncedOnWS: (fn) => { hooks.wsBatch = fn; return fn; },
-    // Hand the advert refresh to the test instead of throttling it.
-    createThrottledRefresher: (fn) => { hooks.advertRefresh = fn; return { request() { hooks.requested = (hooks.requested || 0) + 1; }, onVisible() {}, cancel() {} }; },
+    // Hand the advert refresh (and the options map.js passes) to the test instead of throttling it.
+    createThrottledRefresher: (fn, o) => {
+      hooks.advertRefresh = fn; hooks.refresherOpts = o;
+      return { request() { hooks.requested = (hooks.requested || 0) + 1; }, onVisible() { hooks.onVisible++; }, cancel() {} };
+    },
     localStorage: { getItem: k => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = String(v); }, removeItem: k => { delete stored[k]; } },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
@@ -109,6 +114,7 @@ async function makePage(opts) {
     L,
   };
   ctx.window.L = L;
+  if ('advertRefreshMs' in opts) ctx.window.__mc_advertRefreshMs = opts.advertRefreshMs;
   vm.createContext(ctx);
   loadApiBase(ctx);
   vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), ctx);
@@ -131,7 +137,7 @@ async function makePage(opts) {
 
   hooks.loaded = true;
   return {
-    hooks, page, obsList,
+    hooks, page, obsList, doc: ctx.document,
     stored, el: getEl, internals: ctx.window.__meshcoreMapInternals,
     // Markers created since load, or since the last markRender().
     markers: () => markers.slice(),
@@ -247,6 +253,42 @@ const names = (ms) => ms.filter(mk => !/\(observer\)$/.test(mk.options.alt || ''
     const p = await makePage({ nodes: OLD, observers: [], hash: '#/map?lastHeard=all' });
     p.hooks.advertRefresh(); await settle();
     assert.ok(!/lastHeard/.test(p.hooks.requests[0].qs), 'query was ' + p.hooks.requests[0].qs);
+  });
+
+  // Review 2026-12-09 (@efiten): pin the interval map.js passes, so a change to advertRefreshMs()
+  // can't bring back one full node reload per advert batch with every suite green.
+  await atest('the advert refresher is throttled to 5 minutes by default', async () => {
+    const p = await makePage({ nodes: OLD, observers: [] });
+    assert.strictEqual(p.hooks.refresherOpts && p.hooks.refresherOpts.minIntervalMs, 300000);
+  });
+
+  await atest('window.__mc_advertRefreshMs = 0 set before init makes it 0', async () => {
+    const p = await makePage({ nodes: OLD, observers: [], advertRefreshMs: 0 });
+    assert.strictEqual(p.hooks.refresherOpts.minIntervalMs, 0);
+  });
+
+  for (const [label, bad] of [["'0'", '0'], ['-1', -1], ['null', null], ['{}', {}]]) {
+    await atest(`__mc_advertRefreshMs = ${label} falls back to 5 minutes`, async () => {
+      const p = await makePage({ nodes: OLD, observers: [], advertRefreshMs: bad });
+      assert.strictEqual(p.hooks.refresherOpts.minIntervalMs, 300000);
+    });
+  }
+
+  await atest('the tab becoming visible tells the refresher; a hidden-tab event does not', async () => {
+    const p = await makePage({ nodes: OLD, observers: [] });
+    assert.strictEqual(typeof p.hooks.visibilityChange, 'function', 'no visibilitychange listener on document');
+    p.doc.hidden = true;
+    p.hooks.visibilityChange();
+    assert.strictEqual(p.hooks.onVisible, 0, 'onVisible() ran while the tab was hidden');
+    p.doc.hidden = false;
+    p.hooks.visibilityChange();
+    assert.strictEqual(p.hooks.onVisible, 1, 'onVisible() did not run when the tab became visible');
+  });
+
+  await atest('destroy() removes the visibilitychange listener', async () => {
+    const p = await makePage({ nodes: OLD, observers: [] });
+    p.page.destroy();
+    assert.strictEqual(p.hooks.visibilityChange, null);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

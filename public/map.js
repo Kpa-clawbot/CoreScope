@@ -1068,7 +1068,8 @@
     // WS for live advert updates. Adverts arrive every few seconds on a busy mesh, and a full
     // node reload is ~1 MB (every node, all pages), so they only mark the map stale: the
     // throttled refresher re-fetches at most every 5 minutes, never while the tab is hidden,
-    // and only the nodes + markers (not the one-time page setup in loadNodes()).
+    // and only the node list, observers and what's drawn from them (not the one-time page
+    // setup in loadNodes()).
     advertRefresher = createThrottledRefresher(refreshNodesFromAdverts, { minIntervalMs: advertRefreshMs() });
     document.addEventListener('visibilitychange', onMapVisibilityChange);
     wsHandler = debouncedOnWS(function (msgs) {
@@ -1804,9 +1805,6 @@
     }
   }
 
-  // Advert-triggered refresh: the node list and what is drawn from it (markers, an enabled
-  // heatmap, the Important Links overlay). Unlike loadNodes() it doesn't reload
-  // regions/observers or the neighbor graph, re-centre on ?node= or reopen popups.
   // The node-list query for the current filters, shared by loadNodes() and the advert refresh
   // so both ask for the same nodes (time window, linked observer region, area).
   function nodeListQuery() {
@@ -1822,6 +1820,10 @@
     return q.aqs === AreaFilter.areaQueryString() && q.lastHeard === filters.lastHeard;
   }
 
+  // Advert-triggered refresh: the node list, observers and what is drawn from them (markers,
+  // observer pins, an enabled heatmap, the Important Links overlay, estimated positions).
+  // Unlike loadNodes() it doesn't reload regions or the neighbor graph, re-centre on ?node=
+  // or reopen popups.
   async function refreshNodesFromAdverts() {
     const loadingMap = map;
     if (!loadingMap) return;
