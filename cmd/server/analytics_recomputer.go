@@ -62,9 +62,10 @@ type analyticsRecomputer struct {
 	// hot-path readers (IsWarmingUp_1659) do lock-free atomic loads
 	// only (replaces the r0 package-level map + chanLock). See
 	// analytics_warmup_1659.go for full design notes.
-	firstPassDoneNs atomic.Int64
-	warmupStartedNs atomic.Int64
-	warmupReadyGate atomic.Value // *func() bool — gate must return true for markFirstPassDone to take effect
+	firstPassDoneNs  atomic.Int64
+	warmupStartedNs  atomic.Int64
+	warmupGateOpenNs atomic.Int64 // first time the readyGate was seen open
+	warmupReadyGate  atomic.Value // *func() bool — gate must return true for markFirstPassDone to take effect
 }
 
 // newAnalyticsRecomputer constructs an unstarted recomputer.

@@ -272,9 +272,10 @@ func TestWarmup_PassStartedBeforeLoadDoesNotOpenGate(t *testing.T) {
 	}
 }
 
-// Force-open timeout followed by the load finishing: the first-chunk
-// snapshot that was served after the timeout is replaced right away.
-func TestWarmup_ForceOpenedSnapshotReplacedOnLoad(t *testing.T) {
+// A load that outlasts the force timeout keeps the gate closed: the
+// first-chunk snapshot is never served. Once the load is done the
+// post-load pass opens the gate with the full snapshot.
+func TestWarmup_LoadOutlastingTimeoutKeepsGateClosed(t *testing.T) {
 	prev := warmupForceTimeout
 	warmupForceTimeout = 30 * time.Millisecond
 	defer func() { warmupForceTimeout = prev }()
@@ -293,17 +294,22 @@ func TestWarmup_ForceOpenedSnapshotReplacedOnLoad(t *testing.T) {
 	defer close(stop)
 	go recomputeWhenLoaded(loaded, stop, []*analyticsRecomputer{rc})
 
-	waitForTest(t, "force timeout opens the gate", func() bool { return !rc.IsWarmingUp_1659() })
-	if got := rc.Load(); got != "partial" {
-		t.Fatalf("fixture precondition: forced-open snapshot = %v, want partial", got)
+	time.Sleep(100 * time.Millisecond)
+	if !rc.IsWarmingUp_1659() {
+		t.Fatal("the force timeout opened the gate while the store was still loading")
 	}
 	if !rc.FirstPassDoneAt_1659().IsZero() {
 		t.Fatal("a pre-load pass was recorded as the first full pass")
 	}
 
 	close(loaded)
-	waitForTest(t, "snapshot replaced after load", func() bool { return rc.Load() == "full" })
 	waitForTest(t, "first full pass recorded", func() bool { return !rc.FirstPassDoneAt_1659().IsZero() })
+	if rc.IsWarmingUp_1659() {
+		t.Fatal("gate still closed after the post-load pass")
+	}
+	if got := rc.Load(); got != "full" {
+		t.Fatalf("gate open but snapshot = %v, want full", got)
+	}
 }
 
 // The periodic ticker restarts from the post-load compute, so the next
