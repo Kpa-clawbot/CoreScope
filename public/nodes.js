@@ -397,16 +397,10 @@
     const s = nodeMetricNumber(raw);
     if (s === null || s > 1) return '';
     const pct = (s * 100).toFixed(1);
-    let label, color;
-    if (s >= 0.8) { label = 'Critical'; color = 'var(--status-green)'; }
-    else if (s >= 0.6) { label = 'Valuable'; color = 'var(--status-green)'; }
-    else if (s >= 0.3) { label = 'Moderate'; color = 'var(--status-yellow)'; }
-    else if (s >= 0.1) { label = 'Marginal'; color = 'var(--status-orange)'; }
-    else { label = 'Redundant'; color = 'var(--status-red)'; }
     const barWidth = Math.max(2, Math.round(s * 100));
     const tooltip = "Share of the non-advert mesh traffic (flood packets) in the analyzer's memory that certainly went through this repeater. A hop that fits more than one node counts for none of them, so this is a lower bound. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score).";
     const attributes = (table ? 'id="row-usefulness-score" ' : '') + `data-usefulness-score="${s.toFixed(4)}" data-traffic-share-score="${s.toFixed(4)}"`;
-    const value = `<span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:${color}"></span></span><span style="color:${color};font-weight:600">${pct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${label}</span>`;
+    const value = `<span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:var(--accent)"></span></span><span style="font-weight:600">${pct}%</span>`;
     return renderNodeMetric('Traffic share <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span>', value, table, tooltip, attributes);
   }
 
@@ -1037,7 +1031,7 @@
           ${'configured_scope' in n && n.configured_scope !== null ? `<tr id="row-configured-scope"><td title="Region scopes this node has CONFIGURED, confirmed via an observer /neighbors report (status=responded) — concrete evidence, distinct from observed default scope and transported scopes (#1865).${n.configured_scope_at ? ' Last confirmed ' + escapeHtml(String(n.configured_scope_at)) + '.' : ''}">Configured scope <span style="color:var(--status-green-text)" role="img" aria-label="confirmed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg></span></td><td>${n.configured_scope === '' ? '<span style="color:var(--text-muted)">none configured</span>' : `<code style="color:var(--link-color)">${escapeHtml(n.configured_scope)}</code>`}</td></tr>` : ''}
           <tr><td>First Seen</td><td>${renderNodeTimestampHtml(n.first_seen)}</td></tr>
           <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(stats.totalTransmissions || stats.totalPackets || n.advert_count || 0)}${stats.totalObservations && stats.totalObservations !== (stats.totalTransmissions || stats.totalPackets) ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(stats.totalObservations) + '×)</span>' : ''}</td></tr>
-          <tr><td>Packets Today</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
+          <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
           ${renderHashPrefix(n, true)}
@@ -2141,7 +2135,7 @@
             ${renderTrafficShare(n)}
             <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp')}</dt><dd>${formatNodeCount(totalPackets)}</dd>
-            <dt>Packets Today</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
+            <dt>Packets Today (UTC)</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
             ${renderNodePathLength(stats)}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
             ${renderHashPrefix(n)}

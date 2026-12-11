@@ -1141,6 +1141,9 @@ type ClientConfigResponse struct {
 	// is a valid https URL: the coverage page shows it as a QR code.
 	ClientRxAppURL string           `json:"clientRxAppUrl,omitempty"`
 	PathTrust      *PathTrustConfig `json:"pathTrust,omitempty"`
+	// packetStore.retentionHours: how far back any packet statistic can go.
+	// Absent when the server keeps everything.
+	PacketRetentionHours float64 `json:"packetRetentionHours,omitempty"`
 	// Present only when user management is on, so the payload is unchanged
 	// for every instance that leaves it off.
 	UserManagement *ClientUserManagement `json:"userManagement,omitempty"`

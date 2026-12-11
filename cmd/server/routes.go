@@ -556,6 +556,10 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		disabledTabs = s.cfg.Customizer.DisabledTabs
 	}
 	pathTrust := s.cfg.GetPathTrust()
+	retentionHours := 0.0
+	if s.cfg.PacketStore != nil {
+		retentionHours = s.cfg.PacketStore.RetentionHours
+	}
 	writeJSON(w, ClientConfigResponse{
 		Roles:                          s.cfg.Roles,
 		HealthThresholds:               s.cfg.GetHealthThresholds().ToClientMs(),
@@ -580,6 +584,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ClientRxRequireLinkedCompanion: s.auth != nil && s.cfg.ClientRxRequireLinkedCompanionSet(),
 		ClientRxAppURL:                 s.cfg.ClientRxAppURL(),
 		PathTrust:                      &pathTrust,
+		PacketRetentionHours:           retentionHours,
 		UserManagement:                 s.clientUserManagement(),
 		LOS:                            s.cfg.LOS.clientConfig(),
 		Planner:                        s.cfg.Planner.clientConfig(s.cfg.LOS),
@@ -2311,9 +2316,8 @@ func (s *Server) handleNodeAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.cfg.ClientRxCoverageEnabled() {
 			// SQL, after GetNodeAnalytics has released s.mu (#2146).
-			_, pm := s.store.getCachedNodesAndPM()
 			lat, lon := nodePosition(result.Node)
-			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon, pm)
+			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon)
 		}
 		writeJSON(w, result)
 		return

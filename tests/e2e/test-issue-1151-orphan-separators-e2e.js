@@ -184,7 +184,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await step('#1154 hop metrics in ' + view + ' with ' + sample, async () => {
         if (full) await page.locator('#nodesRight .node-detail-btn').click();
         const panel = page.locator(full ? '#node-stats' : '#nodesRight .detail-meta');
-        await panel.getByText('Packets Today', { exact: true }).waitFor();
+        await panel.getByText('Packets Today (UTC)', { exact: true }).waitFor();
         const labels = panel.locator(full ? 'tr > td:first-child' : 'dt').filter({ hasText: /path length|avg hops/i });
         const rows = await labels.evaluateAll(els => els.map(el => [el.textContent.trim(), el.nextElementSibling.textContent.trim()]));
         assert(JSON.stringify(rows) === JSON.stringify(expected),

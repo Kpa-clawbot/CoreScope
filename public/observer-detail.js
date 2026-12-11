@@ -141,6 +141,7 @@ window.ObserverDetailNaiveBanner = {
         <div id="obsDetailContent"><div class="text-center text-muted" style="padding:40px">Loading…</div></div>
       </div>`;
 
+    if (window.limitWindowsToRetention) window.limitWindowsToRetention(document.getElementById('obsDaysSelect'), v => v * 24);
     document.getElementById('obsDaysSelect').addEventListener('change', function (e) {
       currentDays = parseInt(e.target.value);
       loadDetail();
