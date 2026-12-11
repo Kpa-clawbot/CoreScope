@@ -7828,29 +7828,19 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 // cached GetAnalyticsHashSizes call.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string) map[string]interface{} {
 	result := s.computeAnalyticsHashSizes(region, area)
+	// The capability snapshot below is shared by every caller, so its adopters
+	// come from the unfiltered result.
+	global := result
+	if region != "" || area != "" {
+		global = s.computeAnalyticsHashSizes("", "")
+	}
 	globalAdopterHS := make(map[string]int)
-	if region == "" {
-		if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
-	} else {
-		// Pull the global multiByteNodes set without the region/area filter.
-		// Use a separate compute call (not the cached path) to avoid
-		// recursive locking on hashCache and to keep this side-effect free.
-		globalRes := s.computeAnalyticsHashSizes("", "")
-		if mbNodes, ok := globalRes["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
+	if mbNodes, ok := global["multiByteNodes"].([]map[string]interface{}); ok {
+		for _, n := range mbNodes {
+			pk, _ := n["pubkey"].(string)
+			hs, _ := n["hashSize"].(int)
+			if pk != "" && hs >= 2 {
+				globalAdopterHS[pk] = hs
 			}
 		}
 	}
@@ -7975,8 +7965,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string) map[string]
 			}
 		}
 
-		// Area filter: skip ADVERT packets whose originator is not in the area.
-		if areaNodes != nil && advertParsed && !areaNodes[advertPK] {
+		// Area filter: only adverts of area nodes. Every other packet has an
+		// unknown sender (advertPK is "").
+		if areaNodes != nil && !areaNodes[advertPK] {
 			continue
 		}
 

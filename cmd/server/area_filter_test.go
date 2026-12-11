@@ -150,15 +150,52 @@ func TestResolveAreaNodes_QueryFails(t *testing.T) {
 	bel := AreaEntry{Label: "Belgium", Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}}
 	s := newTestStoreWithDB(t, db, &Config{Areas: map[string]AreaEntry{"BEL": bel}})
 	s.resolveAreaNodes("BEL")
+	read := s.areaNodeCacheTimes["BEL"]
 	mustExecDB(t, db, `ALTER TABLE nodes RENAME TO nodes_gone`)
 	if m := s.loadAreaNodes("BEL", bel); !m["pk1"] {
 		t.Errorf("after a failed query: %v, want the last known set", m)
+	}
+	if s.areaNodeCacheTimes["BEL"] != read {
+		t.Error("a failed query must not count as a refresh")
 	}
 	if m := s.loadAreaNodes("OTHER", bel); m != nil {
 		t.Errorf("never read: %v, want nil", m)
 	}
 	if _, cached := s.areaNodeCacheTimes["OTHER"]; cached {
 		t.Error("a failed query must not be cached")
+	}
+}
+
+// Hash sizes under an area filter count the adverts of area nodes only, and the
+// shared capability snapshot does not depend on the filter.
+func TestAnalyticsHashSizesAreaFilter(t *testing.T) {
+	db := setupTestDBv2(t)
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, role, lat, lon) VALUES ('aa01', 'In', 'repeater', 50.85, 4.35), ('bb01', 'Out', 'repeater', 10, 10)`)
+	s := newTestStoreWithDB(t, db, &Config{Areas: map[string]AreaEntry{
+		"BEL":  {Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}},
+		"NONE": {Polygon: [][2]float64{{70, 70}, {71, 70}, {71, 71}}},
+	}})
+	for i, p := range []struct {
+		typ          int
+		raw, decoded string
+	}{
+		{PayloadADVERT, "1141cc01", `{"pubKey":"aa01","name":"In"}`},
+		{PayloadADVERT, "1141cc01", `{"pubKey":"bb01","name":"Out"}`},
+		{PayloadGRP_TXT, "1541cc01", `{}`}, // sender unknown
+	} {
+		s.packets = append(s.packets, &StoreTx{
+			Hash: fmt.Sprint(i), RawHex: p.raw, PathJSON: `["cc01"]`, PayloadType: &p.typ,
+			DecodedJSON: p.decoded, FirstSeen: "2026-01-01T00:00:00Z",
+		})
+	}
+	for area, want := range map[string]int{"": 3, "BEL": 1, "NONE": 0} {
+		res := s.computeAnalyticsHashSizesWithCapability("", area)
+		if got := res["distribution"].(map[string]int)["2"]; got != want {
+			t.Errorf("area %q: %d packets with 2-byte hops, want %d", area, got, want)
+		}
+		if got := s.mbCapIndex["bb01"].Status; got != "confirmed" {
+			t.Errorf("area %q: snapshot has bb01 as %q, want confirmed", area, got)
+		}
 	}
 }
 
