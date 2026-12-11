@@ -29,7 +29,7 @@ test('SNR to 0.1 dB, RSSI to whole dBm', () => {
   const out = html({ avgSnr: 7.333333333333333, avgRssi: -97.66666666666667, samples: 3 });
   assert.ok(out.includes('Avg SNR: <strong>7.3 dB</strong>'), out);
   assert.ok(out.includes('Avg RSSI: <strong>-98 dBm</strong>'), out);
-  assert.ok(out.includes('3 samples'), out);
+  assert.ok(out.includes('7.3 dB</strong> (3 samples)'), out);
 });
 test('no RSSI samples gives a dash, not "null dBm"', () => {
   const out = html({ avgSnr: -2.26, avgRssi: null, samples: 4 });

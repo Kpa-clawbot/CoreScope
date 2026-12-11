@@ -2436,12 +2436,13 @@
   }
 
   // The observer signal line of a route's detail: SNR to 0.1 dB, RSSI to
-  // whole dBm, as elsewhere; an average with no samples shows a dash.
+  // whole dBm, as elsewhere; no RSSI samples shows a dash. samples counts
+  // the SNR readings only (the server has no RSSI count), so it sits with SNR.
   function subpathSignalHtml(signal) {
     const s = signal || {};
     if (s.avgSnr == null) return '<div class="text-muted">No signal data</div>';
     const rssi = s.avgRssi != null ? Number(s.avgRssi).toFixed(0) + ' dBm' : '—';
-    return `<div>Avg SNR: <strong>${Number(s.avgSnr).toFixed(1)} dB</strong> · Avg RSSI: <strong>${rssi}</strong> · ${s.samples} samples</div>`;
+    return `<div>Avg SNR: <strong>${Number(s.avgSnr).toFixed(1)} dB</strong> (${s.samples} samples) · Avg RSSI: <strong>${rssi}</strong></div>`;
   }
 
   function renderSubpathDetail(panel, data) {
