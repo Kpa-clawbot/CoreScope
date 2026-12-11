@@ -2198,7 +2198,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			// target when another observation's path was indexed for it (#1352).
 			rp, ok := canonicalRP[tx.ID]
 			if !ok {
-				rp = resolveCertainHops(hops, tx, pm, nil)
+				rp = resolveCertainHops(hops, tx, pm)
 				containsTarget = confirmedByFullKey[tx.ID]
 			}
 			for i, hop := range hops {

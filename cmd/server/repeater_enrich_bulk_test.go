@@ -71,19 +71,19 @@ func TestGetRepeaterRelayInfoMap_BuildsWhenNil(t *testing.T) {
 		PayloadType: &pt2,
 	}
 	store := &PacketStore{
-		byPathHop:     map[string][]*StoreTx{"aabbcc": {tx}},
+		byPathHop:     map[string][]*StoreTx{"aabbccdd": {tx}},
 		byPayloadType: map[int][]*StoreTx{pt2: {tx}},
 		mu:            sync.RWMutex{},
 	}
 
 	got := store.GetRepeaterRelayInfoMap(24)
-	if _, ok := got["aabbcc"]; !ok {
+	if _, ok := got["aabbccdd"]; !ok {
 		t.Fatal("inline compute did not produce entry for seeded hop key")
 	}
 
 	// Second call must return the cached result, not a fresh recompute.
 	got2 := store.GetRepeaterRelayInfoMap(24)
-	if got2["aabbcc"].RelayCount24h != got["aabbcc"].RelayCount24h {
+	if got2["aabbccdd"].RelayCount24h != got["aabbccdd"].RelayCount24h {
 		t.Fatal("second call returned different map — cache not installed")
 	}
 }

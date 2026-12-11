@@ -839,10 +839,6 @@ func (s *PacketStore) Load() error {
 	// maxPackets == 0 means unlimited
 
 	var loadSQL string
-	rpCol := ""
-	if s.db.hasResolvedPath {
-		rpCol = ",\n\t\t\t\to.resolved_path"
-	}
 	obsRawHexCol := ""
 	if s.db.hasObsRawHex {
 		obsRawHexCol = ", o.raw_hex"
@@ -897,7 +893,7 @@ func (s *PacketStore) Load() error {
 		loadSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + rpCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx` + filterClause + `
@@ -906,25 +902,20 @@ func (s *PacketStore) Load() error {
 		loadSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + rpCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.id = o.observer_id` + filterClause + `
 			ORDER BY t.first_seen ASC, o.timestamp DESC`
 	}
 
-	// Relay-hop fallback inputs. When resolved_path is empty (always, on
-	// live, since #1287 the ingestor persists relay data as neighbor_edges
-	// instead) we re-resolve relay hops from path_json using the prefix
-	// map. PR #1643 R1 munger #1: cold load resolves ONLY when the prefix
-	// is unique (no affinity tiebreak against ≤168h-old observations,
-	// which would silently mis-attribute hops). Fetched BEFORE opening
-	// the rows cursor below: getCachedNodesAndPM issues its own DB query,
-	// which would deadlock against the still-open cursor on a single-
+	// The prefix map resolves the relay hops (relayLoader). Fetched BEFORE
+	// opening the rows cursor below: getCachedNodesAndPM issues its own DB
+	// query, which would deadlock against the still-open cursor on a single-
 	// connection SQLite pool. Load holds s.mu.Lock(), so calling
 	// getCachedNodesAndPM directly is safe.
 	_, relayPM := s.getCachedNodesAndPM()
-	var coldLoadAmbiguousHopsSkipped int
+	relays := newRelayLoader(relayPM)
 
 	rows, err := s.db.conn.Query(loadSQL)
 	if err != nil {
@@ -944,7 +935,6 @@ func (s *PacketStore) Load() error {
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
-	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
 
 	scanArgs := []interface{}{&txID, &rawHex, &hash, &firstSeen, &routeType, &payloadType,
@@ -953,9 +943,6 @@ func (s *PacketStore) Load() error {
 		&snr, &rssi, &score, &pathJSON, &obsTimestamp}
 	if s.db.hasObsRawHex {
 		scanArgs = append(scanArgs, &obsRawHex)
-	}
-	if s.db.hasResolvedPath {
-		scanArgs = append(scanArgs, &resolvedPathStr)
 	}
 	if s.db.hasScopeName {
 		scanArgs = append(scanArgs, &scopeName)
@@ -1025,22 +1012,7 @@ func (s *PacketStore) Load() error {
 				reception:      reception,
 			}
 
-			// Decode-window: extract resolved pubkeys for index, don't store on struct.
-			rpStr := nullStrVal(resolvedPathStr)
-			if rpStr != "" {
-				pks := resolvedPubkeysFromJSON(rpStr)
-				// Single point of truth — see indexResolvedPathHops doc + #1558.
-				s.indexResolvedPathHops(tx, pks, hopsSeen, relayPM, obs)
-			} else if relayPM != nil && obsPJ != "" && obsPJ != "[]" {
-				// resolved_path not persisted — reconstruct relay hops from
-				// path_json so relay-node analytics history survives a restart.
-				// Index into byNode ONLY, which the node-analytics activity
-				// timeline reads; handleNodePaths decides from the hops
-				// themselves when no resolved_path is stored (#1352).
-				// Uncertain hops are dropped (skipped counter logged at end).
-				rp := resolvePathForObs(obsPJ, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
-				s.indexColdLoadRelayHops(tx, extractResolvedPubkeys(rp), relayPM, obs)
-			}
+			s.indexResolvedPathHops(tx, relays.relays(obsPJ, tx), hopsSeen, relayPM, obs)
 
 			tx.addObservation(obs)
 			if obs.Timestamp > tx.LatestSeen {
@@ -1077,7 +1049,7 @@ func (s *PacketStore) Load() error {
 	s.mergeAdvertEvidence(masks)
 
 	// Post-load: pick best observation (longest path) for each transmission,
-	// then re-index so relay hops from resolved_path land in byNode.
+	// then re-index byNode.
 	// indexByNode was called earlier (on StoreTx creation) before observations
 	// were appended, so tx.ResolvedPath was nil at that point — call it again
 	// now that pickBestObservation has propagated the best path.
@@ -1115,9 +1087,9 @@ func (s *PacketStore) Load() error {
 			len(s.packets), s.totalObs, elapsed, s.trackedMemoryMB(), s.estimatedMemoryMB())
 	}
 	s.loadMultibyteCapFromDB()
-	if coldLoadAmbiguousHopsSkipped > 0 {
+	if relays.skipped > 0 {
 		log.Printf("[store] cold load: skipped %d relay hops that do not certainly name one node",
-			coldLoadAmbiguousHopsSkipped)
+			relays.skipped)
 	}
 	// Kick off background subpath + path-hop index builds (#1008).
 	// The goroutine acquires s.mu.Lock() and so will block until Load's
@@ -1169,10 +1141,6 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 	_ = toStr
 
 	// Build the same SQL as Load() but with a [from, to) window.
-	rpCol := ""
-	if s.db.hasResolvedPath {
-		rpCol = ",\n\t\t\t\to.resolved_path"
-	}
 	obsRawHexCol := ""
 	if s.db.hasObsRawHex {
 		obsRawHexCol = ", o.raw_hex"
@@ -1201,7 +1169,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 		chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + rpCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx` + filterClause + `
@@ -1210,28 +1178,21 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 		chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + rpCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.id = o.observer_id` + filterClause + `
 			ORDER BY t.first_seen ASC, o.timestamp DESC`
 	}
 
-	// Relay-hop fallback inputs. observations.resolved_path is NULL on
-	// every live deployment (since #1287 the ingestor persists relay data
-	// as aggregate neighbor_edges, not per-observation resolved_path), so
-	// for this background-loaded older window we re-resolve relay hops
-	// from the persisted path_json using the prefix map. PR #1643 R1
-	// munger #1: cold load resolves ONLY when the prefix is unique
-	// (affinity-tier resolution against ≤168h-old observations would
-	// silently mis-attribute hops). Fetched BEFORE opening the rows
-	// cursor below: getCachedNodesAndPM issues its own DB query, which
-	// would deadlock against the open cursor on a single-connection SQLite
-	// pool.
+	// The prefix map resolves the relay hops (relayLoader). Fetched BEFORE
+	// opening the rows cursor below: getCachedNodesAndPM issues its own DB
+	// query, which would deadlock against the open cursor on a single-
+	// connection SQLite pool.
 	s.mu.RLock()
 	_, relayPM := s.getCachedNodesAndPM()
 	s.mu.RUnlock()
-	var coldLoadAmbiguousHopsSkipped int
+	relays := newRelayLoader(relayPM)
 
 	rows, err := s.db.conn.Query(chunkSQL, qArgs...)
 	if err != nil {
@@ -1245,17 +1206,9 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 	localByTxID := make(map[int]*StoreTx)
 	localByObsID := make(map[int]*StoreObs)
 	localByObserver := make(map[string][]*StoreObs)
-	// Issue #1558: accumulate the union of resolved_path relay-hop
-	// pubkeys per tx outside the lock. We unmarshal + dedupe here so the
-	// merge critical section below only does map-append work, mirroring
-	// the rest of loadChunk's "build local, merge under lock" shape.
-	localResolvedPKsByTx := make(map[int][]string)
-	localResolvedSeenByTx := make(map[int]map[string]bool)
-	// Path_json fallback pubkeys (resolved_path NULL): indexed into byNode
-	// ONLY at merge, kept separate from localResolvedPKsByTx because they must
-	// NOT enter the resolved_path/path-hop indexes (see the per-row comment).
-	localByNodePKsByTx := make(map[int][]string)
-	localByNodeSeenByTx := make(map[int]map[string]bool)
+	// Per tx the union of the relays its observations certainly name (#1558).
+	relaysByTx := make(map[int][]string)
+	relaysSeenByTx := make(map[int]map[string]bool)
 	var localTotalObs int
 	var localTrackedBytes int64
 	var localMaxTxID int
@@ -1271,7 +1224,6 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
-	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
 
 	scanArgs := []interface{}{&txID, &rawHex, &hash, &firstSeen, &routeType, &payloadType,
@@ -1280,9 +1232,6 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 		&snr, &rssi, &score, &pathJSON, &obsTimestamp}
 	if s.db.hasObsRawHex {
 		scanArgs = append(scanArgs, &obsRawHex)
-	}
-	if s.db.hasResolvedPath {
-		scanArgs = append(scanArgs, &resolvedPathStr)
 	}
 	if s.db.hasScopeName {
 		scanArgs = append(scanArgs, &scopeName)
@@ -1359,27 +1308,10 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 			localTotalObs++
 			localTrackedBytes += estimateStoreObsBytes(obs)
 
-			// Issue #1558: collect resolved_path relay-hop pubkeys for
-			// this observation. We unmarshal + dedupe OUTSIDE the merge
-			// critical section so the lock-held work in the per-batch
-			// merge below stays bounded. Without this, background-loaded
-			// transmissions silently miss byNode entries for every relay
-			// they were heard via — Load() does the equivalent inline.
-			rpStr := nullStrVal(resolvedPathStr)
-			if rpStr != "" {
-				pks := resolvedPubkeysFromJSON(rpStr)
-				accumulateDedup(localResolvedPKsByTx, localResolvedSeenByTx, txID, pks)
-			} else if relayPM != nil && obsPJ != "" && obsPJ != "[]" {
-				// resolved_path not persisted — reconstruct relay hops from
-				// path_json so the older retention window keeps relay-node
-				// history across a restart (mirrors the hot-window fix in
-				// scanAndMergeChunk and the live ingest path). These go into a
-				// SEPARATE accumulator indexed into byNode ONLY at merge, as in
-				// Load().
-				rp := resolvePathForObs(obsPJ, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
-				pks := extractResolvedPubkeys(rp)
-				accumulateDedup(localByNodePKsByTx, localByNodeSeenByTx, txID, pks)
-			}
+			// Resolved outside the merge critical section, so the lock-held
+			// work per batch below stays bounded (#1558).
+			accumulateDedup(relaysByTx, relaysSeenByTx, txID,
+				relays.relays(obsPJ, tx))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1504,18 +1436,8 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				s.byPayloadType[pt] = append(s.byPayloadType[pt], tx)
 			}
 			s.trackAdvertPubkey(tx)
-			// Issue #1558: mirror Load()'s 783-799 resolved-path branch.
-			// Without this, background-loaded transmissions never enter
-			// byNode under their relay-hop pubkeys → Home-page per-node
-			// stats collapse after restart for relay-heavy nodes. The
-			// pubkey union was pre-built outside the lock above.
-			if pks := localResolvedPKsByTx[tx.ID]; len(pks) > 0 {
-				s.indexResolvedPathHops(tx, pks, hopsSeen, relayPM, nil)
-			}
-			// path_json fallback (resolved_path NULL): byNode ONLY, so relay
-			// nodes keep their analytics history across a restart without
-			// polluting the resolved_path/path-hop indexes (#1352).
-			s.indexColdLoadRelayHops(tx, localByNodePKsByTx[tx.ID], relayPM, nil)
+			// As Load() does per observation (#1558).
+			s.indexResolvedPathHops(tx, relaysByTx[tx.ID], hopsSeen, relayPM, nil)
 			for _, obs := range tx.Observations {
 				s.noteCertainRelays(tx, obs, relayPM)
 			}
@@ -1542,9 +1464,9 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 	s.mu.Unlock()
 
 	log.Printf("[store] background chunk [%s, %s) merged: %d tx, %d obs", fromStr, toStr, len(localPackets), localTotalObs)
-	if coldLoadAmbiguousHopsSkipped > 0 {
+	if relays.skipped > 0 {
 		log.Printf("[store] background chunk: skipped %d relay hops that do not certainly name one node",
-			coldLoadAmbiguousHopsSkipped)
+			relays.skipped)
 	}
 	return nil
 }
@@ -1888,7 +1810,7 @@ func skipPlainJSONString(s string, i int) (int, bool) {
 }
 
 // indexResolvedPathHops indexes a transmission under every relay-hop pubkey
-// extracted from an observation's resolved_path, and refreshes the dependent
+// of an observation (relayLoader, transmittingRelays), and refreshes the dependent
 // resolved-pubkey + path-hop indexes. This is the single point of truth for
 // the "feed decode-window consumers for resolved-path pubkeys" contract that
 // must hold across every code path that materializes a transmission into the
@@ -1923,18 +1845,6 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 	}
 	s.addResolvedPubkeysToPathHopIndex(tx, pks, hopsSeen)
 	s.addToResolvedPubkeyIndex(tx.ID, pks)
-}
-
-// indexColdLoadRelayHops is the byNode-only counterpart of
-// indexResolvedPathHops for relay hops re-resolved from path_json at cold
-// load (resolved_path NULL, #1352): the path-hop and resolved indexes stay
-// untouched, liveness still learns from the certain hops. Caller holds s.mu
-// for writing.
-func (s *PacketStore) indexColdLoadRelayHops(tx *StoreTx, pks []string, pm *prefixMap, obs *StoreObs) {
-	for _, pk := range pks {
-		s.addToByNode(tx, pk)
-	}
-	s.noteCertainRelays(tx, obs, pm)
 }
 
 // indexByNode extracts pubkeys from decoded_json and indexes the transmission.
@@ -3001,8 +2911,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 	}
 
 	// NOTE: The SQL query intentionally does NOT select resolved_path from the DB.
-	// New ingests always resolve fresh using the current prefix map (resolvePathForObs).
-	// On restart, Load() handles reading persisted resolved_path values. (review item #7)
+	// Paths are resolved with the current prefix map (resolvePathForObs), as the
+	// loaders do (relayLoader). (review item #7)
 	var querySQL string
 	obsRHCol := ""
 	if s.db.hasObsRawHex {
@@ -3238,8 +3148,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			var resolvedPubkeys []string
 			var rpForBroadcast []*string
 			if r.pathJSON != "" && r.pathJSON != "[]" && cachedPM != nil {
-				rpForBroadcast = resolvePathForObs(r.pathJSON, tx, cachedPM, nil)
-				resolvedPubkeys = extractResolvedPubkeys(rpForBroadcast)
+				rpForBroadcast = resolvePathForObs(r.pathJSON, tx, cachedPM)
+				resolvedPubkeys = transmittingRelays(tx, rpForBroadcast)
 				// Single point of truth — see indexResolvedPathHops doc + #1558.
 				s.indexResolvedPathHops(tx, resolvedPubkeys, hopsSeen, cachedPM, obs)
 			}
@@ -3538,8 +3448,8 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" {
 			if pm != nil {
-				obsResolvedPath = resolvePathForObs(r.pathJSON, tx, pm, nil)
-				pks := extractResolvedPubkeys(obsResolvedPath)
+				obsResolvedPath = resolvePathForObs(r.pathJSON, tx, pm)
+				pks := transmittingRelays(tx, obsResolvedPath)
 				// Single point of truth — see indexResolvedPathHops doc + #1558.
 				s.indexResolvedPathHops(tx, pks, hopsSeen, pm, obs)
 			}
@@ -4464,9 +4374,7 @@ type receivedPath struct {
 // remaining route and TRACE path bytes are SNR values. The hops are valid until
 // the next call. Callers hold s.mu.RLock.
 func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
-	if tx.RouteType == nil || tx.PayloadType == nil ||
-		!packetpath.PathHopsTransmitted(*tx.RouteType, byte(*tx.PayloadType)) ||
-		!sc.window.Includes(tx.FirstSeen) {
+	if !tx.hopsTransmitted() || !sc.window.Includes(tx.FirstSeen) {
 		return p, false
 	}
 	if sc.regionObs == nil {
@@ -7112,9 +7020,7 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 	// Priority 1: Affinity graph score
 	//
 	// NOTE: We use raw Score() (count × time-decay) here rather than Jaccard
-	// similarity. Jaccard is used at the graph builder level (disambiguate() in
-	// neighbor_graph.go) to resolve ambiguous edges by comparing neighbor-set
-	// overlap. Here, edges are already resolved — we just need to pick the
+	// similarity. Here, edges are already resolved — we just need to pick the
 	// highest-affinity candidate among them. Raw score is appropriate because
 	// it reflects both observation frequency and recency, which are the right
 	// signals for "which candidate is this hop most likely referring to."
@@ -7226,8 +7132,7 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 				}
 			}
 			best := scores[0]
-			// Require both score ratio ≥ 3× AND minimum observations (mirrors
-			// disambiguate() in neighbor_graph.go which checks affinityMinObservations).
+			// Require both score ratio ≥ 3× AND minimum observations.
 			if best.count >= affinityMinObservations &&
 				(len(scores) == 1 || best.score >= affinityConfidenceRatio*scores[1].score) {
 				return &candidates[best.idx], "neighbor_affinity", best.score
@@ -7768,16 +7673,10 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 
 // earthRadiusKm is the sphere of every great-circle distance, sample and
 // earth bulge on the server (haversineKm, greatCircleSamples, analyzeLOS).
-const earthRadiusKm = 6371.0
+const earthRadiusKm = packetpath.EarthRadiusKm
 
 func haversineKm(lat1, lon1, lat2, lon2 float64) float64 {
-	const R = earthRadiusKm
-	dLat := (lat2 - lat1) * math.Pi / 180
-	dLon := (lon2 - lon1) * math.Pi / 180
-	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
-		math.Cos(lat1*math.Pi/180)*math.Cos(lat2*math.Pi/180)*
-			math.Sin(dLon/2)*math.Sin(dLon/2)
-	return R * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+	return packetpath.HaversineKm(lat1, lon1, lat2, lon2)
 }
 
 // --- Hash Sizes Analytics ---
@@ -9456,8 +9355,8 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	coveredHours := now.Sub(coveredFrom).Hours()
 
 	// Activity timeline (hourly buckets). Certain counts the packets that
-	// can only be this node (#2260); the rest were attributed to it through
-	// a hop prefix it shares, and may be another node's.
+	// this node certainly transmitted (#2260); the rest are linked to it
+	// without that proof, such as packets addressed to it.
 	timelineBuckets := map[string]int{}
 	certainBuckets := map[string]int{}
 	for _, p := range packets {

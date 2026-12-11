@@ -109,7 +109,7 @@ async function getJson(page, url) {
   await withReachRoute((_, url) => {
     const days = Number(new URL(url).searchParams.get('days'));
     return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: [pk.slice(0, 2).toUpperCase()],
-      links: days === 1 ? [links[3]] : links, window: { days } } };
+      links: days === 1 ? [links[3]] : links, far_links_left_out: days === 1 ? 0 : 2, window: { days } } };
   }, async (p, seen) => {
     await p.addInitScript(() => localStorage.setItem('meshcore-distance-unit', 'mi'));
     await p.goto(BASE + '/#/nodes/' + pk + '/reach');
@@ -121,6 +121,9 @@ async function getJson(page, url) {
       }
     }
     await expectDistance('0 ft');
+    const leftOut = /2 possible neighbours over 62\.1 mi away left out/;
+    const noGps = p.locator('#nqNoGps');
+    if (!leftOut.test(await noGps.textContent())) throw new Error('unproven far links are not mentioned: ' + await noGps.textContent());
     const explanation = p.locator('.nq-note');
     const note = await explanation.innerText();
     if (!note.includes('1, 2 or 3 bytes') || !note.includes('single known relay')) {
@@ -139,6 +142,7 @@ async function getJson(page, url) {
     await p.click('#nqDays button[data-days="1"]');
     await p.waitForSelector('#nqDays button[data-days="1"][aria-pressed="true"]');
     await expectDistance(null);
+    if (/left out/.test(await noGps.textContent())) throw new Error('no far link was left out in this window');
     await p.check('#nqIncoming');
     await expectDistance(null);
     if (seen.n !== 2) throw new Error('window change expected one new report');
