@@ -5,6 +5,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 const (
@@ -13,37 +16,30 @@ const (
 	rxSumOther = "5a5a5a0000000000000000000000000000000000000000000000000000000003"
 )
 
-func rxSumPM() *prefixMap {
-	return buildPrefixMap([]nodeInfo{
-		{PublicKey: rxSumPK, Role: "repeater"},
-		{PublicKey: rxSumTwin, Role: "repeater"},
-		{PublicKey: rxSumOther, Role: "repeater"},
-	})
-}
-
-func TestUniqueHeardKeyCandidates(t *testing.T) {
-	got := uniqueHeardKeyCandidates(rxSumPK, rxSumPM())
-	want := []string{rxSumPK, rxSumPK[:16], "bb1122"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("got %v, want %v (the shared bb11 must be left out)", got, want)
+func TestCertainHeardKeys(t *testing.T) {
+	db := seedCoverageDB(t)
+	mustExecDB(t, db, `CREATE TABLE inactive_nodes (public_key TEXT PRIMARY KEY, role TEXT, last_seen TEXT)`)
+	for _, pk := range []string{rxSumPK, rxSumTwin, rxSumOther} {
+		insNode(t, db, pk, "repeater")
 	}
-
-	pm := rxSumPM()
-	pm.retired = map[string]struct{}{"5a5a": {}}
-	got = uniqueHeardKeyCandidates(rxSumOther, pm)
-	want = []string{rxSumOther, rxSumOther[:16], "5a5a5a"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("retired prefix: got %v, want %v", got, want)
-	}
-
-	// A companion is no path candidate, so a prefix whose only candidate is
-	// another node must not be taken as the companion's.
 	comp := "5a5a5a1100000000000000000000000000000000000000000000000000000009"
-	got = uniqueHeardKeyCandidates(comp, rxSumPM())
-	want = []string{comp, comp[:16]}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("companion: got %v, want %v", got, want)
+	insNode(t, db, comp, "companion")
+	check := func(name, node string, trust int, want ...string) {
+		t.Helper()
+		cfg := &Config{PathTrust: &packetpath.TrustConfig{MinHashBytesForMapping: trust}}
+		srv := &Server{db: db, cfg: cfg, store: NewPacketStore(db, nil)}
+		srv.store.config = cfg
+		if got := srv.certainHeardKeys(node); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
 	}
+	check("bb11 is shared", rxSumPK, 1, rxSumPK, rxSumPK[:16], "bb1122")
+	check("a companion does not relay", rxSumOther, 1, rxSumOther, rxSumOther[:16], "5a5a5a", "5a5a")
+	check("a path hash is never the companion", comp, 1, comp, comp[:16])
+	check("pathTrust of 3 bytes", rxSumOther, 3, rxSumOther, rxSumOther[:16], "5a5a5a")
+	check("a short prefix asked for stays", "bb11", 1, "bb11")
+	mustExecDB(t, db, `INSERT INTO inactive_nodes VALUES ('5a5aff`+rxSumOther[6:]+`','repeater','`+time.Now().UTC().Format(time.RFC3339)+`')`)
+	check("5a5a had a second repeater last week", rxSumOther, 1, rxSumOther, rxSumOther[:16], "5a5a5a")
 }
 
 func TestMobileReceptionsSummary(t *testing.T) {
@@ -54,10 +50,12 @@ func TestMobileReceptionsSummary(t *testing.T) {
 		('rx2','bb1122',3,4,51.00,4.00,'2026-11-11T10:00:00Z','x','rxlog'),
 		('rx3','bb11',2,9,52.00,4.00,'2026-11-11T10:00:00Z','x','rxlog'),
 		('rx4','bb1122',3,9,52.00,4.00,'2026-11-01T10:00:00Z','x','rxlog')`)
+	insNode(t, db, rxSumPK, "repeater")
+	insNode(t, db, rxSumTwin, "repeater")
 	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 	lat, lon := 51.0, 4.0
 
-	got := srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", &lat, &lon, rxSumPM())
+	got := srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", &lat, &lon)
 	if got == nil || got.Receptions != 3 || got.Receivers != 2 || got.MedianSNR == nil || *got.MedianSNR != 1 {
 		t.Fatalf("summary = %+v, want 3 receptions, 2 receivers, median 1", got)
 	}
@@ -65,12 +63,12 @@ func TestMobileReceptionsSummary(t *testing.T) {
 		t.Fatalf("max distance = %v, want about 11.12 km", got.MaxDistanceKm)
 	}
 
-	got = srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", nil, nil, rxSumPM())
+	got = srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", nil, nil)
 	if got == nil || got.MaxDistanceKm != nil {
 		t.Fatalf("no node position: summary = %+v, want no distance", got)
 	}
 
-	if got = srv.mobileReceptionsSummary(rxSumTwin, "2026-11-05T00:00:00Z", nil, nil, rxSumPM()); got != nil {
+	if got = srv.mobileReceptionsSummary(rxSumTwin, "2026-11-05T00:00:00Z", nil, nil); got != nil {
 		t.Fatalf("node without receptions: summary = %+v, want nil", got)
 	}
 }

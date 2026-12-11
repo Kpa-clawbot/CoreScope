@@ -3,7 +3,12 @@ package main
 import (
 	"log"
 	"strings"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
+
+// pathHashMaxHex is the longest path hash (3 bytes) in hex characters.
+const pathHashMaxHex = 6
 
 // Prefix resolution over two name sources: nodes (adverts this instance heard)
 // and client_node_names (a repeater's own answer to ANON_REQ_TYPE_OWNER,
@@ -87,13 +92,20 @@ type prefixHit struct {
 // lookupPrefixes resolves validated hex prefixes (or full pubkeys) to their
 // candidates, one query per chunk. Each key contributes a LIMIT 2 lookup per
 // source, so per-key work stays bounded. A key whose chunk failed is absent
-// from the result (logged), and callers treat it as unresolved.
+// from the result (logged), and callers treat it as unresolved. With relays
+// set, only nodes that can appear in a path are candidates from nodes; every
+// target in client_node_names is a repeater already.
 //
 // client_node_names: the bare `name` beside MAX(observed_at) is SQLite's
 // documented bare-column rule, so it is the name of the newest observation
 // for that target. Ordering by observed_at, not ingested_at, keeps a drive
 // buffered offline from overwriting a fresher answer.
-func (s *Server) lookupPrefixes(keys []string) map[string]prefixHit {
+func (s *Server) lookupPrefixes(keys []string, relays bool) map[string]prefixHit {
+	onlyRelays := ""
+	if relays {
+		// canAppearInPath in SQL; LIKE ignores case.
+		onlyRelays = " AND (role LIKE '%repeater%' OR role LIKE '%room_server%' OR role LIKE 'room')"
+	}
 	res := make(map[string]prefixHit, len(keys))
 	withClient := s.db.clientNamesUsable()
 	var heard string
@@ -115,7 +127,7 @@ func (s *Server) lookupPrefixes(keys []string) map[string]prefixHit {
 			// Parameterized: the prefix flows in as bound args, never
 			// interpolated. The per-prefix LIMIT 2 lives in a subquery because a
 			// bare LIMIT on a UNION ALL term is a SQLite syntax error.
-			parts = append(parts, "SELECT * FROM (SELECT ? AS pfx, public_key AS pk, COALESCE(name,'') AS nm, 0 AS src FROM nodes WHERE public_key LIKE ? LIMIT 2)")
+			parts = append(parts, "SELECT * FROM (SELECT ? AS pfx, public_key AS pk, COALESCE(name,'') AS nm, 0 AS src FROM nodes WHERE public_key LIKE ?"+onlyRelays+" LIMIT 2)")
 			args = append(args, k, k+"%")
 			if withClient {
 				// A range, not LIKE: LIKE on a case-sensitive column cannot use
@@ -182,6 +194,37 @@ func (s *Server) lookupPrefixes(keys []string) map[string]prefixHit {
 			}
 			res[k] = hit
 		}
+	}
+	return res
+}
+
+// heardKeyHits resolves the keys of client_receptions (lowercase) to the node
+// each one names. A path hash of 1 to 3 bytes is the last hop of a relayed
+// packet, so it follows the rule of certainHopNode: one node that can relay
+// has it, no recently retired one does, and it is long enough for pathTrust. A
+// repeater known only by the name it reported to a companion counts as a node
+// here. Longer keys are the node's own key or the first 8 bytes of it.
+func (s *Server) heardKeyHits(keys []string) map[string]prefixHit {
+	var pm *prefixMap
+	if s.store != nil {
+		_, pm = s.store.getCachedNodesAndPM()
+	}
+	var short, long []string
+	for _, k := range keys {
+		if len(k) > pathHashMaxHex {
+			long = append(long, k)
+			continue
+		}
+		if pm != nil {
+			if _, retired := pm.retired[k]; retired || !packetpath.MeetsPathTrust(len(k)/2, pm.trust) {
+				continue
+			}
+		}
+		short = append(short, k)
+	}
+	res := s.lookupPrefixes(short, true)
+	for k, h := range s.lookupPrefixes(long, false) {
+		res[k] = h
 	}
 	return res
 }

@@ -144,7 +144,7 @@ func TestLookupPrefixesManyKeys(t *testing.T) {
 		keys = append(keys, "ffff"+string("0123456789abcdef"[i%16])+string("0123456789abcdef"[(i/16)%16]))
 	}
 	keys = append(keys, "c0cd")
-	hits := srv.lookupPrefixes(keys)
+	hits := srv.lookupPrefixes(keys, false)
 	if len(hits) != len(keys) {
 		t.Fatalf("hits = %d, want %d (a chunk failed)", len(hits), len(keys))
 	}

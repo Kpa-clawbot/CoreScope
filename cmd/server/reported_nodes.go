@@ -290,7 +290,7 @@ type targetReceptions struct {
 //     responder's own identity, or by its 8-byte prefix when no other known
 //     pubkey starts with it (sharedEightBytePrefixes)
 //   - rxlog rows keyed by a 2-3 byte path hash, only when that prefix resolves
-//     uniquely to this target (lookupPrefixes); otherwise another node with
+//     uniquely to this target (heardKeyHits); otherwise another node with
 //     the same hash could be the one heard
 //
 // src='geo' rows are left out: their 1-byte hop was placed geographically,
@@ -316,7 +316,7 @@ func (s *Server) directReceptions(targets []string) (map[string]*targetReception
 	for _, pk := range targets {
 		wanted[pk] = true
 	}
-	for k, h := range s.lookupPrefixes(short) {
+	for k, h := range s.heardKeyHits(short) {
 		if s.visible(h) && wanted[h.pubkey] {
 			keyTarget[k] = h.pubkey
 		}
