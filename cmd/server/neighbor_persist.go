@@ -135,17 +135,11 @@ func resolveCertainHops(hops []string, tx *StoreTx, pm *prefixMap, skipped *int)
 	if len(hops) == 0 || pm == nil {
 		return nil
 	}
-	var from string
 	var payloadType byte
 	if tx != nil && tx.PayloadType != nil {
 		payloadType = byte(*tx.PayloadType)
-		// Only an advert proves its originator's pubkey; other payloads are
-		// not decoded here, so they stay out of the decode cache.
-		if payloadType == packetpath.PayloadADVERT {
-			from, _ = tx.ParsedDecoded()["pubKey"].(string)
-		}
 	}
-	return packetpath.ResolveHops(hops, from, payloadType, func(hop string) (string, bool) {
+	return packetpath.ResolveHops(hops, advertOriginator(tx), payloadType, func(hop string) (string, bool) {
 		if n := certainHopNode(hop, pm); n != nil {
 			return strings.ToLower(n.PublicKey), true
 		}
@@ -154,6 +148,17 @@ func resolveCertainHops(hops []string, tx *StoreTx, pm *prefixMap, skipped *int)
 		}
 		return "", false
 	})
+}
+
+// advertOriginator returns the pubkey an advert carries of its sender, "" for
+// other payloads: they do not prove theirs, and are not decoded here so they
+// stay out of the decode cache.
+func advertOriginator(tx *StoreTx) string {
+	if tx == nil || tx.PayloadType == nil || *tx.PayloadType != payloadTypeAdvert {
+		return ""
+	}
+	pk, _ := tx.ParsedDecoded()["pubKey"].(string)
+	return pk
 }
 
 // marshalResolvedPath converts []*string to JSON for in-memory caching.

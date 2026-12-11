@@ -3,7 +3,6 @@ package main
 import (
 	"log"
 	"sort"
-	"sync/atomic"
 	"time"
 
 	"github.com/meshcore-analyzer/lora"
@@ -110,8 +109,9 @@ func presetJSON(p lora.Preset) presetResponse {
 // distinctRelayCount returns the number of distinct hop prefixes in the
 // observed paths of tx, the repeaters that forwarded it. It counts hops and
 // not nodes: a shared prefix does not say which repeater forwarded, but it
-// does say one did. Repeaters that share a prefix count once, so this is a
-// lower bound. u is scratch reused across transmissions.
+// does say one did. Repeaters that share a prefix count once, so for a flood
+// this is a lower bound; a direct path is the route still to go, counted as
+// if the packet completed it. u is scratch reused across transmissions.
 //
 // The count is kept on tx until it gets another observation, so a compute
 // costs one pass over the transmissions and not over all their observations.
@@ -122,7 +122,7 @@ func distinctRelayCount(tx *StoreTx, u *repeaterUnion) int {
 		return 0
 	}
 	n := uint64(len(tx.Observations))
-	if memo := atomic.LoadUint64(&tx.relayCount); memo>>32 == n {
+	if memo := tx.relayCount.Load(); memo>>32 == n {
 		return int(uint32(memo))
 	}
 	u.reset()
@@ -133,7 +133,7 @@ func distinctRelayCount(tx *StoreTx, u *repeaterUnion) int {
 			u.addPath(last)
 		}
 	}
-	atomic.StoreUint64(&tx.relayCount, n<<32|uint64(u.count()))
+	tx.relayCount.Store(n<<32 | uint64(u.count()))
 	return u.count()
 }
 
