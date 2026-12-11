@@ -38,6 +38,8 @@ func setupSubpathWindowDB(t *testing.T) *DB {
 	db.conn.Exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count)
 		VALUES ('obs1', 'Observer One', 'SJC', ?, '2025-01-01T00:00:00Z', 100)`, recent)
 
+	seedRepeaters(t, db, "aa", "bb", "cc", "dd")
+
 	// Recent transmission with path ["aa","bb"]
 	db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
 		VALUES ('01', 'recent_hash_window_001', ?, 1, 4, '{}')`, recent)

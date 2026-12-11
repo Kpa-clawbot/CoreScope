@@ -55,9 +55,10 @@ Hash collisions can cause packet misrouting. If you see collisions here, conside
 
 Common routing paths through the mesh:
 
-- **Frequent subpaths** — which relay chains appear most often
-- **Path reliability** — how consistently each path is used
-- **Path detail** — click a subpath to see every packet that used it
+- **Frequent subpaths**: which relay chains appear most often, and in what share of the counted paths
+- **Path detail**: click a subpath for its distances, observers, hours and the full paths that contain it
+
+Only flood packets count (a direct route lists the remaining hops, a TRACE lists SNR values), and only when every hop of the path is certain: its prefix fits one known relay and is at least `pathTrust.minHashBytesForMapping` bytes long. The page states how many paths an uncertain hop leaves out. With a region selected, a packet counts with the path that region's own observers received.
 
 ## Nodes
 

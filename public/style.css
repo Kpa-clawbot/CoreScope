@@ -3335,10 +3335,6 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   color: var(--link-color) !important;
 }
 
-/* Self-loop subpath rows */
-.subpath-selfloop { opacity: 0.6; }
-.subpath-selfloop td:first-child::after { content: ''; }
-
 /* Hop prefix in subpath routes */
 .hop-prefix { color: var(--text-muted); font-size: 0.8em; }
 
