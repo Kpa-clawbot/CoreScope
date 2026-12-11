@@ -41,12 +41,14 @@
 //     b. A hard fallback timeout (warmupForceTimeout, 60s by
 //     default) forces IsWarmingUp_1659() to false: degraded mode
 //     (serve whatever cache exists, possibly empty) is strictly
-//     better than a permanent 503. It counts from the moment the
-//     readyGate opened (or from Start when there is no gate), so
-//     it covers a first pass that fails or hangs after the load,
+//     better than a permanent 503. It counts from the end of the
+//     startup load (recomputeWhenLoaded stamps warmupGateOpenNs on
+//     every recomputer; a request or pass that sees the gate open
+//     first stamps it earlier), or from Start when there is no gate.
+//     So it covers a first pass that fails or hangs after the load,
 //     not the load itself: a store still loading would only serve
-//     partial numbers. StartupLoadDone is closed on every path of
-//     RunStartupLoad, so the gate opens in bounded time.
+//     partial numbers. StartupLoadDone is closed on every return
+//     path of RunStartupLoad; a load blocked in SQLite keeps the 503.
 //
 // Concurrency (#1688 munger #3):
 //
@@ -57,9 +59,11 @@
 // r1 inlines the warmup fields directly on `analyticsRecomputer`:
 //   - firstPassDoneNs  atomic.Int64
 //   - warmupStartedNs  atomic.Int64
+//   - warmupGateOpenNs atomic.Int64 (first time the gate was seen open)
 //   - readyGate        atomic.Value (holds func() bool, may be nil)
 //
-// Reads on the hot path are lock-free atomic loads. No package-level
+// After the warm-up the hot path is one atomic load (firstPassDoneNs);
+// during it, a non-blocking gate check and a CAS. No package-level
 // state, no map lookups, no mutex.
 //
 // Tests: analytics_warmup_1659_test.go.
@@ -124,7 +128,9 @@ func (r *analyticsRecomputer) warmupReadyGateOpen_1659() bool {
 	if !gate() {
 		return false
 	}
-	r.warmupGateOpenNs.CompareAndSwap(0, time.Now().UnixNano())
+	if r.warmupGateOpenNs.Load() == 0 {
+		r.warmupGateOpenNs.CompareAndSwap(0, time.Now().UnixNano())
+	}
 	return true
 }
 
@@ -159,7 +165,7 @@ func (r *analyticsRecomputer) FirstPassDoneAt_1659() time.Time {
 // Fallback timeout (warmupForceTimeout) prevents a permanent 503 in
 // pathological compute paths (perpetual panic, perpetual nil, hang).
 //
-// Lock-free: pure atomic loads.
+// No mutex: atomic loads, plus a gate check and a CAS during warm-up.
 func (r *analyticsRecomputer) IsWarmingUp_1659() bool {
 	if r == nil {
 		// No recomputer registered → treat as ready; the handler

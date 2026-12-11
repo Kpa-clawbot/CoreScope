@@ -204,6 +204,12 @@ async function api(path, { ttl = 0, bust = false } = {}) {
     let attempt = 0;
     let delay = 1000;
     const maxAttempts = 6;
+    // The server's own warm-up 503 (JSON with Retry-After) lasts until its
+    // startup load is done, which can take minutes on a large mesh: retry it
+    // for this much waiting instead of maxAttempts. Any other 503 (a proxy
+    // error page) keeps the attempt cap.
+    const warmupBudgetMs = 10 * 60 * 1000;
+    let waited = 0;
     let notified = false;
     try {
       while (true) {
@@ -214,11 +220,13 @@ async function api(path, { ttl = 0, bust = false } = {}) {
         // proxy's HTML 503 is retried below, and the server's SPA fallback for
         // an unknown /api path fails to parse.
         if (!CSApi.embedded) rejectHtmlResponse(res, path);
-        if (res.status === 503 && attempt < maxAttempts) {
-          const ra = parseInt(res.headers.get('Retry-After'), 10);
-          const wait = isFinite(ra) && ra > 0 ? ra * 1000 : delay;
+        const ra = res.status === 503 ? parseInt(res.headers.get('Retry-After'), 10) : NaN;
+        const serverWarmup = isFinite(ra) && ra > 0 && /json/i.test(res.headers.get('Content-Type') || '');
+        if (res.status === 503 && (serverWarmup ? waited < warmupBudgetMs : attempt < maxAttempts)) {
+          const wait = Math.min(isFinite(ra) && ra > 0 ? ra * 1000 : delay, 30000);
           if (!notified) { _warmupNotify_1659(true); notified = true; }
-          await new Promise(r => setTimeout(r, Math.min(wait, 30000)));
+          await new Promise(r => setTimeout(r, wait));
+          waited += wait;
           delay = Math.min(delay * 2, 30000);
           attempt++;
           continue;

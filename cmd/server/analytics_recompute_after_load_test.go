@@ -438,3 +438,28 @@ func TestAnalyticsRecomputers_FullDataRightAfterStartupLoad(t *testing.T) {
 		waitForTest(t, name+" recomputed after full load", func() bool { return rc.ComputeRuns() > runsBefore[name] })
 	}
 }
+
+// The end of the load starts every recomputer's warm-up fallback, also one
+// behind a post-load pass that hangs and one nobody has asked for yet.
+func TestWarmup_LoadEndStartsEveryFallback(t *testing.T) {
+	loaded := make(chan struct{})
+	gate := func() bool { return isClosedForTest(loaded) }
+	block := make(chan struct{})
+	hung := newAnalyticsRecomputer("hung", time.Hour, func() interface{} { <-block; return nil })
+	defer hung.Stop()  // runs second: the loop is free by then
+	defer close(block) // runs first: releases the hung pass
+	later := newAnalyticsRecomputer("later", time.Hour, func() interface{} { return 1 })
+	for _, rc := range []*analyticsRecomputer{hung, later} {
+		rc.setWarmupReadyGate_1659(gate)
+	}
+	go hung.loop()
+	stop := make(chan struct{})
+	defer close(stop)
+	go recomputeWhenLoaded(loaded, stop, []*analyticsRecomputer{hung, later})
+
+	if later.warmupGateOpenNs.Load() != 0 {
+		t.Fatal("stamped before the load was done")
+	}
+	close(loaded)
+	waitForTest(t, "the later recomputer is stamped at load end", func() bool { return later.warmupGateOpenNs.Load() != 0 })
+}
