@@ -134,7 +134,7 @@ func TestNoteCertainRelays(t *testing.T) {
 
 	// The cold-load path (resolved_path NULL) feeds liveness the same way.
 	tx := chTx(6, 1, 5, 2, later.Add(time.Hour))
-	s.indexColdLoadRelayHops(tx, []string{chB}, pm, chObservation(tx, chB))
+	s.indexResolvedPathHops(tx, []string{chB}, map[string]bool{}, pm, chObservation(tx, chB))
 	if got := s.certainHeard[chB]; got != later.Add(time.Hour).Format(time.RFC3339) {
 		t.Errorf("chB certain from cold load = %q", got)
 	}
@@ -413,34 +413,6 @@ func TestReturnedNodeIsNotItsOwnRetiredNamesake(t *testing.T) {
 	}
 	if !uniqueHopPrefix(chC, 4, pm) {
 		t.Error("2-byte hop 40aa is only chC; its own stale inactive_nodes row must not count")
-	}
-}
-
-// The owner of an "uncertain" repeater (#2260) gets the offline mail, worded
-// so it says why: nothing certain, only its shared prefix still in paths.
-func TestOfflineMailExplainsUncertain(t *testing.T) {
-	last := evNow.Add(-80 * time.Hour)
-	in := evInput()
-	in.Nodes[evPkA] = notifyNode{Pubkey: evPkA, Name: "Silent", Role: "repeater", LastSeen: last.Format(time.RFC3339)}
-	in.Heard[evPkA] = last
-	in.SharedSeen = map[string]time.Time{evPkA: evNow.Add(-4 * time.Minute)}
-	in.States = []users.NotifyState{evStateRow(evUser, users.NotifyNodeOffline, evPkA, users.NotifyGood)}
-	ch := evaluateNotifications(in).Changes[evUser]
-	if len(ch) != 1 || ch[0].To != users.NotifyBad || !ch[0].SharedSeen.Equal(evNow.Add(-4*time.Minute)) {
-		t.Fatalf("changes = %+v; want one offline change carrying the shared-prefix time", ch)
-	}
-	txt := notifyChangeText(ch[0], "")
-	if !strings.Contains(txt, "offline (nothing that can only be this node") || !strings.Contains(txt, "possibly another node") {
-		t.Fatalf("mail line %q does not explain the uncertain state", txt)
-	}
-
-	// A shared-prefix sighting older than the last certain packet adds nothing.
-	in.SharedSeen[evPkA] = last.Add(-time.Hour)
-	if ch := evaluateNotifications(in).Changes[evUser]; len(ch) != 1 || !ch[0].SharedSeen.IsZero() {
-		t.Fatalf("changes = %+v; want a plain offline change", ch)
-	}
-	if txt := notifyChangeText(evaluateNotifications(in).Changes[evUser][0], ""); !strings.HasSuffix(strings.SplitN(txt, ", ", 2)[0], "offline") {
-		t.Fatalf("plain offline line = %q", txt)
 	}
 }
 

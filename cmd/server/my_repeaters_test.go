@@ -184,7 +184,6 @@ func TestMyRepeatersUsesPacketStore(t *testing.T) {
 	ps := NewPacketStore(nil, nil)
 	heard := time.Date(2026, 11, 3, 12, 30, 0, 0, time.UTC)
 	ps.certainHeard = map[string]string{rpkA: heard.Format(time.RFC3339)}
-	ps.repeaterRelayCache = map[string]RepeaterRelayInfo{rpkA: {LastRelayed: "2026-11-05T09:15:00Z", RelayActive: true, WindowHours: 24}}
 	f.srv.store = ps
 
 	got := decode[myRepeatersJSON](t, f.do("GET", "/api/account/repeaters", nil, as(alice))).Repeaters
@@ -194,9 +193,6 @@ func TestMyRepeatersUsesPacketStore(t *testing.T) {
 	r := got[0]
 	if r.LastHeard == nil || *r.LastHeard != "2026-11-03T12:30:00Z" {
 		t.Errorf("lastHeard = %v, want the certain-heard time over the older advert", r.LastHeard)
-	}
-	if r.LastRelayed == nil || *r.LastRelayed != "2026-11-05T09:15:00Z" {
-		t.Errorf("lastRelayed = %v", r.LastRelayed)
 	}
 
 	// An advert newer than the certain-heard entry wins.

@@ -451,21 +451,17 @@ test('my repeaters: silent ones first, escaped, with status, co-maintainers and 
   const fns = { getNodeStatus: realGetNodeStatus(), timeAgo: () => 'AGO' };
   const recent = new Date(Date.now() - 3600 * 1000).toISOString();
   const old = new Date(Date.now() - 10 * 86400 * 1000).toISOString();
-  const relayedNow = new Date(Date.now() - 600 * 1000).toISOString();
   const pkOk = 'aa'.repeat(32), pkOld = 'bb'.repeat(32), pkGone = 'cc'.repeat(32), pkNever = 'dd'.repeat(32);
-  const pkUnc = 'ee'.repeat(32), pkInact = 'ff'.repeat(32);
+  const pkInact = 'ff'.repeat(32);
   const h = env.t.myRepeatersHtml([
     { pubkey: pkOk, name: 'Hill <b>', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: recent, status: 'active', comaintainers: ['Bob', '<i>Eve</i>'] },
-    { pubkey: pkUnc, name: 'Mesa', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: old, lastRelayed: relayedNow, status: null, comaintainers: [] },
     { pubkey: pkOld, name: 'Tower', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: old, status: null, comaintainers: [] },
     { pubkey: pkNever, name: '', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: null, status: null, comaintainers: [] },
     { pubkey: pkInact, name: 'Old Tower', known: true, inactive: true, role: 'repeater', claimedAt: '2026-09-01T00:00:00Z', lastHeard: '2026-05-01T00:00:00Z', status: null, comaintainers: [] },
     { pubkey: pkGone, name: '', known: false, role: '', claimedAt: '2026-11-01T00:00:00Z', lastHeard: null, status: null, comaintainers: [] }], fns);
   assert(h.indexOf('<b>') === -1 && h.indexOf('<i>') === -1, 'raw tag: ' + h);
   const order = (h.match(/data-pubkey="([0-9a-f]+)"/g) || []).map(x => x.slice(13, 15));
-  assert.deepStrictEqual(order, ['cc', 'bb', 'dd', 'ff', 'ee', 'aa'], 'gone, then silent (input order), then uncertain, then heard: ' + order);
-  assert(h.indexOf('data-pubkey="' + pkUnc + '" data-health="uncertain"') !== -1 &&
-    /<span class="um-chip um-status-pending">last heard AGO, its prefix still relays<\/span>/.test(h), 'uncertain row: ' + h);
+  assert.deepStrictEqual(order, ['cc', 'bb', 'dd', 'ff', 'aa'], 'gone, then silent (input order), then heard: ' + order);
   assert(h.indexOf('data-pubkey="' + pkInact + '" data-health="stale"') !== -1 &&
     h.indexOf('<span class="account-rep-name">Old Tower</span>') !== -1 &&
     h.indexOf('silent, last heard AGO · no longer in the node list') !== -1, 'inactive row: plain name, marked as dropped: ' + h);
@@ -481,9 +477,9 @@ test('my repeaters: silent ones first, escaped, with status, co-maintainers and 
   assert(h.indexOf('data-pubkey="' + pkOk + '" data-health="active"') !== -1 && h.indexOf('um-status-active') !== -1, 'heard row: ' + h);
   assert(h.indexOf('href="#/nodes/' + pkOk + '"') !== -1 && h.indexOf('Hill &lt;b&gt;') !== -1, 'node link: ' + h);
   assert(h.indexOf('>' + pkNever.slice(0, 12) + '…</a>') !== -1, 'unnamed row does not fall back to the short pubkey: ' + h);
-  assert(h.indexOf('status active') !== -1 && (h.match(/no details yet/g) || []).length === 5, 'status lines: ' + h);
+  assert(h.indexOf('status active') !== -1 && (h.match(/no details yet/g) || []).length === 4, 'status lines: ' + h);
   assert(h.indexOf('also maintained by Bob, &lt;i&gt;Eve&lt;/i&gt;') !== -1, 'co-maintainers: ' + h);
-  assert.strictEqual((h.match(/data-unclaim=/g) || []).length, 6, 'every row has Unclaim');
+  assert.strictEqual((h.match(/data-unclaim=/g) || []).length, 5, 'every row has Unclaim');
 });
 
 test('my repeaters: Unclaim is disabled while its DELETE runs, so a double click sends one', async () => {
@@ -553,13 +549,12 @@ test('an inactive repeater carries the dropped note in every health state', () =
   const base = { known: true, inactive: true, role: 'repeater', name: 'X', claimedAt: '2026-11-01T00:00:00Z', status: null, comaintainers: [] };
   const h = env.t.myRepeatersHtml([
     Object.assign({ pubkey: '11'.repeat(32), lastHeard: recent }, base),
-    Object.assign({ pubkey: '22'.repeat(32), lastHeard: old, lastRelayed: recent }, base),
     Object.assign({ pubkey: '33'.repeat(32), lastHeard: old }, base),
     Object.assign({ pubkey: '44'.repeat(32), lastHeard: null }, base)], fns);
-  for (const [pk, state] of [['11', 'active'], ['22', 'uncertain'], ['33', 'stale'], ['44', 'stale']]) {
+  for (const [pk, state] of [['11', 'active'], ['33', 'stale'], ['44', 'stale']]) {
     assert(h.indexOf('data-pubkey="' + pk.repeat(32) + '" data-health="' + state + '"') !== -1, pk + ' not ' + state + ': ' + h);
   }
-  assert.strictEqual((h.match(/no longer in the node list/g) || []).length, 4, 'note missing on a state: ' + h);
+  assert.strictEqual((h.match(/no longer in the node list/g) || []).length, 3, 'note missing on a state: ' + h);
   assert.strictEqual((h.match(/href="#\/nodes\//g) || []).length, 0, 'inactive row links to a node page');
 });
 

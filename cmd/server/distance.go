@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 const (
@@ -16,14 +18,11 @@ const (
 	// positions is wrong.
 	maxLinkKm = 300.0
 
-	// A link longer than farLinkKm needs better evidence than a unique prefix:
-	// a relay that never advertised here can share a 1- or 2-byte prefix with a
-	// known one far away. It counts when a packet with provenHopHexLen prefixes
-	// took it. A path over a far link without that evidence is left out as a
-	// whole: one of its nodes is probably another one. That holds for the first
+	// A path over a far link without evidence (packetpath.FarLinkKm) is left out
+	// as a whole: one of its nodes is probably another one. That holds for the first
 	// hop of an advert too, whose signature proves the sender only.
-	farLinkKm       = 100.0
-	provenHopHexLen = 6
+	farLinkKm       = packetpath.FarLinkKm
+	provenHopHexLen = 2 * packetpath.FarLinkHashBytes
 
 	// distanceBatch is the number of packets read under one hold of s.mu.
 	distanceBatch = 2000

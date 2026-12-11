@@ -304,11 +304,9 @@ func TestBuildNeighborGraph_JaccardScoring(t *testing.T) {
 	}
 }
 
-func TestBuildNeighborGraph_ConfidenceAutoResolve(t *testing.T) {
-	// Setup: NodeX has known neighbors N1, N2, N3 (resolved edges).
-	// CandidateA also has known neighbors N1, N2, N3 (high Jaccard with X).
-	// CandidateB has no known neighbors (Jaccard = 0).
-	// An ambiguous edge X↔prefix "a3" with candidates [A, B] should auto-resolve to A.
+// Sharing all its neighbours with the known end makes a candidate likely, not
+// certain: the edge stays ambiguous.
+func TestBuildNeighborGraph_SharedNeighboursNameNoCandidate(t *testing.T) {
 	nodes := []nodeInfo{
 		{Role: "repeater", PublicKey: "aaaa1111", Name: "NodeX"},
 		{Role: "repeater", PublicKey: "n1111111", Name: "N1"},
@@ -352,23 +350,17 @@ func TestBuildNeighborGraph_ConfidenceAutoResolve(t *testing.T) {
 	store := ngTestStore(nodes, txs)
 	g := BuildFromStore(store)
 
-	// The ambiguous edge X↔a300 should have been resolved to CandidateA
-	neighbors := g.Neighbors("aaaa1111")
-	foundA := false
-	for _, e := range neighbors {
-		other := e.NodeB
-		if e.NodeA != "aaaa1111" {
-			other = e.NodeA
+	var ambiguous *NeighborEdge
+	for _, e := range g.Neighbors("aaaa1111") {
+		if e.NodeA == "a3001111" || e.NodeB == "a3001111" {
+			t.Errorf("edge to candidate A: %+v", *e)
 		}
-		if other == "a3001111" {
-			foundA = true
-			if e.Ambiguous {
-				t.Error("edge should have been resolved (not ambiguous)")
-			}
+		if e.Ambiguous {
+			ambiguous = e
 		}
 	}
-	if !foundA {
-		t.Error("expected edge X↔CandidateA to be auto-resolved")
+	if ambiguous == nil || ambiguous.Count != 3 || len(ambiguous.Candidates) != 2 {
+		t.Fatalf("ambiguous edge = %+v, want 3 observations and both candidates", ambiguous)
 	}
 }
 
@@ -902,10 +894,11 @@ func BenchmarkBuildFromStore(b *testing.B) {
 	const numPackets = 1000
 	packets := make([]*StoreTx, 0, numPackets)
 	for i := 0; i < numPackets; i++ {
-		pt := 4 // ADVERT
+		pt, rt := PayloadADVERT, RouteFlood
 		packets = append(packets, &StoreTx{
 			ID:          i,
 			PayloadType: &pt,
+			RouteType:   &rt,
 			DecodedJSON: `{"pubKey":"aaaa1111"}`,
 			Observations: []*StoreObs{
 				{ObserverID: "bbbb2222", PathJSON: `["cccc"]`, Timestamp: nowStr, SNR: ngFloatPtr(-5.0)},

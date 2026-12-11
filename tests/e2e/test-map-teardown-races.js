@@ -367,7 +367,7 @@ function deferred() {
     win.debouncedOnWS = (fn) => fn;
     win.api = () => Promise.resolve({});
     win.invalidateApiCache = () => {};
-    win.HopResolver = { init() {}, resolve: () => ({}), ready: () => false, setAffinity() {} };
+    win.HopResolver = { init() {}, add() {}, resolvePath: () => [], ready: () => false, setAffinity() {} };
     win.RegionFilter = { init() {}, getSelected: () => null, onChange: () => 1, offChange() {}, regionQueryString: () => '', nodesRegionQueryString: () => '' };
     win.AreaFilter = { init() {}, onChange() {}, offChange() {}, areaQueryString: () => '' };
     win.MC_attachAutoTiles = attachTiles;

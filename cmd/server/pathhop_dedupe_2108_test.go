@@ -477,11 +477,11 @@ func TestAddResolvedPubkeysToPathHopIndex_PerRelayIdempotent_2108(t *testing.T) 
 func TestTrafficShareCountsDistinctTransmissions_2108(t *testing.T) {
 	store := makeTestStore(0, time.Now().UTC(), 0)
 	store.byPathHop = make(map[string][]*StoreTx)
-	pt, advert := 2, payloadTypeAdvert
+	pt, advert, flood := 2, payloadTypeAdvert, routeTypeFlood
 	relay := phdRelays[0]
 	var txs []*StoreTx
 	for i := 0; i < 10; i++ {
-		tx := &StoreTx{ID: i + 1, Hash: fmt.Sprintf("phd-%d", i), PayloadType: &pt}
+		tx := &StoreTx{ID: i + 1, Hash: fmt.Sprintf("phd-%d", i), RouteType: &flood, PayloadType: &pt}
 		txs = append(txs, tx)
 		store.packets = append(store.packets, tx)
 		store.byTxID[tx.ID] = tx
@@ -504,74 +504,6 @@ func TestTrafficShareCountsDistinctTransmissions_2108(t *testing.T) {
 	}
 	if got := store.GetRepeaterNodeStatsBatch([]string{relay}, 24)[relay].Score; got != want {
 		t.Errorf("GetRepeaterNodeStatsBatch score = %v, want %v", got, want)
-	}
-}
-
-// phdDuplicateFullKeyEntries reproduces the index shape the bug produced: every
-// transmission in a full-pubkey bucket is present `extra` more times.
-func phdDuplicateFullKeyEntries(store *PacketStore, extra int) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for key, list := range store.byPathHop {
-		if len(key) != 64 {
-			continue
-		}
-		orig := append([]*StoreTx(nil), list...)
-		for k := 0; k < extra; k++ {
-			store.byPathHop[key] = append(store.byPathHop[key], orig...)
-		}
-	}
-	store.invalidateRelayStatsCache()
-}
-
-// The other byPathHop consumers already deduplicate by transmission (or only
-// read raw prefix keys and take a maximum): duplicate entries do not change
-// their results. This pins that, so a refactor cannot reintroduce the
-// inflation there.
-func TestPathHopConsumersIgnoreDuplicateEntries_2108(t *testing.T) {
-	base := time.Now().UTC().Add(-30 * time.Minute)
-	db := setupTestDB(t)
-	defer db.conn.Close()
-	phdSeed(t, db, phdObserverCount)
-	for i := range phdPaths {
-		phdInsertTx(t, db, i, base.Add(time.Duration(i)*time.Second))
-		for o := 1; o <= 2; o++ {
-			phdInsertObs(t, db, i, o, base.Add(time.Duration(i*100+o)*time.Second), true)
-		}
-	}
-	store := phdLoadedStore(t, db)
-
-	type snapshot struct {
-		info  map[string]RepeaterRelayInfo
-		bulk  map[string]RepeaterRelayInfo
-		multi []MultiByteCapEntry
-	}
-	take := func() snapshot {
-		s := snapshot{info: map[string]RepeaterRelayInfo{}}
-		batch := store.GetRepeaterNodeStatsBatch(phdRelays, 24)
-		for _, pk := range phdRelays {
-			s.info[pk] = batch[pk].Info
-		}
-		s.bulk = store.computeRepeaterRelayInfoMap(24)
-		s.multi = store.computeMultiByteCapability(nil)
-		return s
-	}
-	before := take()
-	if before.info[phdRelays[0]].RelayCount24h == 0 || before.bulk[phdRelays[0]].RelayCount24h == 0 {
-		t.Fatalf("fixture: relay 0 must have relay counts: %+v / %+v", before.info[phdRelays[0]], before.bulk[phdRelays[0]])
-	}
-	phdDuplicateFullKeyEntries(store, phdLateObs)
-	after := take()
-	for _, pk := range phdRelays {
-		if !reflect.DeepEqual(before.info[pk], after.info[pk]) {
-			t.Errorf("relay info of %s… changed with duplicate entries:\nbefore %+v\n after %+v", pk[:8], before.info[pk], after.info[pk])
-		}
-		if !reflect.DeepEqual(before.bulk[pk], after.bulk[pk]) {
-			t.Errorf("bulk relay info of %s… changed with duplicate entries:\nbefore %+v\n after %+v", pk[:8], before.bulk[pk], after.bulk[pk])
-		}
-	}
-	if !reflect.DeepEqual(before.multi, after.multi) {
-		t.Errorf("computeMultiByteCapability changed with duplicate entries:\nbefore %+v\n after %+v", before.multi, after.multi)
 	}
 }
 

@@ -1,9 +1,10 @@
 /**
- * Inferred hop paths in the packet detail pane and the map route view.
+ * Hops in the packet detail pane and the map route view.
  *
- * The detail pane shows one observation's path. Its hops are inferred as a
- * whole for the observer that heard it (HopResolver.inferPath), and rendered
- * by position: a prefix seen twice in one path can be two different nodes.
+ * The detail pane shows one observation's path by position: a prefix seen
+ * twice can be two different nodes. A hop has a name only when its node is
+ * certain; the candidates of another hop are ranked for the observer that
+ * heard the packet (HopResolver.inferPath).
  * Every node here is synthetic.
  */
 'use strict';
@@ -129,48 +130,34 @@ const rowHtml = (html, dt) => {
 };
 
 (async () => {
-  console.log('\n=== HopDisplay renders inferred entries ===');
+  console.log('\n=== HopDisplay renders the entries ===');
   {
     const ctx = loadPage();
     const H = ctx.HopResolver, HD = ctx.HopDisplay;
     H.init(NODES, { observers: OBSERVERS, iataCoords: { TST: { lat: 40.5, lon: -100 } } });
     const obsPos = { lat: 40.6, lon: -100 };
 
-    const sure = H.inferPath(['aa', 'b1b1', 'aa'], { observer: obsPos });
-    const last = HD.renderHop('aa', sure[2]);
-    assert(/A-END/.test(last) && !hasBadge(last), 'a confident hop shows its name without a badge');
-    assert(/title="aa — \d+% likely/.test(last), 'its title gives the likelihood (' + (last.match(/title="([^"]*)"/) || [])[1] + ')');
-
-    const tie = H.inferPath(['b1b1', 'f3', 'aa'], { observer: obsPos });
-    const unsure = HD.renderHop('f3', tie[1]);
-    assert(tie[1].confidence < 0.7, 'fixture: the f3 tie is not confident (' + tie[1].confidence.toFixed(2) + ')');
-    assert(hasBadge(unsure) && /hop-ambiguous/.test(unsure), 'an unsure hop gets the candidate badge and the dashed underline');
-
-    const far = H.inferPath(['aa', '56', 'aa'], { observer: obsPos });
-    const unlisted = HD.renderHop('56', far[1]);
-    assert(far[1].unlisted && far[1].unreliable, 'fixture: "56" is unlisted, its one candidate rejected');
-    assert(text(unlisted).startsWith('56'), 'an unlisted hop shows its prefix, not the rejected name (' + text(unlisted) + ')');
-    assert(!/hop-link/.test(unlisted) && /hop-unlisted/.test(unlisted), 'it links to no node and is styled as unlisted');
-    assert(hasBadge(unlisted), 'its badge opens the rejected candidates');
-
-    const lone = HD.renderHop('bb', { hop: 'bb', name: 'ONLY-ONE', pubkey: pk('B-MID'), located: true, unlisted: false,
-      confidence: 0.5, candidates: [{ name: 'ONLY-ONE', pubkey: pk('B-MID'), located: true, confidence: 0.5 }] });
-    assert(/hop-ambiguous/.test(lone) && !hasBadge(lone), 'a guess with no alternative is dashed, without a badge');
-
-    const noGps = H.inferPath(['aa', '66', 'aa'], { observer: obsPos });
-    const unplaced = HD.renderHop('66', noGps[1]);
-    assert(/NO-GPS-66/.test(unplaced) && /hop-link/.test(unplaced), 'a sole candidate without GPS keeps its name and link');
-    assert(/no GPS/.test(unplaced), 'and says it could not be placed');
+    const out = H.inferPath(['b1b1', 'f3', 'f300', 'b1b1', '5600', 'f311', '6600', 'e0'], { observer: obsPos, allowRevisit: true });
+    const [sure, shared, , , far, , noGps, unknown] = out.map(e => HD.renderHop(e.hop, e));
+    assert(text(sure) === 'B-MID' && /hop-link/.test(sure) && !hasBadge(sure), 'a certain hop shows its name and links, without a badge');
+    assert(/^f3/.test(text(shared)) && !/F-(WEST|EAST)</.test(shared) && !/hop-link/.test(shared), 'a shared prefix stays a prefix and links to no node');
+    assert(hasBadge(shared) && /2 known nodes share this prefix/.test(shared), 'its badge and title give the candidate count');
+    assert(/FAR-56/.test(far) && /hop-unreliable-btn/.test(far), 'a name too far from the hops around it carries the warning');
+    assert(text(noGps) === 'NO-GPS-66' && /hop-link/.test(noGps), 'a node without GPS keeps its name and link');
+    assert(text(unknown) === 'e0' && !hasBadge(unknown) && /no known node/.test(unknown), 'a prefix no node has shows no badge');
+    assert(!hasBadge(HD.renderHop('f3', out[1], { badge: false })), 'badge: false leaves the badge out');
+    assert(/hop-group/.test(shared) && !/hop-group/.test(sure), 'only a hop with a badge is wrapped with it');
+    const one = HD.renderHop('aa', H.resolvePath(['b1b1'], { resolvedPath: [null] })[0]);
+    assert(/one known node has this prefix/.test(one) && hasBadge(one), 'a hop the server leaves open says so');
 
     // The popover reads the badge's data attribute, as a click would.
-    const attr = (unsure.match(/data-conflict='([^']*)'/) || [])[1] || '';
+    const attr = (shared.match(/data-conflict='([^']*)'/) || [])[1] || '';
     const data = attr.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
     ctx.appended.length = 0;
     HD._showFromBtn({ dataset: { conflict: data }, getBoundingClientRect: () => ({ bottom: 0, left: 0 }) });
     const pop = ctx.appended.length ? ctx.appended[0].innerHTML : '';
     assert(/F-WEST/.test(pop) && /F-EAST/.test(pop), 'the popover lists both candidates');
-    assert(/\d+%/.test(pop), 'with how likely each is');
-    assert(!/global fallback|in region/.test(pop), 'and none of the region wording of resolve() entries');
+    assert(/\d+%/.test(pop), 'with how well each fits');
   }
 
   console.log('\n=== packets.js renderPath renders entries by position ===');
@@ -178,37 +165,38 @@ const rowHtml = (html, dt) => {
     const ctx = loadPage();
     const t = ctx._packetsTestAPI;
     ctx.HopResolver.init(NODES);
-    const hops = ['aa', 'b1b1', 'aa'];
-    const entries = ctx.HopResolver.inferPath(hops, { observer: { lat: 40.6, lon: -100 } });
-    const parts = hopParts(t.renderPath(hops, OBS, { entries })).map(text);
-    assert(parts[0] === 'A-START' && parts[2] === 'A-END', 'the two "aa" hops show two nodes (' + parts.join(' → ') + ')');
+    const hops = ['aa01', 'b1b1', 'aa', 'aa02'];
+    const entries = ctx.HopResolver.resolvePath(hops);
+    const parts = hopParts(t.renderPath(hops, entries)).map(text);
+    assert(parts.join() === 'A-START,B-MID,aa 2,A-END', 'names where certain, else the prefix (' + parts.join(' → ') + ')');
+    assert(hopParts(t.renderPath(hops, [])).map(text).join() === 'aa01,b1b1,aa,aa02', 'without entries the prefixes show');
     ctx.MC_setHide1ByteHops(true);
-    const filtered = hopParts(t.renderPath(hops, OBS, { entries })).map(text);
-    assert(filtered.length === 1 && filtered[0] === 'B-MID', 'with 1-byte hops hidden, entries stay aligned (' + filtered.join(' → ') + ')');
+    const filtered = hopParts(t.renderPath(hops, entries)).map(text);
+    assert(filtered.join() === 'A-START,B-MID,A-END', 'with 1-byte hops hidden, entries stay aligned (' + filtered.join(' → ') + ')');
     ctx.MC_setHide1ByteHops(false);
   }
 
-  console.log('\n=== renderDetail infers the shown observation, for its own observer ===');
+  console.log('\n=== renderDetail names the hops of the shown observation, not of the packet ===');
   {
     const ctx = loadPage();
     const t = ctx._packetsTestAPI;
     const panel = panelStub();
-    // The packet row came from another observer, with a resolved_path of the
-    // same length that names other nodes. The detail must not borrow it.
+    // The packet row came from another observer, with another path. The detail
+    // must not borrow it.
     const pkt = { id: 7, hash: 'h7', observer_id: OTHER, route_type: 1, payload_type: 5,
-      raw_hex: '1503AAB1AA' + 'CC'.repeat(24), path_json: '["aa","b1b1","aa"]',
+      raw_hex: '1503AAB1AA' + 'CC'.repeat(24), path_json: '["aa02","b1b1","aa01"]',
       resolved_path: JSON.stringify([pk('A-END'), pk('B-MID'), pk('A-START')]),
       decoded_json: JSON.stringify({ type: 'CHAN', channel: '#test', sender: 'S', text: 'S: hi' }) };
     const observations = [
       { id: 71, observer_id: OBS, path_json: '["aa","b1b1","aa"]', resolved_path: null, raw_hex: '1503AAB1AA' + 'CC'.repeat(24) },
-      { id: 72, observer_id: OTHER, path_json: '["aa","b1b1","aa"]', resolved_path: pkt.resolved_path, raw_hex: '1503AAB1AA' + 'CC'.repeat(24) },
+      { id: 72, observer_id: OTHER, path_json: pkt.path_json, resolved_path: pkt.resolved_path, raw_hex: '1503AAB1AA' + 'CC'.repeat(24) },
     ];
     await t.renderDetail(panel, { packet: pkt, observations }, 71);
     const path = hopParts(rowHtml(panel.innerHTML, 'Path')).map(text);
     assert(path.length === 3, 'the Path row shows the observation\'s 3 hops');
-    assert(/A-START$/.test(path[0]) && path[1] === 'B-MID' && path[2] === 'A-END',
-      'its hops are inferred toward the observer that heard it (' + path.join(' → ') + ')');
-    assert(/Hop 0 — [\s\S]*A-START/.test(panel.innerHTML) && /Hop 2 — [\s\S]*A-END/.test(panel.innerHTML),
+    assert(/aa 2$/.test(path[0]) && path[1] === 'B-MID' && /^aa 2/.test(path[2]),
+      'only its certain hop has a name (' + path.join(' → ') + ')');
+    assert(/Hop 0 — [\s\S]*AA/.test(panel.innerHTML) && /Hop 1 — [\s\S]*B-MID/.test(panel.innerHTML),
       'the byte breakdown names each hop by position');
     assert(ctx.apiCalls.filter(p => p === '/analytics/neighbor-graph').length === 1, 'the neighbour graph is fetched once');
 
@@ -217,14 +205,9 @@ const rowHtml = (html, dt) => {
     assert(/A-END/.test(aggHops[0] || '') && /A-START/.test(aggHops[2] || ''),
       'the aggregate row keeps the packet\'s own server-resolved path (' + aggHops.join(' → ') + ')');
 
-    // Nothing the detail inferred leaks into the shared prefix cache.
-    const bare = text(t.renderPath(['aa'], undefined));
-    assert(bare === 'aa', 'the list cache stays untouched by the detail (' + bare + ')');
-
     await t.renderDetail(panel, { packet: pkt, observations }, 71);
     assert(ctx.apiCalls.filter(p => p === '/analytics/neighbor-graph').length === 1, 'a second render reuses it');
   }
-
 
   console.log('\n=== packet detail uses the selected observation\'s radio ===');
   {
@@ -267,22 +250,19 @@ const rowHtml = (html, dt) => {
     const raced = await Promise.race([done, new Promise(r => setTimeout(() => r('waited'), 1000))]);
     assert(raced === 'rendered', 'the pane renders while the graph is still loading (' + raced + ')');
     const before = hopParts(rowHtml(panel.html, 'Path')).map(text);
-    assert(before.length === 3 && /F-(WEST|EAST)/.test(before[1]), 'without the graph, "f3" is a guess between the two (' + before.join(' → ') + ')');
+    assert(before.length === 3 && /^f3/.test(before[1]), '"f3" is shared, so it has no name (' + before.join(' → ') + ')');
     assert(/class="detail-path-hops"/.test(panel.html) && /data-hop-idx="1"/.test(panel.html), 'the hop rows are marked for an in-place refresh');
 
     landGraph({ edges: [{ source: pk('B-MID'), target: pk('F-EAST'), score: 1 }] });
     await flush();
     const path = panel.els['.detail-path-hops'];
     assert(path.writes.length === 1, 'when the graph lands, the Path row is redrawn once (' + path.writes.length + ')');
-    const after = hopParts(path.innerHTML).map(text);
-    const pctOf = (html, name) => {
-      const m = html.match(new RegExp('title="f3 — (\\d+)% likely[^"]*"[^>]*>' + name));
-      return m ? Number(m[1]) : null;
-    };
-    const eastBefore = pctOf(rowHtml(panel.html, 'Path'), 'F-EAST') || 0;
-    const eastAfter = pctOf(path.innerHTML, 'F-EAST');
-    assert(/^F-EAST/.test(after[1]), 'with the graph, the linked candidate wins (' + after.join(' → ') + ')');
-    assert(eastAfter > eastBefore, 'and its likelihood rises (' + eastBefore + '% → ' + eastAfter + '%)');
+    // The candidates in the badge, best fit first.
+    const ranked = html => JSON.parse((hopParts(html)[1].match(/data-conflict='([^']*)'/) || [])[1].replace(/&quot;/g, '"')).candidates;
+    const was = ranked(rowHtml(panel.html, 'Path')), now = ranked(path.innerHTML);
+    assert(now[0].name === 'F-EAST' && now[0].confidence > was.find(c => c.name === 'F-EAST').confidence,
+      'with the graph, the linked candidate ranks first');
+    assert(/^f3/.test(text(hopParts(path.innerHTML)[1])), 'and the hop still has no name');
     assert(/F-EAST/.test(panel.byIdx[1].innerHTML), 'the byte breakdown row for hop 1 is redrawn too');
     assert(panel.els['.detail-aggregate-hops'].writes.length === 1, 'and so is the aggregate row');
 
@@ -311,8 +291,8 @@ const rowHtml = (html, dt) => {
     landGraph({ edges: [{ source: pk('B-MID'), target: pk('F-EAST'), score: 1 }] });
     await flush();
     const writes = panel.els['.detail-path-hops'].writes;
-    assert(!writes.some(w => /F-(WEST|EAST)/.test(w)), 'the first render\'s refresh is dropped (' + writes.length + ' writes)');
-    assert(writes.length === 1 && /A-END/.test(writes[0]), 'only the shown observation is redrawn');
+    assert(!writes.some(w => /B-MID|F-(WEST|EAST)/.test(w)), 'the first render\'s refresh is dropped (' + writes.length + ' writes)');
+    assert(writes.length === 1 && /^aa/.test(text(writes[0])), 'only the shown observation is redrawn');
   }
 
   console.log('\n=== the neighbour graph is refreshed after the api() TTL ===');
@@ -348,18 +328,42 @@ const rowHtml = (html, dt) => {
   {
     const ctx = loadPage();
     ctx.HopResolver.init(NODES, { observers: OBSERVERS, iataCoords: {} });
-    const obs = { observer_id: OBS, path_json: '["aa","56","66","aa"]', resolved_path: null };
-    const entries = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null);
-    assert(entries.length === 4 && entries[3].name === 'A-END', 'inferObservationPath infers the observation\'s hops');
-    const hinted = ctx.inferObservationPath({ observer_id: OBS, path_json: '["aa"]', resolved_path: JSON.stringify([pk('A-START')]) },
-      { lat: 40.6, lon: -100 }, null);
-    assert(hinted[0].name === 'A-START', 'and takes the observation\'s own resolved_path as a hint');
+    const path = JSON.stringify(['b1b1', 'f300', '5600', '6600', 'aa', 'e0']);
+    const entries = ctx.packetHopEntries({ payload_type: 5, path_json: path });
+    assert(entries.map(e => e.name || e.hop).join() === 'B-MID,F-WEST,FAR-56,NO-GPS-66,aa,e0', 'packetHopEntries names the certain hops of a packet row');
+    const byServer = ctx.packetHopEntries({ payload_type: 5, path_json: '["aa01","b1b1"]', resolved_path: JSON.stringify([pk('A-START'), null]) });
+    assert(byServer[0].name === 'A-START' && byServer[1].name === null, 'a null in its resolved_path leaves the hop open');
+    const advert = ctx.packetHopEntries({ payload_type: 4, path_json: '["b1b1","66"]', decoded_json: JSON.stringify({ pubKey: pk('B-MID') }) });
+    assert(advert[0].name === null && advert[1].name === 'NO-GPS-66', 'the sender of an advert is no hop of it');
+    const text2 = ctx.packetHopEntries({ payload_type: 2, path_json: '["b1b1"]', decoded_json: JSON.stringify({ pubKey: pk('B-MID') }) });
+    assert(text2[0].name === 'B-MID', 'other payloads do not prove their sender');
 
-    const route = entries.map((e, i) => ctx.routeHopFromInferred(['aa', '56', '66', 'aa'][i], e));
-    assert(route[0].resolved === true && route[0].lat === 40.0 && route[0].name === 'A-START', 'a located hop becomes a positioned route hop');
-    assert(route[1].resolved === false && route[1].unlisted === true && route[1].pubkey === '56',
-      'an unlisted hop becomes a placeholder, not the far node sharing its prefix');
-    assert(route[2].resolved === false && route[2].gpsless === true && route[2].name === 'NO-GPS-66', 'an unplaced node stays named, without GPS');
+    const route = entries.map(e => ctx.routeHopFromInferred(e));
+    assert(route[0].resolved === true && route[0].lat === 40.25 && route[0].name === 'B-MID' && route[0].role === 'repeater', 'a certain hop with a position is placed');
+    assert(route[2].resolved === false && route[2].unreliable === true && route[2].lat === undefined, 'an unreliable one is not');
+    assert(route[3].resolved === false && route[3].gpsless === true && route[3].name === 'NO-GPS-66', 'nor one without GPS, which keeps its name');
+    assert(route[4].resolved === false && route[4].pubkey === 'aa' && route[4].candidateCount === 2, 'a shared prefix becomes a placeholder with its candidate count');
+
+    let loads = 0;
+    const empty = loadPage();
+    assert(empty.packetHopEntries({ payload_type: 5, path_json: path }).length === 0, 'no entries before the nodes are loaded');
+    empty.fetchAllNodes = q => { loads++; assert(q === '', 'ensureHopResolver asks for every node'); return Promise.resolve({ nodes: NODES }); };
+    await Promise.all([empty.ensureHopResolver(), empty.ensureHopResolver()]);
+    await empty.ensureHopResolver();
+    assert(loads === 1 && empty.HopResolver.ready(), 'once');
+    empty.clock = Date.now() + 11 * 60 * 1000;
+    empty.fetchAllNodes = () => { loads++; return Promise.resolve({ nodes: NODES.concat([{ public_key: pad('b1b1ff'), name: 'B-NEW', role: 'repeater' }]) }); };
+    await empty.ensureHopResolver();
+    assert(empty.HopResolver.certainNode('b1b1').name === 'B-MID', 'after 10 minutes it loads again without making the caller wait');
+    await flush();
+    assert(loads === 2 && empty.HopResolver.certainNode('b1b1') === null, 'and a new relay then takes the name of its prefix away');
+    empty.clock += 11 * 60 * 1000;
+    empty.fetchAllNodes = () => { loads++; return Promise.reject(new Error('offline')); };
+    await empty.ensureHopResolver();
+    await flush();
+    await empty.ensureHopResolver();
+    await flush();
+    assert(loads === 3 && empty.HopResolver.ready(), 'a failed reload keeps the list and waits for the next round');
   }
 
   console.log('\n=== a TRACE route may revisit a node (#2520) ===');
@@ -370,26 +374,12 @@ const rowHtml = (html, dt) => {
     ctx.HopResolver.init(nodes, { observers: OBSERVERS, iataCoords: {} });
     const obs = { observer_id: OBS, path_json: '["c7","b1b1","c7"]', resolved_path: null };
     const names = es => es.map(e => e.name || e.hop).join(' → ');
-    const trace = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, 9);
+    const trace = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, { payload_type: 9 });
     assert(trace[0].name === 'C-ONLY' && trace[2].name === 'C-ONLY' && !trace.some(e => e.unreliable),
       'inferObservationPath lets a TRACE (payload_type 9) visit a node twice (' + names(trace) + ')');
-    const txt = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, 2);
-    assert(txt.filter(e => e.name === 'C-ONLY').length === 1 && txt.some(e => e.unreliable),
+    const txt = ctx.inferObservationPath(obs, { lat: 40.6, lon: -100 }, null, { payload_type: 2 });
+    assert(txt[0].name === 'C-ONLY' && txt[2].name === null,
       'any other payload type keeps one visit per node (' + names(txt) + ')');
-
-    const src = fs.readFileSync(REPO_ROOT + '/public/packets.js', 'utf8');
-    assert(/inferObservationPath\([^)]*pkt\.payload_type\)/.test(src), 'the packet detail passes the packet\'s payload type');
-    const mapSrc = fs.readFileSync(REPO_ROOT + '/public/map.js', 'utf8');
-    assert(/inferObservationPath\(chosen[^)]*pkt\.payload_type\)/.test(mapSrc), 'and so does the map deep link');
-  }
-
-  console.log('\n=== map.js draws the inferred hops of the chosen observation ===');
-  {
-    const src = fs.readFileSync(REPO_ROOT + '/public/map.js', 'utf8');
-    assert(/inferObservationPath\(chosen/.test(src), 'the deep link infers the chosen observation');
-    assert((src.match(/inferredHops:/g) || []).length >= 2, 'and hands the inferred hops to both route renderers');
-    assert((src.match(/inferredRouteHops\(/g) || []).length >= 3, 'both renderers build route hops from them');
-    assert(/routeHopFromInferred\(/.test(src), 'through the shared routeHopFromInferred()');
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

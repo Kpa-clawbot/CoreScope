@@ -280,8 +280,7 @@ watched node changes state. Admins can also watch the instance.
   (heard is the latest of its last advert and the newest packet that can only be this
   node: its own packets, and relay hops whose prefix no other repeater shares. A 1-byte
   hop shared with other repeaters is not counted, so a silent repeater is not kept
-  online by a namesake prefix; the node page shows such a repeater as *Uncertain*, and
-  its offline mail says that only its shared prefix was still seen). A watched node also reports a
+  online by a namesake prefix). A watched node also reports a
   battery below `batteryThresholds.lowMv`, and recovers at `lowMv + 100` mV. Admins can
   add a new foreign node (once per node) and an observer going offline
   (`observerStaleMinutes`) or back (`observerOnlineMinutes`).

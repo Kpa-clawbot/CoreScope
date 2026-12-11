@@ -58,12 +58,8 @@ async function nodeStatusTimestamps(browser) {
   const cases = [
     { pk: pk('1'), name: 'Status active', role: 'repeater', lastSeen: old, lastHeard: old, healthHeard: fresh, lastRelayed: relayed,
       label: 'Active', explanation: 'Last heard 5m ago', times: [['2025-06-10 11:55:00', '5m ago']] },
-    { pk: pk('2'), name: 'Status uncertain', role: 'repeater', lastSeen: old, lastHeard: old, lastRelayed: relayed,
-      label: 'Uncertain', explanation: 'Last certainly heard 4d ago — its shared hop prefix was last in a path 1m ago, possibly another node',
-      times: [['2025-06-06 12:00:00', '4d ago'], ['2025-06-10 11:59:00', '1m ago']] },
-    { pk: pk('3'), name: 'Status never certain', role: 'room', lastHeard: null, lastRelayed: relayed,
-      label: 'Uncertain', explanation: 'Last certainly heard never — its shared hop prefix was last in a path 1m ago, possibly another node',
-      times: [['2025-06-10 11:59:00', '1m ago']] },
+    { pk: pk('2'), name: 'Status stale', role: 'repeater', lastSeen: old, lastHeard: old, lastRelayed: relayed,
+      label: 'Stale', explanation: 'Not heard for 4d — repeaters typically advertise every 12-24h', times: [] },
     { pk: pk('4'), name: 'Status future clock', role: 'repeater', lastHeard: '2025-06-10T12:05:00Z',
       label: 'Active', explanation: 'Last heard 2025-06-10 12:05:00', times: [['in 5m', '2025-06-10 12:05:00']], future: true },
   ];
@@ -85,7 +81,7 @@ async function nodeStatusTimestamps(browser) {
         p.on('pageerror', error => errors.push(error.message));
         await p.clock.setFixedTime(new Date('2025-06-10T12:00:00Z'));
         await p.route(url => url.pathname === '/api/nodes', route => route.fulfill({ json: {
-          nodes, total: nodes.length, has_more: false, counts: { repeaters: 3, rooms: 1 },
+          nodes, total: nodes.length, has_more: false, counts: { repeaters: 3 },
         } }));
         for (const n of cases) {
           const node = nodes.find(node => node.public_key === n.pk);
@@ -102,7 +98,7 @@ async function nodeStatusTimestamps(browser) {
           await host.locator('.node-detail-name', { hasText: n.name }).waitFor();
           const status = full
             ? host.locator('#node-stats tr', { has: p.locator('td', { hasText: /^Status$/ }) }).locator('td').nth(1)
-            : host.locator('.node-detail > div', { hasText: /Last (certainly )?heard/ });
+            : host.locator('.node-detail > div', { hasText: /Last heard|Not heard/ });
           const explanation = full ? status.locator(':scope > span').nth(1) : status;
           assert((await status.innerText()).includes(n.label), n.name + ': status label is unchanged');
           assert((await explanation.innerText()).trim().endsWith(n.explanation), n.name + ': explanation wording is unchanged');
@@ -268,7 +264,7 @@ async function run() {
     await actx.close();
   });
 
-  const LIVE = { healthy: ['health-green', 'Online'], degraded: ['health-yellow', 'Degraded'], silent: ['health-red', 'Offline'], uncertain: ['text-muted', 'Uncertain'] };
+  const LIVE = { healthy: ['health-green', 'Online'], degraded: ['health-yellow', 'Degraded'], silent: ['health-red', 'Offline'] };
   const fresh = ago(30 * 60 * 1000), stale = ago(120 * H);
   const liveCases = [
     ...[byPk[pk('a')], byPk[pk('e')], byPk[pk('d')]].map(n => ({ ...n, activity: n.lastSeen || n.lastHeard })),
@@ -276,9 +272,9 @@ async function run() {
     { pk: pk('2'), name: 'Room health newer', role: 'room', lastSeen: stale, lastHeard: stale, healthHeard: fresh, activity: fresh, want: 'healthy' },
     { pk: pk('3'), name: 'Companion traffic', role: 'companion', lastSeen: stale, lastHeard: fresh, activity: fresh, want: 'healthy' },
     { pk: pk('4'), name: 'Node newer than health', role: 'repeater', lastSeen: stale, lastHeard: fresh, healthHeard: stale, activity: fresh, want: 'healthy' },
-    { pk: pk('5'), name: 'Ambiguous repeater', role: 'repeater', lastSeen: stale, lastRelayed: fresh, activity: stale, want: 'uncertain' },
-    { pk: pk('6'), name: 'Ambiguous room', role: 'room', lastSeen: stale, lastRelayed: fresh, activity: stale, want: 'uncertain' },
-    { pk: pk('7'), name: 'Ambiguous companion', role: 'companion', lastSeen: stale, lastRelayed: fresh, activity: stale, want: 'silent' },
+    { pk: pk('5'), name: 'Silent repeater', role: 'repeater', lastSeen: stale, lastRelayed: fresh, activity: stale, want: 'silent' },
+    { pk: pk('6'), name: 'Silent room', role: 'room', lastSeen: stale, lastRelayed: fresh, activity: stale, want: 'silent' },
+    { pk: pk('7'), name: 'Silent companion', role: 'companion', lastSeen: stale, lastRelayed: fresh, activity: stale, want: 'silent' },
     { pk: pk('8'), name: 'Never heard', role: 'repeater', lastHeard: null, activity: null, want: 'silent' },
     { pk: pk('9'), name: 'Missing health', role: 'room', lastSeen: 'bad date', lastHeard: fresh, healthFailed: true, activity: fresh, want: 'healthy' },
   ];

@@ -14,7 +14,7 @@ import (
 // alone cannot reconstruct the complete set of known route families.
 func advertEvidenceFixture(t *testing.T, raw string, bits ...int) (*DB, *sql.DB) {
 	t.Helper()
-	path := createTestDBWithResolvedPath(t, 1, []string{"fixture-relay"})
+	path := createTestDBWithRelays(t, 1, []string{"fixture-relay"})
 	w, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_foreign_keys=on")
 	if err != nil {
 		t.Fatal(err)

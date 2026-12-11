@@ -248,16 +248,15 @@ async function previewMetadata(browser) {
           if (n.role === 'companion') assert(!relay, 'companion must not show relay metrics');
           else {
             assert(relay, 'Last Relayed is missing');
-            assert(/shared|ambiguous/i.test(relay.title), 'relay tooltip must explain attribution ambiguity');
+            assert(/fits more than one node/i.test(relay.title), 'relay tooltip must say what does not count');
             assert(!/alive|idle/i.test(relay.text), 'relay evidence must not infer idle/alive: ' + relay.text);
             assert(/actively relaying/i.test(relay.text) === !!n.expectActive, 'only recent certain relay evidence may show the mark: ' + relay.text);
             if (n.expectActive) assert(relay.certainStyle.includes('var(--status-green-text)'), 'certain relay mark must use the shared theme text token');
             if (n.last_relayed) {
-              assert(/attributed relay/i.test(relay.text), 'timestamp needs neutral attribution wording');
               assert(relay.stampText && relay.stampTitle && relay.stampTitle.includes(relayed.slice(0, 10)), 'absolute timestamp tooltip missing');
               assert(relay.text.includes('0 relays/hr, 7 relays/24h'), 'zero and string relay counts must be preserved');
-              if (layout.name !== 'tablet') assert((await p.locator(layout.ready).first().innerText()).includes('Uncertain'), 'ambiguous relay must leave status uncertain');
-            } else if (n.last_certain_relay && Number.isFinite(Date.parse(n.last_certain_relay))) assert(relay.text.includes('no attributed non-advert relay'), 'certain forwarded adverts must not be called never observed');
+              if (layout.name !== 'tablet') assert((await p.locator(layout.ready).first().innerText()).includes('Stale'), 'a relay time must not change the status');
+            } else if (n.last_certain_relay && Number.isFinite(Date.parse(n.last_certain_relay))) assert(relay.text.includes('no non-advert relay'), 'certain forwarded adverts must not be called never observed');
             else assert(relay.text.includes('never observed as relay hop'), 'missing relay timestamp changed meaning');
           }
           if (n.label === 'large-counts') {

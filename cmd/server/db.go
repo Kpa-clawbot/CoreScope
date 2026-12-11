@@ -52,7 +52,6 @@ type DB struct {
 	conn                    *sql.DB
 	path                    string // filesystem path to the database file
 	isV3                    bool   // v3 schema: observer_idx in observations (vs observer_id in v2)
-	hasResolvedPath         bool   // observations table has resolved_path column
 	hasObsRawHex            bool   // observations table has raw_hex column (#881)
 	hasScopeName            bool   // transmissions.scope_name column exists (#899)
 	hasDefaultScope         bool   // nodes.default_scope column exists (#899)
@@ -293,7 +292,6 @@ func (db *DB) detectSchema(ctx context.Context, q rowQuerier) error {
 		return fmt.Errorf("probe observations: %w", err)
 	}
 	db.isV3 = obs["observer_idx"]
-	db.hasResolvedPath = obs["resolved_path"]
 	db.hasObsRawHex = obs["raw_hex"]
 
 	tx, err := schemaColumns(ctx, q, "transmissions")

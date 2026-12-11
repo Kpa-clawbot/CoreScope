@@ -15,7 +15,6 @@ type notifySource interface {
 	lowBatteryMv() int
 	nodes(pubkeys []string, withForeign bool) (map[string]notifyNode, error)
 	lastHeard(pubkeys []string) (map[string]time.Time, time.Duration) // and how long the store lock was held
-	sharedPrefixSeen(pubkeys []string) map[string]time.Time           // last_relayed, for the mail text only
 	certainActivity(pubkeys []string, now time.Time) map[string]certainActivity
 	observers() ([]notifyObserver, error)
 	newestPacket() time.Time       // zero when the store holds no packet
@@ -52,25 +51,6 @@ func (src serverNotifySource) lastHeard(pubkeys []string) (map[string]time.Time,
 		return map[string]time.Time{}, 0
 	}
 	return src.s.store.LastHeardMap(pubkeys)
-}
-
-// sharedPrefixSeen reads last_relayed from the cached relay metrics (the map
-// /api/nodes uses). It counts 1-byte prefixes shared with other repeaters,
-// so it only words the offline mail, never decides it (#2260).
-func (src serverNotifySource) sharedPrefixSeen(pubkeys []string) map[string]time.Time {
-	out := map[string]time.Time{}
-	if src.s.store == nil || len(pubkeys) == 0 {
-		return out
-	}
-	m := src.s.store.GetRepeaterRelayInfoMap(src.s.cfg.GetHealthThresholds().RelayActiveHours)
-	for _, pk := range pubkeys {
-		if info, ok := lookupRelayInfo(m, pk); ok {
-			if t, ok := parseRelayTS(info.LastRelayed); ok {
-				out[pk] = t
-			}
-		}
-	}
-	return out
 }
 
 func (src serverNotifySource) certainActivity(pubkeys []string, now time.Time) map[string]certainActivity {

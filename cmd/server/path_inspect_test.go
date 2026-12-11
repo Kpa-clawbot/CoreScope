@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // ─── Unit tests for path inspector (issue #944) ────────────────────────────────
@@ -244,6 +246,7 @@ func TestHandlePathInspect_PathTrustMarksShortPrefixSpeculative(t *testing.T) {
 	srv.cfg = &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 2}}
 	srv.store.nodeCache = []nodeInfo{{PublicKey: "aabb1234", Name: "NodeA", Role: "repeater"}}
 	srv.store.nodePM = buildPrefixMap(srv.store.nodeCache)
+	srv.store.nodePM.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 2} // getCachedNodesAndPM sets it from the config
 	srv.store.nodeCacheTime = time.Now()
 	g := NewNeighborGraph()
 	g.builtAt = time.Now()
@@ -339,5 +342,122 @@ func BenchmarkBeamSearch(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		store.beamSearch(prefixes, pm, graph, nodeByPK, now)
+	}
+}
+
+// inspectServer is a server over the given relays and links.
+func inspectServer(t *testing.T, nodes []nodeInfo, links ...[2]string) *Server {
+	t.Helper()
+	srv := newTestServerForInspect(t)
+	srv.store.nodeCache = nodes
+	srv.store.nodePM = buildPrefixMap(nodes)
+	srv.store.nodeCacheTime = time.Now()
+	g := NewNeighborGraph()
+	for _, l := range links {
+		for i := 0; i < 100; i++ {
+			g.upsertEdge(l[0], l[1], "", "obs", nil, time.Now())
+		}
+	}
+	g.builtAt = time.Now()
+	srv.store.graph.Store(g)
+	return srv
+}
+
+func inspect(t *testing.T, srv *Server, body string) pathInspectResponse {
+	t.Helper()
+	rr := doInspectRequest(srv, body)
+	var resp pathInspectResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || rr.Code != http.StatusOK {
+		t.Fatalf("code %d, %v: %s", rr.Code, err, rr.Body.String())
+	}
+	return resp
+}
+
+// Only a path of hops that each certainly name one node is not speculative,
+// however well the links score.
+func TestHandlePathInspect_SpeculativeUnlessEveryHopIsCertain(t *testing.T) {
+	a, b, b2 := nodeInfo{PublicKey: "aa11", Name: "A", Role: "repeater"}, nodeInfo{PublicKey: "bb11", Name: "B", Role: "repeater"}, nodeInfo{PublicKey: "bb22", Name: "B2", Role: "repeater"}
+	links := [][2]string{{"aa11", "bb11"}, {"aa11", "bb22"}}
+	for _, tc := range []struct {
+		name  string
+		nodes []nodeInfo
+		setup func(*prefixMap)
+		body  string
+		count int
+		want  bool
+	}{
+		{"certain", []nodeInfo{a, b}, nil, `{"prefixes":["aa","bb"]}`, 1, false},
+		{"shared prefix", []nodeInfo{a, b, b2}, nil, `{"prefixes":["aa","bb"]}`, 2, true},
+		{"longer prefix", []nodeInfo{a, b, b2}, nil, `{"prefixes":["aa11","bb11"]}`, 1, false},
+		{"listener is no candidate", []nodeInfo{a, b, b2}, func(pm *prefixMap) { pm.markNonRelay([]string{"bb22"}) }, `{"prefixes":["aa","bb"]}`, 1, false},
+		{"retired namesake", []nodeInfo{a, b}, func(pm *prefixMap) { pm.retired = map[string]struct{}{"bb": {}} }, `{"prefixes":["aa","bb"]}`, 1, true},
+		{"node twice", []nodeInfo{a, b}, nil, `{"prefixes":["aa","bb","aa"]}`, 1, true},
+	} {
+		srv := inspectServer(t, tc.nodes, links...)
+		if tc.setup != nil {
+			tc.setup(srv.store.nodePM)
+		}
+		resp := inspect(t, srv, tc.body)
+		if len(resp.Candidates) != tc.count {
+			t.Errorf("%s: %d candidates, want %d", tc.name, len(resp.Candidates), tc.count)
+			continue
+		}
+		for _, c := range resp.Candidates {
+			if c.Score < speculativeThreshold {
+				t.Errorf("%s: score %v, the test needs a high one", tc.name, c.Score)
+			}
+			if c.Speculative != tc.want {
+				t.Errorf("%s: speculative = %v, want %v", tc.name, c.Speculative, tc.want)
+			}
+		}
+	}
+}
+
+// edgeWeight is the measured link with the previous hop, not the hop's score.
+func TestHandlePathInspect_EdgeWeightIsTheLink(t *testing.T) {
+	srv := inspectServer(t, []nodeInfo{
+		{PublicKey: "aa11", Name: "A", Role: "repeater"}, {PublicKey: "bb11", Name: "B", Role: "repeater"}, {PublicKey: "cc11", Name: "C", Role: "repeater"},
+	}, [2]string{"aa11", "bb11"})
+	hops := inspect(t, srv, `{"prefixes":["aa","bb","cc"]}`).Candidates[0].Evidence.PerHop
+	if hops[0].EdgeWeight != nil {
+		t.Errorf("first hop: edgeWeight = %v, want null", *hops[0].EdgeWeight)
+	}
+	want := math.Round(edgeBetween(srv.store.graph.Load(), "aa11", "bb11").Score(time.Now())*1000) / 1000
+	if hops[1].EdgeWeight == nil || want == 0 || math.Abs(*hops[1].EdgeWeight-want) > 0.002 {
+		t.Errorf("measured link: edgeWeight = %v, want %v", hops[1].EdgeWeight, want)
+	}
+	if hops[2].EdgeWeight == nil || *hops[2].EdgeWeight != 0 {
+		t.Errorf("no link: edgeWeight = %v, want 0", hops[2].EdgeWeight)
+	}
+}
+
+// The first hop's candidates all score the same. The one with a link to the
+// second hop is kept even when more than beamWidth share the prefix.
+func TestBeamSearch_KeepsEveryFirstHopCandidate(t *testing.T) {
+	nodes := []nodeInfo{{PublicKey: "bb11", Name: "B", Role: "repeater"}}
+	for i := 0; i < 3*beamWidth; i++ {
+		nodes = append(nodes, nodeInfo{PublicKey: fmt.Sprintf("aa%02x", i), Role: "repeater"})
+	}
+	linked := fmt.Sprintf("aa%02x", 3*beamWidth-1)
+	resp := inspect(t, inspectServer(t, nodes, [2]string{linked, "bb11"}), `{"prefixes":["aa","bb"]}`)
+	if got := resp.Candidates[0].Path[0]; got != linked {
+		t.Errorf("best first hop = %s, want %s", got, linked)
+	}
+	for i := 2; i < len(resp.Candidates); i++ {
+		if resp.Candidates[i-1].Path[0] >= resp.Candidates[i].Path[0] {
+			t.Errorf("equal scores are not ordered by path: %v before %v", resp.Candidates[i-1].Path, resp.Candidates[i].Path)
+		}
+	}
+}
+
+// A cached answer with fewer candidates is not served to a larger limit.
+func TestHandlePathInspect_LimitIsPartOfTheCacheKey(t *testing.T) {
+	srv := inspectServer(t, []nodeInfo{
+		{PublicKey: "aa11", Role: "repeater"}, {PublicKey: "aa22", Role: "repeater"}, {PublicKey: "aa33", Role: "repeater"},
+	})
+	for _, want := range []int{1, 3} {
+		if got := len(inspect(t, srv, fmt.Sprintf(`{"prefixes":["aa"],"limit":%d}`, want)).Candidates); got != want {
+			t.Errorf("limit %d: %d candidates", want, got)
+		}
 	}
 }
