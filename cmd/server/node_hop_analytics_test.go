@@ -172,8 +172,8 @@ func TestNodeHopPackets_OriginatorNeverForwardsOwnFlood(t *testing.T) {
 	}
 }
 
-// A colliding prefix counts for the node only under the ingestor's strict rule
-// (cmd/ingestor/path_resolver.go resolvePathWithContext): the previous hop is
+// A colliding prefix counts for the node only under the strict neighbor rule
+// (hopAttributor.strictHopAt): the previous hop is
 // itself identified without a tiebreak, and exactly one candidate is its
 // graph neighbor. The server resolver's pick (affinity, GPS, advert count)
 // plays no part.

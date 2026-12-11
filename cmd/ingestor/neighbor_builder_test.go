@@ -30,7 +30,7 @@ func TestNeighborEdgesBuilderUpsertsFromObservations(t *testing.T) {
 
 	// Seed two nodes whose pubkey prefixes will be used as hops.
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -105,7 +105,7 @@ func TestNeighborEdgesBuilderUpsertsFromAnonReqEphemeralPubKey(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "sender",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -177,7 +177,7 @@ func TestNeighborEdgesBuilderExcludesOtherNonAdvertTypes(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "sender",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -241,7 +241,7 @@ func trustAllPrefixes() *packetpath.TrustConfig {
 func seedTrustFixture(t *testing.T, store *Store, hop string) {
 	t.Helper()
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -345,7 +345,7 @@ func TestNeighborEdgesBuilderSkipsOwnTransmissions(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -396,7 +396,7 @@ func TestNeighborEdgesBuilderSkipsTraceAndDirectRoutePaths(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	defer store.Close()
-	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?), (?, ?)`,
+	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "originator", "bbbbbbbbbb", "hop", "cccccccccc", "zero-hop-advertiser"); err != nil {
 		t.Fatal(err)
 	}

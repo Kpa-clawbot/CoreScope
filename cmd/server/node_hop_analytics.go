@@ -60,8 +60,8 @@ func nextPathHop(p string, pos int) (hop string, next int, ok bool) {
 // server resolver's tiebreaks (affinity score, GPS distance, advert count,
 // pubkey order), which always name a winner among colliding prefixes.
 // Candidates are prefixMap.relayCandidates; adjacency is the neighbor graph,
-// which the server loads from the ingestor's neighbor_edges, the same table
-// the ingestor's resolver reads. Caches live for one request.
+// which the server loads from the ingestor's neighbor_edges. Caches live for
+// one request.
 type hopAttributor struct {
 	pm    *prefixMap
 	graph *NeighborGraph
@@ -110,12 +110,12 @@ func (a *hopAttributor) adjacent(anchor, pk string) bool {
 	return ok
 }
 
-// strictHopAt resolves the hop at index idx of path p the way the ingestor
-// does (cmd/ingestor/path_resolver.go resolvePathWithContext): walking from
-// hop 0, a hop with one candidate resolves to it, a hop with several resolves
-// only when exactly one of them is a graph neighbor of the previous resolved
-// hop (the advert originator for hop 0), and nodes already on the path are
-// excluded. An unresolved hop breaks the chain for the next one.
+// strictHopAt resolves the hop at index idx of path p under the strict
+// neighbor rule: walking from hop 0, a hop with one candidate resolves to it,
+// a hop with several resolves only when exactly one of them is a graph
+// neighbor of the previous resolved hop (the advert originator for hop 0),
+// and nodes already on the path are excluded. An unresolved hop breaks the
+// chain for the next one.
 //
 // ok is false when p has no hop idx or that hop is not prefix. Otherwise pk is
 // the lowercase pubkey the hop resolves to, or "" when it does not resolve,
@@ -179,7 +179,7 @@ func (a *hopAttributor) onPath(pk string) bool {
 // its observations, and that hop is the node independently of the server
 // resolver's pick: either the node is the only relay candidate for the prefix,
 // or, for a colliding prefix, at least one observation resolves that hop to the
-// node under the ingestor's strict neighbor rule (hopAttributor.strictHopAt)
+// node under the strict neighbor rule (hopAttributor.strictHopAt)
 // and none resolves it to another node. Everything else with the node's prefix
 // is counted as ambiguous and left out. The answer depends only on the
 // observed paths, the prefix map and the neighbor graph, so it is the same
@@ -278,8 +278,7 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 
 // attributeByNeighbor reports whether the hop at idx, which carries prefix, is
 // the node under the strict neighbor rule in at least one observation and
-// another node in none. The ingestor anchors hop 0 on the originator only for
-// adverts (cmd/ingestor/db.go FromPubkey), and so does this. An observation
+// another node in none. Hop 0 is anchored on the originator only for adverts. An observation
 // whose path text equals the previous walked one up to hop idx reuses its
 // result.
 func attributeByNeighbor(attr *hopAttributor, tx *StoreTx, idx int, prefix string, advert bool, origin, lowerPK string) bool {
