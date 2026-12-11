@@ -1187,28 +1187,6 @@ input.live-node-filter-input:focus {
   box-shadow: 0 0 4px rgba(248,113,113,0.5);
 }
 
-.vcr-prompt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  font-size: 0.78rem;
-  color: var(--text);
-}
-.vcr-prompt.hidden { display: none; }
-.vcr-prompt-btn {
-  background: rgba(59,130,246,0.15);
-  border: 1px solid rgba(59,130,246,0.25);
-  color: var(--accent);
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 4px 12px;
-  border-radius: 5px;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-.vcr-prompt-btn:hover { background: rgba(59,130,246,0.3); }
-
 /* Adjust feed position to not overlap VCR bar (#1206)
  * --vcr-bar-height is set by JS via ResizeObserver on .vcr-bar so the feed
  * (and other bottom-pinned overlays) always clear the bar regardless of
@@ -1284,7 +1262,6 @@ input.live-node-filter-input:focus {
    * values; desktop M4 typography wins (above this @media block) remain. */
   .vcr-btn { padding: 4px 6px; font-size: 0.7rem; min-height: 32px; min-width: 32px; }
   .vcr-scope-btn { font-size: 0.6rem; padding: 2px 5px; min-height: 32px; min-width: 0; }
-  .vcr-prompt { order: 5; width: 100%; font-size: 0.7rem; }
 }
 
 /* Timeline time tooltip */

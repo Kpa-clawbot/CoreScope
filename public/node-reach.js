@@ -315,7 +315,7 @@
     function applyCoverage() {
       if (covLegend) covLegend.classList.toggle('is-hidden', !coverageOn);
       if (coverageOn) {
-        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey);
+        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey, days);
       } else if (covHandle) {
         try { covHandle.off(); } catch (e) {}
         covHandle = null;

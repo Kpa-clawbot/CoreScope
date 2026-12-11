@@ -2316,9 +2316,8 @@ func (s *Server) handleNodeAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.cfg.ClientRxCoverageEnabled() {
 			// SQL, after GetNodeAnalytics has released s.mu (#2146).
-			_, pm := s.store.getCachedNodesAndPM()
 			lat, lon := nodePosition(result.Node)
-			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon, pm)
+			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon)
 		}
 		writeJSON(w, result)
 		return
