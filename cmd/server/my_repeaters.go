@@ -26,10 +26,6 @@ type myRepeaterJSON struct {
 	// transmission certainly from it (the node page's Last Heard); null when
 	// neither is known.
 	LastHeard *string `json:"lastHeard"`
-	// LastRelayed is the last time its hop prefix was seen relaying. The
-	// prefix can be shared with other repeaters, so it only marks a silent
-	// repeater as uncertain, never as heard.
-	LastRelayed *string `json:"lastRelayed"`
 	// Status is the saved repeater status (active, maintenance,
 	// decommissioned); null when none is saved.
 	Status *string `json:"status"`
@@ -120,10 +116,8 @@ func (s *Server) handleMyRepeaters(w http.ResponseWriter, _ *http.Request, u *us
 		}
 	}
 	heard := map[string]time.Time{}
-	var relay map[string]RepeaterRelayInfo
 	if s.store != nil {
 		heard, _ = s.store.LastHeardMap(pks)
-		relay = s.store.GetRepeaterRelayInfoMap(s.cfg.GetHealthThresholds().RelayActiveHours)
 	}
 	for _, c := range claims {
 		nd, known := nodes[c.Pubkey]
@@ -141,9 +135,6 @@ func (s *Server) handleMyRepeaters(w http.ResponseWriter, _ *http.Request, u *us
 		if !last.IsZero() {
 			ts := last.UTC().Format(time.RFC3339)
 			r.LastHeard = &ts
-		}
-		if info, ok := lookupRelayInfo(relay, c.Pubkey); ok {
-			r.LastRelayed = stringPtrOrNil(info.LastRelayed)
 		}
 		if info, ok := infos[c.Pubkey]; ok {
 			r.Status = stringPtrOrNil(info.Status)

@@ -7,24 +7,32 @@ import (
 	"time"
 )
 
-// GetRepeaterUsefulnessScore returns a 0..1 score representing what
-// fraction of non-advert traffic in the store passes through this
-// repeater as a relay hop. Issue #672 (Traffic axis only — bridge,
-// coverage, and redundancy axes are deferred to follow-up work).
+// floodNonAdvertLocked counts the non-advert transmissions whose path lists
+// relays that transmitted them: the denominator of every traffic share. Direct
+// routes are left out because their relays are not in the received path.
+// Cost: O(transmissions). Caller holds s.mu for reading.
+func (s *PacketStore) floodNonAdvertLocked() int {
+	n := 0
+	for pt, list := range s.byPayloadType {
+		if pt == payloadTypeAdvert {
+			continue
+		}
+		for _, tx := range list {
+			if tx.hopsTransmitted() {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// GetRepeaterUsefulnessScore returns the 0..1 share of the non-advert flood
+// transmissions in the store that this repeater certainly relayed (issue #672,
+// Traffic axis). It is a lower bound: a hop that fits several nodes is credited
+// to none of them, but its transmission still counts in the denominator.
 //
-// Numerator: the number of distinct non-advert transmissions indexed under
-// pubkey in byPathHop (countDistinctNonAdvert, #2108). Denominator: total
-// non-advert transmissions in the store (sum of byPayloadType for all keys
-// != payloadTypeAdvert).
-//
-// Returns 0 when there is no non-advert traffic, the pubkey is empty,
-// or the repeater never appears as a relay hop. Scores are clamped to
-// [0,1] for defensive bounds.
-//
-// Cost: O(N) over byPayloadType keys (typically <20) plus the per-hop
-// slice for pubkey. Cheap relative to the per-request enrichment loop
-// in handleNodes; if it ever shows up in profiles, denominator can be
-// memoized off store invalidation.
+// Returns 0 when there is no such traffic, the pubkey is empty, or the repeater
+// is never certainly a relay hop.
 func (s *PacketStore) GetRepeaterUsefulnessScore(pubkey string) float64 {
 	if pubkey == "" {
 		return 0
@@ -34,14 +42,7 @@ func (s *PacketStore) GetRepeaterUsefulnessScore(pubkey string) float64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// Denominator: total non-advert packets.
-	totalNonAdvert := 0
-	for pt, list := range s.byPayloadType {
-		if pt == payloadTypeAdvert {
-			continue
-		}
-		totalNonAdvert += len(list)
-	}
+	totalNonAdvert := s.floodNonAdvertLocked()
 	if totalNonAdvert == 0 {
 		return 0
 	}
@@ -97,17 +98,6 @@ func countDistinctNonAdvert(list []*StoreTx, ids []int) (int, []int) {
 	return n, ids
 }
 
-// countNonAdvert returns the number of non-advert entries in list.
-func countNonAdvert(list []*StoreTx) int {
-	n := 0
-	for _, tx := range list {
-		if tx != nil && (tx.PayloadType == nil || *tx.PayloadType != payloadTypeAdvert) {
-			n++
-		}
-	}
-	return n
-}
-
 // RepeaterNodeStats bundles relay-activity and usefulness data for a single node.
 type RepeaterNodeStats struct {
 	Info  RepeaterRelayInfo
@@ -131,17 +121,13 @@ func (s *PacketStore) GetRepeaterNodeStatsBatch(pubkeys []string, windowHours fl
 		relayed int // distinct non-advert txs in full-key list only (for usefulness score)
 	}
 
-	totalNonAdvert := 0
+	var totalNonAdvert int
 	var snaps map[string]nodeSnap
 	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 
-		for pt, list := range s.byPayloadType {
-			if pt != payloadTypeAdvert {
-				totalNonAdvert += len(list)
-			}
-		}
+		totalNonAdvert = s.floodNonAdvertLocked()
 
 		snaps = make(map[string]nodeSnap, len(pubkeys))
 		var ids []int

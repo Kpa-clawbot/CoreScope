@@ -143,7 +143,7 @@ func setupTestDB(t testing.TB) *DB {
 		t.Fatal(err)
 	}
 
-	return &DB{conn: conn, isV3: true, hasResolvedPath: true}
+	return &DB{conn: conn, isV3: true}
 }
 
 func seedTestData(t *testing.T, db *DB) {
@@ -2442,12 +2442,9 @@ func TestGetScopeStatsAdvertsByRoleEmpty(t *testing.T) {
 	}
 }
 
-// TestLoadIndexesRelayHopsFromResolvedPath verifies that after Load(), relay
-// nodes that appear only in resolved_path (not in decoded_json) are indexed
-// in byNode. Regression for #692: indexByNode was called before observations
-// were appended, so tx.ResolvedPath was nil at index time — #806 fixed this
-// by indexing inline during the scan, this test locks it in.
-func TestLoadIndexesRelayHopsFromResolvedPath(t *testing.T) {
+// TestLoadIndexesRelayHops verifies that after Load(), relay nodes that appear
+// only in a path (not in decoded_json) are indexed in byNode (#692, #806).
+func TestLoadIndexesRelayHops(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -2455,18 +2452,19 @@ func TestLoadIndexesRelayHopsFromResolvedPath(t *testing.T) {
 	epoch := time.Now().UTC().Add(-1 * time.Hour).Unix()
 
 	// Insert a node whose pubkey does NOT appear in any decoded_json —
-	// it only relays traffic (appears in resolved_path of other packets).
-	const relayPubkey = "relay000aabbccddeeff0011"
+	// it only relays traffic (appears in the path of other packets).
+	const relayPubkey = "e1a7000aabbccddeeff0011"
 	const senderPubkey = "sender00112233445566"
 
 	db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
 		VALUES ('FF01', 'relaytest0001hash', ?, 1, 4, ?)`,
 		now, `{"pubKey":"`+senderPubkey+`","name":"Sender","type":"ADVERT"}`)
 
+	db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, 'Relay', 'repeater')`, relayPubkey)
+
 	// Observer hears the packet via the relay node.
-	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp, resolved_path)
-		VALUES (1, 1, 10.0, -90, '["rr"]', ?, ?)`,
-		epoch, `["`+relayPubkey+`"]`)
+	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
+		VALUES (1, 1, 10.0, -90, '["E1A7"]', ?)`, epoch)
 
 	store := NewPacketStore(db, nil)
 	if err := store.Load(); err != nil {
@@ -2478,9 +2476,8 @@ func TestLoadIndexesRelayHopsFromResolvedPath(t *testing.T) {
 		t.Errorf("sender not indexed in byNode via decoded_json")
 	}
 
-	// The relay node must be in byNode via resolved_path — this was the bug.
 	if len(store.byNode[relayPubkey]) == 0 {
-		t.Errorf("relay node not indexed in byNode after Load() — resolved_path indexing broken")
+		t.Fatal("relay node not indexed in byNode after Load()")
 	}
 	if store.byNode[relayPubkey][0].Hash != "relaytest0001hash" {
 		t.Errorf("relay byNode entry has wrong hash: %s", store.byNode[relayPubkey][0].Hash)
