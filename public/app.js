@@ -320,10 +320,8 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // where nothing is ever filtered; elsewhere one filtered node in page 1
     // stranded every node behind it. `has_more` is computed server-side before
     // those filters run.
-    // An empty page always ends it: there is nothing here, and OFFSET means
-    // nothing behind it either. Checked first so a server reporting has_more
-    // against a concurrently-shrinking table cannot spin us to safetyCap.
-    if (page.length === 0) break;
+    // An empty page is no end either: with an area filter every row of a page
+    // can be dropped. safetyCap bounds the loop.
     if (data && typeof data.has_more === 'boolean') {
       if (!data.has_more) break;
       continue;
@@ -331,6 +329,7 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // Server predates `has_more`: fall back to a zero-length page, the only
     // remaining end-of-data signal that filtering cannot fake. Costs one extra
     // request per load against an old server; a short page no longer stops us.
+    if (page.length === 0) break;
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows

@@ -180,7 +180,7 @@ func TestDiagnosticsClockSkewRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		query string
 		count int
-	}{{"", 2}, {"?area=inside", 1}, {"?area=unknown", 2}, {"?area=empty", 2}} {
+	}{{"", 2}, {"?area=inside", 1}, {"?area=unknown", 2}, {"?area=empty", 0}} {
 		t.Run("fleet"+tc.query, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes/clock-skew"+tc.query, nil))

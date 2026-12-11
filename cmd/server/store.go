@@ -3960,7 +3960,9 @@ func (s *PacketStore) queryRegionObs(region string) map[string]bool {
 const areaNodeTTL = 30 * time.Second
 
 // resolveAreaNodes returns a set of node pubkeys whose GPS coordinates fall
-// inside the named area polygon. Returns nil if the area key is not in config.
+// inside the named area polygon. Returns nil (callers then do not filter) if the
+// area key is not in config or its nodes were never read; an area without nodes
+// is an empty set.
 // Results are cached per key. An entry past its TTL is served as-is while one
 // background refresh re-queries it (#2146). A key seen for the first time is
 // queried inline, so callers resolve it before taking s.mu (#2219).
@@ -3988,16 +3990,19 @@ func (s *PacketStore) resolveAreaNodes(areaKey string) map[string]bool {
 }
 
 // loadAreaNodes queries the node set for an area outside any lock and stores
-// it under areaNodeMu.
+// it under areaNodeMu. When the query fails the last known set stays.
 func (s *PacketStore) loadAreaNodes(areaKey string, entry AreaEntry) map[string]bool {
 	s.beforeCacheLoad("areaNodes")
 	pks, err := s.db.GetNodePubkeysInArea(entry)
-	var m map[string]bool
-	if err == nil && len(pks) > 0 {
-		m = make(map[string]bool, len(pks))
-		for _, pk := range pks {
-			m[pk] = true
-		}
+	if err != nil {
+		log.Printf("[area] reading the nodes of area %q: %v", areaKey, err)
+		s.areaNodeMu.RLock()
+		defer s.areaNodeMu.RUnlock()
+		return s.areaNodeCache[areaKey]
+	}
+	m := make(map[string]bool, len(pks))
+	for _, pk := range pks {
+		m[pk] = true
 	}
 
 	s.areaNodeMu.Lock()
@@ -7722,29 +7727,19 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 // cached GetAnalyticsHashSizes call.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string) map[string]interface{} {
 	result := s.computeAnalyticsHashSizes(region, area)
+	// The capability snapshot below is shared by every caller, so its adopters
+	// come from the unfiltered result.
+	global := result
+	if region != "" || area != "" {
+		global = s.computeAnalyticsHashSizes("", "")
+	}
 	globalAdopterHS := make(map[string]int)
-	if region == "" {
-		if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
-			}
-		}
-	} else {
-		// Pull the global multiByteNodes set without the region/area filter.
-		// Use a separate compute call (not the cached path) to avoid
-		// recursive locking on hashCache and to keep this side-effect free.
-		globalRes := s.computeAnalyticsHashSizes("", "")
-		if mbNodes, ok := globalRes["multiByteNodes"].([]map[string]interface{}); ok {
-			for _, n := range mbNodes {
-				pk, _ := n["pubkey"].(string)
-				hs, _ := n["hashSize"].(int)
-				if pk != "" && hs >= 2 {
-					globalAdopterHS[pk] = hs
-				}
+	if mbNodes, ok := global["multiByteNodes"].([]map[string]interface{}); ok {
+		for _, n := range mbNodes {
+			pk, _ := n["pubkey"].(string)
+			hs, _ := n["hashSize"].(int)
+			if pk != "" && hs >= 2 {
+				globalAdopterHS[pk] = hs
 			}
 		}
 	}
@@ -7869,8 +7864,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string) map[string]
 			}
 		}
 
-		// Area filter: skip ADVERT packets whose originator is not in the area.
-		if areaNodes != nil && advertParsed && !areaNodes[advertPK] {
+		// Area filter: only adverts of area nodes. Every other packet has an
+		// unknown sender (advertPK is "").
+		if areaNodes != nil && !areaNodes[advertPK] {
 			continue
 		}
 
