@@ -287,6 +287,7 @@
 
     // Time-window picker (#842) — refresh analytics on change.
     const tw = document.getElementById('analyticsTimeWindow');
+    if (tw && window.limitWindowsToRetention) window.limitWindowsToRetention(tw, v => ({ '1h': 1, '24h': 24, '7d': 168, '30d': 720 })[v]);
     if (tw) {
       tw.addEventListener('change', function () { _updateAnalyticsUrl(); reloadForFilters(); });
     }
@@ -474,7 +475,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-value">${topo.uniqueNodes}</div>
-          <div class="stat-label">Unique Nodes</div>
+          <div class="stat-label">Nodes, 7 days</div>
+          <div class="stat-detail">whole network</div>
         </div>
         <div class="stat-card">
           <div class="stat-value">${sf(rf.snr.avg, 1)} dB</div>
@@ -799,7 +801,7 @@
 
   function renderSNRByType(snrByType) {
     if (!snrByType.length) return '<div class="text-muted">No data</div>';
-    let html = '<table class="analytics-table"><thead><tr><th scope="col">Type</th><th scope="col">Packets</th><th scope="col">Avg SNR</th><th scope="col">Min</th><th scope="col">Max</th><th scope="col">Distribution</th></tr></thead><tbody>';
+    let html = '<table class="analytics-table"><thead><tr><th scope="col">Type</th><th scope="col">Receptions</th><th scope="col">Avg SNR</th><th scope="col">Min</th><th scope="col">Max</th><th scope="col">Distribution</th></tr></thead><tbody>';
     snrByType.forEach(t => {
       const barPct = Math.max(((t.avg - (-12)) / 27) * 100, 2);
       const color = t.avg > 6 ? statusGreen() : t.avg > 0 ? statusYellow() : statusRed();
@@ -860,7 +862,7 @@
             <span>Avg: <strong>${sf(topo.avgHops, 1)} hops</strong></span>
             <span>Median: <strong>${topo.medianHops}</strong></span>
             <span>Max: <strong>${topo.maxHops}</strong></span>
-            <span>1-hop direct: <strong>${topo.hopDistribution[0]?.count || 0}</strong></span>
+            <span>1 hop: <strong>${topo.hopDistribution.find(h => h.hops === 1)?.count || 0}</strong></span>
           </div>
         </div>
         <div class="analytics-card flex-1">
@@ -2647,7 +2649,7 @@
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Most Active Nodes</h3>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Total Packets</th><th scope="col">Packets Today</th><th scope="col">Analytics</th></tr></thead>
+            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Total Packets</th><th scope="col">Packets Today (UTC)</th><th scope="col">Analytics</th></tr></thead>
             <tbody>
               ${byPackets.slice(0, 15).map((n, i) => `<tr>
                 <td>${i + 1}</td>
@@ -2693,7 +2695,7 @@
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clock"/></svg> Recently Active</h3>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Last Heard</th><th scope="col">Packets Today</th><th scope="col">Analytics</th></tr></thead>
+            <thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Last Heard</th><th scope="col">Packets Today (UTC)</th><th scope="col">Analytics</th></tr></thead>
             <tbody>
               ${byRecent.slice(0, 15).map(n => `<tr>
                 <td>${nodeLink(n)}${claimedBadge(n)}</td>
@@ -3165,6 +3167,13 @@
     }
   }
 
+  // The line has no axes: what it spans, in words.
+  function distOverTimeNote(hours) {
+    const avgs = hours.map(h => h.avg);
+    const utc = h => h.hour.slice(0, 13).replace('T', ' ') + ':00';
+    return `Hourly average, between ${formatDistance(Math.min(...avgs))} and ${formatDistance(Math.max(...avgs))}, from ${utc(hours[0])} to ${utc(hours[hours.length - 1])} UTC.`;
+  }
+
   async function renderDistanceTab(el) {
     // A new render supersedes any retry still pending from an earlier one,
     // so the two can never both write into the tab.
@@ -3215,13 +3224,14 @@
       // Histogram
       if (data.distHistogram && data.distHistogram.bins && data.distHistogram.bins.length) {
         const buckets = data.distHistogram.bins.map(b => b.count);
-        const labels = data.distHistogram.bins.map(b => b.x.toFixed(1));
-        html += `<div class="analytics-section"><h3>Hop Distance Distribution</h3>${barChart(buckets, labels, statusGreen())}</div>`;
+        const perUnit = distUnitLabel === 'mi' ? 1.60934 : 1;
+        const labels = data.distHistogram.bins.map(b => (b.x / perUnit).toFixed(1));
+        html += `<div class="analytics-section"><h3>Hop Distance Distribution (${distUnitLabel})</h3>${barChart(buckets, labels, statusGreen())}</div>`;
       }
 
       // Distance over time
       if (data.distOverTime && data.distOverTime.length > 1) {
-        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}</div>`;
+        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}<p class="text-muted" style="font-size:0.9em">${distOverTimeNote(data.distOverTime)}</p></div>`;
       }
 
       // Top hops leaderboard
@@ -3282,6 +3292,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
   // Expose for testing
   if (typeof window !== 'undefined') {
     window._distanceIsBuilding = _distanceIsBuilding;
+    window._distOverTimeNote = distOverTimeNote;
   window._distanceRetryDelayMs = _distanceRetryDelayMs;
   window._analyticsDecorateChannels = decorateAnalyticsChannels;
   window._analyticsBuildHashKeyMap = buildHashKeyMap;

@@ -758,7 +758,7 @@
   const PACKET_LIMIT = isMobile ? 1000 : 50000;
   const DEFAULT_TIME_WINDOW = 15;
   function normalizeTimeWindow(value, fallback = DEFAULT_TIME_WINDOW) {
-    // Only an explicit zero means All time; absent/empty preferences do not.
+    // Only an explicit zero means everything the server has loaded; absent/empty preferences do not.
     if (value == null || String(value).trim() === '') return fallback;
     const minutes = Number(value);
     if (!Number.isFinite(minutes) || minutes < 0) return fallback;
@@ -767,6 +767,7 @@
   }
   let savedTimeWindowMin = normalizeTimeWindow(localStorage.getItem('meshcore-time-window'));
   let totalCount = 0;
+  let loadCap = null; // { shown, total } when the server cut the list off
   let expandedHashes = new Set();
   // The latest renderDetail() of each panel. A redraw scheduled by an earlier
   // render of the same panel (refreshDetailHops) is dropped.
@@ -1543,6 +1544,10 @@
     return params;
   }
 
+  function capNote(cap) {
+    return `from the newest ${cap.shown.toLocaleString()} of ${cap.total.toLocaleString()} packets in this selection`;
+  }
+
   async function loadPackets() {
     try {
       const windowMin = normalizeTimeWindow(document.getElementById('fTimeWindow')?.value, savedTimeWindowMin);
@@ -1560,6 +1565,7 @@
       hashIndex = new Map();
       for (const p of packets) { if (p.hash) hashIndex.set(p.hash, p); }
       totalCount = data.total || packets.length;
+      loadCap = data.total > packets.length ? { shown: packets.length, total: data.total } : null;
 
       // When ungrouped, flatten observations inline (single API call, no N+1)
       if (!groupByHash) {
@@ -1644,7 +1650,7 @@
 
     el.innerHTML = `
       <div class="page-header">
-        <h2>Latest Packets <span class="count">(${totalCount})</span></h2>
+        <h2>Latest Packets <span class="count">(${totalCount})</span> <span class="text-muted" id="pktCapNote" style="font-size:var(--fs-sm,12px);font-weight:normal"></span></h2>
         <div>
           <button class="btn-icon" data-action="pkt-refresh" title="Refresh" aria-label="Refresh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrow-clockwise"/></svg></button>
           <button class="btn-icon" id="pktPauseBtn" data-action="pkt-pause" title="Pause live updates" aria-label="Pause live updates"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pause"/></svg></button>
@@ -1689,7 +1695,7 @@
             <option value="360"${isMobile ? ' disabled title="Disabled on mobile to prevent browser crashes"' : ''}>Last 6 hours</option>
             <option value="720"${isMobile ? ' disabled title="Disabled on mobile to prevent browser crashes"' : ''}>Last 12 hours</option>
             <option value="1440"${isMobile ? ' disabled title="Disabled on mobile to prevent browser crashes"' : ''}>Last 24 hours</option>
-            ${isMobile ? '' : '<option value="0">All time</option>'}
+            ${isMobile ? '' : '<option value="0">Everything loaded</option>'}
           </select>
         </div>
         <!-- Group 4: Dropdowns (observers, regions, types, channels) -->
@@ -3128,6 +3134,8 @@
     }
 
     if (countEl) countEl.textContent = `(${displayPackets.length})`;
+    const capEl = document.getElementById('pktCapNote');
+    if (capEl) capEl.textContent = loadCap ? capNote(loadCap) : '';
 
     if (!displayPackets.length) {
       _displayPackets = [];

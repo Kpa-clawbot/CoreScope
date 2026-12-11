@@ -447,7 +447,7 @@ A bad value returns `400`. `503` when the degree snapshot is unavailable.
 ```
 
 **Rank rules:**
-- `neighbors` is the all-time count of distinct `neighbor_edges` rows touching the node. It is a historical neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
+- `neighbors` is the count of distinct `neighbor_edges` rows touching the node. The ingestor deletes an edge that was not seen for `neighborEdgesMaxAgeDays` (default 5). It is a neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
 - Population: nodes that have a row in the node cache and at least one edge and are visible by the same rule `/api/nodes` uses (blacklist, hidden name prefixes, geo_filter). A pubkey with no nodes row is never ranked (its name cannot be checked against the hidden prefixes). Only edges whose both ends are valid 64-hex pubkeys count toward `neighbors`; rows with an empty or short key are ignored. Hidden nodes are neither listed nor counted in `ranked`.
 - Order: neighbours descending, then pubkey ascending. Ties share a rank (competition ranking: 1, 1, 3).
 - `q` and `role` narrow the list but never renumber it: each entry keeps its rank in the whole population.
@@ -961,7 +961,7 @@ for the selected directions and window.
   "window": { "days": number, "since": string (ISO) },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
-    "neighbor_degree":    number,        // all-time, from neighbor_edges
+    "neighbor_degree":    number,        // from neighbor_edges, whatever the window
     "degree_rank":        number,        // 1-based rank among visible nodes with edges (0 = not ranked); ties share a rank
     "nodes_with_edges":   number,        // size of that visible population
     "relay_observations": number,        // windowed obs with this node anywhere in path
@@ -3195,6 +3195,7 @@ Client-side configuration values.
   "cacheInvalidateMs":  number | null,
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
+  "packetRetentionHours": number,        // packetStore.retentionHours: how far back packet statistics can go at most; omitted when the server keeps everything
   "clientRfSamples":    boolean,         // opt-in flag; gates /api/rf-noise
   "los":                object,          // omitted unless los.enabled is true: frequencyMhz, antennaHeightM, kFactor, maxPoints, maxLegKm. frequencyMhz 910.525 is the US default; use 869.618 for EU/UK meshes (set los.frequencyMhz to your mesh's frequency). The planner reads frequencyMhz and kFactor from the los block even when los.enabled is false.
   "planner":            object,          // omitted unless planner.enabled is true: defaultRangeKm, rangesKm (only those up to maxLegKm), newAntennaM, existingAntennaM, frequencyMhz, kFactor, maxPoints, maxLegKm, maxAreaKm, nodeMarginKm, maxSites, minClearance

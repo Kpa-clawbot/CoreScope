@@ -287,7 +287,7 @@
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Packets / Day</div>
             <div class="analytics-stat-value">${rateText(s.avgPacketsPerDay)}</div>
-            <div class="analytics-stat-desc">Average daily packet volume in this window</div>
+            <div class="analytics-stat-desc">Packets linked to this node per day: sent, relayed or addressed to it</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Observers</div>
@@ -319,12 +319,12 @@
           </div>
           <div class="analytics-chart-card">
             <h4>Packet Types</h4>
-            <div class="analytics-chart-desc">Breakdown of advert, position, text, and other packet types</div>
+            <div class="analytics-chart-desc">Types of the packets linked to this node: sent, relayed or addressed to it</div>
             <canvas id="packetTypeChart" role="img" aria-label="Packet types chart"></canvas>
           </div>
           <div class="analytics-chart-card">
             <h4>Hop Distribution</h4>
-            <div class="analytics-chart-desc">How many repeater hops packets take — 0 means direct</div>
+            <div class="analytics-chart-desc">Path length of the packets linked to this node. 0 means direct</div>
             <canvas id="hopChart" role="img" aria-label="Hop distribution chart"></canvas>
           </div>
           <div class="analytics-chart-card full">
@@ -339,7 +339,7 @@
             <div id="batteryEmpty" style="display:none;padding:20px;text-align:center;color:var(--text-muted);font-size:12px">No battery telemetry recorded for this node in this window.</div>
           </div>
           <div class="analytics-chart-card full">
-            <h4>Uptime Heatmap</h4>
+            <h4>Activity Heatmap (UTC)</h4>
             <div class="analytics-chart-desc">Hour-by-hour activity grid — darker = more packets in that slot</div>
             <div id="heatmapGrid" class="analytics-heatmap"></div>
           </div>

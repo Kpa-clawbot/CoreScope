@@ -166,6 +166,7 @@
     "reason": "Requires the @playwright/test runner (not plain node), its configuration, Chromium, and a local server. @playwright/test is not currently declared in package.json; these suites are inventoried but not part of the standalone unit gate.",
     "files": [
       "tests/e2e/test-issue-1522-trace-url-sync-e2e.js",
+      "tests/e2e/test-labels-windows-e2e.js",
       "tests/e2e/test-marker-outline-weight.js",
       "tests/e2e/test-path-inspector-e2e.js",
       "tests/e2e/test-pr-1490-live-map-gpu-animations-e2e.js"

@@ -221,10 +221,10 @@
 
     var statsHtml = headerHtml(n, nodeName, days) +
       '<div class="nq-body">' +
-      '<div class="nq-group-h">Network position (all-time)</div>' +
+      '<div class="nq-group-h">Network position (neighbour graph)</div>' +
       '<div class="analytics-stats">' +
-      statCard('Neighbours', imp.neighbor_degree, 'All-time distinct neighbours',
-        'Distinct neighbours in the all-time neighbour graph (advert first-hop + observer last-hop, geo-filtered).') +
+      statCard('Neighbours', imp.neighbor_degree, 'Distinct neighbours',
+        'Distinct neighbours in the neighbour graph (advert first-hop + observer last-hop, geo-filtered). The graph drops a link that was not seen for some days (5 unless the server is set otherwise), whatever window this page shows.') +
       statCard('Rank', rankValueHtml(imp, pubkey), 'Rank by neighbour count',
         'Rank by neighbour count among the listed nodes that have edges (hidden and blacklisted nodes are not ranked). #1 = most-connected node in the network.') +
       '</div>' +
@@ -233,7 +233,7 @@
       statCard('Links', d.links.length, 'Neighbours seen this window',
         'Distinct direct neighbours seen in paths this window (any direction).') +
       statCard('Two-way', imp.bidirectional_links, 'Heard both directions',
-        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed all-time Neighbours.') +
+        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed Neighbours.') +
       statCard('Relay obs', imp.relay_observations, 'Times seen in a path',
         'Observations where this node appears anywhere in the path (its relay throughput).') +
       statCard('Direct observers', imp.direct_observers, 'Heard it at 0 hops',
