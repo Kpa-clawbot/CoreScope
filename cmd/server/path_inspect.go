@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,8 +37,9 @@ type pathCandidate struct {
 	Names []string `json:"names"`
 	Score float64  `json:"score"`
 	// Speculative is true when the score is below speculativeThreshold or any
-	// hop is below the configured path-trust threshold. Consumers needing the
-	// reason should inspect evidence.perHop[].trusted.
+	// hop does not certainly name one node (certainHopNode): it fits several,
+	// is below the path-trust threshold (evidence.perHop[].trusted), matches a
+	// recently retired relay, or names a node already on the path.
 	Speculative bool         `json:"speculative"`
 	Evidence    pathEvidence `json:"evidence"`
 }
@@ -46,12 +49,14 @@ type pathEvidence struct {
 }
 
 type hopEvidence struct {
-	Prefix               string           `json:"prefix"`
-	CandidatesConsidered int              `json:"candidatesConsidered"`
-	Chosen               string           `json:"chosen"`
-	EdgeWeight           float64          `json:"edgeWeight"`
-	Trusted              bool             `json:"trusted"`
-	Alternatives         []hopAlternative `json:"alternatives,omitempty"`
+	Prefix               string `json:"prefix"`
+	CandidatesConsidered int    `json:"candidatesConsidered"`
+	Chosen               string `json:"chosen"`
+	// EdgeWeight is the neighbor graph score (0 to 1) of the link with the
+	// previous hop, 0 when the graph has no such link. Nil for the first hop.
+	EdgeWeight   *float64         `json:"edgeWeight"`
+	Trusted      bool             `json:"trusted"`
+	Alternatives []hopAlternative `json:"alternatives,omitempty"`
 }
 
 // hopAlternative shows a candidate that was considered but not chosen for this hop.
@@ -153,7 +158,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check cache.
-	cacheKey := s.store.inspectCacheKey(req)
+	cacheKey := s.store.inspectCacheKey(req, limit)
 	s.store.inspectMu.RLock()
 	if cached, ok := s.store.inspectCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.store.inspectMu.RUnlock()
@@ -204,6 +209,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 	// Beam search.
 	beam := s.store.beamSearch(req.Prefixes, pm, graph, nodeByPK, now)
 	pt := s.cfg.GetPathTrust()
+	certain := certainPath(req.Prefixes, pm)
 
 	// Sort by score descending, take top limit.
 	sortBeam(beam)
@@ -223,17 +229,13 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		// Populate per-hop alternatives: other candidates at each hop that weren't chosen.
 		evidence := make([]hopEvidence, len(entry.evidence))
 		copy(evidence, entry.evidence)
-		allHopsTrusted := true
 		for hi, ev := range evidence {
 			if hi >= len(req.Prefixes) {
 				break
 			}
 			prefix := req.Prefixes[hi]
 			trusted := packetpath.MeetsPathTrust(len(prefix)/2, &pt)
-			if !trusted {
-				allHopsTrusted = false
-			}
-			allCands := pm.m[prefix]
+			allCands := pm.relayCandidates(prefix)
 			var alts []hopAlternative
 			for _, c := range allCands {
 				if !canAppearInPath(c.Role) || c.PublicKey == ev.Chosen {
@@ -248,7 +250,12 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 				alts = append(alts, hopAlternative{PublicKey: c.PublicKey, Name: c.Name, Score: math.Round(altScore*1000) / 1000})
 			}
 			// Sort alternatives by score descending, cap at 5.
-			sort.Slice(alts, func(i, j int) bool { return alts[i].Score > alts[j].Score })
+			sort.Slice(alts, func(i, j int) bool {
+				if alts[i].Score != alts[j].Score {
+					return alts[i].Score > alts[j].Score
+				}
+				return alts[i].PublicKey < alts[j].PublicKey
+			})
 			if len(alts) > 5 {
 				alts = alts[:5]
 			}
@@ -256,7 +263,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 				Prefix:               ev.Prefix,
 				CandidatesConsidered: ev.CandidatesConsidered,
 				Chosen:               ev.Chosen,
-				EdgeWeight:           ev.EdgeWeight,
+				EdgeWeight:           pathEdgeWeight(graph, entry.pubkeys, hi, now),
 				Trusted:              trusted,
 				Alternatives:         alts,
 			}
@@ -266,7 +273,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 			Path:        entry.pubkeys,
 			Names:       entry.names,
 			Score:       math.Round(score*1000) / 1000,
-			Speculative: score < speculativeThreshold || !allHopsTrusted,
+			Speculative: score < speculativeThreshold || !certain,
 			Evidence:    pathEvidence{PerHop: evidence},
 		})
 	}
@@ -318,8 +325,8 @@ type inspectCachedResult struct {
 	expiresAt time.Time
 }
 
-func (s *PacketStore) inspectCacheKey(req pathInspectRequest) string {
-	key := strings.Join(req.Prefixes, ",")
+func (s *PacketStore) inspectCacheKey(req pathInspectRequest, limit int) string {
+	key := strconv.Itoa(limit) + "|" + strings.Join(req.Prefixes, ",")
 	if req.Context != nil {
 		key += "|" + req.Context.ObserverID + "|" + req.Context.Since + "|" + req.Context.Until
 	}
@@ -331,7 +338,7 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 	beam := []beamEntry{{pubkeys: nil, names: nil, evidence: nil, score: 1.0}}
 
 	for hopIdx, prefix := range prefixes {
-		candidates := pm.m[prefix]
+		candidates := pm.relayCandidates(prefix)
 		// Filter by role at lookup time (spec §2.2 step 2).
 		var filtered []nodeInfo
 		for _, c := range candidates {
@@ -361,7 +368,6 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 						Prefix:               prefix,
 						CandidatesConsidered: candidateCount,
 						Chosen:               cand.PublicKey,
-						EdgeWeight:           hopScore,
 					}),
 					score: entry.score * hopScore,
 				}
@@ -369,9 +375,10 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 			}
 		}
 
-		// Prune to beam width.
+		// Prune to beam width, but not on the first hop: nothing tells its
+		// candidates apart yet, so pruning would drop nodes at random.
 		sortBeam(nextBeam)
-		if len(nextBeam) > beamWidth {
+		if hopIdx > 0 && len(nextBeam) > beamWidth {
 			nextBeam = nextBeam[:beamWidth]
 		}
 		beam = nextBeam
@@ -391,20 +398,7 @@ func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount in
 	} else {
 		lastPK := entry.pubkeys[len(entry.pubkeys)-1]
 
-		// Single scan over neighbors for both edge weight and recency.
-		edges := graph.Neighbors(lastPK)
-		var foundEdge *NeighborEdge
-		for _, e := range edges {
-			peer := e.NodeA
-			if strings.EqualFold(peer, lastPK) {
-				peer = e.NodeB
-			}
-			if strings.EqualFold(peer, cand.PublicKey) {
-				foundEdge = e
-				break
-			}
-		}
-
+		foundEdge := edgeBetween(graph, lastPK, cand.PublicKey)
 		if foundEdge != nil {
 			edgeScore = foundEdge.Score(now)
 			hoursSince := now.Sub(foundEdge.LastSeen).Hours()
@@ -434,9 +428,53 @@ func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount in
 	return wEdge*edgeScore + wGeo*geoScore + wRecency*recencyScore + wSelectivity*selectivityScore
 }
 
+// edgeBetween returns the neighbor graph edge between two nodes, or nil.
+func edgeBetween(graph *NeighborGraph, a, b string) *NeighborEdge {
+	for _, e := range graph.Neighbors(a) {
+		peer := e.NodeA
+		if strings.EqualFold(peer, a) {
+			peer = e.NodeB
+		}
+		if strings.EqualFold(peer, b) {
+			return e
+		}
+	}
+	return nil
+}
+
+// pathEdgeWeight is hopEvidence.EdgeWeight for hop i of a path.
+func pathEdgeWeight(graph *NeighborGraph, path []string, i int, now time.Time) *float64 {
+	if i == 0 {
+		return nil
+	}
+	w := 0.0
+	if e := edgeBetween(graph, path[i-1], path[i]); e != nil {
+		w = math.Round(e.Score(now)*1000) / 1000
+	}
+	return &w
+}
+
+// certainPath reports whether every prefix certainly names one node, and no
+// node twice.
+func certainPath(prefixes []string, pm *prefixMap) bool {
+	hops := packetpath.ResolveHops(prefixes, "", PayloadGRP_TXT, func(hop string) (string, bool) {
+		n := certainHopNode(hop, pm)
+		if n == nil {
+			return "", false
+		}
+		return strings.ToLower(n.PublicKey), true
+	})
+	return !slices.Contains(hops, nil)
+}
+
+// sortBeam orders by score. Equal scores order by path, so the same question
+// gets the same answer.
 func sortBeam(beam []beamEntry) {
 	sort.Slice(beam, func(i, j int) bool {
-		return beam[i].score > beam[j].score
+		if beam[i].score != beam[j].score {
+			return beam[i].score > beam[j].score
+		}
+		return slices.Compare(beam[i].pubkeys, beam[j].pubkeys) < 0
 	})
 }
 

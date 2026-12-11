@@ -2512,7 +2512,7 @@
       if (c.evidence && c.evidence.perHop) {
         for (var j = 0; j < c.evidence.perHop.length; j++) {
           var h = c.evidence.perHop[j];
-          html += '<div>Hop ' + (j+1) + ': ' + h.prefix + ' (×' + h.candidatesConsidered + ') w=' + h.edgeWeight.toFixed(2);
+          html += '<div>Hop ' + (j+1) + ': ' + h.prefix + ' (×' + h.candidatesConsidered + ')' + (h.edgeWeight == null ? '' : ' w=' + h.edgeWeight.toFixed(2));
           if (h.alternatives && h.alternatives.length > 0) {
             html += ' <span style="color:var(--text-muted);">[+' + h.alternatives.length + ' alt]</span>';
           }
