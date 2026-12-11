@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Every way a transmission enters the store credits it to the relay its path
@@ -106,6 +108,39 @@ func TestSharedPrefixCreditsNoRelay(t *testing.T) {
 		}
 		if n := len(s.byNode[pk]); n != 0 {
 			t.Errorf("%s: %d packets, want 0", pk[:8], n)
+		}
+	}
+}
+
+// What credits a relay, and what does not although its prefix is in the path.
+func TestRelayLoaderCreditsCertainRelaysOnly(t *testing.T) {
+	pk := "a1b2c3" + strings.Repeat("0", 58)
+	pm := buildPrefixMap([]nodeInfo{{PublicKey: pk, Role: "repeater"}})
+	pm.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 2}
+	pm.retired = map[string]struct{}{"a1b2": {}}
+	const ok = `{"type":"GRP_TXT"}`
+	for _, tc := range []struct {
+		name, hop      string
+		route, payload int
+		decoded        string
+		want           int
+	}{
+		{"certain", "A1B2C3", RouteFlood, 5, ok, 1},
+		{"scoped flood", "A1B2C3", RouteTransportFlood, 5, ok, 1},
+		{"too short for pathTrust", "A1", RouteFlood, 5, ok, 0},
+		{"retired namesake", "A1B2", RouteFlood, 5, ok, 0},
+		{"direct route", "A1B2C3", RouteDirect, 5, ok, 0},
+		{"TRACE", "A1B2C3", RouteFlood, PayloadTRACE, ok, 0},
+		{"decode failure", "A1B2C3", RouteFlood, 5, `{"type":"UNKNOWN","error":"too short"}`, 0},
+		{"bad signature", "A1B2C3", RouteFlood, PayloadADVERT, `{"type":"ADVERT","signatureValid":false}`, 0},
+		{"own advert", "A1B2C3", RouteFlood, PayloadADVERT, `{"type":"ADVERT","pubKey":"` + pk + `"}`, 0},
+	} {
+		tx := &StoreTx{RouteType: &tc.route, PayloadType: &tc.payload, DecodedJSON: tc.decoded}
+		if got := newRelayLoader(pm).relays(`["`+tc.hop+`"]`, tx); len(got) != tc.want {
+			t.Errorf("%s: credited %v, want %d", tc.name, got, tc.want)
+		}
+		if got := transmittingRelays(tx, resolvePathForObs(`["`+tc.hop+`"]`, tx, pm)); len(got) != tc.want {
+			t.Errorf("%s, live: credited %v, want %d", tc.name, got, tc.want)
 		}
 	}
 }

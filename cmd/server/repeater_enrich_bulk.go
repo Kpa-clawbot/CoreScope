@@ -49,8 +49,9 @@ func (s *PacketStore) GetRepeaterRelayInfoMap(windowHours float64) map[string]Re
 	return cached
 }
 
-// maxHopHexLen is the longest raw hop key of byPathHop: hop hashes are 1 to 3
-// bytes. Longer keys are the pubkeys of certain relays.
+// maxHopHexLen is the longest raw hop key of a flood path in byPathHop: hop
+// hashes are 1 to 3 bytes. Longer keys are the pubkeys of certain relays, or
+// the 4- and 8-byte hops of a TRACE, which no reader looks up.
 const maxHopHexLen = 6
 
 // snapshotRelayIndexLocked copies the buckets of byPathHop that name a relay

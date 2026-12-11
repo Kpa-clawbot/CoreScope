@@ -1049,7 +1049,7 @@ func (s *PacketStore) Load() error {
 	s.mergeAdvertEvidence(masks)
 
 	// Post-load: pick best observation (longest path) for each transmission,
-	// then re-index so relay hops from resolved_path land in byNode.
+	// then re-index byNode.
 	// indexByNode was called earlier (on StoreTx creation) before observations
 	// were appended, so tx.ResolvedPath was nil at that point — call it again
 	// now that pickBestObservation has propagated the best path.
@@ -1810,7 +1810,7 @@ func skipPlainJSONString(s string, i int) (int, bool) {
 }
 
 // indexResolvedPathHops indexes a transmission under every relay-hop pubkey
-// extracted from an observation's resolved_path, and refreshes the dependent
+// of an observation (relayLoader, transmittingRelays), and refreshes the dependent
 // resolved-pubkey + path-hop indexes. This is the single point of truth for
 // the "feed decode-window consumers for resolved-path pubkeys" contract that
 // must hold across every code path that materializes a transmission into the
@@ -2911,8 +2911,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 	}
 
 	// NOTE: The SQL query intentionally does NOT select resolved_path from the DB.
-	// New ingests always resolve fresh using the current prefix map (resolvePathForObs).
-	// On restart, Load() handles reading persisted resolved_path values. (review item #7)
+	// Paths are resolved with the current prefix map (resolvePathForObs), as the
+	// loaders do (relayLoader). (review item #7)
 	var querySQL string
 	obsRHCol := ""
 	if s.db.hasObsRawHex {
@@ -9364,8 +9364,8 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	coveredHours := now.Sub(coveredFrom).Hours()
 
 	// Activity timeline (hourly buckets). Certain counts the packets that
-	// can only be this node (#2260); the rest were attributed to it through
-	// a hop prefix it shares, and may be another node's.
+	// this node certainly transmitted (#2260); the rest are linked to it
+	// without that proof, such as packets addressed to it.
 	timelineBuckets := map[string]int{}
 	certainBuckets := map[string]int{}
 	for _, p := range packets {
