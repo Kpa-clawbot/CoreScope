@@ -516,6 +516,9 @@ func TestUnknownAreaKeyIsTheUnfilteredRequest(t *testing.T) {
 	for _, path := range []string{"rf", "topology", "channels", "distance", "hash-collisions"} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/"+path+"?area=nope", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s?area=nope: status %d, the cache check below would prove nothing", path, w.Code)
+		}
 	}
 	srv.store.cacheMu.Lock()
 	defer srv.store.cacheMu.Unlock()
