@@ -4451,9 +4451,10 @@ func (s *PacketStore) newPathScope(region string, window TimeWindow) pathScope {
 
 // receivedPath is the path of one transmission as one observer received it.
 type receivedPath struct {
-	hops      []string
-	observer  string
-	snr, rssi *float64
+	hops       []string
+	observerID string
+	observer   string // name
+	snr, rssi  *float64
 }
 
 // path returns the path tx counts with: the longest one received within the
@@ -4469,7 +4470,7 @@ func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 		return p, false
 	}
 	if sc.regionObs == nil {
-		return receivedPath{txGetParsedPath(tx), tx.ObserverName, tx.SNR, tx.RSSI}, true
+		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI}, true
 	}
 	var best *StoreObs
 	bestLen := 0
@@ -4484,7 +4485,7 @@ func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 	if best == nil {
 		return p, false
 	}
-	p = receivedPath{observer: best.ObserverName, snr: best.SNR, rssi: best.RSSI}
+	p = receivedPath{observerID: best.ObserverID, observer: best.ObserverName, snr: best.SNR, rssi: best.RSSI}
 	if best.PathJSON == tx.PathJSON {
 		p.hops = txGetParsedPath(tx)
 	} else {
@@ -7386,10 +7387,7 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
 	}
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
-	}
+	sc := s.newPathScope(region, window)
 	// Use DB 7-day active node count (matches /api/stats totalNodes). Only
 	// that count: GetStats also scans transmissions and observations.
 	uniqueNodes := 0
@@ -7403,27 +7401,6 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	defer s.mu.RUnlock()
 
 	_, pm := s.getCachedNodesAndPM()
-
-	// Materialize the window+region filtered tx slice once.
-	filteredTxs := make([]*StoreTx, 0, len(s.packets))
-	for _, tx := range s.packets {
-		if !window.Includes(tx.FirstSeen) {
-			continue
-		}
-		if regionObs != nil {
-			match := false
-			for _, obs := range tx.Observations {
-				if regionObs[obs.ObserverID] {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-		}
-		filteredTxs = append(filteredTxs, tx)
-	}
 
 	// Only a certain hop names a node (certainHopNode), and only a flood
 	// path lists relays that transmitted (PathHopsTransmitted): a direct
@@ -7451,15 +7428,12 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	perObserverPK := map[string]map[string]*reachTally{} // observer_id -> lower pubkey -> tally
 	nodes := make([]*nodeInfo, 0, 16)
 
-	for _, tx := range filteredTxs {
-		if tx.RouteType == nil || tx.PayloadType == nil ||
-			!packetpath.PathHopsTransmitted(*tx.RouteType, byte(*tx.PayloadType)) {
+	for _, tx := range s.packets {
+		p, ok := sc.path(tx)
+		if !ok || len(p.hops) == 0 {
 			continue
 		}
-		hops := txGetParsedPath(tx)
-		if len(hops) == 0 {
-			continue
-		}
+		hops := p.hops
 		nodes = nodes[:0]
 		certain := true
 		from := advertOriginator(tx)
@@ -7499,9 +7473,9 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 			continue
 		}
 
-		obsID := tx.ObserverID
+		obsID := p.observerID
 		if obsID != "" {
-			observerMap[obsID] = tx.ObserverName
+			observerMap[obsID] = p.observer
 		}
 		reach := perObserverPK[obsID]
 		if reach == nil {
