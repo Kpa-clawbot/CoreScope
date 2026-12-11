@@ -418,7 +418,7 @@
           // hop is below the configured minimum hash bytes for mapping.
           if (g.belowTrust) {
             var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 2;
-            hopsHtml += ' <span class="text-muted" style="font-size:0.85em" title="One or more hops in this path have a shorter prefix than the configured ' + _tt + '-byte trust threshold. These observations count as speculative — raise pathTrust.minHashBytesForMapping in config.json for stricter evidence.">(speculative, <' + _tt + '-byte hops)</span>';
+            hopsHtml += ' <span class="text-muted" style="font-size:0.85em" title="One or more hops in this path have a shorter prefix than the configured ' + _tt + '-byte trust threshold. These observations count as speculative: a short prefix can belong to a relay that never advertised. Setting pathTrust.minHashBytesForMapping to 1 in config.json counts them.">(speculative, <' + _tt + '-byte hops)</span>';
           }
         }
         return '<li class="mc-rt-path-row" data-path-key="' + escapeHtml(g.key) + '" data-raw-hops="' + escapeHtml(JSON.stringify(g.rawHops)) + '" data-obs-count="' + g.count + '" tabindex="0" role="button" aria-label="Isolate path with ' + hopsCount + ' hops, seen by ' + g.count + ' of ' + totalObservers + ' observers">' +
