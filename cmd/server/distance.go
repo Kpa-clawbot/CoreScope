@@ -19,10 +19,14 @@ const (
 	// A link longer than farLinkKm needs better evidence than a unique prefix:
 	// a relay that never advertised here can share a 1- or 2-byte prefix with a
 	// known one far away. It counts when a packet with provenHopHexLen prefixes
-	// took it, or when one end is the sender of a signed advert. A path over a
-	// far link without that evidence is left out as a whole.
+	// took it. A path over a far link without that evidence is left out as a
+	// whole: one of its nodes is probably another one. That holds for the first
+	// hop of an advert too, whose signature proves the sender only.
 	farLinkKm       = 100.0
 	provenHopHexLen = 6
+
+	// distanceBatch is the number of packets read under one hold of s.mu.
+	distanceBatch = 2000
 )
 
 type cachedDistance struct {
@@ -107,6 +111,9 @@ func (d *distanceTally) link(from, to uint16) *distLink {
 // reports false, and counts nothing, when the path depends on a far link that
 // is not proven so far; final says that no more evidence will follow.
 func (d *distanceTally) add(tx *StoreTx, hops []string, final bool) bool {
+	if len(hops) == 0 {
+		return true
+	}
 	from := advertOriginator(tx)
 	var sender *nodeInfo
 	if from != "" {
@@ -114,13 +121,11 @@ func (d *distanceTally) add(tx *StoreTx, hops []string, final bool) bool {
 			sender = nil
 		}
 	}
-	chain := d.buf[:0]
-	defer func() { d.buf = chain }()
-	if len(hops) == 0 || (len(hops) == 1 && sender == nil) {
+	if len(hops) == 1 && sender == nil {
 		return true // no link in it
 	}
-	route, ok := d.nodes.route(chain, hops, from)
-	if chain = route; !ok {
+	chain, ok := d.nodes.route(d.buf[:0], hops, from)
+	if d.buf = chain; !ok {
 		d.uncertain++
 		return true
 	}
@@ -139,9 +144,7 @@ func (d *distanceTally) add(tx *StoreTx, hops []string, final bool) bool {
 		if l == nil {
 			continue
 		}
-		if proven || (i == 0 && sender != nil) {
-			l.proven = true
-		}
+		l.proven = l.proven || proven
 		doubtful = doubtful || (l.km > farLinkKm && !l.proven)
 	}
 	if doubtful {
@@ -365,21 +368,39 @@ func (s *PacketStore) computeAnalyticsDistance(region, area string) *DistanceAna
 		areaNodes = s.resolveAreaNodes(area)
 	}
 	d := newDistanceTally(s.getCachedNodesAndPM())
+	if region != "" && len(sc.regionObs) == 0 {
+		return d.response() // nobody there received anything
+	}
+
+	s.mu.RLock()
+	packets := slices.Clone(s.packets) // eviction shifts s.packets in place
+	s.mu.RUnlock()
+
+	// s.mu is let go between batches, so ingest never waits for a whole scan
+	// (#1239).
+	scan := func(txs []*StoreTx, visit func(*StoreTx, []string)) {
+		for batch := range slices.Chunk(txs, distanceBatch) {
+			s.mu.RLock()
+			for _, tx := range batch {
+				if areaNodes != nil && !areaNodes[advertOriginator(tx)] {
+					continue
+				}
+				if p, ok := sc.path(tx); ok {
+					visit(tx, p.hops)
+				}
+			}
+			s.mu.RUnlock()
+		}
+	}
+	var pending []*StoreTx // paths over a far link, until the evidence is in
+	scan(packets, func(tx *StoreTx, hops []string) {
+		if !d.add(tx, hops, false) {
+			pending = append(pending, tx)
+		}
+	})
+	scan(pending, func(tx *StoreTx, hops []string) { d.add(tx, hops, true) })
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var pending []*StoreTx // paths over a far link, until the evidence is in
-	for _, tx := range s.packets {
-		if areaNodes != nil && !areaNodes[advertOriginator(tx)] {
-			continue
-		}
-		if p, ok := sc.path(tx); ok && !d.add(tx, p.hops, false) {
-			pending = append(pending, tx)
-		}
-	}
-	for _, tx := range pending {
-		p, _ := sc.path(tx)
-		d.add(tx, p.hops, true)
-	}
 	return d.response()
 }

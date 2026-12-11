@@ -1135,9 +1135,9 @@ func (s *PacketStore) Load() error {
 // The chunk is assumed to be older than the data already in the store, so
 // localPackets are prepended to s.packets.
 //
-// byPayloadType is updated here incrementally. byPathHop and
-// distHops are NOT updated here — the caller (loadBackgroundChunks) rebuilds
-// those once after all chunks are merged.
+// byPayloadType is updated here incrementally. byPathHop is NOT updated here:
+// the caller (loadBackgroundChunks) rebuilds it once after all chunks are
+// merged.
 
 // accumulateDedup appends pks to byTx[txID], deduplicating per-tx via the
 // parallel seenByTx set. Used by loadChunk to build the per-tx relay-hop
@@ -5302,7 +5302,6 @@ func (s *PacketStore) evictStaleInternal() int {
 	}
 	s.evictCertainHeard(oldestKept)
 
-	// Remove from distance indexes — filter out records referencing evicted txs
 	// Trim packets slice
 	n := copy(s.packets, s.packets[cutoffIdx:])
 	clear(s.packets[n:])

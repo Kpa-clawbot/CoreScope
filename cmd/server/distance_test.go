@@ -7,7 +7,10 @@ import (
 	"math/rand"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Distance measures links between nodes a packet certainly passed one after
@@ -94,18 +97,113 @@ func TestDistanceFarLinkNeedsProof(t *testing.T) {
 	}
 }
 
+// advertsFrom makes every stored packet's advert one of pubkey.
+func advertsFrom(pubkey string) string {
+	return `CREATE TRIGGER sender AFTER INSERT ON transmissions BEGIN
+		UPDATE transmissions SET decoded_json = '{"pubKey":"` + pubkey + `"}' WHERE id = NEW.id; END`
+}
+
 // The sender of an advert is the first node of its path.
 func TestDistanceStartsAtAdvertSender(t *testing.T) {
-	s := distStore(t, [][3]interface{}{{1, 4, `["99aa"]`}, {1, 4, `["99aa"]`}},
-		distNode("ee55667788990011aabbccdd", "PHONE", "Companion", 51.5),
-		`CREATE TRIGGER sender AFTER INSERT ON transmissions BEGIN
-			UPDATE transmissions SET decoded_json = '{"pubKey":"ee55667788990011aabbccdd"}' WHERE id = NEW.id; END`)
-	d := s.computeAnalyticsDistance("", "")
+	const phone = "ee55667788990011aabbccdd"
+	d := distStore(t, [][3]interface{}{{1, 4, `["99aa"]`}, {1, 4, `["99aa"]`}},
+		distNode(phone, "PHONE", "Companion", 50.5), advertsFrom(phone)).computeAnalyticsDistance("", "")
 	if got := linkNames(d); got != "PHONE-BETA x2" {
 		t.Errorf("links: %s, want PHONE-BETA x2", got)
 	}
 	if st := d.CatStats["C↔R"]; st.Count != 2 || d.CatStats["R↔R"].Count != 0 {
 		t.Errorf("C↔R %+v, R↔R %+v; want 2 and 0", st, d.CatStats["R↔R"])
+	}
+}
+
+// An advert proves who sent it, not which relay its first hop was.
+func TestDistanceFarLinkFromAdvertSenderNeedsProof(t *testing.T) {
+	const phone = "ee55667788990011aabbccdd" // 156 km from BETA
+	for path, want := range map[string]string{`["99aa"]`: "", `["99aabb"]`: "PHONE-BETA x1"} {
+		d := distStore(t, [][3]interface{}{{1, 4, path}},
+			distNode(phone, "PHONE", "Companion", 51.5), advertsFrom(phone)).computeAnalyticsDistance("", "")
+		uncertain := 0
+		if want == "" {
+			uncertain = 1
+		}
+		if got := linkNames(d); got != want || d.Summary.UncertainPaths != uncertain {
+			t.Errorf("%s: links %q, %d uncertain; want %q and %d", path, got, d.Summary.UncertainPaths, want, uncertain)
+		}
+	}
+}
+
+// A path that passes a node twice, or the sender of its own advert, names one
+// of them wrongly.
+func TestDistanceLeavesOutRevisits(t *testing.T) {
+	const aqua = "0735bc"
+	s := distStore(t, [][3]interface{}{{1, 2, `["0735","99aa","0735"]`}})
+	if d := s.computeAnalyticsDistance("", ""); d.Summary.TotalHops != 0 || d.Summary.UncertainPaths != 1 {
+		t.Errorf("node twice: %+v, want 0 hops, 1 uncertain", d.Summary)
+	}
+	var key string
+	nodes, _ := s.getCachedNodesAndPM()
+	for _, n := range nodes {
+		if strings.HasPrefix(n.PublicKey, aqua) {
+			key = n.PublicKey
+		}
+	}
+	d := distStore(t, [][3]interface{}{{1, 4, `["99aa","0735"]`}}, advertsFrom(key)).computeAnalyticsDistance("", "")
+	if d.Summary.TotalHops != 0 || d.Summary.UncertainPaths != 1 {
+		t.Errorf("own advert: %+v, want 0 hops, 1 uncertain", d.Summary)
+	}
+}
+
+// An area keeps the adverts sent from it.
+func TestDistanceAreaKeepsItsOwnAdverts(t *testing.T) {
+	const phone = "ee55667788990011aabbccdd"
+	s := distStore(t, [][3]interface{}{{1, 4, `["99aa"]`}, {1, 2, `["0735","99aa"]`}},
+		distNode(phone, "PHONE", "Companion", 50.5), advertsFrom(phone))
+	s.config = &Config{Areas: map[string]AreaEntry{"IN": {}, "OUT": {}}}
+	s.areaNodeCache = map[string]map[string]bool{"IN": {phone: true}, "OUT": {"cc33445566778899aabbccdd": true}}
+	s.areaNodeCacheTimes = map[string]time.Time{"IN": time.Now(), "OUT": time.Now()}
+	if got := linkNames(s.computeAnalyticsDistance("", "IN")); got != "PHONE-BETA x1" {
+		t.Errorf("IN: %s, want PHONE-BETA x1", got)
+	}
+	if got := linkNames(s.computeAnalyticsDistance("", "OUT")); got != "" {
+		t.Errorf("OUT: %s, want nothing", got)
+	}
+}
+
+// A request must not keep ingest waiting for its whole scan (#1239): s.mu is
+// let go between batches.
+func TestDistanceLetsWritersIn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing test")
+	}
+	s := routeBenchStore(40000) // 20 batches
+	start := time.Now()
+	s.computeAnalyticsDistance("", "")
+	scan := time.Since(start)
+
+	var stop atomic.Bool
+	var readers sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for !stop.Load() {
+				s.computeAnalyticsDistance("", "")
+			}
+		}()
+	}
+	time.Sleep(scan)
+	const writes = 100
+	start = time.Now()
+	for i := 0; i < writes; i++ {
+		s.mu.Lock()
+		s.mu.Unlock() //nolint:staticcheck // only the wait counts
+	}
+	wait := time.Since(start) / writes
+	stop.Store(true)
+	readers.Wait()
+	t.Logf("one scan takes %v, a writer waits %v on average", scan, wait)
+	if wait > scan/2 {
+		t.Errorf("a writer waits %v on average while a scan takes %v: s.mu is held for a whole scan", wait, scan)
 	}
 }
 

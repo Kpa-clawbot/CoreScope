@@ -66,7 +66,7 @@ Per-node analytics with sortable metrics across the fleet.
 
 ## Distance
 
-Distances between nodes that passed a packet on to each other, from their GPS coordinates. A link counts when the whole flood path is certain (see Route Patterns) and both ends have a position. A link over 100 km also needs a packet with 3-byte prefixes or an advert sent by one of the two: a relay that never advertised here can share a shorter prefix with a known one far away. Links over 300 km are left out as position errors. The page states how many paths are left out.
+Distances between nodes that passed a packet on to each other, from their GPS coordinates. A link counts when the whole flood path is certain (see Route Patterns) and both ends have a position. A link over 100 km also needs a packet with 3-byte prefixes: a relay that never advertised here can share a shorter prefix with a known one far away. With a region selected, that packet must be among the ones the region received. Links over 300 km are left out as position errors. The page states how many paths are left out.
 
 ## Neighbor Graph
 

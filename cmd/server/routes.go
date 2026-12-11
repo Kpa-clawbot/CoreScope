@@ -2498,9 +2498,18 @@ func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request)
 	area := r.URL.Query().Get("area")
 	if s.store != nil {
 		// A completed hot window remains usable if its later background fill
-		// fails.
+		// fails, part of one is not.
 		if s.store.backgroundLoadDone.Load() && s.store.backgroundLoadFailed.Load() && !s.store.LoadComplete() {
 			writeError(w, http.StatusInternalServerError, "Distance analytics unavailable: initial packet load failed")
+			return
+		}
+		// Nor is a part of the packets served during the startup load, whatever
+		// the filter (#1659).
+		s.store.analyticsRecomputerMu.RLock()
+		rc := s.store.recompDistance
+		s.store.analyticsRecomputerMu.RUnlock()
+		if rc != nil && rc.IsWarmingUp_1659() {
+			writeAnalyticsWarmup503(w)
 			return
 		}
 		data := s.store.GetAnalyticsDistance(region, area)

@@ -379,7 +379,7 @@ func TestAnalyticsRecomputers_FullDataRightAfterStartupLoad(t *testing.T) {
 		return w
 	}
 
-	for _, p := range []string{"/api/analytics/rf", "/api/analytics/topology", "/api/analytics/channels"} {
+	for _, p := range []string{"/api/analytics/rf", "/api/analytics/topology", "/api/analytics/channels", "/api/analytics/distance", "/api/analytics/distance?region=BRU"} {
 		if w := get(p); w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%s before full load: got %d, want 503", p, w.Code)
 		}

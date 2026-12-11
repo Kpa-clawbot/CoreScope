@@ -1,9 +1,7 @@
 // Issue #1008: background-deferred subpath + pathHop index builds.
 //
-// Pattern mirrors the distance index (#1011) — but where distance is
-// fully lazy (built on first request), these two indexes are kicked off
-// eagerly by Load() in a background goroutine so HTTP becomes ready
-// immediately while the indexes finish populating.
+// These two indexes are kicked off by Load() in a background goroutine so
+// HTTP becomes ready immediately while the indexes finish populating.
 //
 // Concurrency model:
 //

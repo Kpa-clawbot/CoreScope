@@ -2412,7 +2412,9 @@ Channel analytics.
 
 Hop distance analytics: the links between consecutive nodes in flood paths of
 which every hop names one known relay, where both ends have a position. The
-sender of an advert is the first node of its path.
+sender of an advert is the first node of its path. A link over 100 km counts
+only when a packet with 3-byte prefixes in the same selection took it. Answers
+`503` with `Retry-After` while the server loads its packets after a start.
 
 ### Query Parameters
 
@@ -2428,7 +2430,7 @@ sender of an advert is the first node of its path.
   "summary": {
     "totalHops":  number,
     "totalPaths": number,
-    "uncertainPaths": number,  // left out: an uncertain hop, or a link over 100 km that only 1- or 2-byte prefixes show
+    "uncertainPaths": number,  // left out: an uncertain hop, a node twice, or an unproven link over 100 km
     "avgDist":    number,      // km, 2 decimal places
     "maxDist":    number       // km
   },
@@ -2440,8 +2442,8 @@ sender of an advert is the first node of its path.
       "toPk":     string,
       "dist":     number,      // km
       "type":     string,      // "R↔R" | "C↔R" | "C↔C"
-      "obsCount": number,      // observations of this node pair
-      "hash":     string,
+      "obsCount": number,      // packets that took this link, either way
+      "hash":     string,      // one of them
       "timestamp": string (ISO)
     }
   ],
