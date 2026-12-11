@@ -80,7 +80,7 @@
     });
   }
   let lastHeard = localStorage.getItem('meshcore-nodes-last-heard') || '';
-  let statusFilter = localStorage.getItem('meshcore-nodes-status-filter') || 'all';
+  let statusFilter = window.savedStatusFilter('meshcore-nodes-status-filter');
   // #1845: "silent longer than N", the inverse of the Last Heard filter. Empty
   // means off. Ages come from getEffectiveHeardMs, whose last_heard includes
   // certain relays (#2260), so a repeater that forwards traffic is never
@@ -366,15 +366,15 @@
     const hasCertainRelay = Number.isFinite(certainMs);
     const certainAge = Date.now() - certainMs;
     let value = hasRelay
-      ? renderNodeTimestampHtml(n.last_relayed) + ' <span style="color:var(--text-muted);font-size:11px">attributed relay observation</span>'
-      : '<span style="color:var(--text-muted)">' + (hasCertainRelay ? 'no attributed non-advert relay' : 'never observed as relay hop') + '</span>';
+      ? renderNodeTimestampHtml(n.last_relayed)
+      : '<span style="color:var(--text-muted)">' + (hasCertainRelay ? 'no non-advert relay' : 'never observed as relay hop') + '</span>';
     if (hasCertainRelay && certainAge >= 0 && certainAge < HEALTH_THRESHOLDS.relayActiveMs) {
       value += ' <span data-certain-relay-active style="color:var(--status-green-text);font-size:11px">actively relaying</span>';
     }
     if (n.relay_count_1h != null || n.relay_count_24h != null) {
       value += ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${formatNodeCount(n.relay_count_1h)} relays/hr, ${formatNodeCount(n.relay_count_24h)} relays/24h)</span>`;
     }
-    return renderNodeMetric('Last Relayed', value, table, "Last time this node was attributed as a relay hop in a non-advert packet observed by the network. This includes 1-byte hops shared with other repeaters, so it does not decide Active/Stale: 'Last Heard' counts only packets that can be this node alone. The green actively relaying mark requires recent certain relay evidence, including forwarding another node's advert. No mark does not imply idle or offline.");
+    return renderNodeMetric('Last Relayed', value, table, "Last time this node relayed a packet other than an advert, and how many it relayed. Only flood packets whose path can only mean this node count: a hop that fits more than one node, or is shorter than the server's minimum, counts for none. So the numbers are a lower bound, and zero does not prove it is idle. The green mark also counts forwarded adverts.");
   }
 
   function renderNodePathLength(stats, table) {
@@ -404,7 +404,7 @@
     else if (s >= 0.1) { label = 'Marginal'; color = 'var(--status-orange)'; }
     else { label = 'Redundant'; color = 'var(--status-red)'; }
     const barWidth = Math.max(2, Math.round(s * 100));
-    const tooltip = "Fraction of all non-advert mesh traffic in the analyzer's memory that transited through this repeater as a relay hop. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score).";
+    const tooltip = "Share of the non-advert mesh traffic (flood packets) in the analyzer's memory that certainly went through this repeater. A hop that fits more than one node counts for none of them, so this is a lower bound. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score).";
     const attributes = (table ? 'id="row-usefulness-score" ' : '') + `data-usefulness-score="${s.toFixed(4)}" data-traffic-share-score="${s.toFixed(4)}"`;
     const value = `<span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:${color}"></span></span><span style="color:${color};font-weight:600">${pct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${label}</span>`;
     return renderNodeMetric('Traffic share <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span>', value, table, tooltip, attributes);
@@ -446,9 +446,6 @@
     if (status === 'active') {
       return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters typically advertise every 12-24h.' : '');
     }
-    if (status === 'uncertain') {
-      return 'Uncertain \u2014 nothing that can only be this ' + role + ' for over ' + threshold + '. Its hop prefix, shared with other repeaters, still appears in paths: that may be this node or another one.';
-    }
     if (role === 'companion') {
       return 'Stale \u2014 not heard for over ' + threshold + '. Companions only advertise when the user initiates \u2014 this may be normal.';
     }
@@ -480,18 +477,12 @@
     const status = getNodeStatus(n);
     const statusTooltip = getStatusTooltip(role, status);
     const statusLabel = status === 'active' ? '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> Active'
-      : status === 'uncertain' ? '<span style="color:var(--text-muted)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle"/></svg></span> Uncertain'
       : '<span style="color:var(--text-muted)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> Stale';
     const statusAge = lastHeardMs ? (Date.now() - lastHeardMs) : Infinity;
 
     let explanation = '';
     if (status === 'active') {
-      // #2260: no "Last relayed" here. last_relayed also counts 1-byte prefix
-      // matches of other repeaters; the certain relays are in last heard.
       explanation = 'Last heard ' + (lastHeardTime ? renderNodeTimestampHtml(lastHeardTime) : 'unknown');
-    } else if (status === 'uncertain') {
-      explanation = 'Last certainly heard ' + (lastHeardTime ? renderNodeTimestampHtml(lastHeardTime) : 'never') +
-        ' \u2014 its shared hop prefix was last in a path ' + renderNodeTimestampHtml(n.last_relayed) + ', possibly another node';
     } else {
       const ageDays = Math.floor(statusAge / 86400000);
       const ageHours = Math.floor(statusAge / 3600000);
@@ -1654,7 +1645,7 @@
         });
       }
       // Status filter (active/stale)
-      if (statusFilter === 'active' || statusFilter === 'stale' || statusFilter === 'uncertain') {
+      if (statusFilter !== 'all') {
         filtered = filtered.filter(n => getNodeStatus(n) === statusFilter); // #1598
       }
       // #1845: counts are taken BEFORE the silence filter is applied, so the
@@ -1756,7 +1747,6 @@
           <div class="filter-group" id="nodeStatusFilter">
             <button class="btn ${statusFilter==='all'?'active':''}" data-status="all">All</button>
             <button class="btn ${statusFilter==='active'?'active':''}" data-status="active">Active</button>
-            <button class="btn ${statusFilter==='uncertain'?'active':''}" data-status="uncertain" title="No packet that can only be this repeater within its window; only its shared hop prefix still appears in paths (#2260)">Uncertain</button>
             <button class="btn ${statusFilter==='stale'?'active':''}" data-status="stale">Stale</button>
           </div>
           <select id="nodeLastHeard" aria-label="Filter by last heard time">

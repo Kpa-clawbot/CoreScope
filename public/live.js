@@ -2585,14 +2585,13 @@
       const roleLabel = (ROLE_LABELS[n.role] || n.role || 'unknown').replace(/s$/, '');
       const hasLoc = n.lat != null && n.lon != null;
       // Both endpoints carry certain activity; use the newest without changing
-      // the cached node. Shared-prefix relay traffic alone remains uncertain.
+      // the cached node.
       const activityNode = Object.assign({}, n, { _lastHeard: stats.lastHeard });
       const heardMs = window.getEffectiveHeardMs(activityNode);
       const lastActivity = formatLiveTimestampHtml(heardMs);
       const health = getHealthStatus(n.role, heardMs);
-      const uncertain = getNodeStatus(activityNode) === 'uncertain';
-      const statusDot = uncertain ? 'text-muted' : health === 'healthy' ? 'health-green' : health === 'degraded' ? 'health-yellow' : 'health-red';
-      const statusLabel = uncertain ? 'Uncertain' : health === 'healthy' ? 'Online' : health === 'degraded' ? 'Degraded' : 'Offline';
+      const statusDot = health === 'healthy' ? 'health-green' : health === 'degraded' ? 'health-yellow' : 'health-red';
+      const statusLabel = health === 'healthy' ? 'Online' : health === 'degraded' ? 'Degraded' : 'Offline';
 
       let html = `
         <div style="padding:16px;">
@@ -3162,10 +3161,7 @@
       if (!n) continue;
       var lastSeen = n._liveSeen || (n.last_heard ? new Date(n.last_heard).getTime() : null) || (n.last_seen ? new Date(n.last_seen).getTime() : null);
       if (lastSeen == null) continue;
-      // #2260: 'uncertain' (only a shared hop prefix seen) dims like stale;
-      // it only occurs for repeaters and rooms, which are never removed.
       var status = window.getNodeStatus ? getNodeStatus(n) : 'active';
-      if (status === 'uncertain') status = 'stale';
       var isInfra = n.role === 'repeater' || n.role === 'room';
       var marker = nodeMarkers[key];
       if (status === 'stale') {
