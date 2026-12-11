@@ -87,6 +87,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
+	store.pathTrust = cfg.GetPathTrust()
 	defer store.Close()
 	log.Printf("SQLite opened: %s", cfg.DBPath)
 
@@ -724,8 +725,7 @@ func main() {
 	// #1784: the neighbor builder is the first real consumer of the
 	// path-trust threshold. Resolved once here so every tick shares the
 	// same operator-configured value.
-	neighborTrust := cfg.GetPathTrust()
-	stopNeighborBuilder := store.StartNeighborEdgesBuilder(NeighborEdgesBuilderInterval, &neighborTrust)
+	stopNeighborBuilder := store.StartNeighborEdgesBuilder(NeighborEdgesBuilderInterval, &store.pathTrust)
 	defer stopNeighborBuilder()
 	log.Printf("[neighbor-build] enabled (interval=%s)", NeighborEdgesBuilderInterval)
 

@@ -3,8 +3,13 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 func unmarshalResolvedPathLocal(s string) []*string {
@@ -103,7 +108,7 @@ func TestInsertTransmissionWritesResolvedPath(t *testing.T) {
 
 	// Seed nodes with unique 1-byte prefixes.
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -162,163 +167,165 @@ func deref(p *string) string {
 	return *p
 }
 
-// ─── #1560: context-aware resolution tests ─────────────────────────────────
-//
-// These exercise the post-fix behavior of resolveHopWithContext +
-// resolvePathWithContext. Until the green commit lands they MUST fail
-// on assertions (the stub falls back to naive `len==1` and returns nil
-// on every >1-candidate prefix), proving the gate is real.
+// ─── resolveCertainPath ───────────────────────────────────────────────────
 
-// build5NodeAmbiguousIndex returns a prefixIndex where 3 of 5 nodes
-// share the 1-byte prefix 0x5c. Pubkeys are the "fingerprints":
-//
-//	A = "5c000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-//	B = "5c000000000000000000000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-//	C = "5c000000000000000000000000000000cccccccccccccccccccccccccccccccc"
-//	D = "dd000000000000000000000000000000dddddddddddddddddddddddddddddddd"
-//	E = "ee000000000000000000000000000000eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-func build5NodeAmbiguousIndex() (idx prefixIndex, A, B, C, D, E string) {
-	A = "5c000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	B = "5c000000000000000000000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	C = "5c000000000000000000000000000000cccccccccccccccccccccccccccccccc"
-	D = "dd000000000000000000000000000000dddddddddddddddddddddddddddddddd"
-	E = "ee000000000000000000000000000000eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	idx = prefixIndex{
-		// 1-byte: 5c → A,B,C (collision); dd → D; ee → E
-		"5c": {A, B, C},
-		"dd": {D},
-		"ee": {E},
-		// full-key entries (so exact-match lookups still resolve)
-		A: {A}, B: {B}, C: {C}, D: {D}, E: {E},
-	}
-	return
-}
+const (
+	certainA = "5cab000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	certainB = "5cab00000000000000000000000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	certainD = "dd01000000000000000000000000000000dddddddddddddddddddddddddddddd"
+	certainE = "ee01000000000000000000000000000000eeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+)
 
-// TestResolveHopWithContext_OneByteCollision_AdjacencyResolves
-// asserts the dominant production case (#1560): three nodes share the
-// 1-byte prefix 0x5c, but NeighborGraph adjacency narrows to exactly
-// one. The naive resolver returns nil; the context-aware resolver
-// MUST return the right pubkey.
-func TestResolveHopWithContext_OneByteCollision_AdjacencyResolves(t *testing.T) {
-	idx, A, B, C, D, E := build5NodeAmbiguousIndex()
-	g := NewNeighborGraph()
-	// chain: A↔B, B↔C, C↔D, D↔E
-	g.AddEdge(A, B)
-	g.AddEdge(B, C)
-	g.AddEdge(C, D)
-	g.AddEdge(D, E)
-
-	// Anchored on A, the only 5c neighbor of A is B.
-	got := resolveHopWithContext("5c", A, g, idx, nil)
-	if got == nil {
-		t.Fatalf("anchor=A, hop=5c: want B (%s), got <nil>", B)
-	}
-	if *got != B {
-		t.Errorf("anchor=A, hop=5c: want %s, got %s", B, *got)
-	}
-
-	// Anchored on B, the only 5c neighbors of B are A and C — but A is
-	// the originator anchor in a path-walk; here we just assert that
-	// 2 surviving candidates → nil (cannot disambiguate further).
-	got = resolveHopWithContext("5c", B, g, idx, nil)
-	if got != nil {
-		t.Errorf("anchor=B, hop=5c: ambiguous (A and C both adjacent); want <nil>, got %s", *got)
+// certainIndex: A and B share the 2-byte prefix 5cab, D and E are unique.
+func certainIndex() prefixIndex {
+	return prefixIndex{
+		"5c": {certainA, certainB}, "5cab": {certainA, certainB},
+		"dd": {certainD}, "dd01": {certainD}, "dd0100": {certainD},
+		"ee": {certainE}, "ee01": {certainE},
 	}
 }
 
-// TestResolvePathWithContext_TwoHopChainAnchoredOnFromNode covers the
-// canonical 1-byte collision case end-to-end: path = [5c, 5c],
-// from_node = A → expect [B, C].
-func TestResolvePathWithContext_TwoHopChainAnchoredOnFromNode(t *testing.T) {
-	idx, A, B, C, _, _ := build5NodeAmbiguousIndex()
-	g := NewNeighborGraph()
-	g.AddEdge(A, B)
-	g.AddEdge(B, C)
-
-	got := resolvePathWithContext([]string{"5c", "5c"}, A, g, idx, false)
-	if len(got) != 2 {
-		t.Fatalf("len(got)=%d, want 2 (raw=%v)", len(got), got)
+func TestResolveCertainPath(t *testing.T) {
+	idx := certainIndex()
+	cases := []struct {
+		name    string
+		hops    []string
+		from    string
+		payload byte
+		trust   int
+		want    []string // "" = nil
+	}{
+		{"unique multibyte hops", []string{"dd01", "ee01"}, "", 2, 0, []string{certainD, certainE}},
+		{"upper-case wire hops", []string{"DD01", "EE01"}, "", 2, 0, []string{certainD, certainE}},
+		{"shared prefix is not guessed", []string{"dd01", "5cab"}, "", 2, 0, []string{certainD, ""}},
+		{"unique 1-byte prefix by default", []string{"dd", "ee"}, "", 2, 0, []string{certainD, certainE}},
+		{"shared 1-byte prefix", []string{"dd", "5c"}, "", 2, 0, []string{certainD, ""}},
+		{"1-byte prefix below a 2-byte threshold", []string{"dd", "ee"}, "", 2, 2, []string{"", ""}},
+		{"2-byte prefix at a 2-byte threshold", []string{"dd01", "ee01"}, "", 2, 2, []string{certainD, certainE}},
+		{"a flood hop cannot be the originator", []string{"dd01", "ee01"}, certainD, 2, 0, []string{"", certainE}},
+		{"a flood path visits a node once", []string{"dd01", "ee01", "dd01"}, "", 2, 0, []string{certainD, certainE, ""}},
+		{"TRACE may revisit", []string{"dd01", "ee01", "dd01"}, "", packetpath.PayloadTRACE, 0, []string{certainD, certainE, certainD}},
+		{"TRACE never names the adjacent hop twice", []string{"dd01", "dd0100"}, "", packetpath.PayloadTRACE, 0, []string{certainD, ""}},
+		{"unknown prefix", []string{"ffff"}, "", 2, 0, []string{""}},
 	}
-	if got[0] == nil || *got[0] != B {
-		t.Errorf("hop[0]: want %s, got %v", B, deref(got[0]))
-	}
-	if got[1] == nil || *got[1] != C {
-		t.Errorf("hop[1]: want %s, got %v", C, deref(got[1]))
-	}
-}
-
-// TestResolveHopWithContext_NoAdjacencyContext_ReturnsNil asserts the
-// negative gate: 3 nodes with shared prefix, no edges between them in
-// the graph, hop=[5c] with no usable anchor → nil. Guards against an
-// over-eager resolver that just picks the first candidate.
-func TestResolveHopWithContext_NoAdjacencyContext_ReturnsNil(t *testing.T) {
-	idx, _, _, _, _, _ := build5NodeAmbiguousIndex()
-	g := NewNeighborGraph() // empty: no edges
-	got := resolveHopWithContext("5c", "", g, idx, nil)
-	if got != nil {
-		t.Errorf("no anchor + empty graph: want <nil>, got %s", *got)
-	}
-
-	// With an anchor that's not adjacent to any candidate, also nil.
-	got = resolveHopWithContext("5c", "deadbeefdeadbeef", g, idx, nil)
-	if got != nil {
-		t.Errorf("non-adjacent anchor: want <nil>, got %s", *got)
-	}
-}
-
-// TestResolvePathWithContext_AdvertAnchoring asserts ADVERT-style
-// anchoring: from_pubkey is the originator, hop[0] is one of its
-// 1-byte-prefix neighbors → resolved.
-func TestResolvePathWithContext_AdvertAnchoring(t *testing.T) {
-	idx, A, B, _, _, _ := build5NodeAmbiguousIndex()
-	g := NewNeighborGraph()
-	g.AddEdge(A, B) // only B is adjacent to A among the 5c candidates
-
-	got := resolvePathWithContext([]string{"5c"}, A, g, idx, false)
-	if len(got) != 1 {
-		t.Fatalf("len(got)=%d, want 1", len(got))
-	}
-	if got[0] == nil || *got[0] != B {
-		t.Errorf("ADVERT anchored on A, hop=5c: want %s, got %v", B, deref(got[0]))
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := resolveCertainPath(c.hops, c.from, idx, &packetpath.TrustConfig{MinHashBytesForMapping: c.trust}, c.payload)
+			if len(got) != len(c.want) {
+				t.Fatalf("len = %d, want %d", len(got), len(c.want))
+			}
+			for i, w := range c.want {
+				g := ""
+				if got[i] != nil {
+					g = *got[i]
+				}
+				if g != w {
+					t.Errorf("hop[%d] = %q, want %q", i, g, w)
+				}
+			}
+		})
 	}
 }
 
-// TestResolvePathWithContext_RegressionMultiByteStillWorks asserts no
-// regression in the 2/3/4-byte prefix path that PR #1548 already
-// handled — unique prefixes resolve regardless of graph context.
-func TestResolvePathWithContext_RegressionMultiByteStillWorks(t *testing.T) {
-	idx, _, _, _, D, E := build5NodeAmbiguousIndex()
-	// dd and ee are unique 1-byte prefixes — naive path still works.
-	got := resolvePathWithContext([]string{"dd", "ee"}, "", nil, idx, false)
-	if len(got) != 2 {
-		t.Fatalf("len(got)=%d, want 2", len(got))
+// certainHopFixture is test-fixtures/certain-hops.json.
+type certainHopFixture struct {
+	Nodes     []struct{ Pubkey, Role string }
+	Listeners []string
+	Retired   []struct {
+		Pubkey, Role string
+		Days         int
 	}
-	if got[0] == nil || *got[0] != D {
-		t.Errorf("hop[0] dd: want %s, got %v", D, deref(got[0]))
-	}
-	if got[1] == nil || *got[1] != E {
-		t.Errorf("hop[1] ee: want %s, got %v", E, deref(got[1]))
+	Hops []struct {
+		Hop, Names, Why string
+		MinBytes        int
 	}
 }
 
-// TestResolvePathWithContext_AllNilContractPreserved asserts the
-// all-nil → empty-string clobber-guard contract from PR #1548 still
-// holds: an unresolvable path through the context resolver, when fed
-// to marshalResolvedPath, MUST yield "" (so nilIfEmpty → SQL NULL
-// → COALESCE preserves existing).
-func TestResolvePathWithContext_AllNilContractPreserved(t *testing.T) {
-	// Empty index → every hop nil.
-	got := resolvePathWithContext([]string{"5c", "dd"}, "", nil, prefixIndex{}, false)
-	if len(got) != 2 {
-		t.Fatalf("len(got)=%d, want 2", len(got))
+// loadCertainHopFixture reads the fixture and writes its rows through exec.
+func loadCertainHopFixture(t *testing.T, exec func(query string, args ...any)) certainHopFixture {
+	t.Helper()
+	raw, err := os.ReadFile("../../test-fixtures/certain-hops.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i, p := range got {
-		if p != nil {
-			t.Errorf("hop[%d]: want <nil>, got %s", i, *p)
+	var f certainHopFixture
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range f.Nodes {
+		exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, 'n', ?)`, n.Pubkey, n.Role)
+	}
+	for _, id := range f.Listeners {
+		exec(`INSERT INTO observers (id, name, can_relay) VALUES (?, 'l', 0)`, id)
+	}
+	for _, n := range f.Retired {
+		exec(`INSERT INTO inactive_nodes (public_key, name, role, last_seen) VALUES (?, 'r', ?, ?)`,
+			n.Pubkey, n.Role, time.Now().UTC().AddDate(0, 0, -n.Days).Format(time.RFC3339))
+	}
+	return f
+}
+
+// The index names the nodes the server names: cmd/server runs the same
+// fixture against certainHopNode (TestCertainHopFixture).
+func TestBuildPrefixIndexFollowsServerRule(t *testing.T) {
+	store := newTestStore(t)
+	f := loadCertainHopFixture(t, func(q string, args ...any) {
+		if _, err := store.db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	idx, err := buildPrefixIndex(store.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range f.Hops {
+		got, _ := resolvePrefix(idx, h.Hop, &packetpath.TrustConfig{MinHashBytesForMapping: h.MinBytes})
+		if want := strings.ToLower(h.Names); got != want {
+			t.Errorf("hop %s names %q, want %q: %s", h.Hop, got, want, h.Why)
 		}
 	}
-	if s := marshalResolvedPath(got); s != "" {
-		t.Errorf("all-nil marshal: want \"\", got %q (clobber-guard regression)", s)
+}
+
+// The operator's threshold reaches the stored value: at 2 bytes a unique
+// 1-byte hop is stored as NULL.
+func TestInsertTransmissionResolvedPathFollowsPathTrust(t *testing.T) {
+	for minBytes, want := range map[int]string{0: `["` + certainD + `"]`, 2: ""} {
+		store := newTestStore(t)
+		store.pathTrust = packetpath.TrustConfig{MinHashBytesForMapping: minBytes}
+		seedRelayNode(t, store, certainD, "Fixture relay", "2026-07-01T00:00:00Z")
+		if err := store.RefreshPrefixIndex(); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpsertObserver("fixture-observer", "Fixture observer", "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.InsertTransmission(&PacketData{
+			Hash: "path-trust", RouteType: 1, PayloadType: 3, RawHex: "0d01dd11223344",
+			PathJSON: `["dd"]`, ObserverID: "fixture-observer", Timestamp: "2026-07-10T12:00:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := store.db.QueryRow(`SELECT COALESCE(resolved_path, '') FROM observations`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("threshold %d: resolved_path = %q, want %q", minBytes, got, want)
+		}
+	}
+}
+
+// An unresolvable path marshals to "" so the UPSERT keeps an existing
+// resolved_path (PR #1548).
+func TestResolveCertainPathAllNilMarshalsEmpty(t *testing.T) {
+	if s := marshalResolvedPath(resolveCertainPath([]string{"5cab", "ff"}, "", certainIndex(), nil, 2)); s != "" {
+		t.Errorf("all-nil path marshalled to %q, want empty", s)
+	}
+	if got := resolveCertainPath(nil, "", certainIndex(), nil, 2); got != nil {
+		t.Errorf("no hops: got %v, want nil", got)
+	}
+	if got := resolveCertainPath([]string{"dd01"}, "", nil, nil, 2); len(got) != 1 || got[0] != nil {
+		t.Errorf("no index: got %v, want one nil hop", got)
 	}
 }
 
@@ -363,8 +370,8 @@ func TestMarshalResolvedPathAllNilReturnsEmpty(t *testing.T) {
 //
 // Setup: insert a transmission whose first ingest resolves cleanly to
 // a known pubkey. Then re-ingest the SAME transmission after the
-// prefix index has been cleared (simulating an empty NeighborGraph /
-// all-nil resolution path) and assert the previously stored
+// prefix index has been cleared (simulating an all-nil
+// resolution path) and assert the previously stored
 // resolved_path is PRESERVED (NOT overwritten to "[null]" or NULL).
 //
 // Pre-fix behavior: marshalResolvedPath emitted "[null]", nilIfEmpty
@@ -381,7 +388,7 @@ func TestInsertTransmissionDoesNotClobberResolvedPathOnAllNil(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {

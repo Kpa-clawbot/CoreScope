@@ -876,7 +876,7 @@ the observer.
   packet's longest path, so a relay on a shorter branch of the flood counts too.
 - A packet is attributed when the node's path prefix sits at exactly one index
   across its observations, and either no other relay-capable node shares that
-  prefix, or the hop resolves to the node under the ingestor's strict rule
+  prefix, or the hop resolves to the node under a strict neighbor rule
   (every earlier hop identified without a tiebreak, and exactly one candidate
   is a `neighbor_edges` neighbor of the previous hop, or of the originator for
   an advert) in at least one observation and to another node in none. The
