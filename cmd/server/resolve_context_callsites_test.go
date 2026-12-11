@@ -19,7 +19,7 @@ import (
 // name, or refactor that renames the method) the count will drop below the
 // floor and the test will fail loudly instead of silently passing with
 // zero offenders. Bump this if legitimate call sites are added/removed.
-const minPMResolveWithContextCallSites = 3
+const minPMResolveWithContextCallSites = 2
 
 // nilContextOffender describes a `pm.resolveWithContext(x, nil, ...)` call
 // site found in production code. file is the source filename, line the 1-based

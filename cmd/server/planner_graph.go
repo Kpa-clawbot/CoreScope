@@ -229,14 +229,14 @@ func observedPlannerEdges(nodes []plannerNode, edges []NeighborEdge, now time.Ti
 // hop prefixes, which collide ~8-way across a mesh (CountsByMode doc in
 // neighbor_graph.go). 2- and 3-byte sightings are evidence. An edge with no
 // per-mode tally or only the legacy bucket 0 (persisted snapshot counts)
-// is accepted when it is resolved or was never ambiguous. Legacy counts
+// is accepted when it is not ambiguous. Legacy counts
 // mixed with 1-byte sightings and nothing longer are not "legacy-only", so
 // that edge is rejected.
 func plannerEdgeEvidenceOK(e *NeighborEdge) bool {
 	if e.CountsByMode[2]+e.CountsByMode[3] > 0 {
 		return true
 	}
-	return e.CountsByMode[1] <= 0 && (e.Resolved || !e.Ambiguous)
+	return e.CountsByMode[1] <= 0 && !e.Ambiguous
 }
 
 // backboneGraph is an undirected graph over the active plannerNode indices

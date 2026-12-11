@@ -34,15 +34,10 @@ type DebugEdge struct {
 	Observers        []string `json:"observers"`
 	Ambiguous        bool     `json:"ambiguous"`
 	Unresolved       bool     `json:"unresolved,omitempty"`
-	Resolved         bool     `json:"resolved,omitempty"`
 }
 
 type DebugResolution struct {
 	Prefix           string           `json:"prefix"`
-	Chosen           string           `json:"chosen,omitempty"`
-	ChosenName       string           `json:"chosenName,omitempty"`
-	ChosenScore      int              `json:"chosenScore"`
-	ChosenJaccard    float64          `json:"chosenJaccard"`
 	Confidence       string           `json:"confidence"`
 	Candidates       []DebugCandidate `json:"candidates"`
 	Ratio            float64          `json:"ratio"`
@@ -126,7 +121,6 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 			Score:            math.Round(score*1000) / 1000,
 			Observers:        observerList(e.Observers),
 			Ambiguous:        e.Ambiguous,
-			Resolved:         e.Resolved,
 		}
 
 		if e.SNRCount > 0 {
@@ -167,7 +161,7 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build resolutions from the graph's disambiguation history
+	// List the candidates of the ambiguous edges
 	resolutions := s.buildResolutions(graph, nodeMap, prefixFilter, nodeFilter)
 
 	// Cold-start coverage: % of 1-byte prefixes with ≥3 observations
@@ -221,9 +215,9 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-// buildResolutions generates per-prefix resolution decision logs.
-// It uses resolveWithContext (M4) to show the actual 4-tier fallback path
-// (affinity → geo → GPS → observation_count_fallback) for each prefix resolution.
+// buildResolutions lists the candidates of every ambiguous edge, the overlap
+// of their neighbours with those of the known end, and which tier of
+// resolveWithContext would pick one. The graph itself picks none.
 func (s *Server) buildResolutions(graph *NeighborGraph, nodeMap map[string]nodeInfo, prefixFilter, nodeFilter string) []DebugResolution {
 	graph.mu.RLock()
 	defer graph.mu.RUnlock()
@@ -253,11 +247,7 @@ func (s *Server) buildResolutions(graph *NeighborGraph, nodeMap map[string]nodeI
 	var resolutions []DebugResolution
 
 	for _, e := range graph.edges {
-		// Show resolution info for both resolved (auto-resolved) and ambiguous edges
-		if !e.Resolved && !e.Ambiguous {
-			continue
-		}
-		if len(e.Candidates) < 2 && !e.Resolved {
+		if !e.Ambiguous || len(e.Candidates) < 2 {
 			continue
 		}
 
@@ -271,36 +261,13 @@ func (s *Server) buildResolutions(graph *NeighborGraph, nodeMap map[string]nodeI
 		}
 
 		if nodeFilter != "" && !strings.EqualFold(knownNode, nodeFilter) {
-			// Check if the resolved node matches
-			if e.Resolved && !strings.EqualFold(e.NodeB, nodeFilter) && !strings.EqualFold(e.NodeA, nodeFilter) {
-				continue
-			}
+			continue
 		}
 
 		knownNeighbors := resolvedNeighbors[knownNode]
 
 		var candidates []DebugCandidate
-		candList := e.Candidates
-		// For resolved edges, add the resolved node as a candidate too
-		if e.Resolved {
-			resolvedPK := e.NodeB
-			if strings.EqualFold(e.NodeB, knownNode) {
-				resolvedPK = e.NodeA
-			}
-			// Include resolved + original candidates
-			found := false
-			for _, c := range candList {
-				if strings.EqualFold(c, resolvedPK) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				candList = append([]string{resolvedPK}, candList...)
-			}
-		}
-
-		for _, cpk := range candList {
+		for _, cpk := range e.Candidates {
 			candNeighbors := resolvedNeighbors[cpk]
 			j := jaccardSimilarity(knownNeighbors, candNeighbors)
 			dc := DebugCandidate{
@@ -341,29 +308,12 @@ func (s *Server) buildResolutions(graph *NeighborGraph, nodeMap map[string]nodeI
 			tier = tierUsed
 		}
 
-		if e.Resolved && len(candidates) > 0 {
-			dr.Chosen = candidates[0].Pubkey
-			dr.ChosenName = candidates[0].Name
-			dr.ChosenScore = candidates[0].Score
-			dr.ChosenJaccard = candidates[0].Jaccard
-			dr.Confidence = "HIGH"
-			dr.Method = "auto-resolved"
-			dr.Tier = tier
-			if len(candidates) > 1 && candidates[1].Jaccard > 0 {
+		dr.Confidence = "AMBIGUOUS"
+		dr.Method = "ambiguous"
+		dr.Tier = tier
+		if len(candidates) >= 2 {
+			if candidates[1].Jaccard > 0 {
 				dr.Ratio = math.Round(candidates[0].Jaccard/candidates[1].Jaccard*10) / 10
-			} else if candidates[0].Jaccard > 0 {
-				dr.Ratio = 999.0 // effectively infinite — JSON doesn't support Infinity
-			}
-		} else {
-			dr.Confidence = "AMBIGUOUS"
-			dr.Method = "ambiguous"
-			dr.Tier = tier
-			if len(candidates) >= 2 {
-				dr.ChosenScore = candidates[0].Score
-				dr.ChosenJaccard = candidates[0].Jaccard
-				if candidates[1].Jaccard > 0 {
-					dr.Ratio = math.Round(candidates[0].Jaccard/candidates[1].Jaccard*10) / 10
-				}
 			}
 		}
 		dr.Candidates = candidates

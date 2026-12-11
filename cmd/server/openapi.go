@@ -223,9 +223,9 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "days", Description: "Lookback window in days (default 7, clamped 1-365)", Type: "integer"},
 			}},
-		"GET /api/nodes/{pubkey}/reach": {Summary: "Get observed node reach", Description: "Directional links and direct observers for a 64-character hex public key. The observation scan is capped at 200,000 matching receptions and excludes TX reports. Neighbor degree and rank use all-time edges. Returns 400 for a malformed key, 404 for an unknown or hidden node, 429 with Retry-After when a cold report must be retried, or 500 when report computation fails.", Tag: "nodes",
+		"GET /api/nodes/{pubkey}/reach": {Summary: "Get observed node reach", Description: "Directional links and direct observers for a 64-character hex public key. The observation scan is capped at 200,000 matching receptions and excludes TX reports. Hops count when they certainly name one relay (pathTrust applies). Neighbor degree and rank use all-time edges. Returns 400 for a malformed key, 404 for an unknown or hidden node, 429 with Retry-After when a cold report must be retried, or 500 when report computation fails.", Tag: "nodes",
 			QueryParams: []paramMeta{{Name: "days", Type: "integer", Description: "Lookback in days. Missing or non-integer values use 7. Parsed integers are clamped to 1–30."}}, Response: schemaRef("NodeReachResponse")},
-		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
+		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys: no candidate is picked. An edge over 100 km counts only with a 3-byte path hash or a direct reception.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
 
 		"GET /api/nodes/clock-skew": {Summary: "Fleet clock-skew summaries", Description: "Returns an array of clock-skew summaries for nodes with available data, enriched with nodeName/nodeRole when known. Fleet rows omit samples, recentHashEvidence and calibrationSummary; use the single-node endpoint for that detail. Returns an empty array when no store or no clock-skew data is available.", Tag: "nodes", Response: schemaRef("FleetClockSkewResponse"),
 			QueryParams: []paramMeta{{Name: "area", Description: "Configured area key. Omit for the unfiltered fleet. Filtering applies only when the area resolves to a non-empty node set; unknown keys and empty results leave the fleet unfiltered.", Type: "string"}}},
@@ -273,7 +273,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/subpaths":        {Summary: "Subpath analysis", Description: "The most travelled runs of relays in flood paths whose hops are all certain. Takes region and window (or from/to).", Tag: "analytics"},
 		"GET /api/analytics/subpaths-bulk":   {Summary: "Bulk subpath analysis", Description: "Several length ranges of /api/analytics/subpaths in one scan: groups=min-max:limit,... Takes region and window (or from/to).", Tag: "analytics"},
 		"GET /api/analytics/subpath-detail":  {Summary: "Subpath detail", Description: "Statistics of one route (hops, comma-separated prefixes) over the paths /api/analytics/subpaths counts for the same region and window (or from/to).", Tag: "analytics"},
-		"GET /api/analytics/neighbor-graph":  {Summary: "Neighbor graph", Description: "Full neighbor affinity graph for visualization.", Tag: "analytics"},
+		"GET /api/analytics/neighbor-graph":  {Summary: "Neighbor graph", Description: "Full neighbor affinity graph for visualization. Edges that a shared path hash cannot name stay ambiguous. stats.unproven_far_edges counts the edges over 100 km left out because no 3-byte path hash or direct reception proves them.", Tag: "analytics"},
 		"GET /api/analytics/retransmissions": {Summary: "Retransmission pressure over time", Description: "Collision-pressure proxy (#1699): per time bucket, the average number of distinct repeaters in the union of all observed paths of each flood event (route types 0/1, TRACE excluded). A transmission's observations are split into flood events at gaps of more than 5 minutes; each event is bucketed by its first observation, and events before the store retention floor are left out. Hop prefixes are not resolved: a prefix counts once per event, so colliding 1-byte prefixes make this a lower bound. Only repeaters some observer heard are counted, so the value also follows observer coverage; each bucket carries its observer count.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "region", Description: "Comma-separated IATA codes; only observations from observers in the region are counted. A region with no known observers is not filtered", Type: "string"},
@@ -623,7 +623,7 @@ func componentSchemas() map[string]interface{} {
 			},
 		},
 		"NodeReachResponse": openAPISchema{
-			Type: "object", Required: []string{"node", "window", "reliable_tokens", "importance", "direct_observers", "links"},
+			Type: "object", Required: []string{"node", "window", "reliable_tokens", "importance", "direct_observers", "links", "far_links_left_out"},
 			Properties: map[string]openAPISchema{
 				"node": {
 					Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "first_seen"},
@@ -654,6 +654,7 @@ func componentSchemas() map[string]interface{} {
 					"lat":     {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
 					"distance_km": {Type: "number", Nullable: true, Description: "Distance between reported positions, or null if either is missing."},
 				}}},
+				"far_links_left_out": {Type: "integer", Description: "Possible neighbors over 100 km away left out because no 3-byte path hash or direct reception proves the link."},
 				"links": {Type: "array", Items: &openAPISchema{Type: "object", Required: []string{"pubkey", "name", "role", "lat", "lon", "we_hear", "they_hear", "bottleneck", "bidir", "distance_km"}, Properties: map[string]openAPISchema{
 					"pubkey": {Type: "string"}, "name": {Type: "string"}, "role": {Type: "string"},
 					"lat": {Type: "number", Nullable: true}, "lon": {Type: "number", Nullable: true},
