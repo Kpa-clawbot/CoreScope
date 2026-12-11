@@ -112,13 +112,12 @@ func TestTransportedScopes_EmptyWhenNoScope(t *testing.T) {
 // this badged Belgian repeaters with #de/#de-nw purely because a German
 // repeater shared their first pubkey byte.
 //
-// So TransportedScopes must come from the full-key bucket only, while the
-// counters keep the #662 prefix fold (over-count beats false zeros).
+// So TransportedScopes and the counters come from the full-key bucket only.
 // Asserted on BOTH computation paths so they stay in parity.
 func TestTransportedScopes_PrefixBucketNotAttributed(t *testing.T) {
 	direct := scopeTx(1, 2, "region-direct")   // only in the full-key bucket
 	foreign := scopeTx(2, 2, "region-foreign") // only in the 1-byte bucket
-	shared := scopeTx(3, 2, "region-shared")   // in BOTH buckets (dedup by ID)
+	shared := scopeTx(3, 2, "region-shared")   // in BOTH buckets
 
 	store := &PacketStore{
 		byPathHop: map[string][]*StoreTx{
@@ -142,13 +141,11 @@ func TestTransportedScopes_PrefixBucketNotAttributed(t *testing.T) {
 		t.Fatalf("per-node TransportedScopes = %v, want %v (prefix-bucket scopes excluded)", perNode.TransportedScopes, want)
 	}
 
-	// The #662 fold itself is untouched: all three in-window packets still
-	// count, deduped by tx ID. Narrowing scopes must not narrow the counters.
-	if bulk.RelayCount24h != 3 {
-		t.Fatalf("bulk RelayCount24h = %d, want 3 (prefix fold must still feed the counters)", bulk.RelayCount24h)
+	if bulk.RelayCount24h != 2 {
+		t.Fatalf("bulk RelayCount24h = %d, want 2 (the prefix bucket is not this node)", bulk.RelayCount24h)
 	}
-	if perNode.RelayCount24h != 3 {
-		t.Fatalf("per-node RelayCount24h = %d, want 3 (prefix fold must still feed the counters)", perNode.RelayCount24h)
+	if perNode.RelayCount24h != 2 {
+		t.Fatalf("per-node RelayCount24h = %d, want 2 (the prefix bucket is not this node)", perNode.RelayCount24h)
 	}
 }
 

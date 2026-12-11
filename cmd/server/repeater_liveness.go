@@ -114,69 +114,32 @@ type relayEntry struct {
 	// scope is the tx's region scope name (transmissions.scope_name).
 	// Empty when absent / on older schemas. Used for TransportedScopes (#1751).
 	scope string
-	// viaPrefix marks an entry that was only reachable through the 1-byte
-	// wire-prefix bucket, i.e. some node whose pubkey starts with the same
-	// byte carried it — not necessarily this one. Counters accept that
-	// ambiguity (#662); scope attribution does not (#1902).
-	viaPrefix bool
 }
 
-// collectRelayEntriesLocked returns deduplicated relayEntry snapshots for
-// all StoreTx entries indexed under key (full pubkey) and its 1-byte wire
-// prefix. Caller MUST hold s.mu at least for reading.
-//
-// byPathHop is keyed by both full resolved pubkey AND raw 1-byte hop
-// prefix (e.g. "a3"). Many ingested non-advert packets only carry the
-// raw hop on the wire — resolution to the full pubkey happens later via
-// neighbor affinity. Looking up both keys and de-duping by tx ID matches
-// what the "Paths seen through node" view shows.
-//
-// The 1-byte prefix lookup CAN over-count when multiple nodes share the
-// same first byte. This trades a possible over-count for clearly false
-// zeros (issue #662). Entries reached only that way are flagged viaPrefix
-// so TransportedScopes can refuse them (#1902) while the counters keep the
-// trade-off.
+// collectRelayEntriesLocked snapshots the transmissions key (a full pubkey)
+// certainly relayed. byPathHop[key] holds each once (pathHopResolved, #2108).
+// The raw 1-byte bucket of the same index is not read: it holds the traffic of
+// every node sharing that byte, which showed relays for a silent repeater.
+// Caller MUST hold s.mu at least for reading.
 func (s *PacketStore) collectRelayEntriesLocked(key string) []relayEntry {
-	txList := s.byPathHop[key]
-	var prefixList []*StoreTx
-	if len(key) >= 2 {
-		// key[:2] is the first 2 hex characters — exactly 1 byte of raw
-		// hop data, matching addTxToPathHopIndex for wire-level hops.
-		prefix := key[:2]
-		if prefix != key {
-			prefixList = s.byPathHop[prefix]
+	list := s.byPathHop[key]
+	entries := make([]relayEntry, 0, len(list))
+	for _, tx := range list {
+		if tx == nil {
+			continue
 		}
-	}
-
-	// Capacity hint: upper-bound is len(txList)+len(prefixList). The
-	// collect() pass below uses `seen` for true dedup, so we don't need
-	// a separate prepass (PR #1164 CR item 3: dead `uniq` map removed).
-	hint := len(txList) + len(prefixList)
-	entries := make([]relayEntry, 0, hint)
-	seen := make(map[int]bool, hint)
-	collect := func(list []*StoreTx, viaPrefix bool) {
-		for _, tx := range list {
-			if tx == nil || seen[tx.ID] {
-				continue
-			}
-			seen[tx.ID] = true
-			pt := -1
-			if tx.PayloadType != nil {
-				pt = *tx.PayloadType
-			}
-			rt := -1
-			if tx.RouteType != nil {
-				rt = *tx.RouteType
-			}
-			scope := ""
-			if tx.ScopeName != nil {
-				scope = *tx.ScopeName
-			}
-			entries = append(entries, relayEntry{ts: tx.FirstSeen, pt: pt, rt: rt, scope: scope, viaPrefix: viaPrefix})
+		e := relayEntry{ts: tx.FirstSeen, pt: -1, rt: -1}
+		if tx.PayloadType != nil {
+			e.pt = *tx.PayloadType
 		}
+		if tx.RouteType != nil {
+			e.rt = *tx.RouteType
+		}
+		if tx.ScopeName != nil {
+			e.scope = *tx.ScopeName
+		}
+		entries = append(entries, e)
 	}
-	collect(txList, false)
-	collect(prefixList, true)
 	return entries
 }
 
@@ -200,12 +163,7 @@ func computeRelayInfoFromEntries(entries []relayEntry, windowHours float64) Repe
 		// #1751: accumulate transported scopes BEFORE the timestamp gate —
 		// a non-advert path-hop tx proves scope transport even if its
 		// first_seen is unparseable. Mirrors the bulk path.
-		//
-		// #1902: but only when the tx named this node by its full pubkey.
-		// A 1-byte hop names one of every node sharing that byte, which is
-		// enough for an approximate count and not enough to claim the node
-		// serves a region.
-		if e.scope != "" && !e.viaPrefix {
+		if e.scope != "" {
 			if scopeSet == nil {
 				scopeSet = map[string]struct{}{}
 			}
@@ -246,24 +204,11 @@ func computeRelayInfoFromEntries(entries []relayEntry, windowHours float64) Repe
 	return info
 }
 
-// GetRepeaterRelayInfo returns relay-activity information for a node by
-// scanning the byPathHop index for non-advert packets that name the
-// pubkey as a hop. It computes the most recent appearance timestamp,
-// 1h/24h hop counts, and whether the latest appearance falls within
-// windowHours.
+// GetRepeaterRelayInfo returns relay-activity information for a node from the
+// non-advert transmissions it certainly relayed (relayLoader): the newest,
+// the 1h/24h counts and whether the newest falls within windowHours.
 //
-// Cost: O(N) over the indexed entries for `pubkey`. The byPathHop index
-// is bounded by store eviction; on real data this is small per-node.
-//
-// Note on self-as-source: byPathHop is keyed by every hop in a packet's
-// resolved path, including the originator. For ADVERT packets that's the
-// node itself, which is filtered above by the payloadTypeAdvert check.
-// For non-advert packets a node "originates" rather than "relays" only
-// when it is the source; we don't currently have a clean signal for that
-// distinction, so the count here is *path-hop appearances in non-advert
-// packets*. In practice for a repeater nearly all such appearances are
-// relay hops (the firmware doesn't originate user traffic), so this is
-// the right approximation for issue #662.
+// Cost: O(N) over the indexed entries for `pubkey`, bounded by store eviction.
 func (s *PacketStore) GetRepeaterRelayInfo(pubkey string, windowHours float64) RepeaterRelayInfo {
 	if pubkey == "" {
 		return RepeaterRelayInfo{WindowHours: windowHours}

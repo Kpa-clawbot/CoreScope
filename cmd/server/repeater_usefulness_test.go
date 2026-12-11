@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+var testFlood = routeTypeFlood
+
 // TestRepeaterUsefulness_BasicShare verifies that usefulness_score is
 // relay_count_24h / total_non_advert_traffic_24h. With 1 of 4 relayed
 // packets going through the repeater, score should be 0.25.
@@ -24,7 +26,7 @@ func TestRepeaterUsefulness_BasicShare(t *testing.T) {
 	// the resolved path of exactly one of them.
 	pt := 1
 	for i := 0; i < 4; i++ {
-		tx := &StoreTx{RawHex: "0100", PayloadType: &pt, FirstSeen: recentTS(0)}
+		tx := &StoreTx{RawHex: "0100", RouteType: &testFlood, PayloadType: &pt, FirstSeen: recentTS(0)}
 		// Only first packet has our repeater in its path.
 		if i == 0 {
 			store.mu.Lock()
@@ -73,7 +75,7 @@ func TestRepeaterUsefulness_AdvertsExcluded(t *testing.T) {
 	// 2 non-advert packets, both with our repeater in path → score = 1.0
 	pt := 1
 	for i := 0; i < 2; i++ {
-		tx := &StoreTx{RawHex: "0100", PayloadType: &pt, FirstSeen: recentTS(0)}
+		tx := &StoreTx{RawHex: "0100", RouteType: &testFlood, PayloadType: &pt, FirstSeen: recentTS(0)}
 		store.mu.Lock()
 		tx.ID = len(store.packets) + 1
 		tx.Hash = "uf-non-advert"
@@ -112,7 +114,7 @@ func TestGetRepeaterNodeStatsBatch_Parity(t *testing.T) {
 
 	pt := 1
 	for i := 0; i < 4; i++ {
-		tx := &StoreTx{RawHex: "0100", PayloadType: &pt, FirstSeen: recentTS(0)}
+		tx := &StoreTx{RawHex: "0100", RouteType: &testFlood, PayloadType: &pt, FirstSeen: recentTS(0)}
 		if i == 0 {
 			store.mu.Lock()
 			tx.ID = len(store.packets) + 1
@@ -156,7 +158,7 @@ func TestGetRepeaterNodeStatsBatch_MissingPubkey(t *testing.T) {
 	store := NewPacketStore(db, nil)
 
 	pt := 1
-	tx := &StoreTx{RawHex: "0100", PayloadType: &pt, FirstSeen: recentTS(0)}
+	tx := &StoreTx{RawHex: "0100", RouteType: &testFlood, PayloadType: &pt, FirstSeen: recentTS(0)}
 	addTestPacket(store, tx)
 
 	result := store.GetRepeaterNodeStatsBatch([]string{"deadbeefcafebabe"}, 24)
@@ -181,7 +183,7 @@ func TestGetRepeaterNodeStatsBatch_Race(t *testing.T) {
 
 	pt := 1
 	for i := 0; i < 10; i++ {
-		tx := &StoreTx{RawHex: "0100", PayloadType: &pt, FirstSeen: recentTS(0)}
+		tx := &StoreTx{RawHex: "0100", RouteType: &testFlood, PayloadType: &pt, FirstSeen: recentTS(0)}
 		store.mu.Lock()
 		tx.ID = len(store.packets) + 1
 		tx.Hash = "race-" + string(rune('a'+i))

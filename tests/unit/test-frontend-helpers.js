@@ -464,14 +464,6 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     });
     // #2260 review: the newest timestamp is shown, not the first present. An
     // older _lastHeard (a cached fetch) must not hide a fresher last_heard.
-    test('getStatusInfo: uncertain repeater says so and why (#2260)', () => {
-      const old = new Date(Date.now() - 84 * 3600000).toISOString();
-      const info = gsi({ role: 'repeater', last_seen: old, last_heard: old, last_relayed: new Date(Date.now() - 240000).toISOString() });
-      assert.strictEqual(info.status, 'uncertain');
-      assert.ok(info.statusLabel.includes('Uncertain'), info.statusLabel);
-      assert.ok(info.explanation.includes('shared hop prefix'), info.explanation);
-      assert.ok(info.statusTooltip.includes('another one'), info.statusTooltip);
-    });
     test('getStatusInfo shows the newest of _lastHeard and last_heard', () => {
       const fresh = new Date(Date.now() - 60000).toISOString();
       const old = new Date(Date.now() - 96 * 3600000).toISOString();
@@ -501,25 +493,15 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     assert.deepStrictEqual(timestampSpans(info.explanation), [['2025-06-10 11:55:00', '5m ago']]);
   });
 
-  test('uncertain status explanation retains separate certain and attributed timestamps (#1154)', () => {
-    const info = statusInfo({ role: 'repeater', last_heard: old, last_relayed: relayed });
-    assert.strictEqual(info.status, 'uncertain');
-    assert.ok(info.statusLabel.includes('Uncertain'));
-    assert.strictEqual(info.lastHeardMs, Date.parse(old));
-    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''),
-      'Last certainly heard 4d ago — its shared hop prefix was last in a path 1m ago, possibly another node');
-    assert.deepStrictEqual(timestampSpans(info.explanation), [
-      ['2025-06-06 12:00:00', '4d ago'], ['2025-06-10 11:59:00', '1m ago'],
-    ]);
-  });
-
-  test('uncertain status without certain activity keeps never and only the attributed timestamp (#1154)', () => {
-    const info = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
-    assert.strictEqual(info.status, 'uncertain');
-    assert.strictEqual(info.lastHeardMs, 0);
-    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''),
-      'Last certainly heard never — its shared hop prefix was last in a path 1m ago, possibly another node');
-    assert.deepStrictEqual(timestampSpans(info.explanation), [['2025-06-10 11:59:00', '1m ago']]);
+  test('a relay time does not enter the explanation of a silent or never heard node', () => {
+    const silent = statusInfo({ role: 'repeater', last_heard: old, last_relayed: relayed });
+    assert.strictEqual(silent.status, 'stale');
+    assert.ok(silent.statusLabel.includes('Stale'));
+    assert.strictEqual(silent.lastHeardMs, Date.parse(old));
+    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters typically advertise every 12-24h');
+    const never = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
+    assert.strictEqual(never.status, 'stale');
+    assert.strictEqual(never.lastHeardMs, 0);
   });
 
   test('status explanation preserves the future clock warning and original date (#1154)', () => {
@@ -1045,32 +1027,21 @@ console.log('\n=== roles.js: getNodeStatus (#1598) ===');
     assert.strictEqual(getNodeStatus({
       role: 'repeater', last_seen: iso(100 * H), last_heard: iso(80 * H)
     }), 'stale'));
-  // #2260: last_relayed also counts 1-byte prefix matches of other repeaters.
-  // A repeater silent for days kept showing "Active, last relayed 4m ago".
-  // Without certain evidence but with its shared prefix still in paths it is
-  // 'uncertain': neither proof of life nor of an outage.
-  test('node: last_relayed alone makes a silent repeater uncertain, not active (#2260)', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'repeater', last_seen: iso(84 * H), last_heard: iso(84 * H), last_relayed: iso(4 * 60000)
-    }), 'uncertain'));
-  test('node: last_relayed alone makes a silent room uncertain (#2260)', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'room', last_seen: iso(90 * H), last_relayed: iso(10 * 60000)
-    }), 'uncertain'));
-  test('node: an old last_relayed leaves a silent repeater stale (#2260)', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'repeater', last_seen: iso(90 * H), last_relayed: iso(80 * H)
-    }), 'stale'));
-  test('node: a companion is never uncertain, last_relayed means nothing for it', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'companion', last_seen: iso(30 * H), last_relayed: iso(5 * 60000)
-    }), 'stale'));
-  test('node: certain evidence wins over uncertain', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'repeater', last_seen: iso(90 * H), last_heard: iso(60000), last_relayed: iso(30000)
-    }), 'active'));
-  test('legacy (role, ms) form never returns uncertain', () =>
-    assert.strictEqual(getNodeStatus('repeater', Date.now() - 80 * H), 'stale'));
+  // The server folds every certain relay into last_heard, so the status reads
+  // only that: a repeater is alive or it is not.
+  test('node: last_relayed does not change the status', () => {
+    for (const role of ['repeater', 'room', 'companion']) {
+      assert.strictEqual(getNodeStatus({
+        role, last_seen: iso(84 * H), last_heard: iso(84 * H), last_relayed: iso(4 * 60000)
+      }), 'stale', role);
+    }
+  });
+  test('a saved status filter the page no longer offers falls back to all', () => {
+    for (const [saved, want] of [['active', 'active'], ['stale', 'stale'], ['all', 'all'], ['uncertain', 'all'], [null, 'all']]) {
+      ctx.localStorage.getItem = () => saved;
+      assert.strictEqual(ctx.window.savedStatusFilter('k'), want, String(saved));
+    }
+  });
   test('node: repeater with only an advert falls back to advert freshness (stale at 80h)', () =>
     assert.strictEqual(getNodeStatus({
       role: 'repeater', last_seen: iso(80 * H)
@@ -1597,6 +1568,7 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 600000, degradedMs: 1800000, silentMs: 86400000 });
   ctx.timeAgo = () => '1m ago';
   ctx.truncate = (s) => s;
@@ -1695,6 +1667,7 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     ctx.ROLE_STYLE = {};
     ctx.TYPE_COLORS = {};
     ctx.getNodeStatus = () => 'active';
+    ctx.window.savedStatusFilter = () => 'all';
     ctx.getHealthThresholds = () => ({ staleMs: 600000, degradedMs: 1800000, silentMs: 86400000 });
     ctx.timeAgo = () => '1m ago';
     ctx.truncate = (s) => s;
@@ -4622,11 +4595,10 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     assert.strictEqual(value('Traffic share'), null);
     assert.match(value('Hash Prefix') || '', /ABCD.*\(2-byte\)/);
   });
-  test('relay attribution does not promote an uncertain node to alive or active', () => {
+  test('a relay time does not promote a silent node to alive or active', () => {
     const { value, status } = renderPreview({ last_relayed: new Date().toISOString(), relay_active: true, relay_count_1h: 0, relay_count_24h: '7' });
-    assert.strictEqual(status, 'uncertain');
-    assert.match(value('Last Relayed') || '', /attributed relay/i);
-    assert.match(value('Last Relayed'), /0 relays\/hr, 7 relays\/24h/);
+    assert.strictEqual(status, 'stale');
+    assert.match(value('Last Relayed') || '', /0 relays\/hr, 7 relays\/24h/);
     assert.doesNotMatch(value('Last Relayed'), /alive|actively relaying/i);
     assert.match(value('Last Relayed'), /class="timestamp-text" title="[^"]+"/);
   });
@@ -4697,11 +4669,10 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     assert.match(renderPreview({ last_certain_relay: new Date(now - 23 * hour).toISOString() }, undefined, now).value('Last Relayed'), /actively relaying/);
     assert.doesNotMatch(renderPreview({ last_certain_relay: new Date(now - 24 * hour).toISOString() }, undefined, now).value('Last Relayed'), /actively relaying/);
   });
-  test('absent or invalid certainty never falls back to attributed relay activity', () => {
+  test('an absent or invalid certain relay never shows the active mark', () => {
     for (const evidence of [undefined, null, '', 'bad-date', 0, true, {}, '<img src=x onerror="bad()">']) {
       const { value } = renderPreview({ last_certain_relay: evidence, last_relayed: new Date().toISOString(), relay_active: true });
       assert.doesNotMatch(value('Last Relayed'), /alive|idle|actively relaying|<img|onerror=/i, String(evidence));
-      assert.match(value('Last Relayed'), /attributed relay observation/);
     }
   });
   test('hash size strings format consistently, missing and malformed sizes stay unknown', () => {
@@ -6825,6 +6796,7 @@ console.log('\n=== analytics.js: renderCollisionsFromServer collision table ==='
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 600000, degradedMs: 1800000, silentMs: 86400000 });
   ctx.timeAgo = () => '1m ago';
   ctx.truncate = (s) => s;
