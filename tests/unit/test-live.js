@@ -771,6 +771,18 @@ console.log('\n=== live.js: splitAtGaps ===');
     assert.strictEqual(runs(['abcdef', '1111', 'c0ffee', 'dd00ff']), 'abcdef | c0ffee>dd00ff');
   });
 
+  test('a TRACE is split at the hop it got to, also with a hop missing', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(false);
+    const path = (hops) => ctx.window._liveResolveHopPositions(hops, { type: 'TRACE' });
+    const split = (hops, n) => {
+      const p = ctx.window._liveSplitTrace(path(hops), n);
+      return [p.done, p.rest].map(x => x.map(h => h.key.slice(0, 2)).join('>')).join(' / ');
+    };
+    assert.strictEqual(split(['abcdef', 'c0ffee', 'dd00ff'], 1), 'ab>c0 / c0>dd');
+    assert.strictEqual(split(['abcdef', 'c0ffee', 'dd00ff'], 3), 'ab>c0>dd / ');
+    assert.strictEqual(split(['abcdef', '1111', 'c0ffee', 'dd00ff'], 2), 'ab>c0 / c0>dd', 'the missing hop counts');
+  });
+
   test('with inferred hops the path stays whole', () => {
     ctx.window._liveTestSeams.setShowGhostHops(true);
     assert.strictEqual(runs(['abcdef', '1111', 'c0ffee']), 'abcdef>hop-11>c0ffee');
@@ -862,6 +874,32 @@ console.log('\n=== live.js: replay pages ===');
     assert.strictEqual(t.VCR().buffer.length, 0);
   });
 
+  test('pause and play go on from the same packet', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.runTimers(4);
+    const at = t.VCR().replayTs;
+    t.ctx.window._liveVcrTogglePause();
+    assert.strictEqual(t.VCR().mode, 'PAUSED');
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 10, 'a live packet stays out of the page');
+    t.ctx.window._liveVcrTogglePause();
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'REPLAY');
+    assert.strictEqual(Date.parse(t.calls[t.calls.length - 1].get('since')), at);
+    assert.strictEqual(t.VCR().replayTs, at + 60000);
+  });
+
+  test('a rewind that fails goes live and keeps the live packets', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveBufferPacket({ hash: 'kept', decoded: { payload: {} } });
+    t.ctx.CSApi.fetch = t.ctx.window.CSApi.fetch = () => Promise.resolve({ ok: false, status: 429, json: async () => ({}) });
+    t.ctx.window._liveVcrRewind(60000);
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 1);
+  });
+
   test('a speed change goes on from the same packet', async () => {
     const t = replayCtx(25, 10);
     t.ctx.window._liveVcrRewind(25.5 * 60000);
@@ -896,6 +934,12 @@ console.log('\n=== live.js: bufferPacket / VCR buffer ===');
     bufferPacket(pkt);
     const after = Date.now();
     assert.ok(pkt._ts >= before && pkt._ts <= after, `_ts should be between ${before} and ${after}, got ${pkt._ts}`);
+  });
+
+  test('converted database packets keep what the multibyte filter reads', () => {
+    const p = ctx.window._liveDbPacketToLive({ raw_hex: '15aa', route_type: 1 });
+    assert.strictEqual(p.raw_hex, '15aa');
+    assert.strictEqual(p.route_type, 1);
   });
 
   test('bufferPacket counts a packet once, live and paused', () => {

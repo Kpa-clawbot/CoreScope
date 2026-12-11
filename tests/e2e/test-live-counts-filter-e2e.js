@@ -90,6 +90,22 @@ async function run() {
     await page.evaluate(() => window._liveSetNodeFilter([]));
   });
 
+  await test('Favorites only rebuilds the feed with what a favorite relayed', async () => {
+    await page.evaluate((k) => {
+      localStorage.setItem('meshcore-favorites', JSON.stringify([k]));
+      const t = document.getElementById('liveFavoritesToggle');
+      t.checked = true; t.dispatchEvent(new Event('change'));
+    }, n.unique);
+    const shown = await rows();
+    assert.ok(shown.includes('e2efilter0000001'), 'relayed by the favorite');
+    assert.ok(!shown.includes('e2efilter0000002'), 'only a prefix the favorite does not have');
+    await page.evaluate(() => {
+      localStorage.removeItem('meshcore-favorites');
+      const t = document.getElementById('liveFavoritesToggle');
+      t.checked = false; t.dispatchEvent(new Event('change'));
+    });
+  });
+
   await test('rewind reads the span from its start, page after page, then goes live', async () => {
     const calls = [];
     const total = 2003; // one full page and three packets

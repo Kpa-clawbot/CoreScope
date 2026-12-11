@@ -178,6 +178,7 @@
     replayTick: null,        // plays the next packet of the running replay
     replayTs: null,          // time of the packet the replay is at
     replayNext: null,        // { since, offset } of the replay page after the buffer
+    pastPage: false,         // the buffer holds a page of a replay, not live packets
     replayGen: 0,            // generation counter — incremented on each replay/rewind to discard stale async results
   };
   // #1599 — drop live WS packets during a manual replay handoff without
@@ -456,6 +457,15 @@
     vcrSetMode('PAUSED');
   }
 
+  function vcrTogglePause() {
+    if (VCR.mode === 'PAUSED') vcrUnpause();
+    else if (VCR.mode === 'REPLAY') {
+      stopReplay();
+      VCR.scrubTs = VCR.replayTs; // play goes on from here
+      vcrSetMode('PAUSED');
+    } else vcrPause();
+  }
+
   function vcrResumeLive() {
     stopReplay();
     VCR.playhead = -1;
@@ -465,14 +475,13 @@
     VCR.dragPct = null;
     VCR.scrubTs = null;
     drawnPaths.clear();
-    if (VCR.replayNext) VCR.buffer = []; // the buffer held a page of the past
-    VCR.replayNext = null;
+    if (VCR.pastPage) VCR.buffer = [];
+    VCR.pastPage = false;
+    VCR.replayTs = null;
     vcrSetMode('LIVE');
     // Reload all nodes (no time filter)
     clearNodeMarkers();
     loadNodes();
-    const prompt = document.getElementById('vcrPrompt');
-    if (prompt) prompt.classList.add('hidden');
   }
 
   function vcrUnpause() {
@@ -520,7 +529,10 @@
     const gen = VCR.replayGen;
     const next = VCR.replayNext;
     return CSApi.fetch(`/api/packets?limit=${REPLAY_PAGE}&offset=${next.offset}&grouped=false&expand=observations&since=${encodeURIComponent(next.since)}&order=asc`)
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(data => {
         const pkts = data.packets || [];
         return expandToBufferEntriesAsync(pkts).then(function(entries) {
@@ -528,6 +540,7 @@
           next.offset += pkts.length;
           if (pkts.length) {
             VCR.buffer = entries;
+            VCR.pastPage = true;
             VCR.playhead = 0;
           }
           return pkts.length;
@@ -537,35 +550,6 @@
         if (gen !== VCR.replayGen) return null;
         throw e;
       });
-  }
-
-  function showVCRPrompt(count) {
-    const prompt = document.getElementById('vcrPrompt');
-    if (!prompt) return;
-    prompt.setAttribute('role', 'alertdialog');
-    prompt.setAttribute('aria-label', 'Missed packets prompt');
-    prompt.innerHTML = `
-      <span>You missed <strong>${count}</strong> packets.</span>
-      <button id="vcrPromptReplay" class="vcr-prompt-btn">▶ Replay</button>
-      <button id="vcrPromptSkip" class="vcr-prompt-btn">⏭ Skip to live</button>
-    `;
-    prompt.classList.remove('hidden');
-    document.getElementById('vcrPromptReplay').addEventListener('click', () => {
-      prompt.classList.add('hidden');
-      vcrReplayMissed();
-    });
-    document.getElementById('vcrPromptSkip').addEventListener('click', () => {
-      prompt.classList.add('hidden');
-      vcrResumeLive();
-    });
-    // Focus first button for keyboard users (#59)
-    document.getElementById('vcrPromptReplay').focus();
-  }
-
-  function vcrReplayMissed() {
-    VCR.missedCount = 0;
-    VCR.speed = 2; // slightly fast
-    vcrReplayFromTs(VCR.frozenNow || Date.now());
   }
 
   function vcrRewind(ms) {
@@ -587,7 +571,8 @@
       const hash = entry.pkt.hash || ('nohash-' + hashGroups.size);
       if (hashGroups.has(hash)) {
         hashGroups.get(hash).packets.push(entry.pkt);
-        if (entry.ts > hashGroups.get(hash).ts) hashGroups.get(hash).ts = entry.ts;
+        // A packet plays at the time it was first heard.
+        if (entry.ts < hashGroups.get(hash).ts) hashGroups.get(hash).ts = entry.ts;
       } else {
         hashGroups.set(hash, { packets: [entry.pkt], ts: entry.ts });
       }
@@ -854,6 +839,8 @@
     return {
       id: pkt.id, hash: pkt.hash,
       raw: pkt.raw_hex,
+      // The "Multibyte only" filter reads the hash size from these.
+      raw_hex: pkt.raw_hex, route_type: pkt.route_type,
       path_json: pkt.path_json,
       resolved_path: pkt.resolved_path,
       _ts: new Date(pkt.timestamp || pkt.created_at).getTime(),
@@ -956,7 +943,8 @@
 
   function bufferPacket(pkt) {
     // The counters follow what the mesh sends, also while paused or replaying.
-    const isNewPacket = countedHashes.first(pkt.hash);
+    // "Multibyte only" hides a packet from the counters too.
+    const isNewPacket = (!multibyteOnly || groupIsMultibyte([pkt])) && countedHashes.first(pkt.hash);
     if (isNewPacket) {
       packetCount++;
       pktTimestamps.push(Date.now());
@@ -967,7 +955,7 @@
     if (VCR.mode === 'REPLAY') return;
     pkt._ts = packetTimestamp(pkt);
     const entry = { ts: pkt._ts, pkt };
-    VCR.buffer.push(entry);
+    if (!VCR.pastPage) VCR.buffer.push(entry);
     // Keep buffer capped at ~2000 — adjust playhead to avoid stale indices (#63)
     if (VCR.buffer.length > 2000) {
       const trimCount = 500;
@@ -1097,9 +1085,8 @@
     } else if (VCR.scrubTs != null) {
       // Scrubbed to a specific time — hold there
       x = ((VCR.scrubTs - startTs) / scopeMs) * cw;
-    } else if (VCR.playhead >= 0 && VCR.playhead < VCR.buffer.length) {
-      const playTs = VCR.buffer[VCR.playhead].ts;
-      x = ((playTs - startTs) / scopeMs) * cw;
+    } else if (VCR.replayTs != null) {
+      x = ((VCR.replayTs - startTs) / scopeMs) * cw;
     } else {
       x = cw;
     }
@@ -1382,7 +1369,6 @@
             <canvas id="vcrLcdCanvas" class="vcr-lcd-canvas" width="200" height="32" role="img" aria-label="VCR time display"></canvas>
             <div class="vcr-lcd-row vcr-lcd-pkts" id="vcrLcdPkts"></div>
           </div>
-          <div id="vcrPrompt" class="vcr-prompt hidden"></div>
         </div>
       </div>`;
 
@@ -2281,11 +2267,7 @@
     });
 
     // === VCR event listeners ===
-    document.getElementById('vcrPauseBtn').addEventListener('click', () => {
-      if (VCR.mode === 'PAUSED') vcrUnpause();
-      else if (VCR.mode === 'REPLAY') { stopReplay(); VCR.scrubTs = VCR.replayTs; vcrSetMode('PAUSED'); }
-      else vcrPause();
-    });
+    document.getElementById('vcrPauseBtn').addEventListener('click', vcrTogglePause);
     document.getElementById('vcrLiveBtn').addEventListener('click', vcrResumeLive);
     document.getElementById('vcrSpeedBtn').addEventListener('click', vcrSpeedCycle);
     document.getElementById('vcrRewindBtn').addEventListener('click', () => {
@@ -2782,7 +2764,7 @@
 
   // The hops of one observation, with a node where that is certain. The
   // "hide 1-byte hops" display preference has no say here (#1689).
-  function packetHopEntries(pkt) {
+  function certainHops(pkt) {
     const payload = (pkt.decoded && pkt.decoded.payload) || {};
     const hops = packetHops(pkt);
     if (!window.HopResolver) return hops.map(function(hop) { return { hop: hop, pubkey: null, name: null }; });
@@ -2792,22 +2774,23 @@
     });
   }
 
-  function packetInvolvesFavorite(pkt) {
-    const favs = new Set(getFavoritePubkeys().map(f => f.toLowerCase()));
-    if (favs.size === 0) return false;
-    const payload = (pkt.decoded && pkt.decoded.payload) || {};
-    if (payload.pubKey && favs.has(payload.pubKey.toLowerCase())) return true;
-
-    // Observer: may be name or pubkey
-    const obs = pkt.observer_name || pkt.observer || '';
-    if (obs) {
-      if (favs.has(obs.toLowerCase())) return true;
-      for (const nd of Object.values(nodeData)) {
-        if ((nd.name === obs || nd.public_key === obs) && favs.has(nd.public_key.toLowerCase())) return true;
-      }
-    }
-    return packetHopEntries(pkt).some(e => e.pubkey && !e.unreliable && favs.has(e.pubkey.toLowerCase()));
+  // A test for "sent, relayed or observed by a favorite". Build it once for a
+  // run over many packets: it reads the favorites and their names up front.
+  function favoriteMatcher() {
+    const keys = getFavoritePubkeys();
+    const favs = new Set(keys.map(k => k.toLowerCase()));
+    const names = new Set(keys.map(k => nodeData[k] && nodeData[k].name).filter(Boolean));
+    return function(pkt) {
+      if (!favs.size) return false;
+      const payload = (pkt.decoded && pkt.decoded.payload) || {};
+      if (payload.pubKey && favs.has(payload.pubKey.toLowerCase())) return true;
+      const obs = pkt.observer_name || pkt.observer || ''; // a name or a pubkey
+      if (names.has(obs) || favs.has(obs.toLowerCase())) return true;
+      return certainHops(pkt).some(e => e.pubkey && !e.unreliable && favs.has(e.pubkey.toLowerCase()));
+    };
   }
+
+  function packetInvolvesFavorite(pkt) { return favoriteMatcher()(pkt); }
 
   function isNodeFavorited(pubkey) {
     return getFavoritePubkeys().some(f => f === pubkey);
@@ -2819,7 +2802,7 @@
   function packetInvolvesFilterNode(pkt, filterKeys) {
     if (!filterKeys.length) return true;
     const payload = (pkt.decoded && pkt.decoded.payload) || {};
-    const nodes = packetHopEntries(pkt).map(e => e.unreliable ? { hop: e.hop } : e);
+    const nodes = certainHops(pkt).map(e => e.unreliable ? { hop: e.hop } : e);
     if (payload.pubKey) nodes.push({ pubkey: payload.pubKey, name: payload.name });
     return filterKeys.some(function(key) {
       const k = key.toLowerCase();
@@ -2892,7 +2875,7 @@
     const byHash = new Map();
     for (const entry of VCR.buffer) {
       // A replay has its whole page in the buffer, also what is still to come.
-      if (VCR.replayNext && entry.ts > VCR.replayTs) continue;
+      if (VCR.pastPage && entry.ts > VCR.replayTs) continue;
       const pkt = entry.pkt;
       const hash = pkt.hash;
       if (hash && byHash.has(hash)) {
@@ -2908,11 +2891,12 @@
     // Sort by latest timestamp desc, take top 25
     const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs);
 
+    const isFavorite = favoriteMatcher();
     let rows = 0;
     for (const group of sorted) {
       if (rows === FEED_MAX_ITEMS) break;
       if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
-      if (showOnlyFavorites && !group.packets.some(packetInvolvesFavorite)) continue;
+      if (showOnlyFavorites && !group.packets.some(isFavorite)) continue;
       if (!group.packets.some(p => packetInvolvesFilterNode(p, nodeFilterKeys))) continue;
       rows++;
       const pkt = Object.assign({}, group.latestPkt, { observation_count: group.count });
@@ -2926,12 +2910,7 @@
       // Find longest path across all observations for display
       let longestHops = decoded.path?.hops || [];
       for (const op of group.packets) {
-        let opHops = [];
-        if (op.path_json) {
-          try { opHops = getParsedPath(op); } catch {}
-        } else if (op.decoded?.path?.hops) {
-          opHops = op.decoded.path.hops;
-        }
+        const opHops = packetHops(op);
         if (opHops.length > longestHops.length) longestHops = opHops;
       }
 
@@ -3209,6 +3188,8 @@
   window._liveVcrPause = vcrPause;
   window._liveVcrResumeLive = vcrResumeLive;
   window._liveVcrRewind = vcrRewind;
+  window._liveVcrTogglePause = vcrTogglePause;
+  window._liveSplitTrace = splitTrace;
   window._liveVcrSetMode = vcrSetMode;
   // #1207 test seams: expose production feed mutators so E2E can exercise
   // the real eviction guard / placeholder re-add path (not a test-local copy).
@@ -3339,8 +3320,8 @@
   function renderPacketTree(packets, isReplay) {
     if (!packets || !packets.length) return;
     // "Multibyte only" filter: drop single-byte / unresolvable packets from the
-    // entire live view (feed, map, rain, counter — live AND replay). Placed
-    // above the counter so livePktCount reflects multibyte-only traffic.
+    // entire live view (feed, map, rain, live AND replay). bufferPacket leaves
+    // them out of the counters.
     if (multibyteOnly && !groupIsMultibyte(packets)) return;
     const first = packets[0];
     const decoded = first.decoded || {};
@@ -3352,7 +3333,7 @@
     const obsCount = packets.length;
 
     // --- Favorites filter ---
-    if (showOnlyFavorites && !packets.some(function(p) { return packetInvolvesFavorite(p); })) return;
+    if (showOnlyFavorites && !packets.some(favoriteMatcher())) return;
 
     // --- Node filter ---
     if (nodeFilterKeys.length) {
@@ -3455,22 +3436,19 @@
     // Prefer path_json (per-observer unique path) over decoded.path.hops (same for all)
     var allPaths = [];
     var seenPathKeys = new Set();
+    // A TRACE got this far along its path; the rest is drawn dashed.
+    var hopsCompleted = typeName === 'TRACE' && decoded.path ? decoded.path.hopsCompleted : null;
     function addPaths(positions, raw) {
       splitAtGaps(positions).forEach(function(run) {
         if (run.length >= 2) allPaths.push({ hopPositions: run, raw: raw });
-        else pulseOnce(run[0]);
+        else if (hopsCompleted == null || run[0].at <= hopsCompleted) pulseOnce(run[0]);
       });
     }
     for (var qi = 0; qi < packets.length; qi++) {
       var qpkt = packets[qi];
       var qd = qpkt.decoded || {};
       var qp = qd.payload || {};
-      var hops;
-      if (qpkt.path_json) {
-        try { hops = getParsedPath(qpkt); } catch (e) { hops = qd.path?.hops || []; }
-      } else {
-        hops = qd.path?.hops || [];
-      }
+      var hops = packetHops(qpkt);
       var pathKey = hops.join(',');
       if (seenPathKeys.has(pathKey)) continue;
       seenPathKeys.add(pathKey);
@@ -3501,10 +3479,10 @@
       }
       firstPathDone = true;
       // For TRACE packets, split at hopsCompleted: solid for completed, dashed for remaining
-      var hopsCompleted = decoded.path && decoded.path.hopsCompleted;
-      if (typeName === 'TRACE' && hopsCompleted != null) {
-        var completedPositions = allPaths[ai].hopPositions.filter(function(hp) { return hp.at <= hopsCompleted; });
-        var remainingPositions = allPaths[ai].hopPositions.filter(function(hp) { return hp.at >= hopsCompleted; });
+      if (hopsCompleted != null) {
+        var parts = splitTrace(allPaths[ai].hopPositions, hopsCompleted);
+        var completedPositions = parts.done;
+        var remainingPositions = parts.rest;
         if (completedPositions.length >= 2) {
           animatePath(completedPositions, typeName, color, allPaths[ai].raw, onHop, pktMeta, drawn);
         } else if (completedPositions.length === 1) {
@@ -3617,6 +3595,14 @@
       else runs.push([hp]);
     });
     return runs;
+  }
+
+  // Splits a TRACE path at the hop it got to; that hop is in both parts.
+  function splitTrace(hopPositions, hopsCompleted) {
+    return {
+      done: hopPositions.filter(hp => hp.at <= hopsCompleted),
+      rest: hopPositions.filter(hp => hp.at >= hopsCompleted),
+    };
   }
 
   // drawn: the packet's drawnPaths record, or null to animate everything.
@@ -4779,7 +4765,8 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     drawnPaths.clear();
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayNext = null;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed;
+    VCR.pastPage = false; VCR.replayTs = null; VCR.scrubTs = null; VCR.frozenNow = null;
   }
 
   let _themeRefreshHandler = null;
