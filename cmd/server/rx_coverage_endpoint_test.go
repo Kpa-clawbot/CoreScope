@@ -28,7 +28,7 @@ func TestQueryCoverageRowsByPrefixAndBBox(t *testing.T) {
 	insNode(t, db, "aabbccddeeff00112233", "repeater")
 	mustExecDB(t, db, `INSERT INTO client_receptions (rx_pubkey,heard_key,heard_keylen,snr,lat,lon,rx_at,ingested_at,src)
 		VALUES ('comp','aabbcc',3,-6,51.05,3.72,'t','t','rxlog')`)
-	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 
 	rows, err := srv.queryCoverageRows(srv.certainHeardKeys("aabbccddeeff00112233"), "", bbox{MinLat: 50, MinLon: 3, MaxLat: 52, MaxLon: 4})
 	if err != nil {
@@ -49,7 +49,7 @@ func TestMobileRxStats(t *testing.T) {
 	mustExecDB(t, db, `INSERT INTO client_receptions (rx_pubkey,heard_key,heard_keylen,snr,lat,lon,rx_at,ingested_at,src) VALUES ('compA','aabbcc',3,-6,51.05,3.72,'t1','t','rxlog')`)
 	mustExecDB(t, db, `INSERT INTO client_receptions (rx_pubkey,heard_key,heard_keylen,snr,lat,lon,rx_at,ingested_at,src) VALUES ('compB','aabbcc',3,-8,51.06,3.73,'t2','t','rxlog')`)
 	mustExecDB(t, db, `INSERT INTO client_receptions (rx_pubkey,heard_key,heard_keylen,snr,lat,lon,rx_at,ingested_at,src) VALUES ('compA','ffeedd',3,-5,51.07,3.74,'t3','t','rxlog')`)
-	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 	c, cl := srv.mobileRxStats(srv.certainHeardKeys("aabbccddeeff00112233"), "")
 	if c != 2 || cl != 2 {
 		t.Fatalf("got count=%d clients=%d, want 2/2", c, cl)
@@ -76,7 +76,7 @@ func TestRxCoverageEndpointGeoJSON(t *testing.T) {
 	insNode(t, db, nodePK, "repeater")
 	mustExecDB(t, db, `INSERT INTO client_receptions (rx_pubkey,heard_key,heard_keylen,snr,lat,lon,rx_at,ingested_at,src)
 		VALUES ('comp','aabbcc',3,-6,51.05,3.72,'t','t','rxlog')`)
-	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 
 	rr := serveRxCoverage(srv, "/api/nodes/"+nodePK+"/rx-coverage?bbox=50,3,52,4&z=12")
 	if rr.Code != 200 {
@@ -114,7 +114,7 @@ func TestNodeRxCoverageCertainAndWindow(t *testing.T) {
 	insRx(t, db, "compa", "aabb", now.Format(time.RFC3339), 51.05, 3.72) // nodePK or its twin
 	insRx(t, db, "compa", "aabbcc", now.Format(time.RFC3339), 51.05, 3.72)
 	insRx(t, db, "compb", nodePK, now.AddDate(0, 0, -10).Format(time.RFC3339), 51.05, 3.72)
-	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 	for query, want := range map[string]int{"": 2, "&days=7": 1, "&days=14": 2} {
 		var fc CoverageFeatureCollection
 		rr := serveRxCoverage(srv, "/api/nodes/"+nodePK+"/rx-coverage?bbox=50,3,52,4&z=12"+query)

@@ -29,6 +29,9 @@ assert.ok(t, 'rx-coverage.js should expose window.CSRxCoverage._test');
 
 // A cell tooltip says when the server left nodes out of the list.
 assert.ok(t.coverageNodesHtml({ nodes: [{ prefix: 'aabb', count: 1 }, { prefix: 'ccdd', count: 1 }], nodes_truncated: true }).includes('2+ nodes heard here'));
+const many = Array.from({ length: 25 }, (_, i) => ({ prefix: 'a' + i, count: 1 }));
+assert.ok(t.coverageNodesHtml({ nodes: many, nodes_truncated: true }).includes('(15+ more)'), 'a cut list has no exact rest');
+assert.ok(t.coverageNodesHtml({ nodes: many }).includes('(15 more)'));
 assert.ok(t.coverageNodesHtml({ nodes: [{ prefix: 'aabb', count: 1 }] }).includes('1 node heard here'));
 
 // The request URL: mine=1 only with the toggle on, after the rx filter.

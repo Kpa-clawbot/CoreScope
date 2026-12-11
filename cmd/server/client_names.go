@@ -92,22 +92,22 @@ type prefixHit struct {
 // lookupPrefixes resolves validated hex prefixes (or full pubkeys) to their
 // candidates, one query per chunk. Each key contributes a LIMIT 2 lookup per
 // source, so per-key work stays bounded. A key whose chunk failed is absent
-// from the result (logged), and callers treat it as unresolved. With relays
-// set, only nodes that can appear in a path are candidates from nodes; every
-// target in client_node_names is a repeater already.
+// from the result (logged), and callers treat it as unresolved. Without
+// withNodes only client_node_names is read.
 //
 // client_node_names: the bare `name` beside MAX(observed_at) is SQLite's
 // documented bare-column rule, so it is the name of the newest observation
 // for that target. Ordering by observed_at, not ingested_at, keeps a drive
 // buffered offline from overwriting a fresher answer.
-func (s *Server) lookupPrefixes(keys []string, relays bool) map[string]prefixHit {
-	onlyRelays := ""
-	if relays {
-		// canAppearInPath in SQL; LIKE ignores case.
-		onlyRelays = " AND (role LIKE '%repeater%' OR role LIKE '%room_server%' OR role LIKE 'room')"
-	}
+func (s *Server) lookupPrefixes(keys []string, withNodes bool) map[string]prefixHit {
 	res := make(map[string]prefixHit, len(keys))
 	withClient := s.db.clientNamesUsable()
+	if !withNodes && !withClient {
+		for _, k := range keys {
+			res[k] = prefixHit{}
+		}
+		return res
+	}
 	var heard string
 	if withClient {
 		heard = s.db.clientNameHeard()
@@ -127,8 +127,10 @@ func (s *Server) lookupPrefixes(keys []string, relays bool) map[string]prefixHit
 			// Parameterized: the prefix flows in as bound args, never
 			// interpolated. The per-prefix LIMIT 2 lives in a subquery because a
 			// bare LIMIT on a UNION ALL term is a SQLite syntax error.
-			parts = append(parts, "SELECT * FROM (SELECT ? AS pfx, public_key AS pk, COALESCE(name,'') AS nm, 0 AS src FROM nodes WHERE public_key LIKE ?"+onlyRelays+" LIMIT 2)")
-			args = append(args, k, k+"%")
+			if withNodes {
+				parts = append(parts, "SELECT * FROM (SELECT ? AS pfx, public_key AS pk, COALESCE(name,'') AS nm, 0 AS src FROM nodes WHERE public_key LIKE ? LIMIT 2)")
+				args = append(args, k, k+"%")
+			}
 			if withClient {
 				// A range, not LIKE: LIKE on a case-sensitive column cannot use
 				// idx_cnn_target and scans it per key. target is lowercase hex
@@ -204,6 +206,8 @@ func (s *Server) lookupPrefixes(keys []string, relays bool) map[string]prefixHit
 // has it, no recently retired one does, and it is long enough for pathTrust. A
 // repeater known only by the name it reported to a companion counts as a node
 // here. Longer keys are the node's own key or the first 8 bytes of it.
+//
+// Without a packet store there is no prefix map, and no path hash is certain.
 func (s *Server) heardKeyHits(keys []string) map[string]prefixHit {
 	var pm *prefixMap
 	if s.store != nil {
@@ -215,18 +219,36 @@ func (s *Server) heardKeyHits(keys []string) map[string]prefixHit {
 			long = append(long, k)
 			continue
 		}
-		if pm != nil {
-			if _, retired := pm.retired[k]; retired || !packetpath.MeetsPathTrust(len(k)/2, pm.trust) {
-				continue
-			}
+		if pm == nil || !packetpath.MeetsPathTrust(len(k)/2, pm.trust) {
+			continue
 		}
-		short = append(short, k)
+		if _, retired := pm.retired[k]; !retired {
+			short = append(short, k)
+		}
 	}
-	res := s.lookupPrefixes(short, true)
-	for k, h := range s.lookupPrefixes(long, false) {
-		res[k] = h
+	res := s.lookupPrefixes(long, true)
+	for k, h := range s.lookupPrefixes(short, false) {
+		res[k] = withRelays(h, pm.relayCandidates(k))
 	}
 	return res
+}
+
+// withRelays adds the nodes that can relay under a prefix to what
+// client_node_names matched for it.
+func withRelays(h prefixHit, relays []nodeInfo) prefixHit {
+	for _, n := range relays {
+		if h.matches == 1 && strings.EqualFold(n.PublicKey, h.pubkey) {
+			if n.Name != "" {
+				h.name = n.Name
+			}
+			continue
+		}
+		h = prefixHit{matches: h.matches + 1, pubkey: n.PublicKey, name: n.Name}
+	}
+	if h.matches > 1 {
+		return prefixHit{matches: h.matches}
+	}
+	return h
 }
 
 // visible applies the #15 / #1181 parity rule to a unique hit: a blacklisted

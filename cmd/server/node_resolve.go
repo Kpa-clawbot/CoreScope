@@ -42,7 +42,7 @@ func (s *Server) handleResolvePrefix(w http.ResponseWriter, r *http.Request) {
 	// lookupPrefixes counts candidates in nodes and in client_node_names (a
 	// repeater's own reported name), so a node known only from that table
 	// resolves too, and one that collides across the two stays ambiguous.
-	h, ok := s.lookupPrefixes([]string{pfx}, false)[pfx]
+	h, ok := s.lookupPrefixes([]string{pfx}, true)[pfx]
 	if !ok {
 		http.Error(w, "query failed", http.StatusInternalServerError)
 		return

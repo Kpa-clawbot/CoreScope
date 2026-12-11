@@ -267,8 +267,9 @@ type RxLeaderboardResp struct {
 // leaderboardHexRes is the fixed hex resolution used to bucket receptions into
 // "cells visited" for the frontier-weighted score. Ground cells about 300 m
 // across at 51 degrees north: coarse enough that a parked node's GPS jitter
-// stays in one cell, fine enough that real driving paints many. Independent of the coverage map's
-// zoom-dependent render resolution so the ranking is stable across views.
+// stays in one cell, fine enough that real driving paints many. Independent of
+// the coverage map's zoom-dependent render resolution so the ranking is stable
+// across views.
 const leaderboardHexRes = 13
 
 // leaderboardScanCap bounds how many rows the leaderboard aggregates in memory.

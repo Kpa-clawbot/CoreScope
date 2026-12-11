@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,18 @@ func TestCertainHeardKeys(t *testing.T) {
 	check("a path hash is never the companion", comp, 1, comp, comp[:16])
 	check("pathTrust of 3 bytes", rxSumOther, 3, rxSumOther, rxSumOther[:16], "5a5a5a")
 	check("a short prefix asked for stays", "bb11", 1, "bb11")
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{}}
+	_, pm := srv.store.getCachedNodesAndPM()
+	pm.markNonRelay([]string{rxSumTwin})
+	if got := srv.certainHeardKeys(rxSumPK); !slices.Contains(got, "bb11") {
+		t.Errorf("a listener (repeat:off) cannot share bb11: %v", got)
+	}
+	if got := srv.certainHeardKeys(rxSumTwin); len(got) != 2 {
+		t.Errorf("no path hash is the listener's: %v", got)
+	}
+	if got := (&Server{db: db, cfg: &Config{}}).certainHeardKeys(rxSumOther); len(got) != 2 {
+		t.Errorf("without a packet store no path hash is certain: %v", got)
+	}
 	mustExecDB(t, db, `INSERT INTO inactive_nodes VALUES ('5a5aff`+rxSumOther[6:]+`','repeater','`+time.Now().UTC().Format(time.RFC3339)+`')`)
 	check("5a5a had a second repeater last week", rxSumOther, 1, rxSumOther, rxSumOther[:16], "5a5a5a")
 }
@@ -52,7 +65,7 @@ func TestMobileReceptionsSummary(t *testing.T) {
 		('rx4','bb1122',3,9,52.00,4.00,'2026-11-01T10:00:00Z','x','rxlog')`)
 	insNode(t, db, rxSumPK, "repeater")
 	insNode(t, db, rxSumTwin, "repeater")
-	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 	lat, lon := 51.0, 4.0
 
 	got := srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", &lat, &lon)

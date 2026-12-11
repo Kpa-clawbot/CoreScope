@@ -240,7 +240,7 @@
     if (!nodes.length) return head + '<div style="color:var(--text-muted)">n=' + (p ? p.count : 0) + '</div>';
     var rows = nodes.slice(0, COVERAGE_NODE_CAP).map(coverageNodeRow).join('');
     var more = (nodes.length > COVERAGE_NODE_CAP)
-      ? '<div style="color:var(--text-muted);font-size:11px;margin-top:3px">(' + (nodes.length - COVERAGE_NODE_CAP) + ' more)</div>'
+      ? '<div style="color:var(--text-muted);font-size:11px;margin-top:3px">(' + (nodes.length - COVERAGE_NODE_CAP) + (p.nodes_truncated ? '+' : '') + ' more)</div>'
       : '';
     return head + '<div style="min-width:180px">' + rows + '</div>' + more;
   }
@@ -332,7 +332,7 @@
     }).catch(function (e) {
       console.warn('rx-coverage: coverage fetch failed', e);
       // #1: never leave stale hexes from a previous layer/view on screen.
-      if (!destroyed && covLayer && layer === 'signal' && seq === drawSeq) covLayer.clearLayers();
+      if (!destroyed && covLayer && layer === 'signal' && seq === drawSeq) { covLayer.clearLayers(); setTruncated(false); }
     });
   }
 
@@ -567,7 +567,7 @@
       container.innerHTML = '<div class="nq-msg">Coverage is not enabled on this deployment.</div>';
       return;
     }
-    selectedRx = ''; selectedName = ''; days = 7; boardCache = []; layer = 'signal'; mine = false; showGaps = true;
+    selectedRx = ''; selectedName = ''; days = 7; boardCache = []; layer = 'signal'; mine = false; showGaps = true; cellsTruncated = false;
     try {
       var p = (typeof getHashParams === 'function') ? getHashParams() : null;
       if (p) {
