@@ -76,7 +76,7 @@
       ? `<canvas id="hopCountChart" role="img" aria-label="Histogram and box plot of hop counts at this node for ${filter.noun}"></canvas>`
       : `<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12px">No forwarded ${filter.noun} attributed to this node in this window.</div>`;
     const note = ambiguous
-      ? `<div class="analytics-chart-desc">${plural(ambiguous, 'packet')} left out: the path prefix there does not certainly name this node (shared with another node, or too short), so its hop position is unknown.</div>`
+      ? `<div class="analytics-chart-desc">${plural(ambiguous, 'packet')} left out: the path prefix there does not certainly name this node (shared with another node, also a recently retired one, or too short), so its hop position is unknown.</div>`
       : '';
     return `
       <div class="analytics-time-range" role="group" aria-label="Hop limit to inspect">${chips}</div>

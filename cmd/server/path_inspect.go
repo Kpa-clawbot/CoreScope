@@ -376,7 +376,10 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 		}
 
 		// Prune to beam width, but not on the first hop: nothing tells its
-		// candidates apart yet, so pruning would drop nodes at random.
+		// candidates apart yet. That makes the second hop cost the product of
+		// the two candidate counts, about 7 each on a mesh of 1,900 relays
+		// with 1-byte hashes. A later hop without any known link still ties,
+		// and keeps the first paths in pubkey order.
 		sortBeam(nextBeam)
 		if hopIdx > 0 && len(nextBeam) > beamWidth {
 			nextBeam = nextBeam[:beamWidth]
