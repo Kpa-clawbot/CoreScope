@@ -394,6 +394,9 @@ func TestHandlePathInspect_SpeculativeUnlessEveryHopIsCertain(t *testing.T) {
 		{"node twice", []nodeInfo{a, b}, nil, `{"prefixes":["aa","bb","aa"]}`, 1, true},
 	} {
 		srv := inspectServer(t, tc.nodes, links...)
+		// 1-byte hops; the default (2) would make every path speculative.
+		srv.cfg = &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 1}}
+		srv.store.nodePM.trust = srv.cfg.PathTrust
 		if tc.setup != nil {
 			tc.setup(srv.store.nodePM)
 		}

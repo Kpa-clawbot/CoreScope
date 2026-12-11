@@ -10,7 +10,7 @@ All of these hold:
 
 1. **One relay has the prefix.** Only repeaters and room servers count, since no other role relays.
 2. **No relay that retired in the last 14 days has it either** (server only, see below).
-3. **The prefix is long enough**: at least `pathTrust.minHashBytesForMapping` bytes (default 1). A relay that never sent an advert is unknown to CoreScope, so on a large mesh "one known relay" proves little for a 1-byte prefix. Set it to 2 there.
+3. **The prefix is long enough**: at least `pathTrust.minHashBytesForMapping` bytes (default 2). A relay that never sent an advert is unknown to CoreScope, so "one known relay" proves little for a 1-byte prefix. Set it to 1 only on a small mesh that runs on 1-byte hashes and where every relay is known, in the server and the ingestor config alike.
 4. **The path does not name the node twice.** A node forwards a packet once, so a second hop with its prefix is another node, and so is a hop with the prefix of the sender. A TRACE route is the exception: it may come back through a node, though never at the next hop.
 
 Distance, region and neighbour links never name a hop.

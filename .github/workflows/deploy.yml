@@ -567,7 +567,11 @@ jobs:
         run: |
           fuser -k 13581/tcp 2>/dev/null || true
           sleep 1
-          ./corescope-server -port 13581 -db test-fixtures/e2e-fixture.db -public public-instrumented &
+          # The fixture is captured mesh data where most hops are 1-byte
+          # prefixes; the default pathTrust (2) would name none of them.
+          mkdir -p /tmp/cs-e2e
+          echo '{"pathTrust": {"minHashBytesForMapping": 1}}' > /tmp/cs-e2e/config.json
+          ./corescope-server -config-dir /tmp/cs-e2e -port 13581 -db test-fixtures/e2e-fixture.db -public public-instrumented &
           echo $! > .server.pid
           for i in $(seq 1 30); do
             if curl -sf http://localhost:13581/api/healthz > /dev/null 2>&1; then
@@ -592,6 +596,7 @@ jobs:
           cat > /tmp/cs-um/config.json <<'JSON'
           {
             "port": 13582,
+            "pathTrust": { "minHashBytesForMapping": 1 },
             "userManagement": {
               "enabled": true,
               "dbPath": "/tmp/cs-um/users.db",
@@ -619,7 +624,7 @@ jobs:
           done
 
       - name: Start split frontend (static build + API-only server)
-        # The anonymous static build on :8788 against a stock server on :13591
+        # The anonymous static build on :8788 against a server on :13591 (pathTrust 1, as :13581)
         # that lists that origin in CORS_ALLOWED_ORIGINS, the way a static
         # frontend (Cloudflare Pages) calls the containers. -public on a missing
         # directory is API-only mode, so nothing is served same-origin.
@@ -627,7 +632,7 @@ jobs:
         run: |
           CHANNEL=dev COMMIT=e2e API_BASE=http://localhost:13591 AUTH=false CLASSIC_URL=http://localhost:13591 bash scripts/static/build.sh
           fuser -k 13591/tcp 8788/tcp 2>/dev/null || true
-          CORS_ALLOWED_ORIGINS=http://localhost:8788 ./corescope-server -port 13591 -db test-fixtures/e2e-fixture.db -public /nonexistent &
+          CORS_ALLOWED_ORIGINS=http://localhost:8788 ./corescope-server -config-dir /tmp/cs-e2e -port 13591 -db test-fixtures/e2e-fixture.db -public /nonexistent &
           echo $! > .server-split.pid
           node scripts/dev-static.mjs --root dist/web --port 8788 &
           echo $! > .static-split.pid
@@ -654,6 +659,7 @@ jobs:
           cat > /tmp/cs-ducting/config.json <<'JSON'
           {
             "port": 13596,
+            "pathTrust": { "minHashBytesForMapping": 1 },
             "planner": { "enabled": true, "defaultRangeKm": 30, "newAntennaM": 10,
                          "existingAntennaM": 20, "maxAreaKm": 100, "nodeMarginKm": 20, "maxLegKm": 100 },
             "ducting": { "enabled": true, "baseUrl": "http://127.0.0.1:13597",

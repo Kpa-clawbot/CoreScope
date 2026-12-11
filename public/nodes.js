@@ -542,7 +542,7 @@
     // confidence computation (they're excluded from trusted evidence). This
     // also excludes bucket 0: its legacy/unknown hash length cannot prove it
     // meets a strict threshold, so refreshed observations replace its weight.
-    var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 1;
+    var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 2;
     var modeWeight = { 0: 0.5, 1: 0.125, 2: 0.875, 3: 1.0 };
     if (_tt >= 2) {
       for (var _m = 0; _m < _tt; _m++) modeWeight[_m] = 0;

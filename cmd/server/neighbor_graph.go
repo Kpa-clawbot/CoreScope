@@ -237,10 +237,10 @@ func BuildFromStore(store *PacketStore) *NeighborGraph {
 type BuildOptions struct {
 	MaxEdgeKm float64 // geo-sanity threshold; 0 disables the filter
 	// PathTrust is the trust threshold config for path-hash observations
-	// (issue #1784). When nil, the default threshold (1 byte) is used:
-	// all prefix lengths count as evidence (backward-compatible). Set
-	// MinHashBytesForMapping: 2 to exclude 1-byte observations from
-	// neighbor-edge building, or 3 for the strictest mode.
+	// (issue #1784). When nil, the default threshold (2 bytes) is used:
+	// 1-byte observations build no neighbour edge. Set
+	// MinHashBytesForMapping: 1 to count every prefix length, or 3 for the
+	// strictest mode.
 	PathTrust *packetpath.TrustConfig
 }
 

@@ -27,16 +27,26 @@ func pcSeedNodes(t *testing.T, db *DB) {
 	}
 }
 
+// trustOneByteHops sets pathTrust to 1 byte for a fixture whose hops are
+// 1-byte prefixes: the default (2) would not name a node for them.
+func trustOneByteHops(s *PacketStore) {
+	if s.config == nil {
+		s.config = &Config{}
+	}
+	s.config.PathTrust = &PathTrustConfig{MinHashBytesForMapping: 1}
+	s.InvalidateNodeCache()
+}
+
 // certainHopNode names a node for a prefix only that node has, from the
-// pathTrust threshold up. The default of 1 byte keeps a mesh on the firmware
-// default path hash size working.
+// pathTrust threshold up. By default (2 bytes) a 1-byte hop names nothing;
+// a mesh on 1-byte path hashes sets 1.
 func TestCertainHopNodeFollowsPathTrust(t *testing.T) {
 	for _, c := range []struct {
 		hop      string
 		minBytes int
 		want     string
 	}{
-		{"a1", 0, pcUnique},
+		{"a1", 0, ""},
 		{"a1", 1, pcUnique},
 		{"a1", 2, ""},
 		{"a1b2", 2, pcUnique},
@@ -69,8 +79,13 @@ func TestTopologyFollowsConfiguredPathTrust(t *testing.T) {
 		{1, 2, `["07","99"]`},
 		{1, 2, `["0735","99aa"]`},
 	})
+	if c := repeaterCounts(store.computeAnalyticsTopology("", "", TimeWindow{}))["AQUA"]; c != 1 {
+		t.Errorf("default threshold: AQUA counted %d times, want 1", c)
+	}
+	store.config = &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 1}}
+	store.InvalidateNodeCache()
 	if c := repeaterCounts(store.computeAnalyticsTopology("", "", TimeWindow{}))["AQUA"]; c != 2 {
-		t.Errorf("default threshold: AQUA counted %d times, want 2", c)
+		t.Errorf("1-byte threshold: AQUA counted %d times, want 2", c)
 	}
 	store.config = &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 2}}
 	store.InvalidateNodeCache()

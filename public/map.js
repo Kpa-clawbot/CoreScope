@@ -1132,7 +1132,7 @@
     // derived topology display. Operators can lower the threshold via
     // pathTrust.minHashBytesForMapping in config.json.
     if (window.MC_pathBelowTrust && window.MC_pathBelowTrust(hopKeys)) {
-      var _t = window.MC_getPathTrustThreshold ? window.MC_getPathTrustThreshold() : 1;
+      var _t = window.MC_getPathTrustThreshold ? window.MC_getPathTrustThreshold() : 2;
       var _hb = 0;
       for (var _hi = 0; _hi < hopKeys.length; _hi++) _hb = Math.max(_hb, window.MC_hopByteLen(hopKeys[_hi]));
       routeLayer.clearLayers();

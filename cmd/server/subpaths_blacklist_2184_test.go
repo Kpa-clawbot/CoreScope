@@ -162,6 +162,7 @@ func setupSubpathServer2184(t *testing.T, stmt string) *Server {
 	}
 	srv := NewServer(db, &Config{Port: 3000}, NewHub())
 	store := NewPacketStore(db, nil)
+	trustOneByteHops(store) // seedRoute2184 is 1-byte hops; the default (2) would ignore them
 	if err := store.Load(); err != nil {
 		t.Fatalf("store.Load failed: %v", err)
 	}

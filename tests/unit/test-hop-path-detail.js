@@ -39,7 +39,10 @@ const OBSERVERS = [
   { id: OTHER, name: 'Obs Two', iata: 'TST', lat: 40.0, lon: -100.1 },
 ];
 
-function loadPage() {
+// trust: pathTrust.minHashBytesForMapping as /api/config/client would give it.
+// The fixtures use 1-byte hops, so the suite runs at 1 unless a case asks for
+// the default.
+function loadPage(trust = 1) {
   const appended = [];
   // ctx.clock, when set, is what Date.now() returns: the graph refresh TTL.
   class FakeDate extends Date {
@@ -80,6 +83,7 @@ function loadPage() {
   };
   ['payload-labels.js', 'roles.js', 'app.js', 'packet-helpers.js', 'hop-resolver.js', 'hop-filter.js',
     'hop-display.js', 'packets.js'].forEach(loadFile);
+  if (trust != null) ctx.window.PATH_TRUST = trust;
   ctx.apiCalls = [];
   ctx.fetchAllNodes = () => Promise.resolve({ nodes: NODES });
   ctx.api = path => {
@@ -335,6 +339,10 @@ const rowHtml = (html, dt) => {
     assert(byServer[0].name === 'A-START' && byServer[1].name === null, 'a null in its resolved_path leaves the hop open');
     const advert = ctx.packetHopEntries({ payload_type: 4, path_json: '["b1b1","66"]', decoded_json: JSON.stringify({ pubKey: pk('B-MID') }) });
     assert(advert[0].name === null && advert[1].name === 'NO-GPS-66', 'the sender of an advert is no hop of it');
+    const atDefault = loadPage(null);
+    atDefault.HopResolver.init(NODES, { observers: OBSERVERS, iataCoords: {} });
+    const advertDefault = atDefault.packetHopEntries({ payload_type: 4, path_json: '["b1b1","66"]', decoded_json: JSON.stringify({ pubKey: pk('B-MID') }) });
+    assert(advertDefault[1].name === null, 'at the default pathTrust (2) a 1-byte hop names nobody');
     const text2 = ctx.packetHopEntries({ payload_type: 2, path_json: '["b1b1"]', decoded_json: JSON.stringify({ pubKey: pk('B-MID') }) });
     assert(text2[0].name === 'B-MID', 'other payloads do not prove their sender');
 

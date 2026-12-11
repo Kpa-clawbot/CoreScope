@@ -105,6 +105,7 @@ func TestInsertTransmissionWritesResolvedPath(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	defer store.Close()
+	store.pathTrust = *trustAllPrefixes() // 1-byte hop below; the default (2) would ignore it
 
 	// Seed nodes with unique 1-byte prefixes.
 	if _, err := store.db.Exec(
@@ -198,8 +199,9 @@ func TestResolveCertainPath(t *testing.T) {
 		{"unique multibyte hops", []string{"dd01", "ee01"}, "", 2, 0, []string{certainD, certainE}},
 		{"upper-case wire hops", []string{"DD01", "EE01"}, "", 2, 0, []string{certainD, certainE}},
 		{"shared prefix is not guessed", []string{"dd01", "5cab"}, "", 2, 0, []string{certainD, ""}},
-		{"unique 1-byte prefix by default", []string{"dd", "ee"}, "", 2, 0, []string{certainD, certainE}},
-		{"shared 1-byte prefix", []string{"dd", "5c"}, "", 2, 0, []string{certainD, ""}},
+		{"1-byte prefix is not evidence by default", []string{"dd", "ee"}, "", 2, 0, []string{"", ""}},
+		{"unique 1-byte prefix at a 1-byte threshold", []string{"dd", "ee"}, "", 2, 1, []string{certainD, certainE}},
+		{"shared 1-byte prefix", []string{"dd", "5c"}, "", 2, 1, []string{certainD, ""}},
 		{"1-byte prefix below a 2-byte threshold", []string{"dd", "ee"}, "", 2, 2, []string{"", ""}},
 		{"2-byte prefix at a 2-byte threshold", []string{"dd01", "ee01"}, "", 2, 2, []string{certainD, certainE}},
 		{"a flood hop cannot be the originator", []string{"dd01", "ee01"}, certainD, 2, 0, []string{"", certainE}},
@@ -286,10 +288,10 @@ func TestBuildPrefixIndexFollowsServerRule(t *testing.T) {
 	}
 }
 
-// The operator's threshold reaches the stored value: at 2 bytes a unique
-// 1-byte hop is stored as NULL.
+// The operator's threshold reaches the stored value: at 1 byte a unique
+// 1-byte hop is named, at 2 bytes (and by default) it is stored as NULL.
 func TestInsertTransmissionResolvedPathFollowsPathTrust(t *testing.T) {
-	for minBytes, want := range map[int]string{0: `["` + certainD + `"]`, 2: ""} {
+	for minBytes, want := range map[int]string{0: "", 1: `["` + certainD + `"]`, 2: ""} {
 		store := newTestStore(t)
 		store.pathTrust = packetpath.TrustConfig{MinHashBytesForMapping: minBytes}
 		seedRelayNode(t, store, certainD, "Fixture relay", "2026-07-01T00:00:00Z")
@@ -386,6 +388,7 @@ func TestInsertTransmissionDoesNotClobberResolvedPathOnAllNil(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	defer store.Close()
+	store.pathTrust = *trustAllPrefixes() // 1-byte hop below; the default (2) would ignore it
 
 	if _, err := store.db.Exec(
 		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,

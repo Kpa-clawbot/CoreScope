@@ -20,7 +20,7 @@
     {"pubkey": "0102000001", "role": "repeater", "days": 10}
   ],
   "hops": [
-    {"hop": "a1", "names": "a1b2000001", "why": "a companion does not relay"},
+    {"hop": "a1", "minBytes": 1, "names": "a1b2000001", "why": "a companion does not relay"},
     {"hop": "A1B2", "names": "a1b2000001", "why": "case does not matter"},
     {"hop": "a1b2", "minBytes": 3, "names": "", "why": "below pathTrust"},
     {"hop": "a1b200", "minBytes": 3, "names": "a1b2000001", "why": "at pathTrust"},

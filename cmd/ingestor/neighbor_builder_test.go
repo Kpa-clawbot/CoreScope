@@ -490,7 +490,7 @@ func TestNeighbourHopLeavesOutKnownNodes(t *testing.T) {
 		{"ee", "ee11", "", ""},
 		{"ff", "xx", "", ""},
 	} {
-		if got, ok := neighbourHop(idx, tc.hop, nil, tc.known, tc.not); got != tc.want || ok != (tc.want != "") {
+		if got, ok := neighbourHop(idx, tc.hop, trustAllPrefixes(), tc.known, tc.not); got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%+v: got %q, %v", tc, got, ok)
 		}
 	}
