@@ -353,7 +353,7 @@
           <div class="mnc-metrics">
             <div class="mnc-metric">
               <div class="mnc-val">${stats.packetsToday ?? 0}</div>
-              <div class="mnc-lbl">Packets today</div>
+              <div class="mnc-lbl">Packets today (UTC)</div>
             </div>
             <div class="mnc-metric">
               <div class="mnc-val">${obs.length}</div>
@@ -364,7 +364,7 @@
               <div class="mnc-lbl">Direct SNR · ${snrLabel}</div>
             </div>
             <div class="mnc-metric">
-              <div class="mnc-val">${stats.avgHops != null ? stats.avgHops.toFixed(1) : '—'}</div>
+              <div class="mnc-val">${stats.avgHops != null ? Math.round(stats.avgHops) : '—'}</div>
               <div class="mnc-lbl">Avg hops</div>
             </div>
           </div>
@@ -449,7 +449,7 @@
       const opacity = v > 0 ? 0.4 + (v / max) * 0.6 : 0.1;
       return `<div class="home-spark-bar" style="height:${h}px;opacity:${opacity}"></div>`;
     }).join('');
-    return `<div class="home-spark-label">24h activity</div><div class="home-spark-bars">${bars}</div>`;
+    return `<div class="home-spark-label">${packets.length === 1 ? 'Last packet' : `Last ${packets.length} packets`}, by hour (24h)</div><div class="home-spark-bars">${bars}</div>`;
   }
 
   // ==================== STATS ====================
@@ -459,10 +459,10 @@
       const el = document.getElementById('homeStats');
       if (!el) return;
       el.innerHTML = `
-        <div class="home-stat"><div class="val">${s.totalTransmissions ?? s.totalPackets ?? '—'}</div><div class="lbl">Transmissions</div></div>
+        <div class="home-stat"><div class="val">${s.totalTransmissions ?? s.totalPackets ?? '—'}</div><div class="lbl" title="Distinct packets the server has loaded">Packets</div></div>
         <div class="home-stat"><div class="val">${s.totalNodes ?? '—'}</div><div class="lbl">Nodes</div></div>
         <div class="home-stat"><div class="val">${s.totalObservers ?? '—'}</div><div class="lbl">Observers</div></div>
-        <div class="home-stat"><div class="val">${s.packetsLast24h ?? '—'}</div><div class="lbl">Last 24h</div></div>
+        <div class="home-stat"><div class="val">${s.packetsLast24h ?? '—'}</div><div class="lbl" title="A packet that five observers heard counts five times">Receptions, 24h</div></div>
       `;
     } catch {}
   }
@@ -509,11 +509,11 @@
         </div>
         <div class="health-body">
           <div class="health-metrics">
-            <div class="health-metric"><div class="val">${stats.packetsToday ?? '—'}</div><div class="lbl">Packets Today</div></div>
+            <div class="health-metric"><div class="val">${stats.packetsToday ?? '—'}</div><div class="lbl">Packets Today (UTC)</div></div>
             <div class="health-metric"><div class="val">${observers.length}</div><div class="lbl">Observers</div></div>
             <div class="health-metric"><div class="val">${heard ? timeAgo(heard) : '—'}</div><div class="lbl">Last seen</div></div>
             <div class="health-metric"><div class="val">${snrVal != null ? Number(snrVal).toFixed(1) + ' dB' : '—'}</div><div class="lbl">Direct SNR · ${snrLabel}</div></div>
-            <div class="health-metric"><div class="val">${stats.avgHops != null ? stats.avgHops.toFixed(1) : '—'}</div><div class="lbl">Avg Hops</div></div>
+            <div class="health-metric"><div class="val">${stats.avgHops != null ? Math.round(stats.avgHops) : '—'}</div><div class="lbl">Avg Hops</div></div>
           </div>
           ${observers.length ? `<div class="health-observers"><strong>Heard by:</strong> ${observers.map(o => escapeHtml(o.observer_name || o.observer_id)).join(', ')}</div>` : ''}
           ${hasLocation ? '<div class="health-map" id="healthMap"></div>' : ''}
@@ -524,6 +524,7 @@
               const obsId = p.observer_name || p.observer_id || '?';
               return `<div class="timeline-item" tabindex="0" role="button" data-pkt='${JSON.stringify({
                 from: node.name || truncate(pubkey, 12),
+                sent: decoded.pubKey === pubkey,
                 observers: [obsId],
                 type: p.payload_type,
                 time: p.timestamp || p.created_at
@@ -589,7 +590,7 @@
     const el = document.getElementById('homeJourney');
     if (!el) return;
     const nodes = [];
-    nodes.push({ name: data.from, meta: 'Sender' });
+    nodes.push({ name: data.from, meta: data.sent ? 'Sender' : 'Sender, relay or recipient' });
     if (data.observers && data.observers.length) {
       data.observers.forEach(o => nodes.push({ name: o, meta: 'Observer' }));
     }

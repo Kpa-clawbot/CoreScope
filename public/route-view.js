@@ -151,9 +151,10 @@
       var rel = node.last_seen ? relativeTime(node.last_seen) : '–';
       var snr = buildSnrSparkline(ana.snrTrend || []);
       var rx = node.relay_count_24h, total_tx = paths.totalTransmissions;
-      var ratioHtml = (rx != null && total_tx != null && total_tx > 0)
-        ? '<b>' + rx + '</b> relays / <b>' + total_tx + '</b> tx (24h)'
-        : (rx != null ? '<b>' + rx + '</b> relays (24h)' : '<span class="mc-rt-detail-na">no relay data</span>');
+      // Two windows: the relay count is of the last 24 hours, the paths are all
+      // the server has loaded.
+      var ratioHtml = (rx != null ? '<b>' + rx + '</b> relays (24h)' : '<span class="mc-rt-detail-na">no relay data</span>') +
+        (total_tx > 0 ? ' · <b>' + total_tx + '</b> packets through this node (all loaded)' : '');
       var routeCount = paths.totalPaths || (paths.paths ? paths.paths.length : 0);
       // Link to the node's detail page — that page shows all paths through
       // this node in its "Paths Through This Node" section. Earlier label

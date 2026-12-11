@@ -646,6 +646,23 @@
   };
 
   // ─── Fetch server overrides ───
+  /**
+   * Drops the time windows that reach further back than the packets the server
+   * keeps: they would show the same as the longest one. The selected option
+   * stays, and "" (all data) gets the period it stands for.
+   * @param {HTMLSelectElement} select
+   * @param {(value: string) => number} hoursOf - hours of an option value
+   */
+  window.limitWindowsToRetention = function (select, hoursOf) {
+    return window.MeshConfigReady.then(function () {
+      var kept = window.PACKET_RETENTION_HOURS;
+      if (!kept) return;
+      Array.from(select.options).forEach(function (o) {
+        if (o.value === '') o.textContent = 'All data (' + (kept < 48 ? Math.round(kept) + ' hours' : Math.round(kept / 24) + ' days') + ')';
+        else if (hoursOf(o.value) > kept && !o.selected) o.remove();
+      });
+    });
+  };
   window.MeshConfigReady = CSApi.fetch('/api/config/client').then(function (r) { return r.json(); }).then(function (cfg) {
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
     window.MC_CLIENT_RF_SAMPLES = cfg.clientRfSamples === true;
@@ -755,6 +772,7 @@
     window.PATH_TRUST = cfg.pathTrust && cfg.pathTrust.minHashBytesForMapping
       ? cfg.pathTrust.minHashBytesForMapping
       : 2;
+    window.PACKET_RETENTION_HOURS = Number(cfg.packetRetentionHours) || 0;
     // Sync ROLE_STYLE colors with ROLE_COLORS
     // #1407 — both are now live getters; no manual sync needed. Kept as no-op for clarity.
   }).catch(function () { /* use defaults */ });

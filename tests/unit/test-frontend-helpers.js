@@ -4494,6 +4494,12 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     assert.match(renderPreview({ traffic_share_score: '0.125' }).value('Traffic share') || '', /12\.5%/);
     assert.match(renderPreview({ traffic_share_score: null, usefulness_score: '0.25' }).value('Traffic share') || '', /25\.0%/);
   });
+  test('traffic share is a lower bound and gets no verdict', () => {
+    for (const s of [0.02, 0.2, 0.5, 0.9]) {
+      const v = renderPreview({ traffic_share_score: s }).value('Traffic share');
+      assert.doesNotMatch(v, /Critical|Valuable|Moderate|Marginal|Redundant/);
+    }
+  });
   test('traffic-share help defines traffic and its Bridge distinction without stale planning claims', () => {
     const { html } = renderPreview({ traffic_share_score: 0.5 });
     assert.match(html, /non-advert mesh traffic/);
@@ -4533,7 +4539,7 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
         observers: [{ observer_name: 'Count fixture', packetCount: asInput(34255) }],
       });
       assert.ok(html.includes('</button></dt><dd>' + (12345).toLocaleString() + '</dd>'), 'Total Packets must group the preferred transmission count');
-      assert.strictEqual(value('Packets Today'), (1234).toLocaleString());
+      assert.strictEqual(value('Packets Today \\(UTC\\)'), (1234).toLocaleString());
       assert.ok(html.includes((34255).toLocaleString() + ' pkts'), 'observer packet count must be grouped');
       assert.ok(value('Last Relayed').includes((34255).toLocaleString() + ' relays/hr, ' + (1234567).toLocaleString() + ' relays/24h'));
     }
@@ -4553,7 +4559,7 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     ]) {
       const { value, html } = renderPreview(node, undefined, undefined, { stats });
       assert.ok(html.includes('</button></dt><dd>' + want + '</dd>'), 'existing Total Packets fallback must remain ' + want);
-      assert.strictEqual(value('Packets Today'), '0');
+      assert.strictEqual(value('Packets Today \\(UTC\\)'), '0');
     }
   });
   test('invalid and unsafe relay counts remain missing rather than becoming rounded counts', () => {
