@@ -190,7 +190,8 @@ async function api(path, { ttl = 0, bust = false } = {}) {
   const promise = (async () => {
     // Issue #1659: 503 with Retry-After indicates server-side warm-up
     // (analytics recomputer first-pass, index build, etc.). Retry with
-    // exponential backoff capped at 30s, up to 6 attempts (~63s total),
+    // exponential backoff capped at 30s: the server's own warm-up answer
+    // (JSON) for up to 10 minutes of waiting, any other 503 up to 6 attempts,
     // so the analytics cards never display the stale post-restart slice.
     //
     // PR #1688 r1 (adv #1 + munger #4): use a single `notified` flag
