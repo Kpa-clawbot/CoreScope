@@ -930,9 +930,11 @@ Per-node RF reach report (two-way link quality). Computes **directional** link c
 path adjacency (a flood path is recorded origin→observer, so in `[A,B]` B received
 A directly). A link is **bidirectional** when both directions have observations;
 the **bottleneck** (weaker direction) rates two-way stability. Read-only; bounded
-to a recent window. A 1-, 2- or 3-byte path prefix counts when it resolves uniquely
-to the node among relay-capable nodes. Prefixes shared by multiple candidates
-do not identify an individual relay.
+to a recent window. A path prefix counts when it certainly names one relay: at least
+`pathTrust.minHashBytesForMapping` bytes, no other known relay with the same prefix, and
+none that was retired in the last 14 days. Prefixes shared by multiple candidates
+do not identify an individual relay. A neighbour over 100 km away counts only when a
+path with 3-byte prefixes shows it; `far_links_left_out` counts the others.
 
 The windowed links, relay counts and direct-observer signal averages exclude
 observations whose direction is `tx` before the scan cap. Other observers can
@@ -979,7 +981,8 @@ for the selected directions and window.
       "we_hear": number, "they_hear": number,
       "bottleneck": number, "bidir": boolean,
       "distance_km": number | null }
-  ]
+  ],
+  "far_links_left_out": number
 }
 ```
 

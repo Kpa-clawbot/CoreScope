@@ -803,21 +803,19 @@ func TestPlannerGraphEdgeEvidence(t *testing.T) {
 	cases := []struct {
 		modes     map[int]int
 		ambiguous bool
-		resolved  bool
 		want      bool
 	}{
-		{nil, false, false, true},
-		{map[int]int{}, false, false, true},
-		{map[int]int{0: 5}, false, false, true},
-		{map[int]int{0: 5}, true, true, true}, // Jaccard-resolved legacy
-		{map[int]int{0: 5}, true, false, false},
-		{map[int]int{1: 5}, false, true, false},
-		{map[int]int{0: 5, 1: 1}, false, false, false},
-		{map[int]int{2: 1}, true, false, true}, // evidence only; ambiguity is the caller's rule
-		{map[int]int{1: 9, 3: 1}, false, false, true},
+		{nil, false, true},
+		{map[int]int{}, false, true},
+		{map[int]int{0: 5}, false, true},
+		{map[int]int{0: 5}, true, false},
+		{map[int]int{1: 5}, false, false},
+		{map[int]int{0: 5, 1: 1}, false, false},
+		{map[int]int{2: 1}, true, true}, // evidence only; ambiguity is the caller's rule
+		{map[int]int{1: 9, 3: 1}, false, true},
 	}
 	for i, tc := range cases {
-		e := &NeighborEdge{CountsByMode: tc.modes, Ambiguous: tc.ambiguous, Resolved: tc.resolved}
+		e := &NeighborEdge{CountsByMode: tc.modes, Ambiguous: tc.ambiguous}
 		if got := plannerEdgeEvidenceOK(e); got != tc.want {
 			t.Fatalf("case %d %+v: got %v", i, tc, got)
 		}

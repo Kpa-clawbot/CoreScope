@@ -7112,9 +7112,7 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 	// Priority 1: Affinity graph score
 	//
 	// NOTE: We use raw Score() (count × time-decay) here rather than Jaccard
-	// similarity. Jaccard is used at the graph builder level (disambiguate() in
-	// neighbor_graph.go) to resolve ambiguous edges by comparing neighbor-set
-	// overlap. Here, edges are already resolved — we just need to pick the
+	// similarity. Here, edges are already resolved — we just need to pick the
 	// highest-affinity candidate among them. Raw score is appropriate because
 	// it reflects both observation frequency and recency, which are the right
 	// signals for "which candidate is this hop most likely referring to."
@@ -7226,8 +7224,7 @@ func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, gra
 				}
 			}
 			best := scores[0]
-			// Require both score ratio ≥ 3× AND minimum observations (mirrors
-			// disambiguate() in neighbor_graph.go which checks affinityMinObservations).
+			// Require both score ratio ≥ 3× AND minimum observations.
 			if best.count >= affinityMinObservations &&
 				(len(scores) == 1 || best.score >= affinityConfidenceRatio*scores[1].score) {
 				return &candidates[best.idx], "neighbor_affinity", best.score
@@ -7768,16 +7765,10 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 
 // earthRadiusKm is the sphere of every great-circle distance, sample and
 // earth bulge on the server (haversineKm, greatCircleSamples, analyzeLOS).
-const earthRadiusKm = 6371.0
+const earthRadiusKm = packetpath.EarthRadiusKm
 
 func haversineKm(lat1, lon1, lat2, lon2 float64) float64 {
-	const R = earthRadiusKm
-	dLat := (lat2 - lat1) * math.Pi / 180
-	dLon := (lon2 - lon1) * math.Pi / 180
-	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
-		math.Cos(lat1*math.Pi/180)*math.Cos(lat2*math.Pi/180)*
-			math.Sin(dLon/2)*math.Sin(dLon/2)
-	return R * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+	return packetpath.HaversineKm(lat1, lon1, lat2, lon2)
 }
 
 // --- Hash Sizes Analytics ---

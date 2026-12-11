@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"math"
 	"strings"
@@ -64,7 +63,6 @@ type NeighborEdge struct {
 	Observers  map[string]bool // observer pubkeys that witnessed
 	Ambiguous  bool            // multiple candidates or zero candidates
 	Candidates []string        // candidate pubkeys when ambiguous
-	Resolved   bool            // true if auto-resolved via Jaccard
 	// CountsByMode tallies sightings broken down by hash-prefix mode in bytes
 	// (1, 2, or 3). Firmware path-byte encoding (Packet.cpp:13-18) sets
 	// hash_size = (pathByte>>6)+1 with values 1/2/3 valid and 4 reserved.
@@ -147,13 +145,15 @@ type NeighborGraph struct {
 	edges   map[edgeKey]*NeighborEdge
 	byNode  map[string][]*NeighborEdge // pubkey → edges involving this node
 	builtAt time.Time
-	logFn   func(prefix, msg string) // optional structured logging callback
 
 	// RejectedEdgesGeoFar counts edges dropped at build time because both
 	// endpoints had GPS and their haversine distance exceeded the
 	// configurable threshold (NeighborGraphConfig.MaxEdgeKm, default 500).
 	// Accessed via sync/atomic. See issue #1228.
 	RejectedEdgesGeoFar uint64
+
+	// UnprovenFarEdges counts edges left out by dropUnprovenFarEdges.
+	UnprovenFarEdges int
 
 	// maxEdgeKm is the geo-sanity threshold copied from config at build
 	// time. 0 means "no limit" / filter disabled.
@@ -235,7 +235,6 @@ func BuildFromStore(store *PacketStore) *NeighborGraph {
 
 // BuildOptions controls optional behavior of BuildFromStoreWithOptions.
 type BuildOptions struct {
-	EnableLog bool    // structured disambiguation logging
 	MaxEdgeKm float64 // geo-sanity threshold; 0 disables the filter
 	// PathTrust is the trust threshold config for path-hash observations
 	// (issue #1784). When nil, the default threshold (1 byte) is used:
@@ -261,21 +260,10 @@ func cachedToLower(cache map[string]string, s string) string {
 	return v
 }
 
-// BuildFromStoreWithLog constructs the neighbor graph, optionally logging disambiguation decisions.
-// Kept for backward compatibility; new callers should use BuildFromStoreWithOptions.
-func BuildFromStoreWithLog(store *PacketStore, enableLog bool) *NeighborGraph {
-	return BuildFromStoreWithOptions(store, BuildOptions{EnableLog: enableLog, MaxEdgeKm: DefaultMaxEdgeKm})
-}
-
 // BuildFromStoreWithOptions constructs the neighbor graph with explicit options.
 func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborGraph {
 	g := NewNeighborGraph()
 	g.maxEdgeKm = opts.MaxEdgeKm
-	if opts.EnableLog {
-		g.logFn = func(prefix, msg string) {
-			log.Printf("[affinity] resolve %s: %s", prefix, msg)
-		}
-	}
 
 	// Snapshot what we need under lock: the packet list and each tx's
 	// Observations slice header. Ingest appends to tx.Observations under
@@ -312,7 +300,6 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 	// across hundreds of thousands of observations.
 	lowerCache := make(map[string]string, 256)
 
-	// Phase 1: Extract edges from every transmission + observation.
 	for _, p := range packets {
 		tx := p.tx
 		// Only a path that lists transmitted hops names a neighbour
@@ -364,8 +351,7 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 				firstHop := cachedToLower(lowerCache, path[0])
 				if fromLower != firstHop { // self-edge guard (shouldn't happen but spec says check)
 					if packetpath.MeetsPathTrust(len(path[0])/2, opts.PathTrust) {
-						candidates := pm.m[firstHop]
-						g.upsertEdgeWithCandidates(fromLower, firstHop, candidates, observerPK, nil, parseTimestamp(obs.Timestamp), lowerCache)
+						g.upsertEdgeWithCandidates(fromLower, firstHop, pm, observerPK, nil, parseTimestamp(obs.Timestamp), lowerCache)
 					}
 				}
 			}
@@ -374,18 +360,13 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			lastHop := cachedToLower(lowerCache, path[len(path)-1])
 			if observerPK != lastHop { // self-edge guard
 				if packetpath.MeetsPathTrust(len(path[len(path)-1])/2, opts.PathTrust) {
-					candidates := pm.m[lastHop]
-					g.upsertEdgeWithCandidates(observerPK, lastHop, candidates, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
+					g.upsertEdgeWithCandidates(observerPK, lastHop, pm, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
 				}
 			}
 		}
 	}
 
-	// Phase 1.5: Resolve ambiguous edges using full graph context.
-	resolveAmbiguousEdges(pm, g)
-
-	// Phase 2: Disambiguation via Jaccard similarity.
-	g.disambiguate()
+	g.dropUnprovenFarEdges()
 
 	g.mu.Lock()
 	g.builtAt = time.Now()
@@ -480,18 +461,14 @@ func (g *NeighborGraph) upsertEdge(pubkeyA, pubkeyB, prefix, observer string, sn
 	}
 }
 
-// upsertEdgeWithCandidates handles prefix-based edges that may be ambiguous.
-func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candidates []nodeInfo, observer string, snr *float64, ts time.Time, lc map[string]string) {
-	if len(candidates) == 1 {
-		resolved := cachedToLower(lc, candidates[0].PublicKey)
-		if resolved == knownPK {
-			return // self-edge guard
-		}
-		g.upsertEdge(knownPK, resolved, prefix, observer, snr, ts)
-		return
-	}
-
-	// Filter out self from candidates
+// upsertEdgeWithCandidates records that knownPK and the node prefix names are
+// neighbours. The node is known only when no other relay, a recently retired
+// one included, has the prefix (the rule of certainHopNode); knownPK itself is
+// no candidate, because a packet does not revisit a node. Otherwise the edge
+// is ambiguous and keeps its candidates: nothing picks one of them.
+func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, pm *prefixMap, observer string, snr *float64, ts time.Time, lc map[string]string) {
+	candidates := pm.relayCandidates(prefix)
+	_, retired := pm.retired[prefix]
 	filtered := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		pk := cachedToLower(lc, c.PublicKey)
@@ -500,7 +477,10 @@ func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candida
 		}
 	}
 
-	if len(filtered) == 1 {
+	if len(filtered) == 0 && len(candidates) == 1 && !retired {
+		return // only knownPK has this prefix
+	}
+	if len(filtered) == 1 && !retired {
 		g.upsertEdge(knownPK, filtered[0], prefix, observer, snr, ts)
 		return
 	}
@@ -544,223 +524,6 @@ func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candida
 	if observer != "" {
 		e.Observers[observer] = true
 	}
-}
-
-// ─── Phase 1.5: Context-based resolution of ambiguous edges ────────────────────
-
-// resolveAmbiguousEdges attempts to resolve ambiguous prefix edges using the
-// fully-built graph context. Called after Phase 1 (edge collection) completes
-// so that affinity and geo proximity tiers have full neighbor data.
-func resolveAmbiguousEdges(pm *prefixMap, graph *NeighborGraph) {
-	// Step 1: Collect ambiguous edges under read lock.
-	graph.mu.RLock()
-	type ambiguousEntry struct {
-		key       edgeKey
-		edge      *NeighborEdge
-		knownNode string
-		prefix    string
-	}
-	var ambiguous []ambiguousEntry
-	for key, e := range graph.edges {
-		if !e.Ambiguous {
-			continue
-		}
-		knownNode := e.NodeA
-		if strings.HasPrefix(e.NodeA, "prefix:") {
-			knownNode = e.NodeB
-		}
-		if knownNode == "" {
-			continue
-		}
-		ambiguous = append(ambiguous, ambiguousEntry{key, e, knownNode, e.Prefix})
-	}
-	graph.mu.RUnlock()
-
-	// Step 2: Resolve each (no lock needed — resolveWithContext takes its own RLock).
-	type resolution struct {
-		ambiguousEntry
-		resolvedPK string
-	}
-	var resolutions []resolution
-	for _, ae := range ambiguous {
-		resolved, confidence, _ := pm.resolveWithContext(ae.prefix, []string{ae.knownNode}, graph)
-		if resolved == nil || confidence == "no_match" || confidence == "observation_count_fallback" || confidence == "gps_preference" {
-			continue
-		}
-		rpk := strings.ToLower(resolved.PublicKey)
-		if rpk == ae.knownNode {
-			continue // self-edge guard
-		}
-		resolutions = append(resolutions, resolution{ae, rpk})
-	}
-
-	// Step 3: Apply resolutions under write lock.
-	if len(resolutions) == 0 {
-		return
-	}
-	graph.mu.Lock()
-	for _, r := range resolutions {
-		// Verify edge still exists and is still ambiguous (could have been
-		// resolved by a prior iteration if two ambiguous edges resolve to same target).
-		e, ok := graph.edges[r.key]
-		if !ok || !e.Ambiguous {
-			continue
-		}
-		graph.resolveEdge(r.key, e, r.knownNode, r.resolvedPK)
-	}
-	graph.mu.Unlock()
-}
-
-// ─── Disambiguation ────────────────────────────────────────────────────────────
-
-// disambiguate resolves ambiguous edges using Jaccard similarity of neighbor sets.
-// Only fully-resolved edges are used as evidence (transitivity poisoning guard).
-func (g *NeighborGraph) disambiguate() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	// Build resolved neighbor sets: for each node, collect the set of nodes
-	// it has fully-resolved (non-ambiguous) edges with.
-	resolvedNeighbors := make(map[string]map[string]bool)
-	for _, e := range g.edges {
-		if e.Ambiguous || e.NodeB == "" {
-			continue
-		}
-		if resolvedNeighbors[e.NodeA] == nil {
-			resolvedNeighbors[e.NodeA] = make(map[string]bool)
-		}
-		if resolvedNeighbors[e.NodeB] == nil {
-			resolvedNeighbors[e.NodeB] = make(map[string]bool)
-		}
-		resolvedNeighbors[e.NodeA][e.NodeB] = true
-		resolvedNeighbors[e.NodeB][e.NodeA] = true
-	}
-
-	// Try to resolve each ambiguous edge.
-	for key, e := range g.edges {
-		if !e.Ambiguous || len(e.Candidates) < 2 {
-			continue
-		}
-		if e.Count < affinityMinObservations {
-			continue
-		}
-
-		// Determine the known node (the one that's a real pubkey, not the prefix side).
-		knownNode := e.NodeA
-		if strings.HasPrefix(e.NodeA, "prefix:") {
-			knownNode = e.NodeB
-		}
-		// If knownNode is empty (shouldn't happen for ambiguous edges with candidates), skip.
-		if knownNode == "" {
-			continue
-		}
-
-		knownNeighbors := resolvedNeighbors[knownNode]
-
-		type scored struct {
-			pubkey  string
-			jaccard float64
-		}
-		var scores []scored
-
-		for _, cand := range e.Candidates {
-			candNeighbors := resolvedNeighbors[cand]
-			j := jaccardSimilarity(knownNeighbors, candNeighbors)
-			scores = append(scores, scored{cand, j})
-		}
-
-		if len(scores) < 2 {
-			continue
-		}
-
-		// Find best and second-best.
-		best, secondBest := scores[0], scores[1]
-		if secondBest.jaccard > best.jaccard {
-			best, secondBest = secondBest, best
-		}
-		for i := 2; i < len(scores); i++ {
-			if scores[i].jaccard > best.jaccard {
-				secondBest = best
-				best = scores[i]
-			} else if scores[i].jaccard > secondBest.jaccard {
-				secondBest = scores[i]
-			}
-		}
-
-		// Auto-resolve only if best >= 3× second-best AND enough observations.
-		if secondBest.jaccard == 0 {
-			// If second-best is 0 and best > 0, ratio is infinite → resolve.
-			if best.jaccard > 0 {
-				if g.logFn != nil {
-					g.logFn(e.Prefix, fmt.Sprintf("%s score=%d Jaccard=%.2f vs %s score=%d Jaccard=%.2f → neighbor_affinity (ratio ∞)",
-						best.pubkey[:minLen(best.pubkey, 8)], e.Count, best.jaccard,
-						secondBest.pubkey[:minLen(secondBest.pubkey, 8)], e.Count, secondBest.jaccard))
-				}
-				g.resolveEdge(key, e, knownNode, best.pubkey)
-			}
-		} else if best.jaccard/secondBest.jaccard >= affinityConfidenceRatio {
-			ratio := best.jaccard / secondBest.jaccard
-			if g.logFn != nil {
-				g.logFn(e.Prefix, fmt.Sprintf("%s score=%d Jaccard=%.2f vs %s score=%d Jaccard=%.2f → neighbor_affinity (ratio %.1f×)",
-					best.pubkey[:minLen(best.pubkey, 8)], e.Count, best.jaccard,
-					secondBest.pubkey[:minLen(secondBest.pubkey, 8)], e.Count, secondBest.jaccard, ratio))
-			}
-			g.resolveEdge(key, e, knownNode, best.pubkey)
-		} else {
-			// Ambiguous
-			if g.logFn != nil {
-				ratio := 0.0
-				if secondBest.jaccard > 0 {
-					ratio = best.jaccard / secondBest.jaccard
-				}
-				g.logFn(e.Prefix, fmt.Sprintf("scores too close (Jaccard %.2f vs %.2f, ratio %.1f×) → ambiguous, returning %d candidates",
-					best.jaccard, secondBest.jaccard, ratio, len(e.Candidates)))
-			}
-		}
-	}
-}
-
-// resolveEdge converts an ambiguous edge to a resolved one.
-// Must be called with g.mu held.
-func (g *NeighborGraph) resolveEdge(oldKey edgeKey, e *NeighborEdge, knownNode, resolvedPK string) {
-	// Remove old edge.
-	delete(g.edges, oldKey)
-	g.removeFromByNode(oldKey.A, e)
-	g.removeFromByNode(oldKey.B, e)
-
-	// Update edge.
-	newKey := makeEdgeKey(knownNode, resolvedPK)
-	e.NodeA = newKey.A
-	e.NodeB = newKey.B
-	e.Ambiguous = false
-	e.Resolved = true
-
-	// Merge with existing edge if any.
-	if existing, ok := g.edges[newKey]; ok {
-		existing.Count += e.Count
-		if e.LastSeen.After(existing.LastSeen) {
-			existing.LastSeen = e.LastSeen
-		}
-		if e.FirstSeen.Before(existing.FirstSeen) {
-			existing.FirstSeen = e.FirstSeen
-		}
-		existing.SNRSum += e.SNRSum
-		existing.SNRCount += e.SNRCount
-		for obs := range e.Observers {
-			existing.Observers[obs] = true
-		}
-		if existing.CountsByMode == nil {
-			existing.CountsByMode = make(map[int]int)
-		}
-		for m, c := range e.CountsByMode {
-			existing.CountsByMode[m] += c
-		}
-		return
-	}
-
-	g.edges[newKey] = e
-	g.byNode[newKey.A] = append(g.byNode[newKey.A], e)
-	g.byNode[newKey.B] = append(g.byNode[newKey.B], e)
 }
 
 // removeFromByNode removes an edge from the byNode index for the given key.
@@ -835,6 +598,27 @@ func (g *NeighborGraph) PruneOlderThan(cutoff time.Time) int {
 		}
 	}
 	return pruned
+}
+
+// dropUnprovenFarEdges removes the edges longer than packetpath.FarLinkKm that
+// no observation proves. The empty prefix of a zero-hop reception names both
+// ends in full and is proof.
+func (g *NeighborGraph) dropUnprovenFarEdges() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key, e := range g.edges {
+		if e.Ambiguous || e.CountsByMode[0] > 0 || e.CountsByMode[packetpath.FarLinkHashBytes] > 0 {
+			continue
+		}
+		a, b := g.nodeGeo[e.NodeA], g.nodeGeo[e.NodeB]
+		if !a.HasGPS || !b.HasGPS || haversineKm(a.Lat, a.Lon, b.Lat, b.Lon) <= packetpath.FarLinkKm {
+			continue
+		}
+		g.removeFromByNode(e.NodeA, e)
+		g.removeFromByNode(e.NodeB, e)
+		delete(g.edges, key)
+		g.UnprovenFarEdges++
+	}
 }
 
 // shouldRejectGeoFar reports whether the edge (a, b) is geographically
