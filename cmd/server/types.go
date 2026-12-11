@@ -813,10 +813,11 @@ type ChannelAnalyticsResponse struct {
 // ─── Analytics — Distance ──────────────────────────────────────────────────────
 
 type DistanceSummary struct {
-	TotalHops  int     `json:"totalHops"`
-	TotalPaths int     `json:"totalPaths"`
-	AvgDist    float64 `json:"avgDist"`
-	MaxDist    float64 `json:"maxDist"`
+	TotalHops      int     `json:"totalHops"`
+	TotalPaths     int     `json:"totalPaths"`
+	UncertainPaths int     `json:"uncertainPaths"`
+	AvgDist        float64 `json:"avgDist"`
+	MaxDist        float64 `json:"maxDist"`
 }
 
 type DistanceHop struct {

@@ -93,7 +93,7 @@ func newTestStoreWithDB(t testing.TB, db *DB, cfg *Config) *PacketStore {
 		hashCache:          make(map[string]*cachedResult),
 		collisionCache:     make(map[string]*cachedResult),
 		chanCache:          make(map[string]*cachedResult),
-		distCache:          make(map[string]*cachedResult),
+		distCache:          make(map[string]*cachedDistance),
 		subpathCache:       make(map[string]*cachedResult),
 		regionObsCache:     make(map[string]map[string]bool),
 		areaNodeCache:      make(map[string]map[string]bool),

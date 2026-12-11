@@ -401,8 +401,8 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.analyticsRecomputerMu.Unlock()
 
 	// Issue #1659 (PR #1688 r1, munger #5): wire the loader readiness
-	// gate on the three warmup-gated recomputers (RF, Topology,
-	// Channels). Only a pass that STARTS after the whole startup load
+	// gate on the warmup-gated recomputers (RF, Topology, Channels,
+	// Distance, Retransmissions). Only a pass that STARTS after the whole startup load
 	// (hot window AND background fill) ends the warm-up. LoadComplete()
 	// is not enough: it flips at the end of the hot window, so the gate
 	// used to open on a snapshot that missed the background fill.
@@ -418,6 +418,7 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.recompRF.setWarmupReadyGate_1659(loadedGate)
 	s.recompTopology.setWarmupReadyGate_1659(loadedGate)
 	s.recompChannels.setWarmupReadyGate_1659(loadedGate)
+	s.recompDistance.setWarmupReadyGate_1659(loadedGate)
 	s.recompRetransmissions.setWarmupReadyGate_1659(loadedGate)
 
 	for _, rc := range all {

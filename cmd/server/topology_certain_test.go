@@ -2,8 +2,10 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -175,5 +177,28 @@ func TestTopologyFollowsOneVisitRule(t *testing.T) {
 	result := store.computeAnalyticsTopology("", "", TimeWindow{})
 	if c := repeaterCounts(result); c["AQUA"] != 1 || c["BETA"] != 1 {
 		t.Errorf("counts = %v, want AQUA 1 and BETA 1: only the first path is certain", c)
+	}
+}
+
+// A region's Topology rests on the paths its own observers received, and its
+// reach lists only them.
+func TestTopologyRegionUsesItsOwnObservations(t *testing.T) {
+	store := topologyStoreWith(t, [][3]interface{}{{1, 2, `["0735","99aa"]`}}, insGamma,
+		`INSERT INTO observers (id, name, iata) VALUES ('obs1', 'Obs1', 'BRU'), ('obs2', 'Obs2', 'AMS')`,
+		`INSERT INTO observations (id, transmission_id, observer_id, observer_name, direction, snr, rssi, score, path_json, timestamp)
+			VALUES (100, 1, 'obs2', 'Obs2', 'RX', 7, -60, 5, '["0735","cc33","99aa"]', '2026-01-01T00:01:00Z')`)
+	result := store.computeAnalyticsTopology("BRU", "", TimeWindow{})
+	if got := repeaterCounts(result); len(got) != 2 || got["AQUA"] != 1 || got["BETA"] != 1 {
+		t.Errorf("BRU repeaters = %v, want AQUA and BETA once: GAMMA is only in the path AMS received", got)
+	}
+	b, err := json.Marshal(result["observers"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "Obs1") || strings.Contains(string(b), "Obs2") {
+		t.Errorf("BRU observers = %s, want Obs1 alone", b)
+	}
+	if got := repeaterCounts(store.computeAnalyticsTopology("ZZZ", "", TimeWindow{})); len(got) != 0 {
+		t.Errorf("a region without observers lists %v", got)
 	}
 }

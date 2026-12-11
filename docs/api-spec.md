@@ -2410,13 +2410,17 @@ Channel analytics.
 
 ## GET /api/analytics/distance
 
-Hop distance analytics.
+Hop distance analytics: the links between consecutive nodes in flood paths of
+which every hop names one known relay, where both ends have a position. The
+sender of an advert is the first node of its path. A link over 100 km counts
+only when a packet with 3-byte prefixes in the same selection took it. Answers
+`503` with `Retry-After` while the server loads its packets after a start.
 
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | —       | Comma-separated IATA codes          |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
 | `area`   | string | —       | Area key — restricts distance calculations to paths where the transmitter GPS falls in the area |
 
 ### Response `200`
@@ -2426,6 +2430,7 @@ Hop distance analytics.
   "summary": {
     "totalHops":  number,
     "totalPaths": number,
+    "uncertainPaths": number,  // left out: an uncertain hop, a node twice, or an unproven link over 100 km
     "avgDist":    number,      // km, 2 decimal places
     "maxDist":    number       // km
   },
@@ -2437,8 +2442,8 @@ Hop distance analytics.
       "toPk":     string,
       "dist":     number,      // km
       "type":     string,      // "R↔R" | "C↔R" | "C↔C"
-      "obsCount": number,      // observations of this node pair
-      "hash":     string,
+      "obsCount": number,      // packets that took this link, either way
+      "hash":     string,      // one of them
       "timestamp": string (ISO)
     }
   ],
@@ -2464,7 +2469,7 @@ Hop distance analytics.
     "C↔R": { "count": number, "avg": number, "median": number, "min": number, "max": number },
     "C↔C": { "count": number, "avg": number, "median": number, "min": number, "max": number }
   },
-  "distHistogram": Histogram | [],   // empty array if no data
+  "distHistogram": Histogram,        // empty bins if no data
   "distOverTime": [
     { "hour": string, "avg": number, "count": number }
   ]

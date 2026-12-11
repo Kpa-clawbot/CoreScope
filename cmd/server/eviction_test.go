@@ -19,13 +19,11 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 		byNode:        make(map[string][]*StoreTx),
 		nodeHashes:    newNodeSets(),
 		byPayloadType: make(map[int][]*StoreTx),
-		distHops:      make([]distHopRecord, 0),
-		distPaths:     make([]distPathRecord, 0),
 		rfCache:       make(map[string]*cachedResult),
 		topoCache:     make(map[string]*cachedResult),
 		hashCache:     make(map[string]*cachedResult),
 		chanCache:     make(map[string]*cachedResult),
-		distCache:     make(map[string]*cachedResult),
+		distCache:     make(map[string]*cachedDistance),
 		subpathCache:  make(map[string]*cachedResult),
 		rfCacheTTL:    15 * time.Second,
 	}
@@ -77,10 +75,6 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 		}
 		store.nodeHashes[pk][txID] = struct{}{}
 		store.byNode[pk] = append(store.byNode[pk], tx)
-
-		// Add to distance index
-		store.distHops = append(store.distHops, distHopRecord{tx: tx, Hash: hash})
-		store.distPaths = append(store.distPaths, distPathRecord{tx: tx, Hash: hash})
 
 		// Track bytes for self-accounting
 		store.trackedBytes += rechargeTx(tx)
@@ -139,13 +133,6 @@ func TestEvictStale_TimeBasedEviction(t *testing.T) {
 		t.Fatal("hash0050 should still exist")
 	}
 
-	// Verify distance indexes cleaned
-	if len(store.distHops) != 50 {
-		t.Fatalf("expected 50 distHops, got %d", len(store.distHops))
-	}
-	if len(store.distPaths) != 50 {
-		t.Fatalf("expected 50 distPaths, got %d", len(store.distPaths))
-	}
 }
 
 func TestEvictStale_NoEvictionWhenDisabled(t *testing.T) {
@@ -257,13 +244,11 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 		byNode:               make(map[string][]*StoreTx),
 		nodeHashes:           newNodeSets(),
 		byPayloadType:        make(map[int][]*StoreTx),
-		distHops:             make([]distHopRecord, 0),
-		distPaths:            make([]distPathRecord, 0),
 		rfCache:              make(map[string]*cachedResult),
 		topoCache:            make(map[string]*cachedResult),
 		hashCache:            make(map[string]*cachedResult),
 		chanCache:            make(map[string]*cachedResult),
-		distCache:            make(map[string]*cachedResult),
+		distCache:            make(map[string]*cachedDistance),
 		subpathCache:         make(map[string]*cachedResult),
 		rfCacheTTL:           15 * time.Second,
 		retentionHours:       24,

@@ -2497,36 +2497,29 @@ func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request)
 	region := r.URL.Query().Get("region")
 	area := r.URL.Query().Get("area")
 	if s.store != nil {
-		// A failed initial load cannot finish the lazy build. A completed hot
-		// window remains usable even if its later background fill fails.
+		// A completed hot window remains usable if its later background fill
+		// fails, part of one is not.
 		if s.store.backgroundLoadDone.Load() && s.store.backgroundLoadFailed.Load() && !s.store.LoadComplete() {
 			writeError(w, http.StatusInternalServerError, "Distance analytics unavailable: initial packet load failed")
 			return
 		}
-		// Lazy build (#1011): distance index is not built at startup.
-		// First request triggers an async build and gets 202 +
-		// Retry-After; concurrent requests during the build window
-		// also get 202. Cached results (after the build completes)
-		// are served as 200 from the analytics recomputer / TTL cache.
-		if !s.store.DistanceIndexBuilt() {
-			s.store.TriggerDistanceIndexBuild()
-			w.Header().Set("Retry-After", "5")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"status":"building","retry_after_seconds":5,"detail":"distance index is being computed (lazy build, #1011). Retry after Retry-After seconds."}`))
+		// Nor is a part of the packets served during the startup load, whatever
+		// the filter (#1659).
+		s.store.analyticsRecomputerMu.RLock()
+		rc := s.store.recompDistance
+		s.store.analyticsRecomputerMu.RUnlock()
+		if rc != nil && rc.IsWarmingUp_1659() {
+			writeAnalyticsWarmup503(w)
 			return
 		}
-		writeJSON(w, s.store.GetAnalyticsDistance(region, area))
+		data := s.store.GetAnalyticsDistance(region, area)
+		if s.subpathFilterActive() {
+			data = s.withoutHiddenLinks(data)
+		}
+		writeJSON(w, data)
 		return
 	}
-	writeJSON(w, DistanceAnalyticsResponse{
-		Summary:       DistanceSummary{},
-		TopHops:       []DistanceHop{},
-		TopPaths:      []DistancePath{},
-		CatStats:      map[string]*CategoryDistStats{},
-		DistHistogram: nil,
-		DistOverTime:  []DistOverTimeEntry{},
-	})
+	writeJSON(w, newDistanceTally(nil, nil).response())
 }
 
 func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request) {
@@ -3823,8 +3816,24 @@ func (s *Server) keepVisibleEntries(list []map[string]interface{}, pubkeyKey, na
 	return kept
 }
 
-// subpathFilterActive reports whether Route Patterns and topology responses
-// need the nodeBlacklist / hiddenNamePrefixes filter.
+// withoutHiddenLinks returns a copy of data, the store's cached response,
+// without the links and paths that show a blacklisted or hidden-prefix node.
+func (s *Server) withoutHiddenLinks(data *DistanceAnalyticsResponse) *DistanceAnalyticsResponse {
+	hidden := func(pubkey, name string) bool { return s.cfg.IsBlacklisted(pubkey) || s.cfg.IsNameHidden(name) }
+	out := *data
+	out.TopHops = slices.DeleteFunc(slices.Clone(data.TopHops), func(h DistanceHop) bool {
+		return hidden(h.FromPk, h.FromName) || hidden(h.ToPk, h.ToName)
+	})
+	out.TopPaths = slices.DeleteFunc(slices.Clone(data.TopPaths), func(p DistancePath) bool {
+		return slices.ContainsFunc(p.Hops, func(h DistancePathHop) bool {
+			return hidden(h.FromPk, h.FromName) || hidden(h.ToPk, h.ToName)
+		})
+	})
+	return &out
+}
+
+// subpathFilterActive reports whether Route Patterns, topology and distance
+// responses need the nodeBlacklist / hiddenNamePrefixes filter.
 func (s *Server) subpathFilterActive() bool {
 	return s.cfg != nil && (len(s.cfg.NodeBlacklist) > 0 || len(s.cfg.HiddenNamePrefixes) > 0)
 }
