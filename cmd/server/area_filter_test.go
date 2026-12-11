@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -512,10 +513,34 @@ func TestUnknownAreaKeyIsTheUnfilteredRequest(t *testing.T) {
 	if get("nope") != get("") {
 		t.Error("an unknown area key must answer as the unfiltered request")
 	}
-	srv.store.cacheMu.Lock()
-	_, own := srv.store.hashCache["|nope"]
-	srv.store.cacheMu.Unlock()
-	if own {
-		t.Error("an unknown area key got a hash-size cache entry of its own")
+	for _, path := range []string{"rf", "topology", "channels", "distance", "hash-collisions"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/"+path+"?area=nope", nil))
 	}
+	srv.store.cacheMu.Lock()
+	defer srv.store.cacheMu.Unlock()
+	for name, keys := range map[string][]string{
+		"hash sizes": cacheKeysOf(srv.store.hashCache), "rf": cacheKeysOf(srv.store.rfCache),
+		"topology": cacheKeysOf(srv.store.topoCache), "channels": cacheKeysOf(srv.store.chanCache),
+		"collisions": cacheKeysOf(srv.store.collisionCache),
+	} {
+		for _, k := range keys {
+			if strings.HasSuffix(k, "nope") {
+				t.Errorf("an unknown area key got a %s cache entry of its own: %q", name, k)
+			}
+		}
+	}
+	for k := range srv.store.distCache {
+		if strings.HasSuffix(k, "nope") {
+			t.Errorf("an unknown area key got a distance cache entry of its own: %q", k)
+		}
+	}
+}
+
+func cacheKeysOf(m map[string]*cachedResult) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
