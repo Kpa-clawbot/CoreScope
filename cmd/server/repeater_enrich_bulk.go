@@ -7,21 +7,17 @@ import (
 )
 
 // GetRepeaterRelayInfoMap returns a cached pubkey → RepeaterRelayInfo
-// map covering EVERY pubkey that currently appears as a path hop in any
-// non-advert StoreTx. This is the bulk equivalent of calling
+// map covering EVERY node that certainly relayed a transmission in the store. This is the bulk equivalent of calling
 // GetRepeaterRelayInfo(pk, windowHours) once per node.
 //
 // Why this exists (issue #1257): handleNodes used to call the per-node
 // helper inside a per-page loop. Each call grabbed its own RLock and
 // re-parsed FirstSeen on every StoreTx indexed under that pubkey's
-// byPathHop entry (plus, when the pubkey was >= 2 hex chars, the 1-byte
-// prefix bucket — which on busy networks fans out to almost the whole
-// non-advert tx set). For the default top-50 page of hot repeaters this
-// burned 50 lock acquisitions and hundreds of thousands of timestamp
-// parses per request, dominating /api/nodes latency.
+// byPathHop entry. For the default top-50 page of hot repeaters this burned
+// 50 lock acquisitions and hundreds of thousands of timestamp parses per
+// request, dominating /api/nodes latency.
 //
-// The cached map is keyed by lowercase pubkey/hop key (same shape as
-// byPathHop). Lookups should use strings.ToLower(pk).
+// The cached map is keyed by lowercase pubkey. Lookups should use strings.ToLower(pk).
 //
 // The cache is refreshed by the background recomputer (every 5 min by
 // default). This function never rebuilds inline on a populated cache —
@@ -53,21 +49,28 @@ func (s *PacketStore) GetRepeaterRelayInfoMap(windowHours float64) map[string]Re
 	return cached
 }
 
-// snapshotPathHopIndexLocked copies hop buckets for reads after releasing s.mu.
+// maxHopHexLen is the longest raw hop key of byPathHop: hop hashes are 1 to 3
+// bytes. Longer keys are the pubkeys of certain relays.
+const maxHopHexLen = 6
+
+// snapshotRelayIndexLocked copies the buckets of byPathHop that name a relay
+// (relayLoader), not the raw hop buckets, for reads after releasing s.mu.
 // Eviction and raw-path updates compact their backing arrays in place, so a
 // header copy would allow those writers to change an in-flight snapshot.
-// The caller must hold s.mu for reading. Cost: O(total path-hop entries).
-func (s *PacketStore) snapshotPathHopIndexLocked() map[string][]*StoreTx {
-	snap := make(map[string][]*StoreTx, len(s.byPathHop))
+// The caller must hold s.mu for reading. Cost: O(relay entries).
+func (s *PacketStore) snapshotRelayIndexLocked() map[string][]*StoreTx {
+	snap := make(map[string][]*StoreTx, len(s.pathHopKeys))
 	for k, list := range s.byPathHop {
-		snap[k] = slices.Clone(list)
+		if len(k) > maxHopHexLen {
+			snap[k] = slices.Clone(list)
+		}
 	}
 	return snap
 }
 
 // computeRepeaterRelayInfoMap walks byPathHop once under a single RLock,
 // pre-parses every FirstSeen timestamp once (not once-per-pubkey-bucket),
-// and emits one RepeaterRelayInfo per hop key.
+// and emits one RepeaterRelayInfo per relay pubkey.
 //
 // Time-complexity invariant: O(unique-tx-in-byPathHop + total-key-bucket
 // entries). Snapshot memory: one pointer per bucket entry, plus a map entry
@@ -87,7 +90,7 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 		// Own the bucket arrays before releasing the lock for aggregation.
 		// The result represents this snapshot even if eviction removes its txs
 		// while aggregation runs; the next recomputer pass picks up that change.
-		snap = s.snapshotPathHopIndexLocked()
+		snap = s.snapshotRelayIndexLocked()
 
 		// Build a tx-id-keyed pre-parsed cache so the inner loop doesn't
 		// re-parse the same FirstSeen N times when the same tx is indexed
@@ -125,85 +128,51 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 		info := RepeaterRelayInfo{WindowHours: windowHours}
 		// #1751: accumulate the set of region scope names carried by this
 		// hop key across every non-advert path-hop tx (NOT time-windowed).
-		// Captured by the visit closure below — lazily allocated on the first
-		// scope hit so hosts without scope_name pay nothing per key; converted
-		// to a sorted, capped slice before this key's info is stored.
+		// Lazily allocated on the first scope hit so hosts without scope_name
+		// pay nothing per key; converted to a sorted, capped slice before this
+		// key's info is stored.
 		var scopeSet map[string]struct{}
-		// When key looks like a full pubkey (>= 2 hex chars), also fold
-		// in the matching 1-byte raw-prefix bucket to mirror
-		// GetRepeaterRelayInfo's behavior. We dedup by tx ID.
-		var seen map[int]bool
-		if len(key) >= 2 {
-			prefix := key[:2]
-			if prefix != key {
-				if extra := snap[prefix]; len(extra) > 0 {
-					seen = make(map[int]bool, len(list)+len(extra))
+		for _, tx := range list {
+			if tx == nil {
+				continue
+			}
+			p, ok := parseCache[tx.ID]
+			if !ok {
+				continue
+			}
+			if p.pt == payloadTypeAdvert {
+				continue
+			}
+			// #1751: scope accumulation is intentionally NOT gated on
+			// p.ok (timestamp parseability) — a packet with an
+			// unparseable first_seen still proves the repeater
+			// transported that scope. RelayCount/LastRelayed below
+			// remain timestamp-gated.
+			if tx.ScopeName != nil && *tx.ScopeName != "" {
+				if scopeSet == nil {
+					scopeSet = map[string]struct{}{}
+				}
+				scopeSet[*tx.ScopeName] = struct{}{}
+			}
+			if !p.ok {
+				continue
+			}
+			if p.t.After(cutoff24h) {
+				info.RelayCount24h++
+				if tx.RouteType != nil && *tx.RouteType == routeTypeFlood {
+					info.UnscopedRelayCount24h++
+				}
+				if p.t.After(cutoff1h) {
+					info.RelayCount1h++
 				}
 			}
-		}
-		// viaPrefix marks the 1-byte wire-prefix bucket, shared by every
-		// node with the same first pubkey byte. See collectRelayEntriesLocked
-		// for the counters-vs-scopes split (#662 / #1902).
-		visit := func(txs []*StoreTx, viaPrefix bool) {
-			for _, tx := range txs {
-				if tx == nil {
-					continue
+			if info.LastRelayed == "" || tx.FirstSeen > info.LastRelayed {
+				info.LastRelayed = tx.FirstSeen
+				if windowHours > 0 && p.t.After(windowCutoff) {
+					info.RelayActive = true
+				} else if windowHours > 0 {
+					info.RelayActive = false
 				}
-				if seen != nil {
-					if seen[tx.ID] {
-						continue
-					}
-					seen[tx.ID] = true
-				}
-				p, ok := parseCache[tx.ID]
-				if !ok {
-					continue
-				}
-				if p.pt == payloadTypeAdvert {
-					continue
-				}
-				// #1751: scope accumulation is intentionally NOT gated on
-				// p.ok (timestamp parseability) — a packet with an
-				// unparseable first_seen still proves the repeater
-				// transported that scope. RelayCount/LastRelayed below
-				// remain timestamp-gated.
-				//
-				// #1902: it IS gated on full-pubkey attribution — a 1-byte
-				// hop cannot prove which of the nodes sharing that byte
-				// carried the packet.
-				if tx.ScopeName != nil && *tx.ScopeName != "" && !viaPrefix {
-					if scopeSet == nil {
-						scopeSet = map[string]struct{}{}
-					}
-					scopeSet[*tx.ScopeName] = struct{}{}
-				}
-				if !p.ok {
-					continue
-				}
-				if p.t.After(cutoff24h) {
-					info.RelayCount24h++
-					if tx.RouteType != nil && *tx.RouteType == routeTypeFlood {
-						info.UnscopedRelayCount24h++
-					}
-					if p.t.After(cutoff1h) {
-						info.RelayCount1h++
-					}
-				}
-				if info.LastRelayed == "" || tx.FirstSeen > info.LastRelayed {
-					info.LastRelayed = tx.FirstSeen
-					if windowHours > 0 && p.t.After(windowCutoff) {
-						info.RelayActive = true
-					} else if windowHours > 0 {
-						info.RelayActive = false
-					}
-				}
-			}
-		}
-		visit(list, false)
-		if seen != nil {
-			prefix := key[:2]
-			if prefix != key {
-				visit(snap[prefix], true)
 			}
 		}
 		info.TransportedScopes = sortedCappedScopes(scopeSet)
@@ -240,32 +209,19 @@ func (s *PacketStore) computeRepeaterUsefulnessScoreMap() map[string]float64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	totalNonAdvert := 0
-	for pt, list := range s.byPayloadType {
-		if pt == payloadTypeAdvert {
-			continue
-		}
-		totalNonAdvert += len(list)
-	}
-	out := make(map[string]float64, len(s.byPathHop))
+	totalNonAdvert := s.floodNonAdvertLocked()
+	out := make(map[string]float64, len(s.pathHopKeys))
 	if totalNonAdvert == 0 {
 		return out
 	}
 	denom := float64(totalNonAdvert)
 	var ids []int
 	for key, list := range s.byPathHop {
-		// Distinct transmissions, matching the denominator (#2108). Only
-		// full-pubkey keys (the resolved hops, and the only keys a
-		// repeater's score is read under) can hold a transmission more
-		// than once; raw hop buckets get one entry per transmission from
-		// addTxToPathHopIndex and are counted directly, which keeps this
-		// pass near its previous cost (BenchmarkTrafficShareScoreMap_2108).
-		var relayed int
-		if len(key) == 64 {
-			relayed, ids = countDistinctNonAdvert(list, ids)
-		} else {
-			relayed = countNonAdvert(list)
+		if len(key) <= maxHopHexLen {
+			continue
 		}
+		var relayed int
+		relayed, ids = countDistinctNonAdvert(list, ids)
 		if relayed == 0 {
 			continue
 		}

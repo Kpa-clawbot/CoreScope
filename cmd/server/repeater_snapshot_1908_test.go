@@ -42,10 +42,10 @@ func relaySnapshotStore1908(count, nodes, expired int) *PacketStore {
 func TestRelaySnapshotSurvivesEviction1908(t *testing.T) {
 	store := relaySnapshotStore1908(4, 8, 2)
 	store.mu.RLock()
-	snapshot := store.snapshotPathHopIndexLocked()
+	snapshot := store.snapshotRelayIndexLocked()
 	store.mu.RUnlock()
-	if len(snapshot) != 16 {
-		t.Fatalf("snapshot has %d buckets, want eight raw and eight resolved", len(snapshot))
+	if len(snapshot) != 8 {
+		t.Fatalf("snapshot has %d buckets, want the eight relays, without the raw hop buckets", len(snapshot))
 	}
 	if got := store.RunEviction(); got != 2 {
 		t.Fatalf("evicted %d transmissions, want 2", got)
@@ -115,7 +115,7 @@ func BenchmarkRelaySnapshot1908(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				store.mu.RLock()
-				snapshot := store.snapshotPathHopIndexLocked()
+				snapshot := store.snapshotRelayIndexLocked()
 				store.mu.RUnlock()
 				if len(snapshot) != len(store.byPathHop) {
 					b.Fatal("snapshot lost a hop bucket")
