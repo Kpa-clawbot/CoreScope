@@ -2435,6 +2435,15 @@
     }
   }
 
+  // The observer signal line of a route's detail: SNR to 0.1 dB, RSSI to
+  // whole dBm, as elsewhere; an average with no samples shows a dash.
+  function subpathSignalHtml(signal) {
+    const s = signal || {};
+    if (s.avgSnr == null) return '<div class="text-muted">No signal data</div>';
+    const rssi = s.avgRssi != null ? Number(s.avgRssi).toFixed(0) + ' dBm' : '—';
+    return `<div>Avg SNR: <strong>${Number(s.avgSnr).toFixed(1)} dB</strong> · Avg RSSI: <strong>${rssi}</strong> · ${s.samples} samples</div>`;
+  }
+
   function renderSubpathDetail(panel, data) {
     const nodesWithLoc = data.nodes.filter(n => n.lat && n.lon && !(n.lat === 0 && n.lon === 0));
     const hasMap = nodesWithLoc.length >= 2;
@@ -2477,9 +2486,7 @@
         <div class="subpath-section">
           <h5><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Observer Receive Signal</h5>
           <p class="text-muted" style="font-size:0.8em;margin:0 0 4px">Last hop → observer only, not between nodes in the route</p>
-          ${data.signal.avgSnr != null
-            ? `<div>Avg SNR: <strong>${data.signal.avgSnr} dB</strong> · Avg RSSI: <strong>${data.signal.avgRssi} dBm</strong> · ${data.signal.samples} samples</div>`
-            : '<div class="text-muted">No signal data</div>'}
+          ${subpathSignalHtml(data.signal)}
         </div>
 
         <div class="subpath-section">
@@ -3295,6 +3302,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     window._distOverTimeNote = distOverTimeNote;
   window._distanceRetryDelayMs = _distanceRetryDelayMs;
   window._analyticsDecorateChannels = decorateAnalyticsChannels;
+  window._analyticsSubpathSignalHtml = subpathSignalHtml;
   window._analyticsBuildHashKeyMap = buildHashKeyMap;
     window._analyticsSortChannels = sortChannels;
     window._analyticsLoadChannelSort = loadChannelSort;
