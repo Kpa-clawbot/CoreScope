@@ -291,14 +291,10 @@ func TestGetDBSizeStats(t *testing.T) {
 	if _, ok := stats["freelistMB"]; !ok {
 		t.Error("expected freelistMB in DB size stats")
 	}
-	walPages, ok := stats["walPages"].(map[string]interface{})
-	if !ok {
-		t.Fatal("expected walPages object in DB size stats")
-	}
-	for _, key := range []string{"total", "checkpointed", "busy"} {
-		if _, ok := walPages[key]; !ok {
-			t.Errorf("expected %s in walPages", key)
-		}
+	// walPages came from PRAGMA wal_checkpoint, a write the read-only
+	// server must not run; the WAL size is reported as walSizeMB.
+	if _, ok := stats["walPages"]; ok {
+		t.Error("walPages must not be reported: it needs a WAL checkpoint")
 	}
 }
 

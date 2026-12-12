@@ -244,7 +244,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,       // requests > 100ms since the last reset (same as /api/perf slowQueriesTotal)
     "recentSlow": [            // last 5
       {
         "path":   string,
@@ -285,9 +285,10 @@ Detailed performance metrics per endpoint.
       "path":   string,
       "ms":     number,
       "time":   string,             // ISO timestamp
-      "status": number
+      "status": number              // HTTP status the handler wrote
     }
   ],
+  "slowQueriesTotal": number,       // all queries > 100ms since the last reset
   "cache": {
     "size":       number,
     "hits":       number,
@@ -318,7 +319,6 @@ Detailed performance metrics per endpoint.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
     "rows": {
       "transmissions": number,
       "observations":  number,
