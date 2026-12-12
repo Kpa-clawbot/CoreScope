@@ -9254,9 +9254,9 @@ const coverageSlack = time.Minute
 
 // minCoveredHours is the shortest covered window that yields availability
 // and packets/day. Below it the rates are extrapolation (5 packets in 6 min
-// read as 1200/day) and a partial first hour bucket weighs heavily. A
-// repeater floods an advert every 12 h by default (firmware docs/faq.md), so
-// a day holds at least two of them.
+// read as 1200/day) and a partial first hour bucket weighs heavily. It is not
+// tied to adverts: a repeater floods one every 47 h by default (firmware
+// simple_repeater MyMesh.cpp), so a day can hold none.
 const minCoveredHours = 24.0
 
 // Why the covered window starts after the requested range (#748).
@@ -9353,14 +9353,20 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	// Activity timeline (hourly buckets). Certain counts the packets that
 	// this node certainly transmitted (#2260); the rest are linked to it
 	// without that proof, such as packets addressed to it.
+	// Forwarded counts the certain packets it did not send: relays under a
+	// hop prefix only this node has.
 	timelineBuckets := map[string]int{}
 	certainBuckets := map[string]int{}
+	forwarded := 0
 	for _, p := range packets {
 		if len(p.FirstSeen) >= 13 {
 			bucket := p.FirstSeen[:13] + ":00:00Z"
 			timelineBuckets[bucket]++
 			if certainFor(p, pubkey, pm) {
 				certainBuckets[bucket]++
+				if !certainSent(p, pubkey) {
+					forwarded++
+				}
 			}
 		}
 	}
@@ -9575,11 +9581,12 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	totalPackets := len(packets)
 	distinctHours := len(certainKeys)
 	// Null under minCoveredHours: too short a window to extrapolate from.
-	var availabilityPct, avgPacketsPerDay *float64
+	var availabilityPct, avgPacketsPerDay, forwardedPerDay *float64
 	if coveredHours >= minCoveredHours {
 		avail := math.Min(round(float64(distinctHours)*100.0/coveredHours, 1), 100)
 		perDay := round(float64(totalPackets)*24/coveredHours, 1)
-		availabilityPct, avgPacketsPerDay = &avail, &perDay
+		fwdPerDay := round(float64(forwarded)*24/coveredHours, 1)
+		availabilityPct, avgPacketsPerDay, forwardedPerDay = &avail, &perDay, &fwdPerDay
 	}
 
 	longestSilenceMs, longestSilenceStart := longestSilence(certainKeys, coveredFrom, now)
@@ -9614,6 +9621,8 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 			SnrMean:             round(snrMean, 1),
 			SnrStdDev:           round(snrStdDev, 1),
 			RelayPct:            relayPct,
+			ForwardedCertain:    forwarded,
+			ForwardedPerDay:     forwardedPerDay,
 			TotalPackets:        totalPackets,
 			UniqueObservers:     len(heardBy),
 			UniquePeers:         len(peerSlice),

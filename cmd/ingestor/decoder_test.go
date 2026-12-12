@@ -1325,8 +1325,10 @@ func TestDecodeGrpTxtWithDecryption(t *testing.T) {
 	macBytes, _ := hex.DecodeString(macHex)
 	ctBytes, _ := hex.DecodeString(ctHex)
 
-	// Build GRP_TXT payload: channelHash(1) + MAC(2) + encrypted
-	buf := []byte{0xAA}
+	// Build GRP_TXT payload: channelHash(1) + MAC(2) + encrypted. The hash
+	// byte is the key's, as the firmware sends it.
+	hb, _ := channelKeyHashByte(key)
+	buf := []byte{hb}
 	buf = append(buf, macBytes...)
 	buf = append(buf, ctBytes...)
 
@@ -1348,11 +1350,11 @@ func TestDecodeGrpTxtWithDecryption(t *testing.T) {
 	if p.Text != "Bob: Testing 123" {
 		t.Errorf("text=%q, want 'Bob: Testing 123'", p.Text)
 	}
-	if p.ChannelHash != 0xAA {
-		t.Errorf("channelHash=%d, want 0xAA", p.ChannelHash)
+	if p.ChannelHash != int(hb) {
+		t.Errorf("channelHash=%d, want %d", p.ChannelHash, hb)
 	}
-	if p.ChannelHashHex != "AA" {
-		t.Errorf("channelHashHex=%s, want AA", p.ChannelHashHex)
+	if p.ChannelHashHex != strings.ToUpper(hex.EncodeToString([]byte{hb})) {
+		t.Errorf("channelHashHex=%s, want %02X", p.ChannelHashHex, hb)
 	}
 	if p.SenderTimestamp != 1700000000 {
 		t.Errorf("senderTimestamp=%d, want 1700000000", p.SenderTimestamp)
@@ -1418,13 +1420,34 @@ func TestDecodeGrpTxtShortEncryptedNoDecryptAttempt(t *testing.T) {
 	}
 }
 
+// A key whose hash byte differs from the packet's is not tried, even when it
+// would pass the MAC: the firmware only tries channels with a matching hash
+// (BaseChatMesh::searchChannelsByHash).
+func TestDecodeGrpTxtSkipsKeyWithOtherHashByte(t *testing.T) {
+	key := "2cc3d22840e086105ad73443da2cacb8"
+	ctHex, macHex := buildTestCiphertext(key, "Bob: wrong channel", 1700000000)
+	macBytes, _ := hex.DecodeString(macHex)
+	ctBytes, _ := hex.DecodeString(ctHex)
+	hb, _ := channelKeyHashByte(key)
+	buf := append([]byte{hb ^ 0xFF}, macBytes...)
+	buf = append(buf, ctBytes...)
+
+	if p := decodeGrpTxt(buf, map[string]string{"#test": key}); p.Type != "GRP_TXT" || p.DecryptionStatus != "decryption_failed" {
+		t.Fatalf("GRP_TXT with another hash byte = %s/%s, want GRP_TXT/decryption_failed", p.Type, p.DecryptionStatus)
+	}
+	if p := decodeGrpData(buf, map[string]string{"#test": key}); p.DecryptionStatus == "decrypted" {
+		t.Fatalf("GRP_DATA with another hash byte decrypted under a key that does not fit it")
+	}
+}
+
 func TestDecodeGrpTxtMultipleKeysTriesAll(t *testing.T) {
 	correctKey := "2cc3d22840e086105ad73443da2cacb8"
 	ctHex, macHex := buildTestCiphertext(correctKey, "Eve: Found it", 999)
 	macBytes, _ := hex.DecodeString(macHex)
 	ctBytes, _ := hex.DecodeString(ctHex)
 
-	buf := []byte{0x01}
+	hb, _ := channelKeyHashByte(correctKey)
+	buf := []byte{hb}
 	buf = append(buf, macBytes...)
 	buf = append(buf, ctBytes...)
 
