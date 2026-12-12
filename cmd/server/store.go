@@ -6008,7 +6008,12 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 			channelMap[chKey] = ch
 		}
 		ch.Messages++
-		ch.LastActivity = tx.FirstSeen
+		// byPayloadType is not in time order after a restart: background
+		// chunks of older days are appended after the hot window and live
+		// packets (loadChunk), so keep the newest, not the last iterated.
+		if tx.FirstSeen > ch.LastActivity {
+			ch.LastActivity = tx.FirstSeen
+		}
 		if !encrypted {
 			ch.Encrypted = false
 		}
