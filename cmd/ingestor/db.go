@@ -2655,15 +2655,17 @@ func (s *Store) UpdateNodeConfiguredScope(pubkey, scope, reportedAt string) erro
 // clock_skew_seconds / clock_skew_count_24h / clock_last_naive_at so the
 // server can surface a ⚠️ chip + banner in the UI.
 //
-// The count is reset to 1 (not incremented) if no event has been recorded in
-// the past 24h, otherwise incremented. deltaSec is signed: negative = observer
+// The count is reset to 1 (not incremented) on the first event of a UTC day,
+// otherwise incremented: it counts the events of the UTC day of
+// clock_last_naive_at. deltaSec is signed: negative = observer
 // clock is behind UTC, positive = ahead.
 func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time) error {
 	if observerID == "" {
 		return nil
 	}
 	nowStr := now.UTC().Format(time.RFC3339)
-	cutoff := now.Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	y, m, d := now.UTC().Date()
+	cutoff := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	// UPDATE first, INSERT only for an unknown observer, for the same reason
 	// as upsertObserver: an attempted INSERT advances sqlite_sequence.
 	updated, err := s.updateNaiveSkew(observerID, deltaSec, nowStr, cutoff)
@@ -2674,8 +2676,8 @@ func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time
 }
 
 // updateNaiveSkew records a naive-clock event on an existing observer and
-// reports whether there was one. The rolling counter resets to 1 when the
-// previous event is older than the 24h window (cutoff), otherwise increments.
+// reports whether there was one. The counter resets to 1 when the previous
+// event is before the start of the UTC day (cutoff), otherwise increments.
 func (s *Store) updateNaiveSkew(observerID string, deltaSec int64, nowStr, cutoff string) (bool, error) {
 	res, err := s.db.Exec(`
 		UPDATE observers SET
