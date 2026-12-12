@@ -498,6 +498,56 @@ test('channelPacketPaths: one request per channel identity, region kept', () => 
   assert.ok(paths(255, '', '').every((p) => !ch(p).has('region')));
   assert.deepStrictEqual(paths(undefined, '#x', '').map((p) => ch(p).get('channel')), ['#x']);
   assert.strictEqual(paths(256, '', '').length, 0);
+  // A channel added by hex key has no server-side name.
+  assert.deepStrictEqual(paths(5, 'psk:abcd1234', '').map((p) => ch(p).get('channel')), ['enc_05']);
+});
+
+// A packet of another channel that shares the hash byte: its MAC fails
+// under this channel's key.
+function foreignOnByte(channelHash, i) {
+  const other = encryptedGrpTxt('#other-' + i, 'Eve', 'not yours ' + i);
+  const dj = JSON.parse(other.decodedJson);
+  dj.channelHash = channelHash;
+  return { id: 100 + i, hash: 'f' + i, first_seen: `2026-09-02T10:${String(i).padStart(2, '0')}:00Z`, scope_name: null, decoded_json: JSON.stringify(dj) };
+}
+
+async function openUserChannel(apiImpl, fx, seed) {
+  const { ctx } = makeChannelsSandbox(apiImpl);
+  if (seed) ctx.localStorage.setItem('corescope_channel_cache', JSON.stringify({ '#secret': seed }));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+    userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
+  });
+  return ctx.window._channelsGetStateForTest();
+}
+
+test('both replies are merged: each packet once, none dropped', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  const [a, b, c] = fx.packets;
+  const state = await openUserChannel(listApi((path) => {
+    if (path.indexOf('/packets?') !== 0) return Promise.resolve({});
+    return Promise.resolve({ packets: path.indexOf('channel=enc_') !== -1 ? [a, b] : [b, c] });
+  }), fx);
+  assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender),
+    ['Alice', 'Bob', 'Carol']);
+});
+
+test('ten newer packets of another channel on the same byte do not hide older messages', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  const foreign = Array.from({ length: 12 }, (_, i) => foreignOnByte(fx.channelHash, i));
+  const state = await openUserChannel(packetsApi(fx.packets.concat(foreign)), fx);
+  assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender), ['Alice', 'Bob', 'Carol']);
+});
+
+test('a cache cut to its newest messages is not served as the whole channel', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  // The cache holds only the newest message but counts all three candidates.
+  const seed = {
+    messages: [{ sender: 'Carol', text: 'secret plain', timestamp: fx.lastTs, packetHash: 'e2', scope_name: null, path_hash_size: 1 }],
+    lastTimestamp: fx.lastTs, count: 3, truncated: true, ts: Date.now(),
+  };
+  const state = await openUserChannel(packetsApi(fx.packets), fx, seed);
+  assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender), ['Alice', 'Bob', 'Carol']);
 });
 
 Promise.all(pending).then(() => {

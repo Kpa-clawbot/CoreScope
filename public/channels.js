@@ -619,9 +619,11 @@
 
   // The /api/packets requests for one user channel: the server's channel
   // filter, so the client gets that channel's packets over the whole
-  // retention window instead of the newest N of every channel. enc_<HEX> is
-  // the channel hash byte of packets the server could not decrypt; the name
-  // matches packets it decrypted itself (a key the server also has).
+  // retention window instead of the newest N of every channel. enc_<HEX>
+  // matches the channel hash byte (on the in-memory store also packets the
+  // server decrypted under another name; the client drops those); the name
+  // matches packets the server decrypted itself (a key it also has). A psk:
+  // channel has no name the server can know, so it gets no name request.
   // 10000 is the default ListLimits.PacketsMax; the busiest hash byte had
   // under 2000 packets in 14 days on a large instance.
   function channelPacketPaths(channelHashByte, channelName, regionParam) {
@@ -630,7 +632,7 @@
     if (typeof channelHashByte === 'number' && channelHashByte >= 0 && channelHashByte < 256) {
       paths.push(qs + 'enc_' + ('0' + channelHashByte.toString(16)).slice(-2).toUpperCase());
     }
-    if (channelName) paths.push(qs + encodeURIComponent(channelName));
+    if (channelName && channelName.indexOf('psk:') !== 0) paths.push(qs + encodeURIComponent(channelName));
     return paths;
   }
   window._channelsPacketPathsForTest = channelPacketPaths;
@@ -697,7 +699,9 @@
     // path_hash_size) would keep those messages without it on the delta path,
     // so decrypt them again.
     var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m); });
-    var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields;
+    // A cache cut to its newest messages (ChannelDecrypt.setCache) cannot
+    // serve the delta path: the older messages are not in it.
+    var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields || !!(cached && cached.truncated);
 
     // M5: Delta fetch — only decrypt packets newer than lastTs
     if (!needFullDecrypt && cachedMsgs.length > 0 && lastTs) {
@@ -760,7 +764,7 @@
     });
 
     var decrypted = [];
-    var macFailCount = 0;
+    var macOkCount = 0;
     var macCheckCount = 0;
 
     for (var j = 0; j < candidates.length; j++) {
@@ -791,7 +795,7 @@
       macCheckCount++;
       var result = await ChannelDecrypt.decryptPacket(keyBytes, c.decoded.mac, c.decoded.encryptedData);
       if (result) {
-        macFailCount = 0;
+        macOkCount++;
         decrypted.push({
           sender: result.sender, text: result.message,
           timestamp: c.packet.first_seen || c.packet.timestamp,
@@ -803,15 +807,13 @@
           path_hash_size: pathHashSize(c.packet.raw_hex),
           repeats: 1
         });
-      } else {
-        macFailCount++;
-        if (macCheckCount >= 10 && macFailCount >= macCheckCount) {
-          return { messages: decrypted, wrongKey: true };
-        }
       }
     }
 
-    return { messages: decrypted, wrongKey: false };
+    // Wrong key only when no MAC check passed at all: other channels share
+    // the hash byte, so the newest checks failing says nothing about older
+    // messages of this channel.
+    return { messages: decrypted, wrongKey: macCheckCount >= 10 && macOkCount === 0 };
   }
 
   /** Merge cached and new messages, deduplicate by packetHash, sort chronologically. */
