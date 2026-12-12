@@ -15,7 +15,7 @@ You are a MeshCore protocol expert and firmware engineer. You review code change
 - Firmware 1.14 had a bug where adverts sent 0x00 path bytes — use latest advert, not max
 
 ### Device Roles & Behavior
-- **Repeaters**: flood adverts every 12-24h (configurable), relay all traffic, always on
+- **Repeaters**: flood adverts every 47h by default (`flood.advert.interval`, 3-168h), relay all traffic, always on
 - **Companions**: only advertise on user initiation (app open, manual refresh), battery-conscious
 - **Room Servers**: persistent chat rooms with history, dedicated service
 - **Sensors**: periodic data beacons

@@ -320,7 +320,7 @@
           ${n.lat && n.lon ? `<div class="ch-node-field"><span class="ch-node-label">Location</span> ${Number(n.lat).toFixed(4)}, ${Number(n.lon).toFixed(4)}</div>` : ''}
           <div class="ch-node-field mono" style="font-size:11px;word-break:break-all"><span class="ch-node-label">Key</span> ${n.public_key}</div>
           ${adverts.length ? `<div class="ch-node-adverts"><span class="ch-node-label">Recent Adverts</span>
-            ${adverts.slice(0, 5).map(a => `<div class="ch-node-advert">${timeAgo(a.timestamp)} · SNR ${a.snr != null ? a.snr + 'dB' : '?'}</div>`).join('')}
+            ${adverts.slice(0, 5).map(a => { const d = window.advertDirectSignal(a, n.public_key); return `<div class="ch-node-advert">${timeAgo(a.timestamp)}${d && d.snr != null ? ' · SNR ' + d.snr + 'dB' : ''}</div>`; }).join('')}
           </div>` : ''}
           <a href="#/nodes/${n.public_key}" class="ch-node-link">View full node detail →</a>
         </div>`;
