@@ -50,7 +50,7 @@ function load(hash) {
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     location: { hash: hash || '#/analytics?tab=hashsizes' },
     addEventListener() {}, removeEventListener() {},
-    initTabBar() {}, CLIENT_TTL: {},
+    initTabBar() {}, CLIENT_TTL: {}, CSApi: { anonymous: true },
     viewGeneration: () => nav.gen,
     api: (url) => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
     fetchAllNodes: () => ctx.api('/nodes'),
@@ -90,6 +90,31 @@ function load(hash) {
 }
 
 (async () => {
+  console.log('Analytics: Overview counts for each window (#2605)');
+  {
+    const t = load('#/analytics?tab=overview');
+    await t.page.init(el());
+    const cases = [
+      ['', { totalTransmissions: 2, totalAllPackets: 7, totalPackets: 5 }, '2', 'Distinct packet hashes', '5'],
+      ['1h', { totalTransmissions: 0, totalAllPackets: 4, totalPackets: 3 }, '0', 'Distinct packet hashes', '3'],
+      ['24h', { totalAllPackets: 6, totalPackets: 0 }, '6', 'Observer reports', '0'],
+      ['7d', { totalPackets: 4 }, '—', 'Distinct packet hashes', '4'],
+    ];
+    for (const [i, [window, counts, value, label, snr]] of cases.entries()) {
+      if (window) t.changeWindow(window);
+      for (const c of t.batch(i)) {
+        if (c.url.startsWith('/analytics/rf')) c.resolve({ ...counts, packetsPerHour: [], payloadTypes: [], snr: {}, rssi: {} });
+        else if (c.url.startsWith('/analytics/topology')) c.resolve({ hopDistribution: [] });
+        else c.resolve({});
+      }
+      await flush();
+      const cards = [...t.content().matchAll(/class="stat-value">([^<]+)<\/div>\s*<div class="stat-label">([^<]+)/g)];
+      assert(cards[0]?.[1] === value && cards[0]?.[2] === label, (window || 'all') + ' shows ' + value + ' ' + label + ', got ' + cards[0]?.slice(1));
+      assert(cards[1]?.[1] === snr && cards[1]?.[2] === 'Reports with SNR', 'counts only reports with SNR');
+      assert(t.calls.length === 6 * (i + 1), 'reuses the existing batch');
+    }
+  }
+
   console.log('Analytics: a newer selection beats an older one');
   {
     const t = load();
