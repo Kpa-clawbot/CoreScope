@@ -2769,14 +2769,17 @@ or, for an unknown `mode`:
   note).
 - A declared region the repeater was not seen forwarding by name (and that verification
   did not establish) lands in exactly one of two lists:
-  - `notObserved`: the window holds evidence about the region (some repeater was seen
-    carrying it, by name or by verification, as heard by the selected observers) **and**
-    about this repeater (`attributedPackets > 0`). That is a finding.
-  - `noEvidence`: one of the two is missing, so the absence says nothing. Either nobody
-    was seen carrying the region in the window, or this repeater was credited with no
-    packet at all (quiet, or only on 1-byte path hashes, which are never attributed).
-  A row with `attributedPackets: 0` has no evidence either way; a client must not show
-  it as agreeing or as missing anything.
+  - `notObserved`: the window holds evidence about the region (at least **2**
+    transmissions carried it, by name or by verification, as heard by the selected
+    observers, counted once per transmission however many hops it has) **and** about
+    this repeater (`attributedPackets >= 2`). That is a finding.
+  - `noEvidence`: one of the two is short, so the absence says nothing. Either fewer
+    than 2 transmissions carried the region in the window, or this repeater was credited
+    with fewer than 2 packets (quiet, or only on 1-byte path hashes, which are never
+    attributed and are no region evidence either). One packet is not enough for the same
+    reason as `wildcardContradiction` below.
+  A row with `attributedPackets` below 2 has no evidence either way; a client must not
+  show it as agreeing or as missing anything.
 - `window` bounds `notObserved` / `undeclaredObserved` / `observedUnscopedPackets` only —
   `declaredAt` is always the latest declared reading regardless of age, exactly like
   `declared.observedAt` on the per-node endpoint. **A "declared but not observed" result
@@ -2874,7 +2877,8 @@ or, for an unknown `mode`:
 - Rows are sorted with the interesting cases first: most `notObserved` entries first, then
   `wildcardContradiction`, then most `undeclaredObserved` entries, then alphabetically by
   name. A repeater in full agreement (no `notObserved`, no `wildcardContradiction`, no
-  `undeclaredObserved`) sorts to the bottom.
+  `undeclaredObserved`) sorts to the bottom. A row with no evidence (`attributedPackets`
+  below 2) has none of those either, so it sorts among the agreeing rows, by name.
 - Cached 30 seconds per window, mirroring `/api/scope-stats`.
 - Blacklisted nodes and nodes matching an operator-configured hidden-name prefix are
   excluded, same as other multi-node endpoints.
@@ -2918,8 +2922,8 @@ separately where it exists. Cached per window with the same TTLs as the declared
       "declaredWildcard": boolean,
       "configState":      string | undefined, // as in the declared view; only when asked
       "declaredAt":       string | undefined, // only when asked
-      "notObserved":      [string] | null,    // declared regions not seen carried although somebody carried them; null when not asked
-      "noEvidence":       [string] | null,    // declared regions nobody was seen carrying this window; null when not asked
+      "notObserved":      [string] | null,    // declared regions not seen carried although the window holds evidence; null when not asked
+      "noEvidence":       [string] | null,    // declared regions without evidence this window; null when not asked
       "carriesScope":     boolean | undefined // only with scope
     }
   ]
@@ -2928,6 +2932,11 @@ separately where it exists. Cached per window with the same TTLs as the declared
 
 A repeater with no attributed forwarding in the window (only ambiguous hops, or no traffic)
 is not listed. Rows are sorted by name, then public key.
+
+`notObserved` / `noEvidence` follow the declared view's evidence rule (2 transmissions
+for the region, 2 packets credited to the repeater), with one difference: the transport
+view runs no declared-region verification, so a region evidenced only by verification is
+`noEvidence` here while the declared view may report it as observed or `notObserved`.
 
 ## GET /api/scope-stats
 

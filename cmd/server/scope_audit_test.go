@@ -503,8 +503,10 @@ func TestHandleScopeAuditNotObservedAndUndeclaredObserved(t *testing.T) {
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be"), RouteFlood, recent)
 	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#de-nw"), RouteFlood, recent)
-	// Another repeater carried be-vlg in the window, so its absence here is a
-	// finding rather than a region nobody had traffic for.
+	// Another repeater carried be-vlg in the window (two transmissions, the
+	// evidence minimum), so its absence here is a finding rather than a region
+	// nobody had traffic for.
+	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
 	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
 
 	got := getScopeAudit(t, router, "")
@@ -565,6 +567,8 @@ func TestHandleScopeAuditSortsMissingRegionsFirst(t *testing.T) {
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	seedTransmissionRouteAt(t, srv.store, agreeHop, scopeMatched("#be"), RouteFlood, recent)
 	seedTransmissionRouteAt(t, srv.store, missingHop, scopeMatched("#be"), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, missingHop, scopeMatched("#be"), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
 	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
 	// missingPk never forwards be-vlg -> 1 missing declared region; agreePk has 0.
 
