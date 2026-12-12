@@ -1343,7 +1343,7 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "count": number }    // unique nodes per time bucket
+    { "label": string, "count": number }    // nodes heard directly per time bucket, by the Heard By rule: the last relay of a flood path when its hop is at least 2 bytes and names one node, or the sender of an advert with no hops; never the observer itself
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"

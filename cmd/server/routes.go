@@ -3026,6 +3026,10 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	var obsSnapshot []*StoreObs
 	var txByID map[int]*StoreTx
+	var pm *prefixMap
+	if s.store.db != nil { // the node list comes from the database
+		_, pm = s.store.getCachedNodesAndPM()
+	}
 	func() {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
@@ -3063,7 +3067,7 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
-		NodesTimeline:   buildNodesTimeline(filtered, days, txByID),
+		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
 		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
 	})

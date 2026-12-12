@@ -26,11 +26,11 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -110,9 +110,12 @@ func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[string]
 	return out
 }
 
-// buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate.
-// Nodes = path-json hops ∪ decoded_json pubKey/srcHash/destHash.
-func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx) []TimeBucket {
+// buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate:
+// the nodes this observer heard directly, by the rule of the node page's
+// Heard By card (directHeardNode): the last hop of a flood path when it is at
+// least 2 bytes and names one node, or the sender of an advert with no hops.
+// The observer itself does not count (its own retransmissions, #2639).
+func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx, pm *prefixMap) []TimeBucket {
 	bucketDur := observerAnalyticsBucketDur(days)
 	nodeBucketSets := map[int64]map[string]struct{}{}
 	for _, obs := range filtered {
@@ -127,22 +130,8 @@ func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx)
 		if nodeBucketSets[bucketStart] == nil {
 			nodeBucketSets[bucketStart] = map[string]struct{}{}
 		}
-		// Legacy handler read decoded_json via enrichObs (which pulls it off
-		// tx.DecodedJSON). Read tx directly for parity + savings.
-		if tx := txByID[obs.TransmissionID]; tx != nil && tx.DecodedJSON != "" {
-			var decoded map[string]interface{}
-			if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) == nil {
-				for _, k := range []string{"pubKey", "srcHash", "destHash"} {
-					if v, ok := decoded[k].(string); ok && v != "" {
-						nodeBucketSets[bucketStart][v] = struct{}{}
-					}
-				}
-			}
-		}
-		for _, hop := range parsePathJSON(obs.PathJSON) {
-			if hop != "" {
-				nodeBucketSets[bucketStart][hop] = struct{}{}
-			}
+		if pk := directHeardNode(txByID[obs.TransmissionID], obs, pm); pk != "" && !strings.EqualFold(pk, obs.ObserverID) {
+			nodeBucketSets[bucketStart][pk] = struct{}{}
 		}
 	}
 	nodeCounts := make(map[int64]int, len(nodeBucketSets))
