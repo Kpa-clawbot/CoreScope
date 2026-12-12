@@ -584,6 +584,19 @@
     return { icon: '<span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>', label: 'MEDIUM', cls: 'confidence-medium' };
   }
 
+  // Observations per hop hash size, as the server keys counts_by_mode: 1, 2
+  // or 3 bytes, and 0 for edges restored from the snapshot, which keeps only
+  // the total.
+  function neighborModeText(countsByMode) {
+    var parts = [];
+    if (!countsByMode) return '';
+    [1, 2, 3].forEach(function(m) {
+      if (countsByMode[m]) parts.push(m + '-byte: ' + countsByMode[m]);
+    });
+    if (countsByMode[0]) parts.push('size not kept: ' + countsByMode[0]);
+    return parts.length ? ' (' + parts.join(', ') + ')' : '';
+  }
+
   function renderNeighborRows(neighbors, limit) {
     var sorted = neighbors.slice().sort(function(a, b) {
       return (b.count || 0) - (a.count || 0);
@@ -599,14 +612,7 @@
       var roleBadge = nb.role
         ? '<span class="badge" style="background:' + (ROLE_COLORS[nb.role] || 'var(--surface-2)') + ';color:#fff;font-size:10px">' + escapeHtml(role) + '</span>'
         : '<span class="text-muted">—</span>';
-      var scoreTitle = 'Observations: ' + nb.count;
-      if (nb.counts_by_mode) {
-        var parts = [];
-        [1, 2, 4, 6].forEach(function(m) {
-          if (nb.counts_by_mode[m]) parts.push(m + '-byte: ' + nb.counts_by_mode[m]);
-        });
-        if (parts.length) scoreTitle += ' (' + parts.join(', ') + ')';
-      }
+      var scoreTitle = 'Observations: ' + nb.count + neighborModeText(nb.counts_by_mode);
       if (nb.avg_snr != null) scoreTitle += ' · Avg SNR: ' + Number(nb.avg_snr).toFixed(1) + ' dB';
       var distanceCell = nb.distance_km != null
         ? formatDistance(Number(nb.distance_km))

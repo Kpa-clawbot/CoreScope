@@ -89,6 +89,24 @@ test('ambiguous flag still wins over per-mode weighting', () => {
   assert.strictEqual(r.label, 'AMBIGUOUS');
 });
 
+test('neighborModeText: uses the server keys 1, 2, 3 and 0', () => {
+  const src = fs.readFileSync(REPO_ROOT + '/public/nodes.js', 'utf8');
+  const start = src.indexOf('function neighborModeText(');
+  assert.ok(start >= 0, 'neighborModeText not found in nodes.js');
+  let i = src.indexOf('{', start), depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) { i++; break; } }
+  }
+  const box = {};
+  vm.createContext(box);
+  vm.runInContext(src.slice(start, i) + '\nthis.f = neighborModeText;', box);
+  assert.strictEqual(box.f({ 1: 4, 3: 2 }), ' (1-byte: 4, 3-byte: 2)');
+  assert.strictEqual(box.f({ 0: 5, 2: 1 }), ' (2-byte: 1, size not kept: 5)');
+  assert.strictEqual(box.f(null), '');
+  assert.strictEqual(box.f({}), '');
+});
+
 test('back-compat: entries without counts_by_mode still classify', () => {
   // Legacy shape (no counts_by_mode) must not throw and must return a known label.
   const e = { ambiguous: false, count: 5, score: 0.6 };
