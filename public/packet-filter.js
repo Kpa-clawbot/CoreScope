@@ -358,7 +358,7 @@
       var lh = rawLayout(packet.raw_hex);
       return lh ? packet.raw_hex.slice(lh.payloadOff * 2) : '';
     }
-    // Transport codes, bytes 1-4 of a transport route (firmware Packet.h:46).
+    // Transport codes, bytes 1-4 of a transport route (firmware Packet.cpp readFrom).
     // Read from raw_hex: decoded_json holds the payload only.
     if (field === 'code1' || field === 'code2') {
       var lc = rawLayout(packet.raw_hex);
