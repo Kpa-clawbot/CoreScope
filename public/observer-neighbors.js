@@ -49,8 +49,10 @@ window.ObserverNeighbors = (function () {
   }
 
   // heard: heard_secs_ago counts back from the report, which can be days
-  // old, so the age from now adds the report's own age (received_at, server
-  // time). Without a usable received_at it says "before report".
+  // old, so the age from now adds the report's own age: received_at, as the
+  // ingestor dates the report (ingest time for a live report, the observer's
+  // timestamp, capped at now, for a replay or a stale one), the same age the
+  // list cell shows. Without a usable received_at it says "before report".
   function heard(secs, receivedAt, nowMs) {
     var n = Number(secs);
     if (secs == null || !isFinite(n) || n < 0) return '—';

@@ -65,6 +65,10 @@ test('detailHtml: heard counts from now, adding the report age', () => {
   assert(noTime.includes('1m before report') && !noTime.includes('ago'), 'no received_at: relative to the report');
   const fresh = ON.detailHtml({ received_at: '2026-10-25T11:59:00Z', neighbors: [nb] }, now);
   assert(fresh.includes('>2m ago<'), 'fresh report: ' + fresh);
+  const neg = ON.detailHtml({ received_at: '2026-10-25T10:00:00Z', neighbors: [{ pubkey: 'aa', heard_secs_ago: -5 }] }, now);
+  assert(!neg.includes('ago') && !neg.includes('before'), 'negative heard_secs_ago is a dash: ' + neg);
+  const ahead = ON.detailHtml({ received_at: '2026-10-25T12:10:00Z', neighbors: [{ pubkey: 'aa', heard_secs_ago: 0 }] }, now);
+  assert(!ahead.includes(' ago<'), 'report dated after now (browser clock behind) is a dash: ' + ahead);
 });
 
 test('detailHtml: empty list says so', () => {
