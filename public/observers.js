@@ -144,8 +144,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let obsSkewMap = {}; // observerID → {offsetSec, samples}
   let obsAirtimeMap = {}; // #661 observerID → tx_airtime_pct_1h
   let obsAirtimeWarnPct; // #661 duty_cycle_warn_pct from the summary
-  let wsHandler = null;
-  let refreshTimer = null;
+  let stopRefresh = null;
   let regionChangeHandler = null;
   let _obsSortCtl = null; // #1641 r1 finding #6: tracked TableSort controller for destroy-before-reinit
   let _mqttPanelTeardown = null; // #1043: teardown fn for the MQTT status panel timer
@@ -181,9 +180,10 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       _mqttPanelTeardown = window.MqttStatusPanel.mount(document.getElementById('mqttStatusPanel'));
     }
     regionChangeHandler = RegionFilter.onChange(function () { render(); });
-    loadObservers();
-    // Event delegation for data-action buttons
-    app.addEventListener('click', function (e) {
+    stopRefresh = startRefresh();
+    // The router reuses #app across visits. Delegate to this visit's page.
+    const page = app.querySelector('.observers-page');
+    page.addEventListener('click', function (e) {
       var btn = e.target.closest('[data-action]');
       if (btn && btn.dataset.action === 'obs-refresh') loadObservers({ bust: true });
       if (btn && btn.dataset.action === 'compare-observers') {
@@ -216,7 +216,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       }
     });
     // #209 — Keyboard accessibility for observer rows
-    app.addEventListener('keydown', function (e) {
+    page.addEventListener('keydown', function (e) {
       // #1562 — Last-updated pill (role=button) supports Enter/Space to
       // force a fresh fetch, matching click behavior on data-action="obs-refresh".
       var refreshBtn = e.target.closest('[data-action="obs-refresh"]');
@@ -235,18 +235,36 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       }
       location.hash = row.dataset.value;
     });
-    // Auto-refresh every 30s
-    refreshTimer = setInterval(loadObservers, 30000);
-    wsHandler = debouncedOnWS(function (msgs) {
-      if (msgs.some(function (m) { return m.type === 'packet'; })) loadObservers();
+  }
+
+  function startRefresh() {
+    // offWS cannot cancel a batch already queued by debouncedOnWS.
+    let active = true;
+    function refresh() {
+      if (active && !document.hidden) loadObservers();
+    }
+    function visibilityChanged() {
+      if (document.hidden) ++_loadObserversReqId;
+      else refresh();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    const timer = setInterval(refresh, 30000);
+    const wsHandler = debouncedOnWS(function (msgs) {
+      if (msgs.some(function (m) { return m.type === 'packet'; })) refresh();
     });
+    refresh();
+    return function () {
+      active = false;
+      ++_loadObserversReqId;
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      clearInterval(timer);
+      offWS(wsHandler);
+    };
   }
 
   function destroy() {
-    if (wsHandler) offWS(wsHandler);
-    wsHandler = null;
-    if (refreshTimer) clearInterval(refreshTimer);
-    refreshTimer = null;
+    if (stopRefresh) stopRefresh();
+    stopRefresh = null;
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
     regionChangeHandler = null;
     if (_obsSortCtl && typeof _obsSortCtl.destroy === 'function') {
