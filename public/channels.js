@@ -625,6 +625,26 @@
     }
   }
 
+  // The /api/packets requests for one user channel: the server's channel
+  // filter, so the client gets that channel's packets over the whole
+  // retention window instead of the newest N of every channel. enc_<HEX>
+  // matches the channel hash byte (on the in-memory store also packets the
+  // server decrypted under another name; the client drops those); the name
+  // matches packets the server decrypted itself (a key it also has). A psk:
+  // channel has no name the server can know, so it gets no name request.
+  // 10000 is the default ListLimits.PacketsMax; the busiest hash byte had
+  // under 2000 packets in 14 days on a large instance.
+  function channelPacketPaths(channelHashByte, channelName, regionParam) {
+    var qs = '/packets?limit=10000&type=5' + (regionParam ? '&region=' + encodeURIComponent(regionParam) : '') + '&channel=';
+    var paths = [];
+    if (typeof channelHashByte === 'number' && channelHashByte >= 0 && channelHashByte < 256) {
+      paths.push(qs + 'enc_' + ('0' + channelHashByte.toString(16)).slice(-2).toUpperCase());
+    }
+    if (channelName && channelName.indexOf('psk:') !== 0) paths.push(qs + encodeURIComponent(channelName));
+    return paths;
+  }
+  window._channelsPacketPathsForTest = channelPacketPaths;
+
   // Fetch and decrypt GRP_TXT packets client-side (M5: delta fetch + cache)
   async function fetchAndDecryptChannel(keyHex, channelHashByte, channelName, opts) {
     opts = opts || {};
@@ -643,19 +663,26 @@
       if (opts.onCacheHit) opts.onCacheHit(cachedMsgs);
     }
 
-    // Fetch packets from API — get all payload_type=5 (GRP_TXT/CHAN). The
+    // Fetch this channel's payload_type=5 packets (channelPacketPaths). The
     // parameter is `type`: /api/packets ignores any other name and returns
     // every packet type (#2515).
-    var rp = RegionFilter.getRegionParam();
-    var qs = (rp ? '&region=' + encodeURIComponent(rp) : '');
-    var data;
+    var packets = [];
     try {
-      data = await api('/packets?limit=1000&type=5' + qs, { ttl: 10000 });
+      var replies = await Promise.all(channelPacketPaths(channelHashByte, channelName, RegionFilter.getRegionParam())
+        .map(function (path) { return api(path, { ttl: 10000 }); }));
+      var seenPkt = new Set();
+      replies.forEach(function (data) {
+        (data && data.packets || []).forEach(function (p) {
+          var id = p.id != null ? 'i' + p.id : 'h' + p.hash;
+          if (seenPkt.has(id)) return;
+          seenPkt.add(id);
+          packets.push(p);
+        });
+      });
     } catch (e) {
       return { messages: cachedMsgs, error: 'Failed to fetch packets: ' + e.message, fromCache: cachedMsgs.length > 0 };
     }
 
-    var packets = data.packets || [];
     // Filter for GRP_TXT (encrypted) packets matching our channel hash byte
     var candidates = [];
     for (var i = 0; i < packets.length; i++) {
@@ -680,7 +707,9 @@
     // path_hash_size) would keep those messages without it on the delta path,
     // so decrypt them again.
     var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m); });
-    var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields;
+    // A cache cut to its newest messages (ChannelDecrypt.setCache) cannot
+    // serve the delta path: the older messages are not in it.
+    var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields || !!(cached && cached.truncated);
 
     // M5: Delta fetch — only decrypt packets newer than lastTs
     if (!needFullDecrypt && cachedMsgs.length > 0 && lastTs) {
@@ -696,10 +725,9 @@
       }
 
       // Decrypt only new candidates
+      // The cached messages already prove the key; new packets that all
+      // fail are other channels on the byte, not a wrong key.
       var newDecrypted = await decryptCandidates(keyBytes, newCandidates);
-      if (newDecrypted.wrongKey) {
-        return { messages: cachedMsgs, wrongKey: true };
-      }
 
       // Merge: cached + new, deduplicate by packetHash, sort chronologically
       var merged = deduplicateAndMerge(cachedMsgs, newDecrypted.messages);
@@ -743,7 +771,7 @@
     });
 
     var decrypted = [];
-    var macFailCount = 0;
+    var macOkCount = 0;
     var macCheckCount = 0;
 
     for (var j = 0; j < candidates.length; j++) {
@@ -774,7 +802,7 @@
       macCheckCount++;
       var result = await ChannelDecrypt.decryptPacket(keyBytes, c.decoded.mac, c.decoded.encryptedData);
       if (result) {
-        macFailCount = 0;
+        macOkCount++;
         decrypted.push({
           sender: result.sender, text: result.message,
           timestamp: c.packet.first_seen || c.packet.timestamp,
@@ -786,15 +814,14 @@
           path_hash_size: pathHashSize(c.packet.raw_hex),
           repeats: 1
         });
-      } else {
-        macFailCount++;
-        if (macCheckCount >= 10 && macFailCount >= macCheckCount) {
-          return { messages: decrypted, wrongKey: true };
-        }
       }
     }
 
-    return { messages: decrypted, wrongKey: false };
+    // Wrong key only when no message was found at all: other channels share
+    // the hash byte, so failed MAC checks say nothing about this channel's
+    // older messages, and packets the server decrypted under this name are
+    // messages of it too.
+    return { messages: decrypted, wrongKey: macCheckCount >= 10 && macOkCount === 0 && decrypted.length === 0 };
   }
 
   /** Merge cached and new messages, deduplicate by packetHash, sort chronologically. */
