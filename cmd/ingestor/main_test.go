@@ -268,6 +268,54 @@ func TestHandleMessageSkipStatusTopics(t *testing.T) {
 	}
 }
 
+// A packet outside the source's IATA filter stops after JSON decoding and
+// topic routing. Routing should add no allocation, even for a long suffix.
+func TestHandleMessageTopicAllocs(t *testing.T) {
+	payload := []byte(`{"raw":"0A00","SNR":5.5,"RSSI":-100}`)
+	source := MQTTSource{IATAFilter: []string{"ALT"}}
+	cfg := &Config{}
+	decoding := testing.AllocsPerRun(100, func() {
+		var fields map[string]any
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, suffix := range []string{"", strings.Repeat("/part", 512)} {
+		msg := &mockMessage{topic: "meshcore/TST/obs1/packets" + suffix, payload: payload}
+		got := testing.AllocsPerRun(100, func() {
+			handleMessage(nil, "test", source, msg, nil, nil, cfg)
+		})
+		if got > decoding {
+			t.Errorf("suffix length %d: %.0f allocations per message, want at most %.0f for JSON decoding", len(suffix), got, decoding)
+		}
+	}
+}
+
+// The fourth field still chooses the handler if the topic has extra fields.
+// Preserve empty components, and reconstruct the whole topic in diagnostics
+// with only the observer segment shortened.
+func TestHandleMessageTopicSuffix(t *testing.T) {
+	store := newTestStore(t)
+	cfg := &Config{}
+	source := MQTTSource{IATAFilter: []string{"ALT"}}
+	status := &mockMessage{topic: "meshcore/TST/obs1/status//extra/", payload: []byte(`{"origin":"Observer"}`)}
+	handleMessage(store, "test", source, status, nil, nil, cfg)
+	var name string
+	if err := store.db.QueryRow("SELECT name FROM observers WHERE id = 'obs1'").Scan(&name); err != nil || name != "Observer" {
+		t.Fatalf("status with suffix: got %q, %v", name, err)
+	}
+
+	var buf bytes.Buffer
+	orig := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(orig)
+	bad := &mockMessage{topic: "meshcore//abcdefgh-hidden/packets//extra/", payload: []byte(`{"raw":"ff"}`)}
+	handleMessage(store, "test", MQTTSource{}, bad, nil, nil, cfg)
+	if got := buf.String(); !strings.Contains(got, "topic=meshcore//abcdefgh/packets//extra/ ") || strings.Contains(got, "-hidden") {
+		t.Errorf("unexpected diagnostic: %s", got)
+	}
+}
+
 func BenchmarkHandleMessageTopic(b *testing.B) {
 	output := log.Writer()
 	log.SetOutput(io.Discard)
@@ -277,6 +325,8 @@ func BenchmarkHandleMessageTopic(b *testing.B) {
 		{topic: "meshcore/status", payload: []byte(`{"status":"online","uptime":3600,"timestamp":"2026-01-01T00:00:00Z"}`)},
 		{topic: "meshcore/events/connection", payload: []byte(`{"event":"connected","client_id":"test-observer","timestamp":"2026-01-01T00:00:00Z"}`)},
 		{topic: "meshcore/TST/obs1/status", payload: []byte(`{"origin":"TestObserver","status":"online","battery_mv":3800}`)},
+		{topic: "meshcore/TST/obs1/packets", payload: []byte(`{"raw":"0A00D69FD7A5A7475DB07337749AE61FA53A4788E976","SNR":5.5,"RSSI":-100}`)},
+		{topic: "meshcore/client/" + strings.Repeat("ab", 32) + "/packets", payload: []byte(`{"raw":"0A00","SNR":5.5,"RSSI":-100}`)},
 	} {
 		b.Run(fixture.topic, func(b *testing.B) {
 			msg := &payloadCountingMessage{mockMessage: fixture}
