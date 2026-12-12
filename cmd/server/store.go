@@ -8874,21 +8874,14 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		for pfx, entries := range nodePrefixes {
 			txList := s.byPathHop[pfx]
 			for _, tx := range txList {
-				if tx.RawHex == "" || len(tx.RawHex) < 4 {
+				// TRACE requests hops in the payload and records SNR in
+				// the header path. PATH carries ordinary hashes (#714, #2606).
+				if tx.PayloadType != nil && *tx.PayloadType == PayloadTRACE {
 					continue
 				}
-				// Skip TRACE packets (payload_type 8) — they carry hash size in
-				// TRACE flags, not the repeater's compile-time PATH_HASH_SIZE.
-				// Pre-1.14 repeaters can forward multi-byte TRACEs, creating
-				// false positives for "suspected" capability. See #714.
-				if tx.PayloadType != nil && *tx.PayloadType == 8 {
-					continue
-				}
-				_, actualPathByte, ok := packetpath.PathByte(tx.RawHex)
-				if !ok {
-					continue
-				}
-				hs := int((actualPathByte>>6)&0x3) + 1
+				// HashSize also checks the wire type for older rows without
+				// payload_type. It reads only the header and path byte.
+				hs := packetpath.HashSize(tx.RawHex)
 				if hs < 2 {
 					continue
 				}
