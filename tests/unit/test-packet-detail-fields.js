@@ -289,6 +289,11 @@ test('field table: a flood TRACE gets the decoder\'s anomaly row', () => {
   const html = table(FLOOD_TRACE, { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabb' });
   assert.ok(html.includes('anomaly-row') && html.includes('TRACE packet with non-DIRECT routing'), html);
 });
+test('field table: a flood TRACE without a route (9-byte payload) has no anomaly, as on the server', () => {
+  const html = table({ raw_hex: '25' + '00' + '78563412' + '00000000' + '00', route_type: 1, payload_type: 9 },
+    { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0 });
+  assert.ok(!html.includes('anomaly-row'), html);
+});
 test('field table: a direct TRACE has no anomaly row', () => {
   const html = table(Object.assign({}, FLOOD_TRACE, { raw_hex: '26' + FLOOD_TRACE.raw_hex.slice(2), route_type: 2 }),
     { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabb' });
@@ -307,9 +312,13 @@ test('BYOP: transport codes in the header, TRACE route says hops so far', () => 
 test('BYOP: decoded strings are escaped', () => {
   const html = ctx._packetsTestAPI.renderDecodedPacket({
     header: { routeType: 1, payloadType: 4, payloadVersion: 0 }, path: { hops: [] },
-    payload: { type: 'ADVERT', name: '<img src=x onerror=alert(1)>', flags: { name: '<b>x</b>' } },
+    payload: { type: 'ADVERT', name: '<img src=x onerror=alert(1)>', flags: { name: '<b>x</b>' }, '<i>key</i>': 1 },
   }, '11');
-  assert.ok(!html.includes('<img src=x') && !html.includes('<b>x</b>'), html);
+  assert.ok(!html.includes('<img src=x') && !html.includes('<b>x</b>') && !html.includes('<i>key</i>'), html);
+  const hops = ctx._packetsTestAPI.renderDecodedPacket({
+    header: { routeType: 1, payloadType: 5, payloadVersion: 0 }, path: { hops: ['<s>AA</s>'] }, payload: { type: 'GRP_TXT' },
+  }, '15');
+  assert.ok(!hops.includes('<s>AA</s>') && hops.includes('&lt;s&gt;AA'), hops);
   assert.ok(html.includes('&lt;img src=x'));
 });
 test('BYOP: other packets keep the Path title', () => {

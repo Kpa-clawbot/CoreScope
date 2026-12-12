@@ -12,12 +12,14 @@ function isTransportRoute(rt) { return rt === 0 || rt === 3; }
 /** Byte offset of path_len in raw_hex: 5 for transport routes (the 4 bytes of transport codes precede it), 1 otherwise. */
 function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
 /**
- * The decoder's anomaly for a packet (cmd/server/decoder.go, DecodedPacket
- * .anomaly): decoded_json holds only the payload, so pages that show a stored
- * packet derive it here. Firmware only sends TRACE as DIRECT (Mesh.cpp).
+ * The server decoder's anomaly for a packet (cmd/server/decoder.go,
+ * DecodedPacket.anomaly, same rule): decoded_json holds only the payload, so
+ * pages that show a stored packet derive it here. A TRACE with a route that is
+ * not sent DIRECT: the firmware handles a TRACE only on a direct route
+ * (Mesh.cpp onRecvPacket).
  */
-function packetAnomaly(payloadType, routeType) {
-  if (payloadType === 9 && routeType != null && routeType !== 2 && routeType !== 3) {
+function packetAnomaly(payloadType, routeType, decoded) {
+  if (payloadType === 9 && decoded && decoded.pathData && routeType != null && routeType !== 2 && routeType !== 3) {
     return 'TRACE packet with non-DIRECT routing (expected DIRECT or TRANSPORT_DIRECT)';
   }
   return '';

@@ -3641,7 +3641,7 @@
       }
     }
 
-    const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType);
+    const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType, decoded);
     const anomalyBanner = anomaly
       ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(anomaly)}</div>`
       : '';
@@ -4121,7 +4121,7 @@
       rows += fieldRow(off, 'Raw', truncate(buf.slice(off * 2), 40), '');
     }
 
-    const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, pkt.route_type);
+    const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, pkt.route_type, decoded);
     if (anomaly) {
       rows += `<tr class="anomaly-row" style="background:var(--warning, #f0ad4e); color:#000; font-weight:600;"><td colspan="2"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly</td><td colspan="2">${escapeHtml(anomaly)}</td></tr>`;
     }

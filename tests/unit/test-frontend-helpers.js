@@ -108,7 +108,6 @@ function loadInCtx(ctx, file) {
 
 // The real pathHashSize from app.js, for sandboxes that stub app.js piece by
 // piece (loading app.js into them would replace their api/registerPage stubs).
-let _appPathHashSize = null;
 let _appCtx = null;
 function realAppHelper(name) {
   if (!_appCtx) {
@@ -119,8 +118,7 @@ function realAppHelper(name) {
   return _appCtx[name];
 }
 function realPathHashSize() {
-  if (!_appPathHashSize) _appPathHashSize = realAppHelper('pathHashSize');
-  return _appPathHashSize;
+  return realAppHelper('pathHashSize');
 }
 
 // ===== APP.JS TESTS =====

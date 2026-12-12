@@ -607,6 +607,8 @@ func DecodePacket(hexString string, validateSignatures bool) (*DecodedPacket, er
 	// bytes — one per hop that actually forwarded.
 	// We expose hopsCompleted (count of SNR bytes) so consumers can distinguish
 	// how far the trace got vs the full intended route.
+	// public/app.js packetAnomaly repeats this rule for stored packets, whose
+	// decoded_json holds only the payload: change both together.
 	var anomaly string
 	if header.PayloadType == PayloadTRACE && payload.PathData != "" {
 		// Flag anomalous routing — firmware only sends TRACE as DIRECT
