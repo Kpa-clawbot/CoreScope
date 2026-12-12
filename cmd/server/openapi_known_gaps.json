@@ -7,7 +7,6 @@
     "/api/analytics/relay-airtime-share",
     "/api/docs",
     "/api/dropped-packets",
-    "/api/nodes/{pubkey}/reach",
     "/api/nodes/{pubkey}/rx-coverage",
     "/api/paths/inspect",
     "/api/rx-leaderboard",

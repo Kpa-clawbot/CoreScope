@@ -109,7 +109,7 @@ func (s *PacketStore) StartRepeaterEnrichmentRecomputer(windowHours float64, int
 // behind a panic recover — a panic in compute must not kill the
 // background goroutine (the previous snapshot remains valid).
 func recomputeRepeaterEnrichmentSafe(s *PacketStore, windowHours float64) {
-	defer func() { _ = recover() }()
+	defer logRecoveredPanic("[repeater-enrich-recompute]")
 	// Write directly to the cache fields under mutex rather than going
 	// through the public Get* helpers — those return the existing
 	// non-nil cache immediately, so calling them here would be a no-op.

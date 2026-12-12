@@ -35,17 +35,15 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   STAGING_COMPOSE_FILE: docker-compose.staging.yml
-  STAGING_SERVICE: staging-go
-  STAGING_CONTAINER: corescope-staging-go
 
 # Pipeline. The test jobs and the image build run side by side; only the GHCR
 # push waits for all of them:
 #   changes ─┬─ go-test ─────────────────────────┐
 #            ├─ race-test (ingestor changes only) ─┤
 #            ├─ server-race-shard ×4 ── server-race (gate) ┤
-#            ├─ e2e-shard ×3 ── e2e-test (gate) ───┼─ build-and-publish → deploy, publish
+#            ├─ e2e-shard ×3 ── e2e-test (gate) ───┼─ build-and-publish → publish
 #            └─ image-check (two-arch build) ──────┘
-#   PRs stop after build-and-publish (no GHCR push). Master continues to deploy + badges.
+#   PRs stop after build-and-publish (no GHCR push). Master continues to badges.
 
 jobs:
   # ───────────────────────────────────────────────────────────────
@@ -569,7 +567,11 @@ jobs:
         run: |
           fuser -k 13581/tcp 2>/dev/null || true
           sleep 1
-          ./corescope-server -port 13581 -db test-fixtures/e2e-fixture.db -public public-instrumented &
+          # The fixture is captured mesh data where most hops are 1-byte
+          # prefixes; the default pathTrust (2) would name none of them.
+          mkdir -p /tmp/cs-e2e
+          echo '{"pathTrust": {"minHashBytesForMapping": 1}}' > /tmp/cs-e2e/config.json
+          ./corescope-server -config-dir /tmp/cs-e2e -port 13581 -db test-fixtures/e2e-fixture.db -public public-instrumented &
           echo $! > .server.pid
           for i in $(seq 1 30); do
             if curl -sf http://localhost:13581/api/healthz > /dev/null 2>&1; then
@@ -594,6 +596,7 @@ jobs:
           cat > /tmp/cs-um/config.json <<'JSON'
           {
             "port": 13582,
+            "pathTrust": { "minHashBytesForMapping": 1 },
             "userManagement": {
               "enabled": true,
               "dbPath": "/tmp/cs-um/users.db",
@@ -602,6 +605,7 @@ jobs:
               "mail": { "provider": "fake", "fromEmail": "noreply@e2e.test" },
               "channelProposals": { "enabled": true },
               "notifications": { "enabled": true },
+              "repeaterClaimApproval": "claimers",
               "observerLogins": {
                 "enabled": true,
                 "hookSecret": "e2e-hook-secret-0123",
@@ -620,7 +624,7 @@ jobs:
           done
 
       - name: Start split frontend (static build + API-only server)
-        # The anonymous static build on :8788 against a stock server on :13591
+        # The anonymous static build on :8788 against a server on :13591 (pathTrust 1, as :13581)
         # that lists that origin in CORS_ALLOWED_ORIGINS, the way a static
         # frontend (Cloudflare Pages) calls the containers. -public on a missing
         # directory is API-only mode, so nothing is served same-origin.
@@ -628,7 +632,7 @@ jobs:
         run: |
           CHANNEL=dev COMMIT=e2e API_BASE=http://localhost:13591 AUTH=false CLASSIC_URL=http://localhost:13591 bash scripts/static/build.sh
           fuser -k 13591/tcp 8788/tcp 2>/dev/null || true
-          CORS_ALLOWED_ORIGINS=http://localhost:8788 ./corescope-server -port 13591 -db test-fixtures/e2e-fixture.db -public /nonexistent &
+          CORS_ALLOWED_ORIGINS=http://localhost:8788 ./corescope-server -config-dir /tmp/cs-e2e -port 13591 -db test-fixtures/e2e-fixture.db -public /nonexistent &
           echo $! > .server-split.pid
           node scripts/dev-static.mjs --root dist/web --port 8788 &
           echo $! > .static-split.pid
@@ -636,6 +640,50 @@ jobs:
             if curl -sf http://localhost:13591/api/healthz > /dev/null 2>&1 && curl -sf -o /dev/null http://localhost:8788/; then echo "split frontend ready after ${i}s"; break; fi
             if [ "$i" -eq 30 ]; then echo "split frontend failed to start within 30s"; exit 1; fi
             sleep 1
+          done
+
+      - name: Start ducting E2E server (fake Open-Meteo)
+        # test-map-ducting-e2e.js: a second server on :13596 whose ducting
+        # source is the fake Open-Meteo on :13597 (scenario mixed). The fake
+        # must listen before the server starts: the server's first refresh
+        # runs at startup and a failed one is retried only after 5 minutes. A
+        # loopback baseUrl counts as self-hosted, so that first fetch starts at
+        # once and is not paced: it takes well under a second.
+        if: matrix.shard == 1
+        run: |
+          fuser -k 13596/tcp 13597/tcp 2>/dev/null || true
+          rm -rf /tmp/cs-ducting
+          mkdir -p /tmp/cs-ducting
+          # Own copy of the (already migrated and seeded) fixture.
+          cp test-fixtures/e2e-fixture.db /tmp/cs-ducting/e2e-fixture.db
+          cat > /tmp/cs-ducting/config.json <<'JSON'
+          {
+            "port": 13596,
+            "pathTrust": { "minHashBytesForMapping": 1 },
+            "planner": { "enabled": true, "defaultRangeKm": 30, "newAntennaM": 10,
+                         "existingAntennaM": 20, "maxAreaKm": 100, "nodeMarginKm": 20, "maxLegKm": 100 },
+            "ducting": { "enabled": true, "baseUrl": "http://127.0.0.1:13597",
+                         "gridStepDeg": 0.5, "forecastHours": 48 }
+          }
+          JSON
+          node tests/e2e/lib/fake-open-meteo.js --port 13597 --scenario mixed &
+          echo $! > .fake-ducting.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:13597/__state > /dev/null 2>&1; then echo "fake Open-Meteo ready after ${i}s"; break; fi
+            if [ "$i" -eq 30 ]; then echo "fake Open-Meteo failed to start within 30s"; exit 1; fi
+            sleep 1
+          done
+          ./corescope-server -config-dir /tmp/cs-ducting -port 13596 -db /tmp/cs-ducting/e2e-fixture.db -public public-instrumented &
+          echo $! > .server-ducting.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:13596/api/healthz > /dev/null 2>&1; then echo "ducting server ready after ${i}s"; break; fi
+            if [ "$i" -eq 30 ]; then echo "ducting server failed to start within 30s"; exit 1; fi
+            sleep 1
+          done
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:13596/api/ducting | grep -q '"status":"ok"'; then echo "ducting forecast ok after $((i*5))s"; break; fi
+            if [ "$i" -eq 60 ]; then echo "no ducting forecast within 300s"; curl -s http://localhost:13596/api/ducting | head -c 500; exit 1; fi
+            sleep 5
           done
 
       - name: Run Playwright E2E tests (fail-fast)
@@ -803,6 +851,7 @@ jobs:
           suite 1 test-issue-1522-trace-url-sync-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-marker-outline-weight.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 2 test-node-reach-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-neighbor-rank-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 3 test-packets-compact-columns-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=$B
           suite 1 test-packets-node-filter-e2e.js BASE_URL=$B
           suite 3 test-packets-scope-column.js CHROMIUM_REQUIRE=1 BASE_URL=$B
@@ -815,16 +864,28 @@ jobs:
           # jsdom suites for the map teardown races and vector zoom limits (#2428).
           suite 2 test-map-teardown-races.js
           suite 2 test-map-vector-leaflet-zoom.js
+          # #2441: MC_addAttribution in jsdom (the source guard is a unit test).
+          suite 2 test-map-attribution-2441-dom.js
           # The #2428 tile providers and the harness that serves their tiles: every
           # tile host is stubbed in the browser, so the fixture server is enough.
           suite 3 test-map-providers-e2e.js BASE_URL=$B
           suite 3 test-map-providers-harness-e2e.js BASE_URL=$B
+          # #2441: every map that draws tiles shows the credit of its layer.
+          suite 3 test-map-attribution-2441-e2e.js BASE_URL=$B
           suite 1 test-touch-targets.js CHROMIUM_REQUIRE=1 BASE_URL=$B
+          suite 1 test-touch-filter-zoom-e2e.js BASE_URL=$B
           suite 3 test-live-dedup.js BASE_URL=$B
+          suite 2 test-live-counts-filter-e2e.js BASE_URL=$B
+          suite 1 test-live-path-dedup-e2e.js BASE_URL=$B
+          suite 2 test-live-software-render-e2e.js BASE_URL=$B
           suite 1 test-nodes-export-e2e.js BASE_URL=$B
           suite 1 test-node-quick-actions-e2e.js BASE_URL=$B
           suite 2 test-show-neighbors.js BASE_URL=$B
+          suite 2 test-labels-windows-e2e.js BASE_URL=$B
+          # #2508-#2510: Nodes filters, count pills and Home health stats on a touch phone.
+          suite 3 test-phone-layout-e2e.js BASE_URL=$B
           suite 3 test-user-management-e2e.js BASE_URL=http://localhost:13582 BASE_URL_OFF=$B
+          suite 1 test-map-ducting-e2e.js CHROMIUM_REQUIRE=1 BASE_URL=http://localhost:13596
 
       # #1616: slide-over focus-restore flake-gate. Runs the slide-over
       # E2E 3 more times against the SAME backend instance (it already
@@ -883,7 +944,7 @@ jobs:
             kill $(cat .server-um.pid) 2>/dev/null || true
             rm -f .server-um.pid
           fi
-          for f in .server-split.pid .static-split.pid; do
+          for f in .server-split.pid .static-split.pid .server-ducting.pid .fake-ducting.pid; do
             if [ -f "$f" ]; then kill $(cat "$f") 2>/dev/null || true; rm -f "$f"; fi
           done
 
@@ -1069,6 +1130,9 @@ jobs:
           echo "$page" | grep -q "app.js?v=$GIT_COMMIT" || { echo "::error::index.html is not busted with the commit"; exit 1; }
           if echo "$page" | grep -q __BUST__; then echo "::error::index.html still has __BUST__"; exit 1; fi
           grep -qi '^cache-control: no-cache' headers.txt || { echo "::error::index.html may be cached"; exit 1; }
+          curl -fsS --compressed -H 'Accept-Encoding: br' -D br-headers.txt -o decoded-app.js http://localhost:8080/app.js
+          grep -Eiq '^Content-Encoding:[[:blank:]]*br[[:space:]]*$' br-headers.txt || { echo "::error::app.js did not negotiate Brotli"; exit 1; }
+          cmp public/app.js decoded-app.js
           curl -fsS http://localhost:8080/deployment.js | grep -q "apiBase: ''" || { echo "::error::deployment.js is not same-origin"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/healthz)
           [ "$code" = 502 ] || { echo "::error::/api/healthz answered $code, not 502 from the closed BACKEND"; exit 1; }
@@ -1304,115 +1368,6 @@ jobs:
           files: |
             corescope-decrypt-linux-amd64
             corescope-decrypt-linux-arm64
-
-  # ───────────────────────────────────────────────────────────────
-  # 4b. Deploy Staging (master only)
-  # ───────────────────────────────────────────────────────────────
-  deploy:
-    name: "🚀 Deploy Staging"
-    # DISABLED. Re-enable by setting the repository variable
-    # ENABLE_STAGING_DEPLOY to 'true' (Settings > Secrets and variables >
-    # Actions > Variables). No code change needed.
-    #
-    # Why: this job runs on [self-hosted, meshcore-runner-2] and that runner
-    # has not picked up a job since at least 2026-08-31. It has no
-    # timeout-minutes, so it sat queued for 22+ hours, held its run open, and
-    # through the concurrency group ci-refs/heads/master caused GitHub to
-    # cancel every subsequent master push. The result was that master produced
-    # no completed pipeline result at all: 30+ runs cancelled or stuck while
-    # go-test, e2e-test and build-and-publish were passing inside them.
-    #
-    # timeout-minutes alone would unblock the queue but leave master
-    # permanently red on a job that cannot succeed while the runner is absent,
-    # so the deploy is gated instead. It is added here as well, so that if the
-    # variable is set while the runner is still missing the job fails in ten
-    # minutes rather than blocking the branch again.
-    if: |
-      vars.ENABLE_STAGING_DEPLOY == 'true'
-      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && github.ref == 'refs/heads/master'
-    needs: [build-and-publish]
-    runs-on: [self-hosted, meshcore-runner-2]
-    timeout-minutes: 10
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Pull latest image from GHCR
-        run: |
-          # Try to pull the edge image from GHCR and tag for docker-compose compatibility
-          if docker pull ghcr.io/kpa-clawbot/corescope:edge; then
-            docker tag ghcr.io/kpa-clawbot/corescope:edge corescope-go:latest
-            echo "Pulled and tagged GHCR edge image ✅"
-          else
-            echo "⚠️ GHCR pull failed — falling back to locally built image"
-          fi
-
-      - name: Deploy staging
-        run: |
-          # Force-remove the staging container regardless of how it was created
-          # (compose-managed OR manually created via docker run)
-          docker stop corescope-staging-go 2>/dev/null || true
-          docker rm -f corescope-staging-go 2>/dev/null || true
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging down --timeout 30 2>/dev/null || true
-
-          # Wait for container to be fully gone and OS to reclaim memory (3GB limit)
-          for i in $(seq 1 15); do
-            if ! docker ps -a --format '{{.Names}}' | grep -q 'corescope-staging-go'; then
-              break
-            fi
-            sleep 1
-          done
-          sleep 5  # extra pause for OS memory reclaim
-
-          # Ensure staging data dir exists (config.json lives here, no separate file mount)
-          STAGING_DATA="${STAGING_DATA_DIR:-$HOME/meshcore-staging-data}"
-          mkdir -p "$STAGING_DATA"
-
-          # If no config exists, copy the example (CI doesn't have a real prod config)
-          if [ ! -f "$STAGING_DATA/config.json" ]; then
-            echo "Staging config missing — copying config.example.json"
-            cp config.example.json "$STAGING_DATA/config.json" 2>/dev/null || true
-          fi
-
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging up -d staging-go
-
-      - name: Healthcheck staging container
-        run: |
-          for i in $(seq 1 120); do
-            HEALTH=$(docker inspect corescope-staging-go --format '{{.State.Health.Status}}' 2>/dev/null || echo "starting")
-            if [ "$HEALTH" = "healthy" ]; then
-              echo "Staging healthy after ${i}s"
-              break
-            fi
-            if [ "$i" -eq 120 ]; then
-              echo "Staging failed health check after 120s"
-              docker logs corescope-staging-go --tail 50
-              exit 1
-            fi
-            sleep 1
-          done
-
-      - name: Smoke test staging API
-        run: |
-          PORT="${STAGING_GO_HTTP_PORT:-80}"
-          if curl -sf "http://localhost:${PORT}/api/stats" | grep -q engine; then
-            echo "Staging verified — engine field present ✅"
-          else
-            echo "Staging /api/stats did not return engine field (port ${PORT})"
-            exit 1
-          fi
-
-      - name: Clean up old Docker images
-        if: always()
-        run: |
-          # Remove dangling images and images older than 24h (keeps current build)
-          echo "--- Docker disk usage before cleanup ---"
-          docker system df
-          docker image prune -af --filter "until=24h" 2>/dev/null || true
-          docker builder prune -f --keep-storage=1GB 2>/dev/null || true
-          echo "--- Docker disk usage after cleanup ---"
-          docker system df
 
   # ───────────────────────────────────────────────────────────────
   # 5. Publish Badges & Summary (master only)

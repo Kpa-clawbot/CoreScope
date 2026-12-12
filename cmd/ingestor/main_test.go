@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -121,7 +123,17 @@ func (m *mockMessage) MessageID() uint16 { return 0 }
 func (m *mockMessage) Payload() []byte   { return m.payload }
 func (m *mockMessage) Ack()              {}
 
-func newTestStore(t *testing.T) *Store {
+type payloadCountingMessage struct {
+	mockMessage
+	reads int
+}
+
+func (m *payloadCountingMessage) Payload() []byte {
+	m.reads++
+	return m.mockMessage.Payload()
+}
+
+func newTestStore(t testing.TB) *Store {
 	t.Helper()
 	dir := t.TempDir()
 	dbPath := dir + "/test.db"
@@ -208,43 +220,73 @@ func TestHandleMessageInvalidJSON(t *testing.T) {
 
 func TestHandleMessageStatusTopic(t *testing.T) {
 	store := newTestStore(t)
-	source := MQTTSource{Name: "test"}
-	msg := &mockMessage{
-		topic:   "meshcore/SJC/obs1/status",
-		payload: []byte(`{"origin":"MyObserver"}`),
-	}
+	for _, tc := range []struct{ region, observer string }{
+		{"SJC", "obs1"},
+		{"status", "obs2"},
+		{"events", "connection"},
+	} {
+		topic := "meshcore/" + tc.region + "/" + tc.observer + "/status"
+		msg := &mockMessage{topic: topic, payload: []byte(`{"origin":"MyObserver"}`)}
+		handleMessage(store, "test", MQTTSource{}, msg, nil, nil, &Config{})
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
-
-	var name, iata string
-	err := store.db.QueryRow("SELECT name, iata FROM observers WHERE id = 'obs1'").Scan(&name, &iata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if name != "MyObserver" {
-		t.Errorf("name=%s, want MyObserver", name)
-	}
-	if iata != "SJC" {
-		t.Errorf("iata=%s, want SJC", iata)
+		var name, iata string
+		if err := store.db.QueryRow("SELECT name, iata FROM observers WHERE id = ?", tc.observer).Scan(&name, &iata); err != nil {
+			t.Fatalf("%s: %v", topic, err)
+		}
+		if wantIATA := strings.ToUpper(tc.region); name != "MyObserver" || iata != wantIATA {
+			t.Errorf("%s stored name=%q iata=%q, want MyObserver and %q", topic, name, iata, wantIATA)
+		}
 	}
 }
 
 func TestHandleMessageSkipStatusTopics(t *testing.T) {
 	store := newTestStore(t)
-	source := MQTTSource{Name: "test"}
-
-	// meshcore/status should be skipped
-	msg1 := &mockMessage{topic: "meshcore/status", payload: []byte(`{"raw":"0A00"}`)}
-	handleMessage(store, "test", source, msg1, nil, nil, &Config{})
-
-	// meshcore/events/connection should be skipped
-	msg2 := &mockMessage{topic: "meshcore/events/connection", payload: []byte(`{"raw":"0A00"}`)}
-	handleMessage(store, "test", source, msg2, nil, nil, &Config{})
+	defer snapshotAndResetRegistry(t)()
+	for _, topic := range []string{"meshcore/status", "meshcore/events/connection"} {
+		t.Run(topic, func(t *testing.T) {
+			state := &SourceLivenessState{Tag: t.Name()}
+			if err := registerLivenessState(state); err != nil {
+				t.Fatal(err)
+			}
+			msg := &payloadCountingMessage{mockMessage: mockMessage{topic: topic, payload: []byte(`{"raw":"0A00"}`)}}
+			handleMessage(store, state.Tag, MQTTSource{}, msg, nil, nil, &Config{})
+			if msg.reads != 0 {
+				t.Errorf("Payload() called %d times, want 0", msg.reads)
+			}
+			if SnapshotLivenessClocks()[state.Tag].LastMessageUnix == 0 {
+				t.Error("ignored message did not advance the source watchdog clock")
+			}
+		})
+	}
 
 	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	if err := store.db.QueryRow("SELECT (SELECT COUNT(*) FROM transmissions) + (SELECT COUNT(*) FROM observers)").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
 	if count != 0 {
-		t.Error("status/connection topics should be skipped")
+		t.Errorf("ignored messages stored %d transmissions or observers, want 0", count)
+	}
+}
+
+func BenchmarkHandleMessageTopic(b *testing.B) {
+	output := log.Writer()
+	log.SetOutput(io.Discard)
+	b.Cleanup(func() { log.SetOutput(output) })
+	store := newTestStore(b)
+	for _, fixture := range []mockMessage{
+		{topic: "meshcore/status", payload: []byte(`{"status":"online","uptime":3600,"timestamp":"2026-01-01T00:00:00Z"}`)},
+		{topic: "meshcore/events/connection", payload: []byte(`{"event":"connected","client_id":"test-observer","timestamp":"2026-01-01T00:00:00Z"}`)},
+		{topic: "meshcore/TST/obs1/status", payload: []byte(`{"origin":"TestObserver","status":"online","battery_mv":3800}`)},
+	} {
+		b.Run(fixture.topic, func(b *testing.B) {
+			msg := &payloadCountingMessage{mockMessage: fixture}
+			cfg := &Config{}
+			b.ReportAllocs()
+			for b.Loop() {
+				handleMessage(store, "test", MQTTSource{}, msg, nil, nil, cfg)
+			}
+			b.ReportMetric(float64(msg.reads)/float64(b.N), "payload-reads/op")
+		})
 	}
 }
 

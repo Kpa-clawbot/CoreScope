@@ -36,7 +36,7 @@ func newColdLimitServer(t *testing.T, limit int, wait time.Duration, hook func()
 	cfg := &Config{}
 	srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
 	resetReachState(t, srv)
-	srv.reach.cold.configure(limit, wait, hook)
+	srv.coldScans.configure(limit, wait, hook)
 	return srv, db, n
 }
 
@@ -64,7 +64,7 @@ func clearReachCache(t *testing.T, srv *Server) {
 // never let more than `limit` run at once, yet serve every admitted holder.
 // The test tracks peak occupancy itself, independently of the limiter counters.
 func TestReachColdLimiter_BoundsManyDistinctHolders(t *testing.T) {
-	var l reachColdLimiter
+	var l coldScanLimiter
 	l.configure(2, 5*time.Second, nil)
 
 	var live, peak atomic.Int64
@@ -114,33 +114,33 @@ func TestReachColdLimiter_BoundsManyDistinctHolders(t *testing.T) {
 // headroom for other endpoints (pool is 4 connections in OpenDB), and the
 // queue wait must be a real, bounded wait rather than an instant refusal.
 func TestReachColdLimiter_DefaultsBoundToTwoWithBoundedWait(t *testing.T) {
-	if reachColdBuildLimit != 2 {
-		t.Fatalf("reachColdBuildLimit = %d, want 2 (half of the 4-connection read pool)", reachColdBuildLimit)
+	if coldScanLimit != 2 {
+		t.Fatalf("coldScanLimit = %d, want 2 (half of the 4-connection read pool)", coldScanLimit)
 	}
-	if reachColdBuildWait != 3*time.Second {
-		t.Fatalf("reachColdBuildWait = %v, want the documented 3-second wait", reachColdBuildWait)
+	if coldScanQueueWait != 3*time.Second {
+		t.Fatalf("coldScanQueueWait = %v, want the documented 3-second wait", coldScanQueueWait)
 	}
 	// Zero value must come up on the defaults, with no constructor.
-	var l reachColdLimiter
-	for i := 0; i < reachColdBuildLimit; i++ {
+	var l coldScanLimiter
+	for i := 0; i < coldScanLimit; i++ {
 		if err := l.acquire(context.Background()); err != nil {
 			t.Fatalf("acquire %d on a zero-value limiter: %v", i, err)
 		}
 	}
 	l.configure(0, 5*time.Millisecond, nil) // default cap, short wait for the shed check
-	for i := 0; i < reachColdBuildLimit; i++ {
+	for i := 0; i < coldScanLimit; i++ {
 		if err := l.acquire(context.Background()); err != nil {
 			t.Fatalf("acquire %d after configure: %v", i, err)
 		}
 	}
-	if err := l.acquire(context.Background()); err != errReachColdBusy {
-		t.Fatalf("acquire past the default cap = %v, want errReachColdBusy", err)
+	if err := l.acquire(context.Background()); err != errColdScanBusy {
+		t.Fatalf("acquire past the default cap = %v, want errColdScanBusy", err)
 	}
 
 	// A zero-value limiter must also come up on the default wait: a request
 	// that finds it full queues instead of failing at once.
-	var z reachColdLimiter
-	for i := 0; i < reachColdBuildLimit; i++ {
+	var z coldScanLimiter
+	for i := 0; i < coldScanLimit; i++ {
 		if err := z.acquire(context.Background()); err != nil {
 			t.Fatalf("acquire %d on a zero-value limiter: %v", i, err)
 		}
@@ -158,8 +158,8 @@ func TestReachColdLimiter_DefaultsBoundToTwoWithBoundedWait(t *testing.T) {
 	}
 
 	// Retry-After is documented in docs/api-spec.md.
-	if reachColdRetryAfterSeconds != 2 {
-		t.Fatalf("reachColdRetryAfterSeconds = %d, want 2 (as documented)", reachColdRetryAfterSeconds)
+	if coldScanRetryAfterSeconds != 2 {
+		t.Fatalf("coldScanRetryAfterSeconds = %d, want 2 (as documented)", coldScanRetryAfterSeconds)
 	}
 }
 
@@ -167,7 +167,7 @@ func TestReachColdLimiter_DefaultsBoundToTwoWithBoundedWait(t *testing.T) {
 // context error (not the busy sentinel), so the handler keeps its existing
 // behaviour for a disconnecting client.
 func TestReachColdLimiter_CancellationDoesNotConsumeSlot(t *testing.T) {
-	var l reachColdLimiter
+	var l coldScanLimiter
 	l.configure(1, 5*time.Second, nil)
 	if err := l.acquire(context.Background()); err != nil {
 		t.Fatalf("first acquire: %v", err)
@@ -208,13 +208,13 @@ func TestReachColdLimiter_CancellationDoesNotConsumeSlot(t *testing.T) {
 // Saturation then recovery: a full limiter rejects with the busy sentinel
 // after the bounded queue wait, and accepts again as soon as a slot frees.
 func TestReachColdLimiter_SaturationRejectsThenRecovers(t *testing.T) {
-	var l reachColdLimiter
+	var l coldScanLimiter
 	l.configure(1, 5*time.Millisecond, nil)
 	if err := l.acquire(context.Background()); err != nil {
 		t.Fatalf("first acquire: %v", err)
 	}
-	if err := l.acquire(context.Background()); err != errReachColdBusy {
-		t.Fatalf("saturated acquire = %v, want errReachColdBusy", err)
+	if err := l.acquire(context.Background()); err != errColdScanBusy {
+		t.Fatalf("saturated acquire = %v, want errColdScanBusy", err)
 	}
 	if got := l.rejectedCount(); got != 1 {
 		t.Fatalf("rejectedCount = %d, want 1", got)
@@ -253,16 +253,16 @@ func TestNodeReach_ColdScansBoundedAcrossDistinctKeys(t *testing.T) {
 		wg.Wait()
 	}
 
-	if got := srv.reach.cold.peakInflight(); got > 2 {
+	if got := srv.coldScans.peakInflight(); got > 2 {
 		t.Fatalf("peak concurrent cold scans = %d, want <= 2", got)
 	}
-	if got := srv.reach.cold.peakInflight(); got < 1 {
+	if got := srv.coldScans.peakInflight(); got < 1 {
 		t.Fatalf("peak concurrent cold scans = %d, want >= 1 (handler must take the limit)", got)
 	}
-	if got := srv.reach.cold.acquiredCount(); got != uint64(len(keys)*8) {
+	if got := srv.coldScans.acquiredCount(); got != uint64(len(keys)*8) {
 		t.Fatalf("acquiredCount = %d, want %d (one per distinct cold key)", got, len(keys)*8)
 	}
-	if got := srv.reach.cold.inflight.Load(); got != 0 {
+	if got := srv.coldScans.inflight.Load(); got != 0 {
 		t.Fatalf("inflight after all requests = %d, want 0", got)
 	}
 }
@@ -286,10 +286,10 @@ func TestNodeReach_IdenticalKeysCoalesceIntoOneSlot(t *testing.T) {
 	}
 	wg.Wait()
 
-	if got := srv.reach.cold.acquiredCount(); got != 1 {
+	if got := srv.coldScans.acquiredCount(); got != 1 {
 		t.Fatalf("acquiredCount = %d, want 1 (same-key coalescing must hold the limit once)", got)
 	}
-	if got := srv.reach.cold.rejectedCount(); got != 0 {
+	if got := srv.coldScans.rejectedCount(); got != 0 {
 		t.Fatalf("rejectedCount = %d, want 0", got)
 	}
 }
@@ -302,15 +302,15 @@ func TestNodeReach_WarmHitSkipsColdLimit(t *testing.T) {
 	if rr := serveReach(srv, path); rr.Code != http.StatusOK {
 		t.Fatalf("warm-up: status=%d want 200 (body=%s)", rr.Code, rr.Body.String())
 	}
-	if got := srv.reach.cold.acquiredCount(); got != 1 {
+	if got := srv.coldScans.acquiredCount(); got != 1 {
 		t.Fatalf("acquiredCount after cold warm-up = %d, want 1", got)
 	}
 
 	// Occupy the only slot; a warm hit must not queue behind it.
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("test hold: %v", err)
 	}
-	defer srv.reach.cold.release()
+	defer srv.coldScans.release()
 
 	start := time.Now()
 	rr := serveReach(srv, path)
@@ -321,7 +321,7 @@ func TestNodeReach_WarmHitSkipsColdLimit(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("warm hit took %v under saturation, want immediate (no queue wait)", elapsed)
 	}
-	if got := srv.reach.cold.acquiredCount(); got != 2 {
+	if got := srv.coldScans.acquiredCount(); got != 2 {
 		t.Fatalf("acquiredCount = %d, want 2 (one cold warm-up + the test's own hold only)", got)
 	}
 }
@@ -343,14 +343,14 @@ func TestNodeReach_ComputeErrorReleasesColdSlot(t *testing.T) {
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d want 500 on scan failure (body=%s)", rr.Code, rr.Body.String())
 	}
-	if got := srv.reach.cold.inflight.Load(); got != 0 {
+	if got := srv.coldScans.inflight.Load(); got != 0 {
 		t.Fatalf("inflight after failed scan = %d, want 0 (slot must be released on error)", got)
 	}
 	// The limiter must still hand out its only slot.
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("acquire after failed scan = %v, want nil (slot leaked)", err)
 	}
-	srv.reach.cold.release()
+	srv.coldScans.release()
 }
 
 // A cancelled request must release the slot too (handler path, not just the
@@ -364,13 +364,13 @@ func TestNodeReach_CancelledColdRequestReleasesSlot(t *testing.T) {
 	if rr.Code != http.StatusOK && rr.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d, want 200 or 500 for a cancelled scan (body=%s)", rr.Code, rr.Body.String())
 	}
-	if got := srv.reach.cold.inflight.Load(); got != 0 {
+	if got := srv.coldScans.inflight.Load(); got != 0 {
 		t.Fatalf("inflight after cancelled request = %d, want 0", got)
 	}
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("acquire after cancelled request = %v, want nil (slot leaked)", err)
 	}
-	srv.reach.cold.release()
+	srv.coldScans.release()
 }
 
 // Saturation and recovery through the HTTP surface: a cold request that
@@ -387,15 +387,15 @@ func TestNodeReach_SaturatedColdRequestReturns429AndRecovers(t *testing.T) {
 	want := normaliseReachBody(t, base.Body.Bytes())
 	clearReachCache(t, srv)
 
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("test hold: %v", err)
 	}
 	rr := serveReach(srv, path)
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("saturated cold request: status=%d want 429 (body=%s)", rr.Code, rr.Body.String())
 	}
-	if ra := rr.Header().Get("Retry-After"); ra != strconv.Itoa(reachColdRetryAfterSeconds) {
-		t.Fatalf("Retry-After = %q, want %q", ra, strconv.Itoa(reachColdRetryAfterSeconds))
+	if ra := rr.Header().Get("Retry-After"); ra != strconv.Itoa(coldScanRetryAfterSeconds) {
+		t.Fatalf("Retry-After = %q, want %q", ra, strconv.Itoa(coldScanRetryAfterSeconds))
 	}
 	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", ct)
@@ -407,14 +407,14 @@ func TestNodeReach_SaturatedColdRequestReturns429AndRecovers(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("429 body is not JSON: %v (%s)", err, rr.Body.String())
 	}
-	if body.Error == "" || body.RetryAfter != reachColdRetryAfterSeconds {
-		t.Fatalf("429 body = %+v, want non-empty error and retryAfter=%d", body, reachColdRetryAfterSeconds)
+	if body.Error == "" || body.RetryAfter != coldScanRetryAfterSeconds {
+		t.Fatalf("429 body = %+v, want non-empty error and retryAfter=%d", body, coldScanRetryAfterSeconds)
 	}
 	if got := srv.reachCacheLen(); got != 0 {
 		t.Fatalf("reach cache len = %d after a shed request, want 0 (nothing cached)", got)
 	}
 
-	srv.reach.cold.release()
+	srv.coldScans.release()
 	rec := serveReach(srv, path)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("after recovery: status=%d want 200 (body=%s)", rec.Code, rec.Body.String())
@@ -460,10 +460,10 @@ func TestNodeReach_CoalescedWaiterGets429WhenStarterCancels(t *testing.T) {
 	path := "/api/nodes/" + n + "/reach?days=30"
 
 	// Hold the only slot so the starter queues inside the singleflight.
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("test hold: %v", err)
 	}
-	defer srv.reach.cold.release()
+	defer srv.coldScans.release()
 
 	startCtx, cancelStarter := context.WithCancel(context.Background())
 	starter := make(chan *httptest.ResponseRecorder, 1)
@@ -480,15 +480,15 @@ func TestNodeReach_CoalescedWaiterGets429WhenStarterCancels(t *testing.T) {
 		if rr.Code != http.StatusTooManyRequests {
 			t.Fatalf("coalesced waiter after starter cancel: status=%d want 429 (body=%s)", rr.Code, rr.Body.String())
 		}
-		if ra := rr.Header().Get("Retry-After"); ra != strconv.Itoa(reachColdRetryAfterSeconds) {
-			t.Fatalf("Retry-After = %q, want %q", ra, strconv.Itoa(reachColdRetryAfterSeconds))
+		if ra := rr.Header().Get("Retry-After"); ra != strconv.Itoa(coldScanRetryAfterSeconds) {
+			t.Fatalf("Retry-After = %q, want %q", ra, strconv.Itoa(coldScanRetryAfterSeconds))
 		}
 	case <-time.After(5 * time.Second):
 		// A joiner that started its own flight would sit in the 10 s queue.
 		t.Fatal("coalesced waiter did not return after the starter was cancelled")
 	}
 	<-starter
-	if got := srv.reach.cold.canceledCount(); got != 1 {
+	if got := srv.coldScans.canceledCount(); got != 1 {
 		t.Fatalf("canceledCount = %d, want 1 (only the starter queued)", got)
 	}
 	if got := srv.reachCacheLen(); got != 0 {
@@ -501,7 +501,7 @@ func TestNodeReach_CoalescedWaiterGets429WhenStarterCancels(t *testing.T) {
 // the queue wait (the two-tab burst that an instant 429 used to fail).
 func TestNodeReach_QueuedColdRequestServedWhenSlotFrees(t *testing.T) {
 	srv, _, n := newColdLimitServer(t, 1, 10*time.Second, nil)
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("test hold: %v", err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -512,7 +512,7 @@ func TestNodeReach_QueuedColdRequestServedWhenSlotFrees(t *testing.T) {
 		t.Fatalf("request returned %d while the only slot was held; want it to queue", rr.Code)
 	case <-time.After(100 * time.Millisecond):
 	}
-	srv.reach.cold.release()
+	srv.coldScans.release()
 	select {
 	case rr := <-done:
 		if rr.Code != http.StatusOK {
@@ -521,7 +521,7 @@ func TestNodeReach_QueuedColdRequestServedWhenSlotFrees(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("queued request was not served after the slot freed")
 	}
-	if got := srv.reach.cold.rejectedCount(); got != 0 {
+	if got := srv.coldScans.rejectedCount(); got != 0 {
 		t.Fatalf("rejectedCount = %d, want 0", got)
 	}
 }
@@ -547,10 +547,10 @@ func TestNodeReach_CacheFilledBeforeFlightSkipsColdLimit(t *testing.T) {
 	}
 	clearReachCache(t, srv)
 
-	if err := srv.reach.cold.acquire(context.Background()); err != nil {
+	if err := srv.coldScans.acquire(context.Background()); err != nil {
 		t.Fatalf("test hold: %v", err)
 	}
-	defer srv.reach.cold.release()
+	defer srv.coldScans.release()
 	srv.reach.beforeFlight = func() {
 		srv.reach.cacheMu.Lock()
 		for k, e := range saved {
@@ -562,7 +562,7 @@ func TestNodeReach_CacheFilledBeforeFlightSkipsColdLimit(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d want 200 from the in-flight recheck (body=%s)", rr.Code, rr.Body.String())
 	}
-	if got := srv.reach.cold.acquiredCount(); got != 2 {
+	if got := srv.coldScans.acquiredCount(); got != 2 {
 		t.Fatalf("acquiredCount = %d, want 2 (warm-up + the test's hold only)", got)
 	}
 }
@@ -601,10 +601,10 @@ func TestNodeReach_CoalescedWaiterGets429WhenStarterCancelsMidScan(t *testing.T)
 		t.Fatal("coalesced waiter did not return after the starter was cancelled")
 	}
 	<-starter
-	if got := srv.reach.cold.acquiredCount(); got != 1 {
+	if got := srv.coldScans.acquiredCount(); got != 1 {
 		t.Fatalf("acquiredCount = %d, want 1 (the joiner shared the starter's flight)", got)
 	}
-	if got := srv.reach.cold.inflight.Load(); got != 0 {
+	if got := srv.coldScans.inflight.Load(); got != 0 {
 		t.Fatalf("inflight = %d, want 0", got)
 	}
 }

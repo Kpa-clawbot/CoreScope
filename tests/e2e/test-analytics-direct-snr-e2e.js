@@ -151,7 +151,7 @@ async function main() {
       const table = h3 && h3.parentElement.querySelector('table');
       return table ? [...table.querySelectorAll('th')].map(th => th.textContent.trim()) : null;
     });
-    if (heads && heads.includes('Obs') && !heads.some(t => /SNR/.test(t))) pass('(2) Longest Hops has no SNR columns');
+    if (heads && heads.includes('Packets') && !heads.some(t => /SNR/.test(t))) pass('(2) Longest Hops has no SNR columns');
     else fail(`(2) Longest Hops headers: ${JSON.stringify(heads)}`);
   } catch (e) {
     fail(`(2) Distance tab did not render: ${e.message}`);

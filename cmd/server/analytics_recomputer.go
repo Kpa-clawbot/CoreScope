@@ -134,14 +134,12 @@ func (r *analyticsRecomputer) runOnce() {
 	if r.compute == nil {
 		return
 	}
-	defer func() {
-		// Don't let a compute panic kill the background goroutine.
-		// The previous snapshot remains valid. Even on panic, we
-		// still want IsWarmingUp_1659's fallback timeout to be the
-		// safety net (a perpetually panicking compute would never
-		// reach markFirstPassDone otherwise).
-		_ = recover()
-	}()
+	// Don't let a compute panic kill the background goroutine.
+	// The previous snapshot remains valid. Even on panic, we
+	// still want IsWarmingUp_1659's fallback timeout to be the
+	// safety net (a perpetually panicking compute would never
+	// reach markFirstPassDone otherwise).
+	defer logRecoveredPanic("[analytics-recompute] " + r.name)
 	// Sample the #1659 readiness gate BEFORE computing: a pass that
 	// started on a partially loaded store must not end the warm-up,
 	// even if the load finishes while it runs.
@@ -403,8 +401,8 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.analyticsRecomputerMu.Unlock()
 
 	// Issue #1659 (PR #1688 r1, munger #5): wire the loader readiness
-	// gate on the three warmup-gated recomputers (RF, Topology,
-	// Channels). Only a pass that STARTS after the whole startup load
+	// gate on the warmup-gated recomputers (RF, Topology, Channels,
+	// Distance, Retransmissions). Only a pass that STARTS after the whole startup load
 	// (hot window AND background fill) ends the warm-up. LoadComplete()
 	// is not enough: it flips at the end of the hot window, so the gate
 	// used to open on a snapshot that missed the background fill.
@@ -420,6 +418,7 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.recompRF.setWarmupReadyGate_1659(loadedGate)
 	s.recompTopology.setWarmupReadyGate_1659(loadedGate)
 	s.recompChannels.setWarmupReadyGate_1659(loadedGate)
+	s.recompDistance.setWarmupReadyGate_1659(loadedGate)
 	s.recompRetransmissions.setWarmupReadyGate_1659(loadedGate)
 
 	for _, rc := range all {

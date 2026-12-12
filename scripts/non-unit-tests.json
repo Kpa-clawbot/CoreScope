@@ -89,11 +89,14 @@
       "tests/e2e/test-issue-1799-label-vocab-e2e.js",
       "tests/e2e/test-issue-1833-legend-toggle-clickable-e2e.js",
       "tests/e2e/test-issue-1997-distance-building-e2e.js",
+      "tests/e2e/test-live-counts-filter-e2e.js",
       "tests/e2e/test-live-dedup.js",
       "tests/e2e/test-live-fullscreen-1572-e2e.js",
       "tests/e2e/test-live-layout-1178-1179-e2e.js",
       "tests/e2e/test-live-mql-leak-1180-e2e.js",
       "tests/e2e/test-live-multibyte-only-e2e.js",
+      "tests/e2e/test-live-path-dedup-e2e.js",
+      "tests/e2e/test-live-software-render-e2e.js",
       "tests/e2e/test-logo-default-sage-teal-e2e.js",
       "tests/e2e/test-logo-pulse-1173-e2e.js",
       "tests/e2e/test-logo-rebrand-e2e.js",
@@ -113,6 +116,7 @@
       "tests/e2e/test-nav-priority-1311-e2e.js",
       "tests/e2e/test-nav-priority-1391-e2e.js",
       "tests/e2e/test-neighbor-map-btn-clip-e2e.js",
+      "tests/e2e/test-neighbor-rank-e2e.js",
       "tests/e2e/test-node-quick-actions-e2e.js",
       "tests/e2e/test-node-reach-coverage-e2e.js",
       "tests/e2e/test-node-reach-e2e.js",
@@ -123,6 +127,7 @@
       "tests/e2e/test-packets-node-filter-e2e.js",
       "tests/e2e/test-packets-scope-column.js",
       "tests/e2e/test-path-inspector-coverage-e2e.js",
+      "tests/e2e/test-phone-layout-e2e.js",
       "tests/e2e/test-rx-coverage-mobile-nav-e2e.js",
       "tests/e2e/test-rx-coverage-gaps-e2e.js",
       "tests/e2e/test-rx-coverage-noise-e2e.js",
@@ -133,12 +138,15 @@
       "tests/e2e/test-split-anonymous-e2e.js",
       "tests/e2e/test-table-fluid-e2e.js",
       "tests/e2e/test-theme-url-param-2236-e2e.js",
+      "tests/e2e/test-touch-filter-zoom-e2e.js",
       "tests/e2e/test-touch-gestures-coverage-e2e.js",
       "tests/e2e/test-touch-targets.js",
       "tests/e2e/test-user-management-e2e.js",
       "tests/e2e/test-map-providers-harness-e2e.js",
       "tests/e2e/test-map-providers-e2e.js",
-      "tests/e2e/test-map-race-stress-e2e.js"
+      "tests/e2e/test-map-attribution-2441-e2e.js",
+      "tests/e2e/test-map-race-stress-e2e.js",
+      "tests/e2e/test-map-ducting-e2e.js"
     ]
   },
   "domIntegration": {
@@ -150,13 +158,15 @@
       "tests/e2e/test-observer-neighbors-2270-e2e.js",
       "tests/e2e/test-table-sort.js",
       "tests/e2e/test-map-teardown-races.js",
-      "tests/e2e/test-map-vector-leaflet-zoom.js"
+      "tests/e2e/test-map-vector-leaflet-zoom.js",
+      "tests/e2e/test-map-attribution-2441-dom.js"
     ]
   },
   "playwrightRunner": {
     "reason": "Requires the @playwright/test runner (not plain node), its configuration, Chromium, and a local server. @playwright/test is not currently declared in package.json; these suites are inventoried but not part of the standalone unit gate.",
     "files": [
       "tests/e2e/test-issue-1522-trace-url-sync-e2e.js",
+      "tests/e2e/test-labels-windows-e2e.js",
       "tests/e2e/test-marker-outline-weight.js",
       "tests/e2e/test-path-inspector-e2e.js",
       "tests/e2e/test-pr-1490-live-map-gpu-animations-e2e.js"

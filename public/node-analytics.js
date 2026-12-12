@@ -157,6 +157,35 @@
       '</details>';
   }
 
+  function snrDistributionHtml(trend) {
+    const min = -30, max = 30, step = 5;
+    // The two end bins hold readings outside the half-open range [min, max).
+    const bins = new Array((max - min) / step + 2).fill(0);
+    let total = 0;
+    for (const sample of Array.isArray(trend) ? trend : []) {
+      const raw = sample?.snr;
+      const snr = typeof raw === 'string' && /^[\d.e+-]+$/i.test(raw.trim()) ? Number(raw) : raw;
+      if (!Number.isFinite(snr)) continue;
+      const i = 1 + Math.floor(snr / step) - min / step;
+      bins[Math.max(0, Math.min(i, bins.length - 1))]++;
+      total++;
+    }
+
+    const peak = Math.max(...bins);
+    const rows = total ? bins.map((count, i) => {
+      const lower = min + (i - 1) * step;
+      let interval = lower + ' to under ' + (lower + step);
+      if (i === 0) interval = 'Below ' + min;
+      if (i === bins.length - 1) interval = max + ' and above';
+      return `<tr><th scope="row">${interval}</th><td><div class="na-snr-count"><span aria-hidden="true" style="width:${100 * count / peak}%"></span>${count}</div></td></tr>`;
+    }).join('') : '';
+    const summary = total ? total + (total === 1 ? ' sample' : ' samples') + ' in this window.' : 'No direct SNR samples in this window.';
+    return `<section class="na-snr" aria-labelledby="naSnrTitle"><h5 id="naSnrTitle">Direct SNR distribution</h5>
+      <p class="analytics-chart-desc">${summary} CoreScope keeps recent direct receptions per fixed observer. The chart shows up to the 500 newest retained SNR readings in the selected window.</p>
+      ${rows ? `<table tabindex="0" aria-labelledby="naSnrTitle"><thead><tr><th scope="col">SNR interval (dB)</th><th scope="col">Samples</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    </section>`;
+  }
+
   function heardByHtml(data, opts) {
     const pubkey = opts.pubkey;
     const rows = data.heardBy || [];
@@ -188,6 +217,7 @@
     }
     return body +
       '<div class="analytics-chart-desc">Same evidence as the node page’s ' + nodeLink + ' table.</div>' +
+      snrDistributionHtml(data.snrTrend) +
       mobileGroup(data.mobileReceptions, pubkey);
   }
 
@@ -257,7 +287,7 @@
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Packets / Day</div>
             <div class="analytics-stat-value">${rateText(s.avgPacketsPerDay)}</div>
-            <div class="analytics-stat-desc">Average daily packet volume in this window</div>
+            <div class="analytics-stat-desc">Packets linked to this node per day: sent, relayed or addressed to it</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Observers</div>
@@ -279,7 +309,7 @@
         <div class="analytics-charts">
           <div class="analytics-chart-card full">
             <h4>Activity Timeline</h4>
-            <div class="analytics-chart-desc">Packet count per time bucket. Certain: can only be this node. Uncertain: a hop prefix this node shares with others, so possibly another node.</div>
+            <div class="analytics-chart-desc">Packet count per time bucket. Certain: can only be this node. Uncertain: linked to this node, for example addressed to it, without proof that it transmitted the packet.</div>
             <canvas id="activityChart" role="img" aria-label="Activity timeline chart"></canvas>
           </div>
           <div class="analytics-chart-card full" id="heardByCard">
@@ -289,12 +319,12 @@
           </div>
           <div class="analytics-chart-card">
             <h4>Packet Types</h4>
-            <div class="analytics-chart-desc">Breakdown of advert, position, text, and other packet types</div>
+            <div class="analytics-chart-desc">Types of the packets linked to this node: sent, relayed or addressed to it</div>
             <canvas id="packetTypeChart" role="img" aria-label="Packet types chart"></canvas>
           </div>
           <div class="analytics-chart-card">
             <h4>Hop Distribution</h4>
-            <div class="analytics-chart-desc">How many repeater hops packets take — 0 means direct</div>
+            <div class="analytics-chart-desc">Path length of the packets linked to this node. 0 means direct</div>
             <canvas id="hopChart" role="img" aria-label="Hop distribution chart"></canvas>
           </div>
           <div class="analytics-chart-card full">
@@ -309,7 +339,7 @@
             <div id="batteryEmpty" style="display:none;padding:20px;text-align:center;color:var(--text-muted);font-size:12px">No battery telemetry recorded for this node in this window.</div>
           </div>
           <div class="analytics-chart-card full">
-            <h4>Uptime Heatmap</h4>
+            <h4>Activity Heatmap (UTC)</h4>
             <div class="analytics-chart-desc">Hour-by-hour activity grid — darker = more packets in that slot</div>
             <div id="heatmapGrid" class="analytics-heatmap"></div>
           </div>
@@ -332,6 +362,7 @@
     container.querySelectorAll('#timeRangeBtns button').forEach(btn => {
       btn.addEventListener('click', () => {
         const d = Number(btn.dataset.days);
+        if (window.URLState) history.replaceState(null, '', URLState.updateHashParams({ days: d === 7 ? null : d }, location.hash));
         loadAnalytics(container, pubkey, d);
       });
     });
@@ -511,7 +542,8 @@
       return;
     }
     const pubkey = routeParam.slice(0, -'/analytics'.length);
-    loadAnalytics(container, pubkey, 7);
+    const saved = window.URLState && URLState.parseHash(location.hash).params.days;
+    loadAnalytics(container, pubkey, ['1', '7', '30', '365'].includes(saved) ? Number(saved) : 7);
   }
 
   function destroy() {

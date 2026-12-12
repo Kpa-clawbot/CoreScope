@@ -33,7 +33,7 @@ func waitForReachQueue(t *testing.T, ctx *reachQueueContext) {
 	}
 }
 
-func requireReachQueueFull(t *testing.T, l *reachColdLimiter) {
+func requireReachQueueFull(t *testing.T, l *coldScanLimiter) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -44,8 +44,8 @@ func requireReachQueueFull(t *testing.T, l *reachColdLimiter) {
 		if err == nil {
 			l.release()
 		}
-		if err != errReachColdBusy {
-			t.Fatalf("overflow acquire = %v, want errReachColdBusy", err)
+		if err != errColdScanBusy {
+			t.Fatalf("overflow acquire = %v, want errColdScanBusy", err)
 		}
 	case <-time.After(time.Second):
 		cancel()
@@ -56,8 +56,8 @@ func requireReachQueueFull(t *testing.T, l *reachColdLimiter) {
 	// A full queue must reject before creating a timer or retaining another
 	// queued build. With the channels initialized, rejection needs no allocation.
 	allocs := testing.AllocsPerRun(100, func() {
-		if err := l.acquire(context.Background()); err != errReachColdBusy {
-			t.Fatalf("overflow acquire = %v, want errReachColdBusy", err)
+		if err := l.acquire(context.Background()); err != errColdScanBusy {
+			t.Fatalf("overflow acquire = %v, want errColdScanBusy", err)
 		}
 	})
 	if allocs != 0 {
@@ -70,7 +70,7 @@ func requireReachQueueFull(t *testing.T, l *reachColdLimiter) {
 func TestReachColdLimiter_QueueCapAndAdmissionReuse(t *testing.T) {
 	for _, exit := range []string{"success", "cancellation", "timeout"} {
 		t.Run(exit, func(t *testing.T) {
-			var l reachColdLimiter
+			var l coldScanLimiter
 			l.configure(2, 3*time.Second, nil)
 			held := 0
 			for i := 0; i < 2; i++ {
@@ -129,8 +129,8 @@ func TestReachColdLimiter_QueueCapAndAdmissionReuse(t *testing.T) {
 			case "timeout":
 				vacated = len(cancels)
 				for i := 0; i < vacated; i++ {
-					if got := <-results; got.err != errReachColdBusy {
-						t.Fatalf("timed-out acquire = %v, want errReachColdBusy", got.err)
+					if got := <-results; got.err != errColdScanBusy {
+						t.Fatalf("timed-out acquire = %v, want errColdScanBusy", got.err)
 					}
 				}
 			}
@@ -155,15 +155,15 @@ func TestNodeReach_FullColdQueuePreservesWarmHitsAndCoalescing(t *testing.T) {
 		t.Fatalf("warm-up status = %d, want 200", warm.Code)
 	}
 	for i := 0; i < 2; i++ {
-		if err := srv.reach.cold.acquire(context.Background()); err != nil {
+		if err := srv.coldScans.acquire(context.Background()); err != nil {
 			t.Fatalf("hold slot %d: %v", i, err)
 		}
 	}
 	held := true
 	t.Cleanup(func() {
 		if held {
-			srv.reach.cold.release()
-			srv.reach.cold.release()
+			srv.coldScans.release()
+			srv.coldScans.release()
 		}
 	})
 	// Hold the fixture's sole connection: any premature query would queue on
@@ -232,8 +232,8 @@ func TestNodeReach_FullColdQueuePreservesWarmHitsAndCoalescing(t *testing.T) {
 		t.Fatalf("cache entries = %d, want only the warm report", got)
 	}
 	conn.Close()
-	srv.reach.cold.release()
-	srv.reach.cold.release()
+	srv.coldScans.release()
+	srv.coldScans.release()
 	held = false
 	for i := 0; i < 20; i++ {
 		select {
@@ -245,10 +245,10 @@ func TestNodeReach_FullColdQueuePreservesWarmHitsAndCoalescing(t *testing.T) {
 			t.Fatal("admitted request did not finish after freeing slots")
 		}
 	}
-	if got := srv.reach.cold.acquiredCount(); got != 11 {
+	if got := srv.coldScans.acquiredCount(); got != 11 {
 		t.Fatalf("acquired = %d, want 1 warm-up + 2 holds + 8 distinct cold leaders", got)
 	}
-	if got := srv.reach.cold.rejectedCount(); got != 1 {
+	if got := srv.coldScans.rejectedCount(); got != 1 {
 		t.Fatalf("rejected = %d, want only the excess distinct leader", got)
 	}
 }

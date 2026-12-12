@@ -287,7 +287,6 @@ func main() {
 	// all live in the ingestor; the server only reads the snapshot and
 	// then refreshes it via the recompNeighborGraph slot every 60s.
 	dbPath = database.path
-	database.hasResolvedPath = true // dbschema.AssertReady above already verified observations.resolved_path exists
 
 	// WaitGroup for background init steps that gate /api/healthz readiness.
 	var initWg sync.WaitGroup
@@ -469,6 +468,16 @@ func main() {
 	// answers 404, without planner.enabled /api/planner/* does, and with
 	// neither no terrain tile is ever fetched.
 	srv.elevation, srv.planner = newTerrainServices(cfg, srv)
+	logDuctingConfig(cfg.Ducting)
+
+	// Tropospheric ducting overlay (ducting_service.go). OPT-IN: without
+	// ducting.enabled /api/ducting answers 404 and Open-Meteo is never called.
+	if cfg.Ducting.enabled() {
+		srv.ducting = newDuctingService(cfg.Ducting, srv.ductingNodes)
+		dCtx, stopDucting := context.WithCancel(context.Background())
+		srv.ducting.run(dCtx)
+		defer stopDucting()
+	}
 
 	// Steady-state repeater-enrichment recomputer (issue #1262).
 	// Prewarms the bulk caches feeding handleNodes so the very first

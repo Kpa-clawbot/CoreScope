@@ -265,6 +265,14 @@ func TestRunStartupLoad_LoadChunkedError_MidLoad(t *testing.T) {
 	if !strings.Contains(store.BackgroundLoadError(), "LoadChunked failed") {
 		t.Fatalf("BackgroundLoadError must mention LoadChunked failure; got %q", store.BackgroundLoadError())
 	}
+	// The error is served without a login on /api/perf
+	// (packetStore.backgroundLoadError), so it must not carry the driver's text.
+	if strings.Contains(store.BackgroundLoadError(), loadErr.Error()) {
+		t.Fatalf("BackgroundLoadError must not expose the database error; got %q", store.BackgroundLoadError())
+	}
+	if ps := store.GetPerfStoreStatsTyped(); strings.Contains(ps.BackgroundLoadError, loadErr.Error()) {
+		t.Fatalf("/api/perf backgroundLoadError must not expose the database error; got %q", ps.BackgroundLoadError)
+	}
 	if !store.firstChunkSignaled.Load() || store.LoadComplete() || store.LoadProgress() != 50 {
 		t.Fatal("fixture must fail after serving readiness for the first chunk")
 	}

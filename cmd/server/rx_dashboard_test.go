@@ -91,6 +91,26 @@ func TestRxLeaderboard(t *testing.T) {
 	}
 }
 
+// A node counts once on the leaderboard, whether it was heard by its full key,
+// its discover prefix or a path hash. A hash that names no node for certain is
+// left out; a full key is a node, also one without an advert.
+func TestRxLeaderboardCountsCertainNodes(t *testing.T) {
+	db := seedCoverageDB(t)
+	insNode(t, db, rxSumPK, "repeater")
+	insNode(t, db, rxSumTwin, "repeater")
+	recent := time.Now().UTC().Format(time.RFC3339)
+	for _, k := range []string{rxSumPK, rxSumPK[:16], "bb1122", "bb11", "dead", rxSumOther, rxSumOther[:16]} {
+		insRx(t, db, "compa", k, recent, 51.05, 3.72)
+	}
+	obs, err := (&Server{db: db}).rxLeaderboard(context.Background(), 7, 10)
+	if err != nil || len(obs) != 1 {
+		t.Fatalf("%v %+v", err, obs)
+	}
+	if obs[0].Nodes != 2 || obs[0].Receptions != 7 {
+		t.Fatalf("nodes %d, receptions %d, want 2 and 7", obs[0].Nodes, obs[0].Receptions)
+	}
+}
+
 // TestBatchResolveHeardKeys verifies the N+1 fix: many heard_keys resolve in one
 // batched call with the same unique/ambiguous/unknown/hidden semantics as the
 // single-key path.
@@ -253,7 +273,7 @@ func TestRxLeaderboardFrontierScore(t *testing.T) {
 func TestRxLeaderboardScoreNotDilutedByBlacklisted(t *testing.T) {
 	db := seedCoverageDB(t)
 	recent := time.Now().UTC().Format(time.RFC3339)
-	// Legit "good" and blacklisted "bad" both cover the same ~150 m cell.
+	// Legit "good" and blacklisted "bad" both cover the same cell.
 	insRx(t, db, "good", "aabb01", recent, 51.05, 3.72)
 	insRx(t, db, "bad", "aabb02", recent, 51.05, 3.72)
 	srv := &Server{db: db, cfg: &Config{ObserverBlacklist: []string{"bad"}}}

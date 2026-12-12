@@ -42,6 +42,7 @@ function load(hash) {
   const els = {};
   const calls = [];
   const nav = { gen: 0 };
+  const t = { region: '' };
   const ctx = {
     console, Math, JSON, Date, Number, String, Array, Object, Set, Map, RegExp, URLSearchParams, Promise,
     setTimeout, clearTimeout, requestAnimationFrame: () => 0,
@@ -53,7 +54,7 @@ function load(hash) {
     viewGeneration: () => nav.gen,
     api: (url) => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
     fetchAllNodes: () => ctx.api('/nodes'),
-    RegionFilter: { init() {}, onChange: (fn) => fn, offChange() {}, regionQueryString: () => '' },
+    RegionFilter: { init() {}, onChange: (fn) => fn, offChange() {}, regionQueryString: () => t.region },
     AreaFilter: { init() {}, onChange: (fn) => fn, offChange() {}, areaQueryString: () => '' },
   };
   let page = null;
@@ -84,7 +85,8 @@ function load(hash) {
     const btn = { dataset: { tab }, classList: { add() {}, remove() {} } };
     els.analyticsTabs.dispatchEvent({ type: 'click', target: { closest: () => btn } });
   }
-  return { page, els, calls, nav, content, batch, answer, fail, changeWindow, clickTab };
+  Object.assign(t, { page, els, calls, nav, content, batch, answer, fail, changeWindow, clickTab });
+  return t;
 }
 
 (async () => {
@@ -227,6 +229,9 @@ function load(hash) {
   {
     const t = load();
     await t.page.init(el());
+    t.region = '&region=BRU';
+    t.els.analyticsTimeWindow.value = '7d';
+    const scope = '&region=BRU&window=7d';
     const content = t.els.analyticsContent;
     content.querySelector = (selector) => selector === '#subpathList' ? t.els.subpathList : null;
     for (const lastHop of ['b001', 'b002', 'b003']) {
@@ -236,9 +241,10 @@ function load(hash) {
       t.clickTab('subpaths');
       const pair = { path: 'Relay A → Relay B', rawHops: ['a001', lastHop], count: 1, pct: 100 };
       const empty = { subpaths: [], totalPaths: 1 };
-      t.calls.at(-1).resolve({ results: [{ subpaths: [pair], totalPaths: 1 }, empty, empty, empty] });
+      t.calls.at(-1).resolve({ results: [{ subpaths: [pair], totalPaths: 1, uncertainPaths: 4321 }, empty, empty, empty] });
       await flush();
       assert(t.content().includes(`data-hops="a001,${lastHop}"`), `rendered the route ending in ${lastHop}`);
+      assert(t.content().includes(`${(4321).toLocaleString()} paths with an uncertain hop are left out`), 'states how many paths it leaves out');
     }
     const row = el();
     row.parentNode = t.els.subpathList;
@@ -246,8 +252,8 @@ function load(hash) {
     row.closest = (selector) => selector === 'tr[data-hops]' ? row : null;
     row.dispatchEvent({ type: 'click', target: row });
     const calls = t.calls.filter((c) => c.url.startsWith('/analytics/subpath-detail?'));
-    assert(calls.length === 1 && calls[0].url.endsWith('hops=a001%2Cb003'),
-      `one click loads the current route exactly once (got ${calls.length} detail calls)`);
+    assert(calls.length === 1 && calls[0].url.endsWith('hops=a001%2Cb003' + scope),
+      `one click loads the current route exactly once, in the list's region and window (got ${calls.map((c) => c.url)})`);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

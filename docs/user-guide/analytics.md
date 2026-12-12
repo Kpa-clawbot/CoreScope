@@ -55,9 +55,10 @@ Hash collisions can cause packet misrouting. If you see collisions here, conside
 
 Common routing paths through the mesh:
 
-- **Frequent subpaths** — which relay chains appear most often
-- **Path reliability** — how consistently each path is used
-- **Path detail** — click a subpath to see every packet that used it
+- **Frequent subpaths**: which relay chains appear most often, and in what share of the counted paths
+- **Path detail**: click a subpath for its distances, observers, hours and the full paths that contain it
+
+Only flood packets count (a direct route lists the remaining hops, a TRACE lists SNR values), and only when every hop of the path is certain: its prefix fits one known relay and is at least `pathTrust.minHashBytesForMapping` bytes long. The page states how many paths an uncertain hop leaves out. With a region selected, a packet counts with the path that region's own observers received.
 
 ## Nodes
 
@@ -65,7 +66,7 @@ Per-node analytics with sortable metrics across the fleet.
 
 ## Distance
 
-Estimated distances between nodes based on GPS coordinates, correlated with signal quality.
+Distances between nodes that passed a packet on to each other, from their GPS coordinates. A link counts when the whole flood path is certain (see Route Patterns) and both ends have a position. A link over 100 km also needs a packet with 3-byte prefixes: a relay that never advertised here can share a shorter prefix with a known one far away. With a region selected, that packet must be among the ones the region received. Links over 300 km are left out as position errors. The page states how many paths are left out.
 
 ## Neighbor Graph
 

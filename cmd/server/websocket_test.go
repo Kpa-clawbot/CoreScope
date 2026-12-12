@@ -179,10 +179,14 @@ func TestBroadcastFullBuffer(t *testing.T) {
 
 func TestBroadcastMarshalError(t *testing.T) {
 	hub := NewHub()
+	client := &Client{send: make(chan []byte, 1)}
+	hub.Register(client)
 
 	// Marshal error: functions can't be marshaled to JSON
 	hub.Broadcast(map[string]interface{}{"bad": func() {}})
-	// Should not panic — just log and return
+	if len(client.send) != 0 {
+		t.Error("queued a frame that could not be encoded")
+	}
 }
 
 func TestPollerBroadcastsNewData(t *testing.T) {

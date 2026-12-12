@@ -1,6 +1,23 @@
 # Changelog
 
-## [Unreleased]
+## [3.20.1] - 2026-12-09
+
+See [docs/release-notes/v3.20.1.md](docs/release-notes/v3.20.1.md) for the full notes. 6 commits since v3.20.0: 5 fix, 1 docs. Security release.
+
+### Highlights
+- **One unauthenticated request with a negative `offset` could freeze the server until a restart** (v3.15.0 to v3.20.0) - fixed; reported privately by inwmesh-dev. **Upgrade every public instance.**
+- **A panic can no longer leave the packet-store lock held** - 29 request regions release it by `defer`, and five background recomputers log the panics they recover.
+
+## [3.20.0] - 2026-12-08
+
+See [docs/release-notes/v3.20.0.md](docs/release-notes/v3.20.0.md) for the full notes. 72 commits since v3.19.0: 38 fix, 16 feat, 6 perf, 6 docs, 4 test, 1 ci, 1 refactor.
+
+### Highlights
+- **The ingestor rebuilds the observation dedup index before it ingests** (#2551) - measured 6 min 44 s on 6.4M observations and 19 min 01 s on 19.9M; no ingest meanwhile. A rollback needs a pre-upgrade copy of the analyzer database. **Plan a quiet hour on a large database.**
+- **`users.db` migrates from schema v10 to v14 with user accounts on** (#2447, #2455, #2568, #2570) - a v3.19.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- **`packetStore.maxMemoryMB` keeps the newest packets and sizes its window by their observations** (#2523, #2558, #2545) - a capped store can hold fewer packets on a mesh with many observers.
+- **Broken frames, TX reports and undecryptable channel packets no longer count as evidence** (#2538, #2491, #2486, #2497, #2397) - some counts and Last Heard change.
+- **Mobile push and Pushover alerts** (#2447, #2455, #2528), **approval for additional repeater claimers** (#2568, #2570), **tropospheric ducting overlay** (#2436), **observer comparison** (#2492), **Neighbor Rank** (#2457), **catalogue keys** (#2366). All opt-in.
 
 ## [3.19.0] - 2026-11-24
 

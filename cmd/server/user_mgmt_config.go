@@ -28,6 +28,29 @@ type UserManagementConfig struct {
 	Notifications    *NotificationsConfig    `json:"notifications,omitempty"`
 	Backup           *UsersBackupConfig      `json:"backup,omitempty"`
 	ObserverLogins   *ObserverLoginsConfig   `json:"observerLogins,omitempty"`
+	// RepeaterClaimApproval is who approves a claim on a repeater that
+	// already has claimers: "open" (default, nobody: the claim lands at
+	// once), "claimers" (its claimers or an admin) or "admin" (an admin).
+	RepeaterClaimApproval string `json:"repeaterClaimApproval,omitempty"`
+}
+
+// Repeater claim approval policies (userManagement.repeaterClaimApproval).
+const (
+	claimApprovalOpen     = "open"
+	claimApprovalClaimers = "claimers"
+	claimApprovalAdmin    = "admin"
+)
+
+// resolveClaimApproval returns the policy, "open" when unset. Any other
+// value is an error, so a typo never silently leaves claims open.
+func resolveClaimApproval(v string) (string, error) {
+	switch v {
+	case "", claimApprovalOpen:
+		return claimApprovalOpen, nil
+	case claimApprovalClaimers, claimApprovalAdmin:
+		return v, nil
+	}
+	return "", fmt.Errorf("userManagement.repeaterClaimApproval %q is not supported (use \"open\", \"claimers\" or \"admin\")", v)
 }
 
 // UserMailConfig is userManagement.mail.
@@ -95,6 +118,7 @@ func resolveProposals(c *ChannelProposalsConfig) proposalSettings {
 // (docs/specs/2026-10-07-node-notifications-design.md). Off by default.
 type NotificationsConfig struct {
 	PushRelay         *NotifyRelayConfig `json:"pushRelay,omitempty"`
+	Pushover          *PushoverConfig    `json:"pushover,omitempty"`
 	Enabled           bool               `json:"enabled"`
 	IntervalMinutes   int                `json:"intervalMinutes,omitempty"`
 	PerUserPerDay     int                `json:"perUserPerDay,omitempty"`
@@ -138,6 +162,7 @@ type notifySettings struct {
 	maxWatchesPerUser int
 	external          externalAlertSettings
 	adaptive          adaptiveSettings
+	pushover          *pushoverSettings // nil unless notifications.pushover
 }
 
 // adaptiveSettings is the resolved adaptiveOffline block; the zero value is
@@ -375,6 +400,7 @@ type userMgmtSettings struct {
 	selfEnrollPlatforms []string
 	backup              backupSettings
 	observerLogins      observerLoginSettings
+	claimApproval       string // claimApprovalOpen, claimApprovalClaimers or claimApprovalAdmin
 }
 
 const defaultSessionDays = 30
@@ -488,12 +514,18 @@ func resolveUserManagement(u *UserManagementConfig, measurementDBPath string, ge
 		} else if err = set.notify.configureRelay(relay, getenv); err != nil {
 			return nil, err
 		}
+		if set.notify.pushover, err = resolvePushover(u.Notifications.Pushover, getenv); err != nil {
+			return nil, err
+		}
 		if set.notify.external, err = resolveExternalAlerts(u.Notifications.ExternalAlerts); err != nil {
 			return nil, err
 		}
 	}
 	set.backup = resolveBackup(u.Backup, set.dbPath)
 	if set.observerLogins, err = resolveObserverLogins(u.ObserverLogins, getenv); err != nil {
+		return nil, err
+	}
+	if set.claimApproval, err = resolveClaimApproval(u.RepeaterClaimApproval); err != nil {
 		return nil, err
 	}
 	return set, nil

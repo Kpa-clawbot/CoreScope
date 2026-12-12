@@ -48,10 +48,22 @@
     return Math.min(s, 30) * 1000;
   }
 
+  // Rank card value: "Not ranked" when degree_rank is 0, plus a leaderboard link (#2100).
+  // A ranked node opens the unfiltered list with its row highlighted (the server
+  // picks the page; rank ties make a client-side page guess wrong); an unranked
+  // one opens the top of the list.
+  function rankValueHtml(imp, pubkey) {
+    var board = '#/analytics?tab=neighbor-rank';
+    if (imp.degree_rank > 0) {
+      board += '&focus=' + encodeURIComponent(pubkey);
+    }
+    var val = imp.degree_rank > 0 ? '#' + imp.degree_rank + ' / ' + imp.nodes_with_edges : 'Not ranked';
+    return { html: escapeHtml(val) + ' <a class="nq-link nq-board-link" href="' + board + '">View leaderboard</a>' };
+  }
   function statCard(label, value, descShort, descFull) {
     return '<div class="analytics-stat-card" title="' + escapeHtml(descFull) + '">' +
       '<div class="analytics-stat-label">' + escapeHtml(label) + '</div>' +
-      '<div class="analytics-stat-value">' + escapeHtml(String(value)) + '</div>' +
+      '<div class="analytics-stat-value">' + (value && value.html ? value.html : escapeHtml(String(value))) + '</div>' +
       '<div class="analytics-stat-desc">' + escapeHtml(descShort) + '</div></div>';
   }
 
@@ -69,6 +81,15 @@
       '<td class="nq-n" title="' + t.label + '"><span class="nq-tier" style="color:var(' + t.varName + ')">' + l.bottleneck +
       '</span><span class="nq-tier-glyph" style="color:var(' + t.varName + ')">' + t.glyph + '</span></td>' +
       '<td class="nq-n">' + dist + '</td></tr>';
+  }
+
+  function farthestLinkDistanceKm(links) {
+    var farthest = null;
+    for (var i = 0; i < links.length; i++) {
+      var km = links[i].distance_km;
+      if (Number.isFinite(km) && km >= 0 && (farthest === null || km > farthest)) farthest = km;
+    }
+    return farthest;
   }
 
   function dayBtn(d, cur, label) {
@@ -107,7 +128,7 @@
       '<h2 class="nq-title">' + nodeName + ' — Reach</h2>' +
       '<div class="nq-sub">' + escapeHtml(n.role || 'Unknown role') + ' · two-way RF link reach</div>' +
       scopeLineHtml(n) +
-      '<div class="nq-note">Reliable by design: built only from unique <b>2–3 byte</b> path-hash (multibyte) matches. 1-byte hops collide between nodes and are excluded, so the links shown are trustworthy.</div>' +
+      '<div class="nq-note">Reach uses path prefixes of 1, 2 or 3 bytes. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
       '</div></div>';
@@ -200,19 +221,19 @@
 
     var statsHtml = headerHtml(n, nodeName, days) +
       '<div class="nq-body">' +
-      '<div class="nq-group-h">Network position (all-time)</div>' +
+      '<div class="nq-group-h">Network position (neighbour graph)</div>' +
       '<div class="analytics-stats">' +
-      statCard('Neighbours', imp.neighbor_degree, 'All-time distinct neighbours',
-        'Distinct neighbours in the all-time neighbour graph (advert first-hop + observer last-hop, geo-filtered).') +
-      statCard('Rank', '#' + imp.degree_rank + ' / ' + imp.nodes_with_edges, 'Rank by neighbour count',
-        'Rank by neighbour count among all nodes with edges. #1 = most-connected node in the network.') +
+      statCard('Neighbours', imp.neighbor_degree, 'Distinct neighbours',
+        'Distinct neighbours in the neighbour graph (advert first-hop + observer last-hop, geo-filtered). The graph drops a link that was not seen for some days (5 unless the server is set otherwise), whatever window this page shows.') +
+      statCard('Rank', rankValueHtml(imp, pubkey), 'Rank by neighbour count',
+        'Rank by neighbour count among the listed nodes that have edges (hidden and blacklisted nodes are not ranked). #1 = most-connected node in the network.') +
       '</div>' +
       '<div class="nq-group-h">Last ' + d.window.days + ' days</div>' +
       '<div class="analytics-stats">' +
       statCard('Links', d.links.length, 'Neighbours seen this window',
         'Distinct direct neighbours seen in paths this window (any direction).') +
       statCard('Two-way', imp.bidirectional_links, 'Heard both directions',
-        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed all-time Neighbours.') +
+        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed Neighbours.') +
       statCard('Relay obs', imp.relay_observations, 'Times seen in a path',
         'Observations where this node appears anywhere in the path (its relay throughput).') +
       statCard('Direct observers', imp.direct_observers, 'Heard it at 0 hops',
@@ -257,6 +278,8 @@
       qmap = window.NodeReachMap.render('nqMap', n, TIERS);
     }
 
+    var farLeftOut = d.far_links_left_out ? d.far_links_left_out + ' possible neighbour' + (d.far_links_left_out === 1 ? '' : 's') +
+      ' over ' + formatDistance(100) + ' away left out: only a 3-byte hash or a direct reception proves such a link.' : '';
     var lastList = []; // most recent filtered link list (so the coverage toggle can restore lines)
     // Two-way links are always shown; the two checkboxes add the asymmetric ones.
     function paint() {
@@ -271,11 +294,13 @@
           ((b.we_hear + b.they_hear) - (a.we_hear + a.they_hear));
       });
       document.getElementById('nqRows').innerHTML = list.map(function (l, i) { return linkRow(i + 1, l); }).join('');
+      var farthest = farthestLinkDistanceKm(list);
       document.getElementById('nqCount').textContent =
-        'showing ' + list.length + ' of ' + d.links.length + ' (' + twoWay.length + ' two-way)';
+        'showing ' + list.length + ' of ' + d.links.length + ' (' + twoWay.length + ' two-way)' +
+        (farthest === null ? '' : ' · Farthest shown: ' + formatDistance(farthest));
       var noGps = list.filter(function (l) { return l.lat == null || l.lon == null; }).length;
       document.getElementById('nqNoGps').textContent =
-        noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map.' : '';
+        (noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map. ' : '') + farLeftOut;
       lastList = list;
       if (qmap) qmap.setLinks(coverageOn ? [] : list);
     }
@@ -290,7 +315,7 @@
     function applyCoverage() {
       if (covLegend) covLegend.classList.toggle('is-hidden', !coverageOn);
       if (coverageOn) {
-        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey);
+        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey, days);
       } else if (covHandle) {
         try { covHandle.off(); } catch (e) {}
         covHandle = null;
@@ -327,7 +352,10 @@
     // #1865: exposed so the helper tests can assert what the scope line RENDERS
     // rather than grepping this file, the same reason map.js exposes its label
     // builder (#1356/#1933).
-    window.__meshcoreReachInternals = { scopeLineHtml: scopeLineHtml, reachRetryDelayMs: reachRetryDelayMs };
+    window.__meshcoreReachInternals = {
+      scopeLineHtml: scopeLineHtml, rankValueHtml: rankValueHtml,
+      reachRetryDelayMs: reachRetryDelayMs, farthestLinkDistanceKm: farthestLinkDistanceKm
+    };
   }
 
   registerPage('node-reach', { init: init, destroy: destroy });

@@ -52,7 +52,6 @@ type DB struct {
 	conn                    *sql.DB
 	path                    string // filesystem path to the database file
 	isV3                    bool   // v3 schema: observer_idx in observations (vs observer_id in v2)
-	hasResolvedPath         bool   // observations table has resolved_path column
 	hasObsRawHex            bool   // observations table has raw_hex column (#881)
 	hasScopeName            bool   // transmissions.scope_name column exists (#899)
 	hasDefaultScope         bool   // nodes.default_scope column exists (#899)
@@ -293,7 +292,6 @@ func (db *DB) detectSchema(ctx context.Context, q rowQuerier) error {
 		return fmt.Errorf("probe observations: %w", err)
 	}
 	db.isV3 = obs["observer_idx"]
-	db.hasResolvedPath = obs["resolved_path"]
 	db.hasObsRawHex = obs["raw_hex"]
 
 	tx, err := schemaColumns(ctx, q, "transmissions")
@@ -828,50 +826,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		db.conn.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM transmissions t %s", w), args...).Scan(&total)
 	}
 
-	// Build grouped query using transmissions table with correlated subqueries.
-	// #1189 R2: distinct_iatas is a NEW column — comma-separated DISTINCT IATA
-	// codes across all observers of the transmission, with empty/NULL IATAs
-	// excluded. Frontend needs this on the DEFAULT COLLAPSED VIEW (where
-	// p._children is empty), so we compute it server-side.
-	//
-	// scope_name lives on the transmission row, so appending it as the last
-	// selected column is safe for both query shapes.
-	scopeNameCol := ""
-	if db.hasScopeName {
-		scopeNameCol = ", t.scope_name"
-	}
-	var querySQL string
-	if db.isV3 {
-		querySQL = fmt.Sprintf(`SELECT t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
-			COALESCE((SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS count,
-			COALESCE((SELECT COUNT(DISTINCT oi.observer_idx) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
-			COALESCE((SELECT MAX(strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', oi.timestamp, 'unixepoch')) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen) AS latest,
-			obs.id AS observer_id, obs.name AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.snr, o.rssi, o.path_json,
-			COALESCE((SELECT GROUP_CONCAT(DISTINCT obi.iata) FROM observations oi JOIN observers obi ON obi.idx = oi.observer_idx WHERE oi.transmission_id = t.id AND obi.iata IS NOT NULL AND obi.iata != ''), '') AS distinct_iatas`+scopeNameCol+`
-		FROM transmissions t
-		LEFT JOIN observations o ON o.id = (
-			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
-		)
-		LEFT JOIN observers obs ON obs.idx = o.observer_idx
-		%s ORDER BY latest DESC LIMIT ? OFFSET ?`, w)
-	} else {
-		querySQL = fmt.Sprintf(`SELECT t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
-			COALESCE((SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS count,
-			COALESCE((SELECT COUNT(DISTINCT oi.observer_id) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
-			COALESCE((SELECT MAX(oi.timestamp) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen) AS latest,
-			o.observer_id, o.observer_name, COALESCE(obs2.iata, '') AS observer_iata,
-			o.snr, o.rssi, o.path_json,
-			COALESCE((SELECT GROUP_CONCAT(DISTINCT obi.iata) FROM observations oi JOIN observers obi ON obi.id = oi.observer_id WHERE oi.transmission_id = t.id AND obi.iata IS NOT NULL AND obi.iata != ''), '') AS distinct_iatas`+scopeNameCol+`
-		FROM transmissions t
-		LEFT JOIN observations o ON o.id = (
-			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
-		)
-		LEFT JOIN observers obs2 ON obs2.id = o.observer_id
-		%s ORDER BY latest DESC LIMIT ? OFFSET ?`, w)
-	}
+	querySQL := db.groupedPacketSelectSQL(w)
 
 	qArgs := make([]interface{}, len(args))
 	copy(qArgs, args)
@@ -924,6 +879,54 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	}
 
 	return &PacketResult{Packets: packets, Total: total}, nil
+}
+
+func (db *DB) groupedPacketSelectSQL(where string) string {
+	observerKey := "observer_id"
+	observerID, observerName := "o.observer_id", "o.observer_name"
+	observerJoin := "obs.id = o.observer_id"
+	iataJoin := "obi.id = oi.observer_id"
+	latest := `COALESCE((SELECT MAX(oi.timestamp) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen)`
+	if db.isV3 {
+		observerKey = "observer_idx"
+		observerID, observerName = "obs.id", "obs.name"
+		observerJoin = "obs.idx = o.observer_idx"
+		iataJoin = "obi.idx = oi.observer_idx"
+		// The covering index can seek the newest numeric epoch. SQLite ranks
+		// text and BLOB values above numbers, so imported storage classes and
+		// unformattable epochs need the MAX of the normalized timestamps.
+		latest = `COALESCE(
+			(SELECT CASE WHEN typeof(MAX(oi.timestamp)) IN ('integer','real')
+			             THEN strftime('%Y-%m-%dT%H:%M:%fZ', MAX(oi.timestamp), 'unixepoch') END
+			 FROM observations oi WHERE oi.transmission_id = t.id AND oi.timestamp >= 0),
+			(SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', oi.timestamp, 'unixepoch'))
+			 FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen)`
+	}
+	// Filters decide which transmissions qualify. Rank their IDs before
+	// joining the representative observation and computing full-group details.
+	// ID order makes adjacent pages stable when several receptions tie.
+	page := fmt.Sprintf(`SELECT t.id, %s AS latest FROM transmissions t %s
+		ORDER BY latest DESC, t.id ASC LIMIT ? OFFSET ?`, latest, where)
+	scopeNameCol := ""
+	if db.hasScopeName {
+		scopeNameCol = ", t.scope_name"
+	}
+	return fmt.Sprintf(`SELECT t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
+		COALESCE((SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS count,
+		COALESCE((SELECT COUNT(DISTINCT oi.%s) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
+		page.latest, %s AS observer_id, %s AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
+		o.snr, o.rssi, o.path_json,
+		COALESCE((SELECT GROUP_CONCAT(DISTINCT obi.iata) FROM observations oi JOIN observers obi ON %s
+			WHERE oi.transmission_id = t.id AND obi.iata IS NOT NULL AND obi.iata != ''), '') AS distinct_iatas%s
+		FROM (%s) AS page
+		JOIN transmissions t ON t.id = page.id
+		LEFT JOIN observations o ON o.id = (
+			SELECT id FROM observations WHERE transmission_id = t.id
+			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+		)
+		LEFT JOIN observers obs ON %s
+		ORDER BY page.latest DESC, t.id ASC`,
+		observerKey, observerID, observerName, iataJoin, scopeNameCol, page, observerJoin)
 }
 
 // parseDistinctIatasCSV turns SQLite GROUP_CONCAT output ("SJC,SFO,OAK") into
@@ -1248,6 +1251,7 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 				JOIN observations o ON o.transmission_id = t.id
 				JOIN observers obs ON %s
 				WHERE t.payload_type = 4
+				AND o.direction IS NOT 'tx'
 				AND UPPER(TRIM(obs.iata)) IN (%s)
 			)`, joinCond, strings.Join(placeholders, ","))
 			where = append(where, subq)
@@ -1523,6 +1527,8 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_id":     nullStr(observerID),
 			"observer_name":   nullStr(observerName),
 			"observer_iata":   nullStr(observerIATA),
+			"radio":           strOrNil(observationRadio(obsID, observerID.String, strVal(ts))),
+			"direction":       nullStr(direction),
 			"snr":             nullFloat(snr),
 			"rssi":            nullFloat(rssi),
 			"path_json":       nullStr(pathJSON),

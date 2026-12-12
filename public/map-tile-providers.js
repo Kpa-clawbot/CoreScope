@@ -46,7 +46,7 @@
  *
  * Overlay entry (new; window.MC_TILE_OVERLAYS[id]), stacked above any base:
  *   provider, label, attribution, maxZoom, maxNativeZoom, subdomains, optIn
- *   kind     'raster' | 'hillshade'
+ *   kind     'raster' | 'hillshade' | 'ducting'
  *   url      raster: XYZ template; hillshade: Terrarium-encoded elevation PNG
  *            template (elevation m = R*256 + G + B/256 - 32768)
  *   opacity  number 0-1 (default 1; hillshade default 0.35)
@@ -228,7 +228,7 @@
     'stamen-toner-lite': { provider: 'stamen', label: 'Stamen Toner Lite', url: _getStamenUrl, invertFilter: null, type: 'light', attribution: '© Stadia Maps © Stamen Design © OpenStreetMap', maxZoom: 20 },
     'stamen-toner-dark': { provider: 'stamen', label: 'Stamen Toner Lite (inverted)', url: _getStamenUrl, invertFilter: INVERT_CSS, type: 'dark', attribution: '© Stadia Maps © Stamen Design © OpenStreetMap', maxZoom: 20 },
     'usgs-topo': { provider: 'usgs', label: 'USGS Topographic', url: function() { return 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}'; }, invertFilter: null, type: 'light', category: 'topo', attribution: 'U.S. Geological Survey, National Geospatial Program', maxZoom: 16 },
-    'usgs-imagery': { provider: 'usgs', label: 'USGS Imagery', url: function() { return 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}'; }, invertFilter: null, type: 'light', category: 'satellite', attribution: 'U.S. Geological Survey, National Geospatial Program', maxZoom: 16 },
+    'usgs-imagery': { provider: 'usgs', label: 'USGS Imagery', url: function() { return 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'; }, invertFilter: null, type: 'light', category: 'satellite', attribution: 'U.S. Geological Survey, National Geospatial Program', maxZoom: 16 },
     'esri-darkgray-labels': { provider: 'esri', style: 'gray', label: 'Esri Dark Gray Canvas', url: function() { return 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'; }, refUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', invertFilter: null, type: 'dark', attribution: 'Tiles © Esri', maxZoom: 19 },
 
     // ── #2428 keyless built-ins: optIn (off unless the group says enabled:true) ──
@@ -514,11 +514,27 @@
     return _hillshade;
   }
 
+  // The tropospheric-ducting overlay: only when the server enabled it
+  // (window.MC_DUCTING_CFG, set from /api/config/client). It has no url; the
+  // data layer (map-ducting.js) fetches /api/ducting itself. Same attribution
+  // -> same entry object, so maps keep their layer across registry rebuilds.
+  var _ducting = null;
+  function _ductingEntry() {
+    var c = window.MC_DUCTING_CFG;
+    var attr = (c && typeof c.attribution === 'string') ? c.attribution : '';
+    if (_ducting && _ducting.attribution === attr) return _ducting;
+    _ducting = { provider: 'ducting', kind: 'ducting', label: 'Tropospheric ducting',
+      attribution: attr, maxZoom: _DEFAULT_MAX_ZOOM, opacity: 1, zIndex: OVERLAY_Z + 10 };
+    return _ducting;
+  }
+
   // Rebuilds window.MC_TILE_OVERLAYS: hillshade (only while map-hillshade.js
-  // has defined MC_createHillshadeLayer), the EOX labels, then custom ones.
+  // has defined MC_createHillshadeLayer), ducting (only when the server
+  // config enables it), the EOX labels, then custom ones.
   function _buildOverlays() {
     var o = {};
     if (typeof window.MC_createHillshadeLayer === 'function' && _groupOn('hillshade')) o.hillshade = _hillshadeEntry();
+    if (window.MC_DUCTING_CFG) o.ducting = _ductingEntry();
     for (var k in OVERLAY_STYLES) {
       if (_groupOn(OVERLAY_STYLES[k].provider)) o[k] = OVERLAY_STYLES[k];
     }
@@ -997,6 +1013,13 @@
    */
   window.MC_buildOverlayLayer = function (overlay, opts) {
     opts = opts || {};
+    // Ducting draws its own field from /api/ducting: no url and no tile
+    // overlay pane (it makes its own panes; clicks reach it through one map
+    // click handler).
+    if (overlay && overlay.kind === 'ducting') {
+      if (typeof window.MC_createDuctingLayer !== 'function') return null;
+      try { return window.MC_createDuctingLayer(overlay) || null; } catch (_) { return null; }
+    }
     if (!overlay || typeof overlay.url !== 'string') return null;
     var o = {
       attribution: overlay.attribution || '',
@@ -1640,7 +1663,17 @@
       busy = false;
     }
 
-    function onStorage(e) { if (e && e.key === OVERLAYS_KEY) sync(); }
+    // Another tab changed the ticked overlays, or cleared localStorage (key
+    // null). Another storage area's events are not this preference. Storage
+    // now holds the newest value, which supersedes this tab's copy of a
+    // write that failed, as for the pin.
+    function onStorage(e) {
+      if (!e || _otherStorageArea(e)) return;
+      if (e.key !== OVERLAYS_KEY && e.key !== null) return;
+      _overlaysMemo = (e.key === OVERLAYS_KEY && e.newValue) ? e.newValue : null;
+      _overlaysUnsaved = false;
+      sync();
+    }
 
     try {
       window.addEventListener(OVERLAYS_EVENT, sync);
@@ -1713,6 +1746,8 @@
    * 'mc-tile-provider-changed' and on documentElement data-theme changes.
    * Every call keeps its own state, so several maps on one page are
    * independent; the config arriving async re-syncs through the same event.
+   * On a picker map that loads with a saved pick the group stays off the map
+   * and empty until Auto is shown (#2444).
    *
    * @param {L.Map} map
    * @param {{controlPosition?: string, bottomInset?: function(DOMRect): number}} [opts]
@@ -1724,7 +1759,13 @@
    */
   window.MC_attachAutoTiles = function (map, opts) {
     opts = opts || {};
-    var group = L.layerGroup().addTo(map);
+    var group = L.layerGroup();
+    // A picker map loading with a saved pick shows that pick, not Auto: the
+    // control adds the group only when Auto is shown, and the Auto layer is
+    // built when the group first joins the map, so the theme's tiles are not
+    // started only to be cancelled (#2444).
+    var lazy = !!opts.controlPosition && !!getPinnedId();
+    if (!lazy) group.addTo(map);
     var cur = null;       // descriptor the current layer was built from
     var layer = null;     // the layer inside group
     var destroyed = false;
@@ -1749,6 +1790,7 @@
 
     function sync() {
       if (destroyed) return;
+      if (!layer && lazy && !map.hasLayer(group)) return; // built on the group's first add
       var r;
       // On a map with a picker the Auto group is always the theme's map: the
       // pin is shown as the explicit layer, never loaded into the hidden group.
@@ -1791,6 +1833,7 @@
     }
 
     sync();
+    if (lazy) group.on('add', function () { if (!layer) sync(); });
     try { window.addEventListener(EVENT_NAME, onProviderChanged); } catch (_) {}
     if (typeof MutationObserver === 'function') {
       try {
@@ -1817,12 +1860,117 @@
   };
 
 
+  /**
+   * The credit of the layers on a map (#2441). A map made with
+   * attributionControl:false calls this right after L.map(), before its
+   * tiles, so the control sees every layer: Leaflet then shows each layer's
+   * own `attribution` and follows picks, pins and theme flips by itself.
+   * The strings come from provider config and operator custom entries,
+   * which are HTML-escaped once on the way in (S1); the control renders them
+   * as the main map's does.
+   *
+   * opts.compact: for small maps. A collapsed "i" button that opens the
+   * credit line over the map (button, aria-expanded, Esc closes) instead of
+   * a strip across it. Without it, Leaflet's own control, as on the main map.
+   * opts.position: control corner (default 'bottomright').
+   * @returns {L.Control.Attribution|null} the control, null without Leaflet
+   */
+  window.MC_addAttribution = function (map, opts) {
+    if (!map || typeof L === 'undefined' || !L.Control || !L.Control.Attribution) return null;
+    if (map.attributionControl) return map.attributionControl;
+    opts = opts || {};
+    var position = opts.position || 'bottomright';
+    var ctl = opts.compact ? new (_compactAttributionClass())({ position: position, prefix: false })
+      : new L.Control.Attribution({ position: position });
+    ctl.addTo(map);
+    return ctl;
+  };
+
+  var _compactSeq = 0;
+  var _CompactAttribution = null;
+  // Leaflet's control rewrites its container's innerHTML on every change, so
+  // the button and the text span are kept apart and only the span is rewritten.
+  function _compactAttributionClass() {
+    if (_CompactAttribution) return _CompactAttribution;
+    var base = L.Control.Attribution;
+    _CompactAttribution = base.extend({
+      onAdd: function (map) {
+        var c = base.prototype.onAdd.call(this, map);
+        c.classList.add('mc-attr-compact');
+        c.textContent = '';
+        var id = 'mc-attr-text-' + (++_compactSeq);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mc-attr-toggle';
+        btn.setAttribute('aria-label', 'Map credits');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-controls', id);
+        btn.textContent = '\u24D8';
+        var text = document.createElement('span');
+        text.className = 'mc-attr-text';
+        text.id = id;
+        text.hidden = true;
+        c.appendChild(btn);
+        c.appendChild(text);
+        this._text = text;
+        function set(open) {
+          text.hidden = !open;
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          c.classList.toggle('mc-attr-open', open);
+        }
+        this._set = set;
+        btn.addEventListener('click', function () { set(text.hidden); });
+        c.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !text.hidden) {
+            // Closes the credit only: a page's own Escape (the nodes panel) stays put.
+            e.stopPropagation();
+            set(false);
+            btn.focus();
+          }
+        });
+        this._update();
+        return c;
+      },
+      _update: function () {
+        if (!this._map || !this._text) return;
+        var attribs = [];
+        for (var k in this._attributions) { if (this._attributions[k]) attribs.push(k); }
+        this._text.innerHTML = attribs.join(', ');
+        this._container.style.display = attribs.length ? '' : 'none';
+        if (!attribs.length) this._set(false);
+      }
+    });
+    return _CompactAttribution;
+  }
+
   // ── Cross-tab sync ──────────────────────────────────────────────────────
   // If another tab in the same browser changes the provider, mirror the
   // dispatch + filter-apply here so live map.js / live.js swap tiles too.
+  // A pick saved there (mc-tile-pinned), or storage cleared there (key
+  // null), re-syncs the maps here the same way: a map without a picker
+  // follows the pin (when it fits the theme); a map with a picker keeps its
+  // layer and radio, its Auto ignoring the pin, until its next load (#2444).
+  // Nothing is written back, so tabs never echo each other's picks.
+  // Only localStorage counts: sessionStorage events (a same-origin iframe
+  // clearing its own arrives with key null) must not drop an unsaved pick.
+  function _otherStorageArea(e) {
+    if (!e.storageArea) return false; // not reported: treat as localStorage
+    try { return e.storageArea !== window.localStorage; } catch (_) { return false; }
+  }
   try {
     window.addEventListener('storage', function (e) {
-      if (!e || (e.key !== STORAGE_KEY && e.key !== STORAGE_KEY_LIGHT)) return;
+      if (!e) return;
+      if (_otherStorageArea(e)) return;
+      if (e.key === PIN_KEY || e.key === null) {
+        // Storage now holds the newest pick, which supersedes this tab's
+        // copy of a write that failed. getPinnedId validates it as usual.
+        _pinMemo = (e.key === PIN_KEY && e.newValue) ? e.newValue : null;
+        _pinUnsaved = false;
+        _dispatch(EVENT_NAME, { pinned: getPinnedId(), crossTab: true });
+        applyTileFilter();
+        return;
+      }
+      if (e.key !== STORAGE_KEY && e.key !== STORAGE_KEY_LIGHT) return;
       if (!_hasId(e.newValue)) return;
       var detail = { id: e.newValue, provider: REGISTRY[e.newValue], crossTab: true };
       try {

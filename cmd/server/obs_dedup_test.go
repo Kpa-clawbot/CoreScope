@@ -5,6 +5,10 @@ import (
 	"testing"
 )
 
+func (tx *StoreTx) hasObservation(observerID, pathJSON string) bool {
+	return tx.observation(observerID, pathJSON, false) != nil
+}
+
 func addTestObs(tx *StoreTx, observerID, pathJSON string) bool {
 	if tx.hasObservation(observerID, pathJSON) {
 		return false
@@ -49,7 +53,7 @@ func TestObsDedupSmallTxCarriesNoMaps(t *testing.T) {
 	if len(tx.Observations) != obsIndexThreshold-1 {
 		t.Fatalf("len = %d, want %d", len(tx.Observations), obsIndexThreshold-1)
 	}
-	if tx.obsKeys != nil || tx.observerSet != nil {
+	if tx.obsIndex != nil {
 		t.Fatal("a transmission under the threshold should not carry dedup maps")
 	}
 	if tx.UniqueObserverCount != 4 {
@@ -67,7 +71,7 @@ func TestObsDedupAcrossTheThreshold(t *testing.T) {
 			t.Fatalf("observation %d rejected", i)
 		}
 	}
-	if tx.obsKeys == nil || tx.observerSet == nil {
+	if tx.obsIndex == nil {
 		t.Fatal("a busy transmission should index its observations")
 	}
 	if tx.UniqueObserverCount != 10 || tx.ObservationCount != n {
@@ -94,6 +98,32 @@ func TestObsDedupEmptyObserverNotCounted(t *testing.T) {
 	}
 }
 
+func TestObsIndexAllocatesOnlyNamedDirections(t *testing.T) {
+	for _, first := range []string{"rx", "tx", "anonymous"} {
+		t.Run(first, func(t *testing.T) {
+			tx := &StoreTx{}
+			for i := 1; i <= obsIndexThreshold; i++ {
+				obs := &StoreObs{ID: i, Direction: first, PathJSON: "[]"}
+				if first != "anonymous" {
+					obs.ObserverID = fmt.Sprint(i)
+				}
+				tx.addObservation(obs)
+			}
+			idx := tx.obsIndex
+			if idx == nil || (idx.received != nil) != (first == "rx") || (idx.transmitted != nil) != (first == "tx") {
+				t.Fatalf("unexpected named direction indexes after %s observations", first)
+			}
+			for _, dir := range []string{"rx", "tx"} {
+				obs := &StoreObs{ObserverID: "late", PathJSON: "[]", Direction: dir}
+				tx.addObservation(obs)
+				if got := tx.observation("late", "[]", dir == "tx"); got != obs {
+					t.Fatalf("late %s row not indexed", dir)
+				}
+			}
+		})
+	}
+}
+
 func TestObsDedupUnionsRelayEvidenceAcrossThreshold(t *testing.T) {
 	for _, count := range []int{4, obsIndexThreshold, obsIndexThreshold * 2} {
 		t.Run(fmt.Sprintf("observations=%d", count), func(t *testing.T) {
@@ -103,12 +133,12 @@ func TestObsDedupUnionsRelayEvidenceAcrossThreshold(t *testing.T) {
 			}
 			id := fmt.Sprintf("obs-%d", count-1)
 			for _, n := range []uint8{4, 0, 4} {
-				obs := tx.mergeObservationEvidence(id, `["4F2A"]`, n)
+				obs := tx.mergeObservationEvidence(nil, 0, id, `["4F2A"]`, "", n)
 				if obs != tx.Observations[count-1] || obs.relayHopHexLen != 4 {
 					t.Fatal("dedup must upgrade the existing observation and never erase evidence")
 				}
 			}
-			if tx.mergeObservationEvidence("absent", `["4F2A"]`, 4) != nil || len(tx.Observations) != count {
+			if tx.mergeObservationEvidence(nil, 0, "absent", `["4F2A"]`, "", 4) != nil || len(tx.Observations) != count {
 				t.Fatal("evidence union must not create observations")
 			}
 		})

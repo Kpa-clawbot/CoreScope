@@ -72,3 +72,14 @@ func TestEmptyPathHeardOriginator(t *testing.T) {
 		}
 	}
 }
+
+func TestPathMayRevisit(t *testing.T) {
+	if !PathMayRevisit(PayloadTRACE) {
+		t.Error("PathMayRevisit(PayloadTRACE) should be true: a TRACE route can come back through a node")
+	}
+	for pt := byte(0); pt <= 0x0F; pt++ {
+		if pt != PayloadTRACE && PathMayRevisit(pt) {
+			t.Errorf("PathMayRevisit(0x%02X) should be false: a node forwards a non-TRACE packet once", pt)
+		}
+	}
+}

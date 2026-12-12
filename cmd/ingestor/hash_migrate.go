@@ -52,7 +52,7 @@ var hashMergeDeleteRadios, hashMergeDeleteObservations, hashMergeDeleteTransmiss
 
 // hashMergeMoveObservations moves the duplicate's observations onto the
 // survivor, except those the survivor already has: idx_observations_dedup is
-// (transmission_id, observer_idx, path_json with NULL read as empty), and
+// (transmission_id, observer_idx, path_json with NULL read as empty, is TX), and
 // moving one of those would violate it. Plain = on observer_idx is deliberate: NULLs never
 // collide under the unique index, and NULL = NULL is not true here either, so
 // observations without an observer always move. Args: survivor, duplicate,
@@ -62,7 +62,8 @@ const hashMergeMoveObservations = `UPDATE observations SET transmission_id = ?
 		SELECT 1 FROM observations s
 		WHERE s.transmission_id = ?
 		  AND s.observer_idx = observations.observer_idx
-		  AND COALESCE(s.path_json, '') = COALESCE(observations.path_json, ''))`
+		  AND COALESCE(s.path_json, '') = COALESCE(observations.path_json, '')
+		  AND (s.direction IS 'tx') = (observations.direction IS 'tx'))`
 
 // hashMergeWidenSpan gives the survivor the earlier first_seen and the later
 // last_seen of the pair. Args: dup first_seen x2, dup last_seen x2, survivor.

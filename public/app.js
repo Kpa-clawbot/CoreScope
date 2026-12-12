@@ -320,10 +320,8 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // where nothing is ever filtered; elsewhere one filtered node in page 1
     // stranded every node behind it. `has_more` is computed server-side before
     // those filters run.
-    // An empty page always ends it: there is nothing here, and OFFSET means
-    // nothing behind it either. Checked first so a server reporting has_more
-    // against a concurrently-shrinking table cannot spin us to safetyCap.
-    if (page.length === 0) break;
+    // An empty page is no end either: with an area filter every row of a page
+    // can be dropped. safetyCap bounds the loop.
     if (data && typeof data.has_more === 'boolean') {
       if (!data.has_more) break;
       continue;
@@ -331,6 +329,7 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // Server predates `has_more`: fall back to a zero-length page, the only
     // remaining end-of-data signal that filtering cannot fake. Costs one extra
     // request per load against an old server; a short page no longer stops us.
+    if (page.length === 0) break;
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
@@ -629,6 +628,44 @@ function formatChartAxisLabel(d, shortForm) {
   var month = useUtc ? d.getUTCMonth() + 1 : d.getMonth() + 1;
   var day = useUtc ? d.getUTCDate() : d.getDate();
   return pad2(month) + '-' + pad2(day) + ' ' + timeStr;
+}
+
+// Browsers that render without a GPU (no WebGL, or WebGL on a software
+// rasterizer such as SwiftShader or llvmpipe) pay for every backdrop blur on
+// every frame. gl is a WebGL context or null; a context that hides its
+// renderer counts as a GPU, so the default look stays.
+function isSoftwareRenderer(gl) {
+  if (!gl) return true;
+  var ext = gl.getExtension('WEBGL_debug_renderer_info');
+  var renderer = String((ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '');
+  return /swiftshader|llvmpipe|softpipe|basic render driver/i.test(renderer);
+}
+
+// Sets html.cs-software-render when the browser renders in software, so
+// stylesheets can drop costly effects there. Probes WebGL once and frees the
+// probe context. Records the result in html[data-render-probe] ('software' or
+// 'gpu') so tests can wait for the probe. Returns whether the class was set.
+function markSoftwareRendering(doc) {
+  var gl = null;
+  try { gl = doc.createElement('canvas').getContext('webgl'); } catch (e) { gl = null; }
+  var soft = isSoftwareRenderer(gl);
+  if (gl) {
+    var lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+  }
+  doc.documentElement.classList.toggle('cs-software-render', soft);
+  doc.documentElement.setAttribute('data-render-probe', soft ? 'software' : 'gpu');
+  return soft;
+}
+
+// Runs the probe when the page is idle, but no later than 2 s after load: a
+// busy page (the Live map animating every frame) may never be idle. The probe
+// only picks a cheaper look, so a failure keeps the default look and nothing
+// else.
+function scheduleSoftwareRenderProbe(win, doc) {
+  var run = function () { try { markSoftwareRendering(doc); } catch (e) { /* keep the default look */ } };
+  if (win.requestIdleCallback) win.requestIdleCallback(run, { timeout: 2000 });
+  else setTimeout(run, 200);
 }
 
 function truncate(str, len) {
@@ -2049,6 +2086,10 @@ window.addEventListener('DOMContentLoaded', () => {
   // Navigate immediately — don't gate data-fetching pages on cosmetic theme fetch
   if (!location.hash || location.hash === '#/') location.hash = '#/home';
   else navigate();
+
+  // Cosmetic and last: a WebGL probe of a few ms that picks a cheaper look
+  // on browsers without a GPU (see markSoftwareRendering).
+  scheduleSoftwareRenderProbe(window, document);
 });
 
 /**

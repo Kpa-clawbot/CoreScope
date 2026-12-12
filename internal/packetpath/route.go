@@ -23,6 +23,16 @@ func PathBytesAreHops(payloadType byte) bool {
 	return payloadType != PayloadTRACE
 }
 
+// PathMayRevisit reports whether a packet's path can list the same node at
+// more than one hop. Only a TRACE route can (A → B → A, out and back):
+// Packet::calculatePacketHash mixes path_len into a TRACE hash ("TRACE packets
+// can revisit same node on return path"), so a node's second visit is not a
+// wasSeen duplicate. Every other packet's hash ignores the path, so a node
+// forwards it once (firmware Mesh.cpp, wasSeen/markSeen).
+func PathMayRevisit(payloadType byte) bool {
+	return payloadType == PayloadTRACE
+}
+
 // Payload types the route predicates below single out.
 const (
 	PayloadADVERT   = 0x04

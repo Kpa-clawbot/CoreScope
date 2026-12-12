@@ -44,6 +44,11 @@ func TestPathHopEviction1908(t *testing.T) {
 				addTxToPathHopIndex(store.byPathHop, tx)
 				store.indexResolvedPathHops(tx, []string{shared, pk}, hopsSeen, nil, nil)
 			}
+			before := store.GetRepeaterNodeStatsBatchCached([]string{shared}, 24)[shared].Info
+			if before.RelayCount24h != 8 || len(before.TransportedScopes) != 2 {
+				t.Fatalf("fixture must index all transmissions and scopes: %+v", before)
+			}
+
 			// Repeated observations no longer append the same resolved
 			// association again (#2108), but eviction must still drop every
 			// occurrence from a bucket that holds one, so seed duplicates directly.
@@ -57,11 +62,6 @@ func TestPathHopEviction1908(t *testing.T) {
 			for key, list := range store.byPathHop {
 				backingArrays[key] = list[:cap(list)]
 			}
-			before := store.GetRepeaterNodeStatsBatchCached([]string{shared}, 24)[shared].Info
-			if before.RelayCount24h != 8 || len(before.TransportedScopes) != 2 {
-				t.Fatalf("fixture must index all transmissions and scopes: %+v", before)
-			}
-
 			var evicted int
 			if mode == "time-run" {
 				evicted = store.RunEviction() // No DB: cleanup cannot depend on SQL.
@@ -109,8 +109,8 @@ func TestPathHopEviction1908(t *testing.T) {
 				t.Error("eviction must invalidate the relay-stats cache")
 			}
 			after := store.GetRepeaterNodeStatsBatchCached([]string{shared}, 24)[shared].Info
-			if after.RelayCount24h != 6 {
-				t.Errorf("relay count after eviction = %d, want 6", after.RelayCount24h)
+			if after.RelayCount24h != 7 { // the six survivors and the seeded duplicate
+				t.Errorf("relay count after eviction = %d, want 7", after.RelayCount24h)
 			}
 			if !reflect.DeepEqual(after.TransportedScopes, []string{retainedScope}) {
 				t.Errorf("transported scopes after eviction = %v, want only retained scope", after.TransportedScopes)

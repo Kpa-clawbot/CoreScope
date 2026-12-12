@@ -151,6 +151,12 @@ func (s *Server) handleAdminUserDetail(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 	d.RepeaterClaims = claimRefsJSON(claims)
+	reqs, err := a.st.ClaimRequestsByUser(u.ID)
+	if err != nil {
+		adminStoreFail(w, "list repeater claim requests", u.ID, err)
+		return
+	}
+	d.RepeaterClaimRequests = claimRequestRefsJSON(reqs)
 	mails, err := a.st.MailForUser(u.ID, 50)
 	if err != nil {
 		adminStoreFail(w, "list mail", u.ID, err)

@@ -56,7 +56,7 @@ package main
 // we do NOT resolve hops to public keys here: the resolved-pubkey index is
 // empty for observations whose resolved_path is NULL (on live nearly every
 // 1-byte observation), and context-based resolution of history is refused on
-// purpose elsewhere (resolvePathForObsColdLoad, PR #1643). Counting rule: a
+// purpose elsewhere (resolvePathForObs, PR #1643). Counting rule: a
 // prefix counts once per event, whether it repeats inside one path or across
 // paths. A repeated 2- or 3-byte prefix is one node forwarding twice (see the
 // duplicate filter above). A repeated 1-byte prefix can also be two nodes;

@@ -92,6 +92,34 @@ t('a row without a median shows its count and no strip', () => {
   assert.ok(!html.includes('na-heard-dot'));
 });
 
+t('direct SNR bins include exact five-dB boundaries, zero and both tails', () => {
+  const readings = [-31, -30, -29.75, -25, -20, -15, -10, -5, -0.25, 0, '0', 4.75, 5,
+    10, 15, 20, 25, 29.75, 30, 31, null, '', ' ', false, 'bad', Infinity, NaN];
+  const snrTrend = readings.map(snr => ({ snr })).concat([null, {}, { rssi: -90 }]);
+  const html = HB.html({ heardBy: [row(1, 4)], snrTrend }, { pubkey: PK });
+  assert.match(html, /20 samples in this window/, 'show the number of usable direct readings');
+  const rows = Array.from(html.matchAll(/<th scope="row">([^<]+)<\/th>\s*<td>([\s\S]*?)<\/td>/g),
+    match => [match[1], Number(match[2].replace(/<[^>]+>/g, '').trim())]);
+  assert.deepStrictEqual(rows, [
+    ['Below -30', 1], ['-30 to under -25', 2], ['-25 to under -20', 1], ['-20 to under -15', 1],
+    ['-15 to under -10', 1], ['-10 to under -5', 1], ['-5 to under 0', 2], ['0 to under 5', 3],
+    ['5 to under 10', 1], ['10 to under 15', 1], ['15 to under 20', 1], ['20 to under 25', 1],
+    ['25 to under 30', 2], ['30 and above', 2],
+  ]);
+});
+
+t('direct SNR counts retained samples independently of observer totals and medians', () => {
+  for (const snrTrend of [undefined, null, [], [{ snr: null }, { snr: 'unknown' }]]) {
+    const html = HB.html({ heardBy: [row(1, 4)], snrTrend }, { pubkey: PK });
+    assert.match(html, /No direct SNR samples in this window/, 'explain an empty sample');
+    assert.ok(!html.includes('Below -30'), 'empty sample should have no bars');
+  }
+  const trend = Array.from({ length: 500 }, () => ({ snr: 0 }));
+  const html = HB.html({ heardBy: [row(1, 4)], snrTrend: trend }, { pubkey: PK });
+  assert.match(html, /500 samples in this window/);
+  assert.match(HB.html({ snrTrend: [{ snr: 0 }] }, { pubkey: PK }), /1 sample in this window/);
+});
+
 t('empty list explains itself and links to the node page table', () => {
   const html = HB.html({ heardBy: [] }, { pubkey: PK });
   assert.ok(html.includes('No observer heard this node directly in this window'));

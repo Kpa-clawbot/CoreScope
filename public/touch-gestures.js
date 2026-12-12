@@ -11,8 +11,8 @@
  *     blocked unless we explicitly committed to a horizontal swipe.
  *   - Leaflet exclusion: bail if e.target.closest('.leaflet-container').
  *   - Threshold: row-action triggers only at 24% of row width OR 80px swiped.
- *   - touch-action: body { touch-action: pan-y } so browser owns vertical
- *     scroll natively. [data-bottom-nav] gets touch-action: none.
+ *   - The browser handles pinch zoom and vertical page scrolling.
+ *     The bottom nav reserves one-finger swipes for tab changes.
  *   - Singleton + cleanup: module-scoped guard, document-level listeners
  *     registered ONCE (mirrors the #1180 MQL leak fix class).
  *   - prefers-reduced-motion: animations disabled (CSS handles this), gesture
