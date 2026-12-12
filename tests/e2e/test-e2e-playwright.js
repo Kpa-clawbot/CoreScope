@@ -2529,14 +2529,17 @@ async function run() {
       const { nodes } = await (await view.request.get(BASE + '/api/nodes?limit=2')).json();
       const [a, b] = nodes.map(n => n.public_key);
       assert(a && b && a !== b, 'fixture needs two different nodes');
+      // The startup theme refresh replaces the detail panel, including its focused button.
+      await view.addInitScript(() => {
+        window.addEventListener('theme-refresh', () => { window.__affinityThemeReady = true; }, { once: true });
+      });
       await view.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-      await view.waitForFunction(() => window._customizerV2?.initDone);
+      await view.waitForFunction(() => window.__affinityThemeReady);
       await view.evaluate(() => {
         localStorage.setItem('meshcore-affinity-debug', 'true');
-        const fetch = CSApi.fetch;
-        window.affinityRequests = [];
+        const originalFetch = CSApi.fetch;
         CSApi.fetch = (path, opts) => {
-          if (!path.startsWith('/api/debug/affinity?')) return fetch(path, opts);
+          if (!path.startsWith('/api/debug/affinity?')) return originalFetch(path, opts);
           const key = new URL(path, location.href).searchParams.get('node');
           return new Promise(resolve => window.affinityRequests.push({ key, resolve }));
         };
@@ -2548,32 +2551,41 @@ async function run() {
         window.affinityRequests[i].resolve({ ok: code === 200, status: code,
           json: () => ({ edges: [], stats: { totalEdges: i } }) });
       }, [index, status]);
-      await view.evaluate(pk => { location.hash = '#/nodes/' + pk; }, a);
-      await view.locator('#node-affinity-debug').waitFor();
-      assert((await requested()).length === 0, 'Collapsed affinity panel must make no request');
-      await toggle.press('Enter');
-      await content.waitFor();
-      await toggle.click();
-      await content.waitFor({ state: 'hidden' });
-      await toggle.click();
-      assert((await requested()).join() === a, 'Reopening must reuse the pending request');
+      async function visitNode(key) {
+        const old = await view.$('#affinityDebugContent');
+        await view.evaluate(pk => { location.hash = '#/nodes/' + pk; }, key);
+        if (old) await view.waitForFunction(el => !el.isConnected, old);
+        await view.locator('#node-affinity-debug').waitFor();
+      }
+      for (const staleStatus of [200, 503]) {
+        await view.evaluate(() => { window.affinityRequests = []; });
+        await visitNode(a);
+        assert((await requested()).length === 0, 'Collapsed affinity panel must make no request');
+        await toggle.press('Enter');
+        await content.waitFor();
+        await toggle.click();
+        await content.waitFor({ state: 'hidden' });
+        await toggle.click();
+        assert((await requested()).join() === a, 'Reopening must reuse the pending request');
 
-      const old = await content.elementHandle();
-      await view.evaluate(pk => { location.hash = '#/nodes/' + pk; }, b);
-      await view.waitForFunction(el => !el.isConnected, old);
-      await toggle.click();
-      assert((await requested()).join() === [a, b].join(), 'New node needs its own request');
-      await reply(1, 503);
-      await content.getByText(/Failed to load debug data/).waitFor();
-      await toggle.click();
-      await toggle.press('Space');
-      await reply(2, 200);
-      await content.getByText(/Total edges: 2/).waitFor();
-      await reply(0, 200);
-      await toggle.click();
-      await toggle.click();
-      assert((await content.innerText()).includes('Total edges: 2'), 'Old response overwrote new node');
-      assert((await requested()).join() === [a, b, b].join(), 'Only retry a failed request');
+        await visitNode(b);
+        await toggle.click();
+        assert((await requested()).join() === [a, b].join(), 'New node needs its own request');
+        await reply(1, 503);
+        await content.getByText(/Failed to load debug data/).waitFor();
+        await toggle.click();
+        await toggle.press('Space');
+        await reply(2, 200);
+        await content.getByText(/Total edges: 2/).waitFor();
+        await reply(0, staleStatus);
+        assert(await toggle.getAttribute('aria-expanded') === 'true', 'Old response collapsed the panel');
+        await toggle.click();
+        await content.waitFor({ state: 'hidden' });
+        await toggle.click();
+        assert(await content.isVisible() && await toggle.getAttribute('aria-expanded') === 'true', 'Panel must reopen');
+        assert((await content.innerText()).includes('Total edges: 2'), 'Old response overwrote new node');
+        assert((await requested()).join() === [a, b, b].join(), 'Only retry a failed request');
+      }
     } finally {
       await view.close();
     }
