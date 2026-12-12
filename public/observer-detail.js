@@ -374,6 +374,17 @@ window.ObserverDetailNaiveBanner = {
   function renderAnalytics(analytics) {
     const el = document.getElementById('obsAnalytics');
     if (!el) return;
+    // The timeline includes transmissions. Only the histogram counts received
+    // SNR readings, including those at 0 dB.
+    const readings = analytics.snrDistribution?.reduce((sum, band) => sum + Number(band.count), 0);
+    let summary = 'SNR readings unavailable.';
+    if (readings > 0) {
+      summary = readings.toLocaleString() + (readings === 1 ? ' SNR reading' : ' SNR readings');
+    } else if (readings === 0 && analytics.timeline) {
+      summary = analytics.timeline.some(bucket => bucket.count > 0)
+        ? 'No SNR readings for the reports in this period.'
+        : 'No reports in this period.';
+    }
     chartDefaults();
     el.innerHTML = `
       <div class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
@@ -391,7 +402,9 @@ window.ObserverDetailNaiveBanner = {
         </div>
         <div class="chart-card" style="padding:12px">
           <h3 style="margin:0 0 8px;font-size:0.95em">SNR Distribution</h3>
-          <canvas id="obsSnrChart" role="img" aria-label="SNR distribution chart"></canvas>
+          <p class="text-muted mb-8" id="obsSnrSummary">${summary}</p>
+          <canvas id="obsSnrChart" role="img" aria-label="SNR distribution chart"
+            ${readings > 0 ? 'aria-describedby="obsSnrSummary"' : 'aria-hidden="true"'}></canvas>
         </div>
       </div>
       <div style="margin-top:20px">
@@ -409,7 +422,7 @@ window.ObserverDetailNaiveBanner = {
     if (analytics.nodesTimeline && analytics.nodesTimeline.length > 0) {
       renderNodesChart(analytics.nodesTimeline);
     }
-    if (analytics.snrDistribution && analytics.snrDistribution.length > 0) {
+    if (readings > 0) {
       renderSnrChart(analytics.snrDistribution);
     }
     if (analytics.recentPackets) {
