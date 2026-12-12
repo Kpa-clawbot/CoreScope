@@ -3422,15 +3422,20 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 			COUNT(*) AS transport_total,
 			COUNT(scope_name) AS scoped,
 			COALESCE(SUM(CASE WHEN scope_name IS NULL THEN 1 ELSE 0 END), 0) AS unscoped,
-			COALESCE(SUM(CASE WHEN scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope
+			COALESCE(SUM(CASE WHEN scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope,
+			COALESCE(SUM(CASE WHEN route_type = 0 THEN 1 ELSE 0 END), 0) AS transport_flood,
+			COALESCE(SUM(CASE WHEN route_type = 0 AND scope_name IS NOT NULL THEN 1 ELSE 0 END), 0) AS scoped_flood
 		FROM transmissions
 		WHERE `+routeTypeTransportSQL+` AND first_seen >= ?
 	`, since)
+	var transportFlood int
 	if err := row.Scan(
 		&resp.Summary.TransportTotal,
 		&resp.Summary.Scoped,
 		&resp.Summary.UnscopedTransport,
 		&resp.Summary.UnknownScope,
+		&transportFlood,
+		&resp.Summary.ScopedFlood,
 	); err != nil {
 		return nil, fmt.Errorf("scope summary query: %w", err)
 	}
@@ -3452,6 +3457,7 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	}
 	resp.Summary.Unscoped = resp.Summary.UnscopedTransport + resp.Summary.UnscopedFlood + resp.Summary.UnscopedDirect
 	resp.Summary.Total = resp.Summary.Scoped + resp.Summary.Unscoped
+	resp.Summary.FloodTotal = transportFlood + resp.Summary.UnscopedFlood
 
 	// Per-region counts (named regions only)
 	rows, err := db.conn.Query(scopeStatsByRegionQuery, since)

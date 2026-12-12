@@ -2936,7 +2936,9 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
     "unscopedTransport": number,     // transport route (0, 3) with Code1 = 0000
     "unscopedFlood":     number,     // FLOOD (route 1): no transport code, unscoped by protocol
     "unscopedDirect":    number,     // DIRECT (route 2): no transport code, never floods
-    "unknownScope":      number      // scoped but no configured region matched (subset of scoped)
+    "unknownScope":      number,     // scoped but no configured region matched (subset of scoped)
+    "floodTotal":        number,     // flood routes: TRANSPORT_FLOOD (0) + FLOOD (1)
+    "scopedFlood":       number      // TRANSPORT_FLOOD (0) with a scope; scopedFlood / floodTotal is the flood share
   },
   "byRegion": [
     { "name": string, "count": number }  // region name and packet count

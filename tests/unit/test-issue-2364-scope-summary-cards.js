@@ -115,6 +115,13 @@ console.log('\n=== analytics.js: scope summary cards (#2364) ===');
     assert.ok(!/NaN/.test(empty));
   });
 
+  // Floods are the traffic region filtering acts on; DIRECT cannot carry a
+  // scope, so the share of floods is the rollout figure.
+  test('scoped card also gives the share of floods when the server reports it', () => {
+    const f = render(Object.assign({}, current, { floodTotal: 80, scopedFlood: 40 }));
+    assert.strictEqual(note(f, 'Scoped'), '25.0% of all traffic · 50.0% of floods');
+  });
+
   test('total of 0 is honoured, not replaced by the fallback', () => {
     // total present but 0 must not fall back to scoped + unscoped.
     const z = render({ total: 0, transportTotal: 0, scoped: 5, unscoped: 5, unknownScope: 0 });

@@ -117,6 +117,11 @@ type ScopeStatsSummary struct {
 	UnscopedFlood     int `json:"unscopedFlood"`
 	UnscopedDirect    int `json:"unscopedDirect"`
 	UnknownScope      int `json:"unknownScope"`
+	// FloodTotal counts the flood routes (TRANSPORT_FLOOD 0, FLOOD 1), the
+	// traffic flood-region filtering applies to; ScopedFlood is the part of
+	// it with a scope. DIRECT routes cannot carry a scope in practice.
+	FloodTotal  int `json:"floodTotal"`
+	ScopedFlood int `json:"scopedFlood"`
 }
 
 type ScopeRegionCount struct {
