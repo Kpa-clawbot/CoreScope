@@ -382,6 +382,9 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     /function getStatusTooltip/,
     'window.__nodesExport.getStatusTooltip = getStatusTooltip; function getStatusTooltip'
   ).replace(
+    /function advertSignal/,
+    'window.__nodesExport.advertSignal = advertSignal; function advertSignal'
+  ).replace(
     /function getStatusInfo/,
     'window.__nodesExport.getStatusInfo = getStatusInfo; function getStatusInfo'
   ).replace(
@@ -399,6 +402,9 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
   ).replace(
     /function renderHashInconsistencyWarning/,
     'window.__nodesExport.renderHashInconsistencyWarning = renderHashInconsistencyWarning; function renderHashInconsistencyWarning'
+  ).replace(
+    /function advertHashSizeBadge/,
+    'window.__nodesExport.advertHashSizeBadge = advertHashSizeBadge; function advertHashSizeBadge'
   ).replace(
     /function dupNameBadge/,
     'window.__nodesExport.dupNameBadge = dupNameBadge; function dupNameBadge'
@@ -428,8 +434,28 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
 
   if (ex.getStatusTooltip) {
     const gst = ex.getStatusTooltip;
-    test('active repeater tooltip mentions 72h', () => {
-      assert.ok(gst('repeater', 'active').includes('72h'));
+    test('active repeater tooltip names the firmware flood advert default', () => {
+      assert.ok(gst('repeater', 'active').includes('flood-advertise every 47h by default (3-168h, or off)'));
+    });
+    test('advertSignal: SNR and RSSI only from a reception of the node itself', () => {
+      const sig = ex.advertSignal;
+      const pk = 'AABB';
+      const row = (o) => Object.assign({ observer_name: 'Obs A', observer_id: 'oa', snr: 7.5, rssi: -92 }, o);
+      assert.strictEqual(sig(row({ path_json: '[]' }), pk), ' · SNR 7.5dB · RSSI -92dBm');
+      assert.strictEqual(sig(row({ path_json: '[]', snr: 0, rssi: null }), pk), ' · SNR 0dB');
+      // A hop, a missing or unparsable path: no measurement of this node.
+      for (const path_json of ['["A1B2"]', null, '', 'not json', 'null', undefined]) {
+        assert.strictEqual(sig(row({ path_json }), pk), '', String(path_json));
+      }
+      // Its own logged transmission, or the node observing itself.
+      assert.strictEqual(sig(row({ path_json: '[]', direction: 'tx' }), pk), '');
+      assert.strictEqual(sig(row({ path_json: '[]', observer_id: 'aabb' }), pk), '');
+      // The row has the longest path; a direct reception among its observations is named.
+      const relayed = row({ path_json: '["A1B2"]', observations: [
+        { observer_name: 'Obs A', observer_id: 'oa', path_json: '["A1B2"]', snr: 7.5, rssi: -92 },
+        { observer_name: 'Obs <B>', observer_id: 'ob', path_json: '[]', snr: -3, rssi: -110 },
+      ] });
+      assert.strictEqual(sig(relayed, pk), ' · direct at Obs &lt;B&gt; · SNR -3dB · RSSI -110dBm');
     });
     test('stale companion tooltip mentions normal', () => {
       assert.ok(gst('companion', 'stale').includes('normal'));
@@ -500,7 +526,7 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     assert.strictEqual(silent.status, 'stale');
     assert.ok(silent.statusLabel.includes('Stale'));
     assert.strictEqual(silent.lastHeardMs, Date.parse(old));
-    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters typically advertise every 12-24h');
+    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters and rooms flood-advertise every 47h by default (3-168h, or off)');
     const never = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
     assert.strictEqual(never.status, 'stale');
     assert.strictEqual(never.lastHeardMs, 0);
@@ -515,6 +541,10 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
   });
 
   if (ex.renderNodeBadges) {
+    test('multibyte badge tooltip names the advert path byte, not Feat1/Feat2', () => {
+      const html = ex.renderNodeBadges({ role: 'repeater', public_key: 'abcdef1234', hash_size: 2, last_heard: new Date().toISOString() }, '#ff0000');
+      assert.ok(html.includes('path byte of its adverts') && !html.includes('Feat'), html);
+    });
     test('renderNodeBadges includes role', () => {
       const html = ex.renderNodeBadges({ role: 'repeater', public_key: 'abcdef1234', last_heard: new Date().toISOString() }, '#ff0000');
       assert.ok(html.includes('repeater'));
@@ -619,6 +649,29 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
       const html = dupNameBadge('Alpha', 'key1', m);
       assert.ok(html.includes('(3)'));
     });
+  }
+
+  // --- advertHashSizeBadge: the path byte follows the transport codes ---
+  if (ex.advertHashSizeBadge) {
+    const badge = ex.advertHashSizeBadge;
+    test('advertHashSizeBadge reads the path byte of a flood advert', () => {
+      assert.ok(badge('11' + '42' + 'aaaabbbb' + '00').includes('>2B<'));
+    });
+    test('advertHashSizeBadge skips the transport codes on a transport route', () => {
+      // Header 0x10 = ADVERT on TRANSPORT_FLOOD; codes c1ff 0000 (byte 1 = 0xC1
+      // read as a path byte gave 4-byte hashes, "4B"); path byte 0x81 = one
+      // 3-byte hop.
+      assert.ok(badge('10' + 'c1ff0000' + '81' + 'aabbcc' + '00').includes('>3B<'));
+    });
+    test('advertHashSizeBadge: a zero-hop flood advert carries its size, a direct zero-hop none', () => {
+      assert.ok(badge('11' + '40' + '00').includes('>2B<'));
+      assert.strictEqual(badge('12' + '00' + '00'), '');
+    });
+    test('advertHashSizeBadge is empty without raw_hex', () => {
+      assert.strictEqual(badge(null), '');
+    });
+  } else {
+    test('advertHashSizeBadge is exported', () => { assert.fail('not exported'); });
   }
 
   // --- renderHashInconsistencyWarning tests (fixes #190) ---

@@ -824,6 +824,13 @@ Per-node analytics over a time range.
                                       // counts once; 0 when there is none
     "snrStdDev":          number,     // spread of those medians
     "relayPct":           number,     // % of packets with >1 hop
+    "forwardedCertain":   number,     // packets an observer saw this node
+                                      // relay: its hop prefix in an observed
+                                      // path is one no other node has, at the
+                                      // pathTrust hash size or more; a lower
+                                      // bound
+    "forwardedPerDay":    number | null, // forwardedCertain per day; null like
+                                      // avgPacketsPerDay
     "totalPackets":       number,
     "uniqueObservers":    number,     // fixed observers in heardBy
     "uniquePeers":        number,
@@ -848,8 +855,13 @@ A reception counts when its heard key is this node's full key, its 8-byte
 discover prefix, or a 2- or 3-byte prefix that no other known node and no
 retired repeater shares. These receptions do not enter `computedStats`.
 
-`hopDistribution`, `peerInteractions` and `computedStats.relayPct` are
-deprecated: the analytics page will stop showing them.
+`hopDistribution`, `peerInteractions`, `computedStats.relayPct` and
+`computedStats.uniquePeers` are deprecated. The analytics page no longer
+shows the last three; Hop Distribution is still shown until it gets its
+replacement. `peerInteractions` is always empty: it reads sender and
+recipient keys no decoder writes, and a message names its peer only by a
+1-byte hash. `relayPct` is the share of linked packets with more than one
+hop, which says nothing about this node; `forwardedCertain` replaces it.
 
 ### Response `404`
 
@@ -3534,7 +3546,7 @@ When `?area=` is active, **only ADVERT packets** (and nodes derived from them) a
 
 ### GPS staleness
 
-Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (typically 12–24 hours for repeaters). The area node set is cached for 30 seconds server-side.
+Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (repeaters and rooms flood-advertise every 47 hours by default, configurable 3-168 hours or off). The area node set is cached for 30 seconds server-side.
 
 An area without nodes gives an empty result; only counts that always cover the whole mesh stay (`uniqueNodes` of `/api/analytics/topology`, `multiByteCapability` of `/api/analytics/hash-sizes`, `counts` of `/api/nodes`). An area key that is not in the config is ignored: the result is not filtered.
 
