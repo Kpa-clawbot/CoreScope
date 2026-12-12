@@ -298,6 +298,11 @@
      to palette-gray-600 (#4b5563) so #fff text reads 7.56:1 on both
      themes (light: 7.56:1, dark: 7.56:1). */
   --skew-badge-no-clock-bg: var(--palette-gray-600, #4b5563);
+  /* Absurd clocks (> 30d): #fff on --status-purple is 3.95:1, so the badge
+     uses purple-700 (#fff 6.98:1) and the count text a purple that reads
+     on the page (light 6.98:1 on #fff, dark 7.14:1 on #0f0f23). */
+  --skew-badge-absurd-bg: #7e22ce;
+  --skew-absurd-text: #7e22ce;
   /* #1648 M6 (M4 CDP carry-forward): named token for the neutral/info
      accent used as the unrolled-route hop fallback color (was #3b82f6
      baked in route-render.js). Themes via dark-mode block below. */
@@ -422,6 +427,7 @@
     --beta-badge-text: #1c1917;
     /* #1719 — keep --skew-badge-no-clock-bg dark enough for #fff text. */
     --skew-badge-no-clock-bg: var(--palette-gray-600, #4b5563);
+    --skew-absurd-text: #c084fc;
     --status-yellow-text: #eab308;
     --status-red-text: var(--palette-red-400, #f87171);
     --status-yellow: #eab308;
@@ -502,6 +508,7 @@
   --beta-badge-bg: #eab308;
   --beta-badge-text: #1c1917;
   --skew-badge-no-clock-bg: var(--palette-gray-600, #4b5563);
+  --skew-absurd-text: #c084fc;
   --status-yellow-text: #eab308;
   --status-red-text: var(--palette-red-400, #f87171);
   --status-yellow: #eab308;
@@ -4781,7 +4788,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
 .skew-badge--ok { background: var(--status-green); color: #fff; }
 .skew-badge--warning { background: var(--status-yellow); color: #000; }
 .skew-badge--critical { background: var(--status-orange); color: #fff; }
-.skew-badge--absurd { background: var(--status-purple); color: #fff; }
+.skew-badge--absurd { background: var(--skew-badge-absurd-bg); color: #fff; }
 .skew-badge--no_clock { background: var(--skew-badge-no-clock-bg); color: #fff; }
 .skew-badge--bimodal_clock { background: var(--status-amber-light); color: var(--status-amber-text); border: 1px solid var(--status-amber); }
 

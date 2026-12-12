@@ -278,12 +278,6 @@ type PerfPacketStoreStats struct {
 	LoadCoverageRatio float64 `json:"loadCoverageRatio"`
 }
 
-type WalPages struct {
-	Total        int `json:"total"`
-	Checkpointed int `json:"checkpointed"`
-	Busy         int `json:"busy"`
-}
-
 type SqliteRowCounts struct {
 	Transmissions int `json:"transmissions"`
 	Observations  int `json:"observations"`
@@ -295,7 +289,6 @@ type SqliteStats struct {
 	DbSizeMB   float64          `json:"dbSizeMB"`
 	WalSizeMB  float64          `json:"walSizeMB"`
 	FreelistMB float64          `json:"freelistMB"`
-	WalPages   *WalPages        `json:"walPages"`
 	Rows       *SqliteRowCounts `json:"rows"`
 }
 
@@ -304,11 +297,14 @@ type PerfResponse struct {
 	TotalRequests int64                         `json:"totalRequests"`
 	AvgMs         float64                       `json:"avgMs"`
 	Endpoints     map[string]*EndpointStatsResp `json:"endpoints"`
-	SlowQueries   []SlowQuery                   `json:"slowQueries"`
-	Cache         PerfCacheStats                `json:"cache"`
-	PacketStore   *PerfPacketStoreStats         `json:"packetStore"`
-	Sqlite        *SqliteStats                  `json:"sqlite"`
-	GoRuntime     *GoRuntimeStats               `json:"goRuntime,omitempty"`
+	// SlowQueries is the newest 20 requests over 100ms; SlowQueriesTotal
+	// counts all of them since the last reset.
+	SlowQueries      []SlowQuery           `json:"slowQueries"`
+	SlowQueriesTotal int64                 `json:"slowQueriesTotal"`
+	Cache            PerfCacheStats        `json:"cache"`
+	PacketStore      *PerfPacketStoreStats `json:"packetStore"`
+	Sqlite           *SqliteStats          `json:"sqlite"`
+	GoRuntime        *GoRuntimeStats       `json:"goRuntime,omitempty"`
 	// MemoryBreakdown is populated only for /api/perf?mem=1 (an O(tx+obs)
 	// walk, opt-in so the normal hot endpoint stays cheap). It sizes the
 	// flood-forward multiplication (store memory diagnostics) and where the

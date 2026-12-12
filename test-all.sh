@@ -46,6 +46,7 @@ node tests/unit/test-channel-ux-round2.js
 node tests/unit/test-channels-approved-ui.js
 node tests/unit/test-channels-merge-1498-unit.js
 node tests/unit/test-channel-sender-link.js
+node tests/unit/test-clock-health-severity-counts.js
 node tests/unit/test-clear-filters.js
 node tests/unit/test-color-picker-ux.js
 node tests/unit/test-compare-flood-filter.js
@@ -69,6 +70,7 @@ node tests/unit/test-frontend-helpers.js
 node tests/unit/test-tools-landing-planner.js
 node tests/unit/test-geofilter-draft.js
 node tests/unit/test-hash-color.js
+node tests/unit/test-hash-stats-issues.js
 node tests/unit/test-health-status.js
 node tests/unit/test-hop-path-detail.js
 node tests/unit/test-hop-path-inference.js
@@ -235,6 +237,7 @@ node tests/unit/test-perf-anomaly.js
 node tests/unit/test-perf-disk-io-1120.js
 node tests/unit/test-perf-go-runtime.js
 node tests/unit/test-perf-render-1258.js
+node tests/unit/test-perf-honest-labels.js
 node tests/unit/test-preflight-xss-gate.js
 node tests/unit/test-pull-to-reconnect-1091.js
 node tests/unit/test-pull-to-reconnect.js
