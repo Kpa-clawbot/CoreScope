@@ -14,15 +14,18 @@ window.ObserverNeighbors = (function () {
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  function ago(ms) {
-    if (!isFinite(ms) || ms < 0) return '—';
+  function dur(ms) {
     var s = Math.floor(ms / 1000);
-    if (s < 60) return s + 's ago';
+    if (s < 60) return s + 's';
     var m = Math.floor(s / 60);
-    if (m < 60) return m + 'm ago';
+    if (m < 60) return m + 'm';
     var h = Math.floor(m / 60);
-    if (h < 48) return h + 'h ago';
-    return Math.floor(h / 24) + 'd ago';
+    if (h < 48) return h + 'h';
+    return Math.floor(h / 24) + 'd';
+  }
+
+  function ago(ms) {
+    return !isFinite(ms) || ms < 0 ? '—' : dur(ms) + ' ago';
   }
 
   function since(iso, nowMs) {
@@ -45,13 +48,22 @@ window.ObserverNeighbors = (function () {
     return v == null || !isFinite(n) ? '—' : n.toFixed(1) + ' dB';
   }
 
-  function heard(secs) {
+  // heard: heard_secs_ago counts back from the report, which can be days
+  // old, so the age from now adds the report's own age: received_at, as the
+  // ingestor dates the report (ingest time for a live report, the observer's
+  // timestamp, capped at now, for a replay or a stale one), the same age the
+  // list cell shows. Without a usable received_at it says "before report".
+  function heard(secs, receivedAt, nowMs) {
     var n = Number(secs);
-    return secs == null || !isFinite(n) ? '—' : ago(n * 1000);
+    if (secs == null || !isFinite(n) || n < 0) return '—';
+    var t = Date.parse(receivedAt);
+    if (isNaN(t)) return dur(n * 1000) + ' before report';
+    return '<span title="' + esc(dur(n * 1000)) + ' before the report">' + ago(nowMs - t + n * 1000) + '</span>';
   }
 
   // detailHtml: the report as a table for the observer page, "" without one.
-  function detailHtml(rep) {
+  function detailHtml(rep, nowMs) {
+    var now = nowMs || Date.now();
     if (!rep || !Array.isArray(rep.neighbors)) return '';
     var cellStyle = 'padding:3px 8px';
     var rows = rep.neighbors.map(function (n) {
@@ -61,7 +73,7 @@ window.ObserverNeighbors = (function () {
         '<td style="' + cellStyle + '"><a href="#/nodes/' + encodeURIComponent(key) + '">' + label + '</a>' +
           (n.role ? ' <span class="text-muted">' + esc(n.role) + '</span>' : '') + '</td>' +
         '<td style="' + cellStyle + '">' + snr(n.snr) + '</td>' +
-        '<td style="' + cellStyle + '">' + heard(n.heard_secs_ago) + '</td>' +
+        '<td style="' + cellStyle + '">' + heard(n.heard_secs_ago, rep.received_at, now) + '</td>' +
         '<td style="' + cellStyle + '">' + (n.status ? esc(n.status) : '—') + '</td>' +
         '<td style="' + cellStyle + '" class="mono">' + (n.scopes ? esc(n.scopes) : '—') + '</td>' +
         '</tr>';
