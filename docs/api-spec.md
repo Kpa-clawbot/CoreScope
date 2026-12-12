@@ -1324,14 +1324,14 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
 ```jsonc
 {
   "timeline": [
-    { "label": string, "count": number }    // bucketed by hours/days
+    { "label": string, "bucket": string, "count": number }  // bucketed by hours/days; label in UTC, bucket = start (RFC3339 UTC); zero buckets fill from the first one with data up to now
   ],
   "packetTypes": {
     "4": number,                             // keyed by payload_type number
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "count": number }    // unique nodes per time bucket
+    { "label": string, "bucket": string, "count": number }  // unique nodes per time bucket, same buckets as timeline
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"

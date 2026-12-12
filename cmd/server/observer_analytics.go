@@ -61,7 +61,8 @@ func observerAnalyticsFormatLabel(days int) func(time.Time) string {
 
 // buildTimelineBuckets is the shared kernel used by both buildTimeline and
 // buildNodesTimeline. Sorts the count map by bucket-key and returns
-// TimeBucket entries with labels formatted per days.
+// TimeBucket entries with labels formatted per days (UTC) and the bucket
+// start (RFC3339 UTC), from which the page writes local-time labels.
 func buildTimelineBuckets(counts map[int64]int, days int) []TimeBucket {
 	formatLabel := observerAnalyticsFormatLabel(days)
 	keys := make([]int64, 0, len(counts))
@@ -71,8 +72,51 @@ func buildTimelineBuckets(counts map[int64]int, days int) []TimeBucket {
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 	out := make([]TimeBucket, 0, len(keys))
 	for _, k := range keys {
-		lbl := formatLabel(time.Unix(k, 0))
-		out = append(out, TimeBucket{Label: &lbl, Count: counts[k]})
+		out = append(out, timelineBucket(k, counts[k], formatLabel))
+	}
+	return out
+}
+
+func timelineBucket(start int64, count int, formatLabel func(time.Time) string) TimeBucket {
+	t := time.Unix(start, 0).UTC()
+	lbl, at := formatLabel(t), t.Format(time.RFC3339)
+	return TimeBucket{Label: &lbl, Count: count, Bucket: &at}
+}
+
+// fillTimelineGaps adds a zero bucket for every bucket between the first one
+// with data and the one holding now, so a silent stretch, also at the end,
+// shows as zero instead of the line joining over it. Nothing is added before
+// the first bucket: the store may not reach back to the start of the window,
+// and a zero there would claim a silence nobody saw.
+func fillTimelineGaps(series []TimeBucket, days int, now time.Time) []TimeBucket {
+	if len(series) == 0 {
+		return series
+	}
+	bucketDur := observerAnalyticsBucketDur(days)
+	have := make(map[int64]TimeBucket, len(series))
+	for _, b := range series {
+		if b.Bucket == nil {
+			return series
+		}
+		t, err := time.Parse(time.RFC3339, *b.Bucket)
+		if err != nil {
+			return series
+		}
+		have[t.Unix()] = b
+	}
+	first, _ := time.Parse(time.RFC3339, *series[0].Bucket)
+	last := now.UTC().Truncate(bucketDur)
+	if lastData, _ := time.Parse(time.RFC3339, *series[len(series)-1].Bucket); lastData.After(last) {
+		last = lastData
+	}
+	formatLabel := observerAnalyticsFormatLabel(days)
+	out := make([]TimeBucket, 0, int(last.Sub(first)/bucketDur)+1)
+	for t := first; !t.After(last); t = t.Add(bucketDur) {
+		if b, ok := have[t.Unix()]; ok {
+			out = append(out, b)
+		} else {
+			out = append(out, timelineBucket(t.Unix(), 0, formatLabel))
+		}
 	}
 	return out
 }

@@ -3060,13 +3060,17 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	}
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
 
-	writeJSON(w, ObserverAnalyticsResponse{
+	resp := ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
 		NodesTimeline:   buildNodesTimeline(filtered, days, txByID),
 		SnrDistribution: buildSnrDistribution(filtered),
 		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
-	})
+	}
+	now := time.Now()
+	resp.Timeline = fillTimelineGaps(resp.Timeline, days, now)
+	resp.NodesTimeline = fillTimelineGaps(resp.NodesTimeline, days, now)
+	writeJSON(w, resp)
 }
 
 func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {

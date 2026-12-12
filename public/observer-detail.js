@@ -35,6 +35,36 @@ window.ObserverDetailRadioHistory = {
 };
 
 // Issue #1478 — naive-clock banner for observer detail page.
+// Chart labels for the analytics timelines, in the viewer's local time, from
+// each bucket's start (RFC3339). The server's own label is UTC and is only the
+// fallback. A label that repeats (the window's partial first bucket and the
+// current one share hour and weekday) gets its date.
+window.ObserverDetailBucketLabels = {
+  labels: function (series, days) {
+    var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+    function date(d) { return MON[d.getMonth()] + ' ' + pad(d.getDate()); }
+    var dates = (series || []).map(function (b) {
+      var t = b && b.bucket ? Date.parse(b.bucket) : NaN;
+      return isNaN(t) ? null : new Date(t);
+    });
+    var out = dates.map(function (d, i) {
+      if (!d) return series[i] && series[i].label != null ? String(series[i].label) : '';
+      if (days <= 1) return hm(d);
+      if (days <= 7) return DOW[d.getDay()] + ' ' + hm(d);
+      return date(d);
+    });
+    var seen = {};
+    out.forEach(function (l) { seen[l] = (seen[l] || 0) + 1; });
+    return out.map(function (l, i) {
+      var d = dates[i];
+      return seen[l] > 1 && d && days <= 7 ? date(d) + ' ' + hm(d) : l;
+    });
+  }
+};
+
 // Exposed as a window global so a jsdom-style test can call it directly.
 // Returns the banner HTML when clock_naive is true, or "" when clean.
 window.ObserverDetailNaiveBanner = {
@@ -423,7 +453,7 @@ window.ObserverDetailNaiveBanner = {
     const c = new Chart(ctx, {
       type: 'bar',
       data: {
-        labels: timeline.map(t => t.label),
+        labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
           label: 'Packets',
           data: timeline.map(t => t.count),
@@ -469,7 +499,7 @@ window.ObserverDetailNaiveBanner = {
     const c = new Chart(ctx, {
       type: 'line',
       data: {
-        labels: timeline.map(t => t.label),
+        labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
           label: 'Unique Nodes',
           data: timeline.map(t => t.count),
