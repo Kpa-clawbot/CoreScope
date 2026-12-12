@@ -4009,9 +4009,32 @@
       rows += fieldRow(off + 1, 'MAC (2B)', decoded.mac || '', '');
       rows += fieldRow(off + 3, 'Encrypted Data', truncate(decoded.encryptedData || '', 30), '');
     } else if (decoded.type === 'CHAN') {
-      rows += fieldRow(off, 'Channel', escapeHtml(decoded.channel || `0x${(decoded.channelHash || 0).toString(16)}`), '');
-      rows += fieldRow(off + 1, 'Sender', escapeHtml(decoded.sender || '—'), '');
-      if (decoded.sender_timestamp) rows += fieldRow(off + 2, 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), '');
+      // A decrypted GRP_TXT: the bytes are still channel hash, MAC and
+      // ciphertext (firmware docs/payloads.md); what was decrypted has no
+      // byte offset of its own.
+      rows += fieldRow(off, 'Channel Hash', '0x' + (buf.slice(off * 2, off * 2 + 2).toUpperCase() || '??'), escapeHtml(decoded.channel || ''));
+      rows += fieldRow(off + 1, 'MAC (2B)', buf.slice((off + 1) * 2, (off + 3) * 2), '');
+      rows += fieldRow(off + 3, 'Encrypted Data', truncate(buf.slice((off + 3) * 2), 30), 'decrypted below');
+      rows += fieldRow('', 'Sender', escapeHtml(decoded.sender || '—'), 'decrypted');
+      if (decoded.sender_timestamp) rows += fieldRow('', 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), 'decrypted');
+    } else if (decoded.type === 'GRP_DATA') {
+      // Firmware docs/payloads.md "Group datagram": same envelope as GRP_TXT.
+      const dHash = decoded.channelHashHex || buf.slice(off * 2, off * 2 + 2).toUpperCase();
+      rows += fieldRow(off, 'Channel Hash', '0x' + (dHash || '??'), '');
+      rows += fieldRow(off + 1, 'MAC (2B)', decoded.mac || '', '');
+      rows += fieldRow(off + 3, 'Encrypted Data', truncate(decoded.encryptedData || '', 30), '');
+    } else if (decoded.type === 'MULTIPART') {
+      // Firmware Mesh.cpp: byte 0 = (parts remaining << 4) | inner payload type.
+      const remaining = decoded.remaining != null ? Number(decoded.remaining) : null;
+      rows += fieldRow(off, 'Remaining / Type', '0x' + (buf.slice(off * 2, off * 2 + 2) || '??'),
+        (remaining != null ? remaining + ' more part' + (remaining !== 1 ? 's' : '') + ', ' : '') + escapeHtml(decoded.innerTypeName || ''));
+      if (decoded.innerAckCrc) {
+        rows += fieldRow(off + 1, 'ACK Checksum (4B)', decoded.innerAckCrc, 'uint32 little-endian');
+        if (decoded.innerAckAttempt != null) rows += fieldRow(off + 5, 'Attempt (ext)', String(Number(decoded.innerAckAttempt)), 'extended ACK, 0 for attempts 0-3');
+        if (decoded.innerAckRand != null) rows += fieldRow(off + 6, 'Random', '0x' + Number(decoded.innerAckRand).toString(16).padStart(2, '0'), 'extended ACK');
+      } else if (decoded.innerPayload) {
+        rows += fieldRow(off + 1, 'Inner Payload', truncate(decoded.innerPayload, 30), escapeHtml(decoded.innerTypeName || ''));
+      }
     } else if (decoded.type === 'ACK') {
       rows += fieldRow(off, 'Checksum (4B)', decoded.extraHash || '', 'uint32 little-endian');
       // Firmware BaseChatMesh.cpp: the sender writes its attempt number only

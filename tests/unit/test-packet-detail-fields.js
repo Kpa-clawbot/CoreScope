@@ -213,6 +213,41 @@ test('TRACE without a payload route: no route section from the header bytes', ()
   assert.ok(!html.includes('Route ('), html);
 });
 
+console.log('\n=== packet detail: channel, group data and multipart rows ===');
+
+test('decrypted channel message: real byte rows, decrypted fields without offsets', () => {
+  // Header 0x15 = GRP_TXT, FLOOD; 0 hops; channel hash 0x11, MAC 2233.
+  const html = table({ raw_hex: '15' + '00' + '11' + '2233' + 'deadbeefcafe', route_type: 1, payload_type: 5 },
+    { type: 'CHAN', channel: '#test', channelHash: 0x11, sender: 'Alice', text: 'Alice: hi', sender_timestamp: 1765500000 });
+  assert.deepStrictEqual([row(html, 'Channel Hash'), row(html, 'MAC (2B)'), row(html, 'Encrypted Data')].map(r => r && [r.offset, r.value]),
+    [[2, '0x11'], [3, '2233'], [5, 'deadbeefcafe']], html);
+  assert.strictEqual(row(html, 'Channel Hash').note, '#test');
+  assert.ok(/<td class="mono"><\/td><td>Sender<\/td><td class="mono">Alice<\/td>/.test(html), 'Sender has no offset');
+  assert.ok(!/<td class="mono">3<\/td><td>Sender/.test(html), 'no pseudo offset for the sender');
+});
+test('GRP_DATA: channel hash, MAC and ciphertext rows', () => {
+  const html = table({ raw_hex: '19' + '00' + 'ab' + '9779' + '465ce352', route_type: 1, payload_type: 6 },
+    { type: 'GRP_DATA', channelHashHex: 'AB', mac: '9779', encryptedData: '465ce352' });
+  assert.strictEqual(row(html, 'Channel Hash').value, '0xAB', html);
+  assert.strictEqual(row(html, 'MAC (2B)').offset, 3);
+  assert.strictEqual(row(html, 'Encrypted Data').value, '465ce352');
+  assert.ok(!html.includes('<td>Raw</td>'));
+});
+test('MULTIPART with an inner ACK: remaining, checksum and extended bytes', () => {
+  // 0x29 = MULTIPART, FLOOD; byte0 0x23 = 2 more parts, inner ACK (3).
+  const html = table({ raw_hex: '29' + '00' + '23' + '78563412' + '04' + 'ab', route_type: 1, payload_type: 10 },
+    { type: 'MULTIPART', remaining: 2, innerType: 3, innerTypeName: 'ACK', innerAckCrc: '12345678', innerAckAttempt: 4, innerAckRand: 0xab });
+  assert.strictEqual(row(html, 'Remaining / Type').note, '2 more parts, ACK', html);
+  assert.deepStrictEqual([row(html, 'ACK Checksum (4B)'), row(html, 'Attempt (ext)'), row(html, 'Random')].map(r => r && [r.offset, r.value]),
+    [[3, '12345678'], [7, '4'], [8, '0xab']]);
+});
+test('MULTIPART with another inner type: inner payload row', () => {
+  const html = table({ raw_hex: '29' + '00' + '1b' + '873ebe5f', route_type: 1, payload_type: 10 },
+    { type: 'MULTIPART', remaining: 1, innerType: 11, innerTypeName: 'CONTROL', innerPayload: '873ebe5f' });
+  assert.strictEqual(row(html, 'Remaining / Type').note, '1 more part, CONTROL', html);
+  assert.strictEqual(row(html, 'Inner Payload').offset, 3);
+});
+
 console.log('\n=== packet detail: the observation\'s own route type ===');
 
 // The transmission row says TRANSPORT_FLOOD (header 0x14: payload 5, route 0,
