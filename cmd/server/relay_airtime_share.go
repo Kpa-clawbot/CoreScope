@@ -3,6 +3,8 @@ package main
 import (
 	"log"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/meshcore-analyzer/lora"
@@ -22,16 +24,18 @@ import (
 // the headline divergence the dumbbell chart is supposed to show.
 //
 // The PHY preset is config-driven (analytics.loraPreset in
-// config.example.json); defaults match the actual deployment
-// preset 869.6 MHz / BW 62.5 kHz / SF 8 / CR 4/5, with the
-// SF-dependent preamble pulled from internal/lora.PreambleForSF.
+// config.example.json). A field left out of the config comes from the
+// setting most active observers report ("MHz,kHz,SF,CR", firmware
+// `get radio`), and only when none reports one from the default
+// 869.6 MHz / BW 62.5 kHz / SF 8 / CR 4/5. The SF-dependent preamble
+// comes from internal/lora.PreambleForSF.
 //
 // Aggregated by payload_type and ADVERT routing kind. Originator TX is excluded — a
 // never-relayed direct message scores 0, which is the correct framing for a
 // "relay amplification" metric. In-memory only; no SQL, no new index.
 
-// defaultLoRaPreset is the canonical fallback when config is absent.
-// Matches the reporter's `get radio` output `869.6179809, 62.5, 8, 5`.
+// defaultLoRaPreset is the fallback when neither the config nor any
+// observer gives a preset.
 func defaultLoRaPreset() lora.Preset {
 	return lora.Preset{
 		FreqHz:   869.6e6,
@@ -42,46 +46,127 @@ func defaultLoRaPreset() lora.Preset {
 	}
 }
 
-// resolveLoRaPreset returns the effective preset, falling back to
-// defaults for any unset / zero / out-of-range field.
+// Where the effective preset came from, surfaced as preset.source.
+const (
+	presetSourceDefault   = "default"
+	presetSourceObservers = "observers"
+	presetSourceConfig    = "config"
+)
+
+// parseRadioPreset reads an observer's "MHz,kHz,SF,CR" radio string, the
+// firmware `get radio` reply (CommonRadioPrefs.cpp: freq,bw,sf,cr with cr
+// the 4/N denominator 5..8). ok=false when it is not a usable preset.
+func parseRadioPreset(radio string) (lora.Preset, bool) {
+	parts := strings.Split(radio, ",")
+	if len(parts) != 4 {
+		return lora.Preset{}, false
+	}
+	freq, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	bw, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	sf, err3 := strconv.Atoi(strings.TrimSpace(parts[2]))
+	cr, err4 := strconv.Atoi(strings.TrimSpace(parts[3]))
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil ||
+		!(freq > 0) || !(bw > 0) || sf < 6 || sf > 12 || cr < 5 || cr > 8 {
+		return lora.Preset{}, false
+	}
+	return lora.Preset{FreqHz: freq * 1e6, BWkHz: bw, SF: sf, CR: cr, Preamble: lora.PreambleForSF(sf)}, true
+}
+
+// mostReportedPreset is the usable preset the most radio strings name,
+// after canonicalRadio; ties go to the lowest string so it is stable.
+func mostReportedPreset(radios []string) (lora.Preset, bool) {
+	counts := make(map[string]int, 4)
+	for _, r := range radios {
+		r = canonicalRadio(r)
+		if _, ok := parseRadioPreset(r); ok {
+			counts[r]++
+		}
+	}
+	best, bestN := "", 0
+	for r, n := range counts {
+		if n > bestN || (n == bestN && r < best) {
+			best, bestN = r, n
+		}
+	}
+	if bestN == 0 {
+		return lora.Preset{}, false
+	}
+	return parseRadioPreset(best)
+}
+
+// activeObserverRadios returns the radio string of every active observer
+// that reports one. One small query (one row per observer).
+func (db *DB) activeObserverRadios() ([]string, error) {
+	rows, err := db.conn.Query(`SELECT radio FROM observers
+		WHERE (inactive IS NULL OR inactive = 0) AND radio IS NOT NULL AND radio != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// resolveLoRaPreset returns the effective preset and where it came from.
+// The base is the setting most active observers report, or the default
+// when none does; every field set in analytics.loraPreset overrides it.
 //
-// Out-of-range SF / CR are NOT silently clamped on a per-field basis
-// (the prior behaviour produced a confusing hybrid preset, partially
-// operator-supplied and partially defaulted). Instead we keep the
-// default for the offending field AND log a single WARN at resolve time
-// naming the field plus the actual vs. effective value. There is no
-// startup-time analytics-config validation gate today, so refusal-to-
-// start is not an option — the WARN is the gate. Zero / unset fields
-// fall back silently as before (the operator opted out of overriding
-// that param).
-func (s *PacketStore) resolveLoRaPreset() lora.Preset {
-	p := defaultLoRaPreset()
+// Out-of-range SF / CR in the config are NOT silently clamped on a
+// per-field basis. Instead we keep the base value for the offending field
+// AND log a single WARN at resolve time naming the field plus the actual
+// vs. effective value. There is no startup-time analytics-config
+// validation gate today, so refusal-to-start is not an option: the WARN
+// is the gate. Zero / unset fields keep the base silently (the operator
+// opted out of overriding that param).
+//
+// Reads the observers table: call it without holding s.mu.
+func (s *PacketStore) resolveLoRaPreset() (lora.Preset, string) {
+	p, source := defaultLoRaPreset(), presetSourceDefault
+	if s != nil && s.db != nil {
+		radios, err := s.db.activeObserverRadios()
+		if err != nil {
+			log.Printf("[analytics.loraPreset] observer radios: %v", err)
+		} else if rp, ok := mostReportedPreset(radios); ok {
+			p, source = rp, presetSourceObservers
+		}
+	}
 	if s == nil || s.config == nil || s.config.Analytics == nil || s.config.Analytics.LoRaPreset == nil {
-		return p
+		return p, source
 	}
 	cfg := s.config.Analytics.LoRaPreset
 	if cfg.FreqHz > 0 {
 		p.FreqHz = cfg.FreqHz
+		source = presetSourceConfig
 	}
 	if cfg.BWkHz > 0 {
 		p.BWkHz = cfg.BWkHz
+		source = presetSourceConfig
 	}
 	if cfg.SF != 0 {
 		if cfg.SF >= 6 && cfg.SF <= 12 {
 			p.SF = cfg.SF
 			p.Preamble = lora.PreambleForSF(cfg.SF)
+			source = presetSourceConfig
 		} else {
-			log.Printf("[analytics.loraPreset] WARN: sf=%d out of range [6,12], using default sf=%d", cfg.SF, p.SF)
+			log.Printf("[analytics.loraPreset] WARN: sf=%d out of range [6,12], using sf=%d", cfg.SF, p.SF)
 		}
 	}
 	if cfg.CR != 0 {
 		if cfg.CR >= 5 && cfg.CR <= 8 {
 			p.CR = cfg.CR
+			source = presetSourceConfig
 		} else {
-			log.Printf("[analytics.loraPreset] WARN: cr=%d out of range [5,8], using default cr=%d", cfg.CR, p.CR)
+			log.Printf("[analytics.loraPreset] WARN: cr=%d out of range [5,8], using cr=%d", cfg.CR, p.CR)
 		}
 	}
-	return p
+	return p, source
 }
 
 // presetResponse shapes the preset for the API response and the
@@ -94,15 +179,18 @@ type presetResponse struct {
 	SF       int     `json:"sf"`
 	CR       int     `json:"cr"`
 	Preamble int     `json:"preamble"`
+	// Source is where the preset came from: config, observers or default.
+	Source string `json:"source"`
 }
 
-func presetJSON(p lora.Preset) presetResponse {
+func presetJSON(p lora.Preset, source string) presetResponse {
 	return presetResponse{
 		FreqHz:   p.FreqHz,
 		BWkHz:    p.BWkHz,
 		SF:       p.SF,
 		CR:       p.CR,
 		Preamble: p.Preamble,
+		Source:   source,
 	}
 }
 
@@ -173,11 +261,11 @@ func (s *PacketStore) warmRelayCounts() {
 //	}
 func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]interface{} {
 	s.warmRelayCounts()
+	preset, presetSource := s.resolveLoRaPreset()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	ptNames := payloadTypeNames
-	preset := s.resolveLoRaPreset()
 
 	type bucket struct {
 		count int
@@ -321,7 +409,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 		"rows":        rows,
 		"total_count": totalCount,
 		"total_score": totalScore,
-		"preset":      presetJSON(preset),
+		"preset":      presetJSON(preset, presetSource),
 		"window":      label,
 		"cached":      false,
 	}
