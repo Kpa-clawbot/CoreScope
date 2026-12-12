@@ -285,9 +285,10 @@ Detailed performance metrics per endpoint.
       "path":   string,
       "ms":     number,
       "time":   string,             // ISO timestamp
-      "status": number
+      "status": number              // HTTP status the handler wrote
     }
   ],
+  "slowQueriesTotal": number,       // all queries > 100ms since the last reset
   "cache": {
     "size":       number,
     "hits":       number,

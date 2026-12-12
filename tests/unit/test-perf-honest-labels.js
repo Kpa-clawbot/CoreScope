@@ -72,6 +72,16 @@ test('no WAL Busy Pages card: its value came from a WAL checkpoint', async () =>
   assert.ok(!html.includes('WAL Busy Pages'), 'WAL Busy Pages card must not render');
 });
 
+test('Slow card shows the total, the list says it is the newest 20 of it', async () => {
+  const slow = [];
+  for (let i = 0; i < 20; i++) slow.push({ path: '/api/x', ms: 150, time: '2026-01-01T00:00:00Z', status: 503 });
+  const html = await renderPerf(basePerf({ slowQueries: slow, slowQueriesTotal: 75 }));
+  assert.ok(/<div class="perf-num">75<\/div><div class="perf-label">Slow \(&gt;100ms\)/.test(html),
+    'Slow card must show slowQueriesTotal (75), not the list length (20)');
+  assert.ok(html.includes('newest 20 of 75'), 'slow list heading must say newest 20 of 75');
+  assert.ok(html.includes('<td>503</td>'), 'slow list must show the recorded status');
+});
+
 Promise.all(pending).then(() => {
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);

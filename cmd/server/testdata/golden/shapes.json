@@ -1363,6 +1363,9 @@
           }
         }
       },
+      "slowQueriesTotal": {
+        "type": "number"
+      },
       "cache": {
         "type": "object",
         "keys": {

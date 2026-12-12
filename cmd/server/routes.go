@@ -179,7 +179,10 @@ type PerfStats struct {
 	TotalMs     float64
 	Endpoints   map[string]*EndpointPerf
 	SlowQueries []SlowQuery
-	StartedAt   time.Time
+	// SlowTotal counts every request over 100ms since the last reset;
+	// SlowQueries keeps only the newest 50 of them.
+	SlowTotal int64
+	StartedAt time.Time
 }
 
 type EndpointPerf struct {
@@ -449,7 +452,8 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
 		ms := float64(time.Since(start).Microseconds()) / 1000.0
 
 		// Normalize key outside lock (no shared state needed)
@@ -485,8 +489,9 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 				Path:   r.URL.Path,
 				Ms:     round(ms, 1),
 				Time:   time.Now().UTC().Format(time.RFC3339),
-				Status: 200,
+				Status: rec.status,
 			}
+			s.perfStats.SlowTotal++
 			s.perfStats.SlowQueries = append(s.perfStats.SlowQueries, slow)
 			if len(s.perfStats.SlowQueries) > 50 {
 				s.perfStats.SlowQueries = s.perfStats.SlowQueries[1:]
@@ -495,6 +500,36 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 		s.perfStats.mu.Unlock()
 	})
 }
+
+// statusRecorder keeps the status code a handler writes, for perfMiddleware.
+// A handler that never calls WriteHeader answers 200.
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if !r.wroteHeader {
+		r.status, r.wroteHeader = code, true
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.wroteHeader = true
+	return r.ResponseWriter.Write(b)
+}
+
+// Flush keeps streaming responses working through the recorder.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) requireAPIKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1034,6 +1069,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 	uptimeSec := int(time.Since(s.perfStats.StartedAt).Seconds())
 	totalRequests := s.perfStats.Requests
 	totalMs := s.perfStats.TotalMs
+	slowTotal := s.perfStats.SlowTotal
 	slowQueries := make([]SlowQuery, 0)
 	sliceEnd := s.perfStats.SlowQueries
 	if len(sliceEnd) > 20 {
@@ -1115,6 +1151,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 		AvgMs:               safeAvg(totalMs, float64(totalRequests)),
 		Endpoints:           summary,
 		SlowQueries:         slowQueries,
+		SlowQueriesTotal:    slowTotal,
 		Cache:               perfCS,
 		PacketStore:         pktStoreStats,
 		Sqlite:              sqliteStats,
@@ -1143,6 +1180,7 @@ func (s *Server) handlePerfReset(w http.ResponseWriter, r *http.Request) {
 	s.perfStats.TotalMs = 0
 	s.perfStats.Endpoints = make(map[string]*EndpointPerf)
 	s.perfStats.SlowQueries = make([]SlowQuery, 0)
+	s.perfStats.SlowTotal = 0
 	s.perfStats.StartedAt = time.Now()
 	s.perfStats.mu.Unlock()
 	writeJSON(w, OkResp{Ok: true})

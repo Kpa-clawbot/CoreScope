@@ -127,13 +127,15 @@ function renderVersionCard(health) {
       ]);
 
       let html = '';
+      // slowQueries holds only the newest 20; slowQueriesTotal counts all.
+      const slowTotal = server.slowQueriesTotal != null ? server.slowQueriesTotal : server.slowQueries.length;
 
       // Server overview
       html += `<div style="display:flex;gap:16px;flex-wrap:wrap;margin:16px 0;">
         <div class="perf-card"><div class="perf-num">${server.totalRequests}</div><div class="perf-label">Total Requests</div></div>
         <div class="perf-card"><div class="perf-num">${server.avgMs}ms</div><div class="perf-label">Avg Response</div></div>
         <div class="perf-card"><div class="perf-num">${health ? health.uptimeHuman : Math.round(server.uptime / 60) + 'm'}</div><div class="perf-label">Uptime</div></div>
-        <div class="perf-card"><div class="perf-num">${server.slowQueries.length}</div><div class="perf-label">Slow (&gt;100ms)</div></div>
+        <div class="perf-card"><div class="perf-num">${slowTotal}</div><div class="perf-label">Slow (&gt;100ms)</div></div>
         ${renderVersionCard(health)}
       </div>`;
 
@@ -348,7 +350,7 @@ function renderVersionCard(health) {
 
       // Slow queries
       if (server.slowQueries.length) {
-        html += '<h3>Recent Slow Queries (&gt;100ms)</h3>';
+        html += `<h3>Recent Slow Queries (&gt;100ms): newest ${server.slowQueries.length} of ${slowTotal}</h3>`;
         html += '<div style="overflow-x:auto"><table class="perf-table"><thead><tr><th scope="col">Time</th><th scope="col">Path</th><th scope="col">Duration</th><th scope="col">Status</th></tr></thead><tbody>';
         for (const q of server.slowQueries.slice().reverse()) {
           html += `<tr class="perf-slow"><td>${new Date(q.time).toLocaleTimeString()}</td><td><code>${q.path}</code></td><td>${q.ms}ms</td><td>${q.status}</td></tr>`;

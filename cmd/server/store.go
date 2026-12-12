@@ -3092,6 +3092,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			}
 			s.byHash[r.hash] = tx
 			s.packets = append(s.packets, tx) // oldest-first; new items go to tail
+			atomic.AddInt64(&s.insertCount, 1)
 			s.byTxID[r.txID] = tx
 			if r.txID > s.maxTxID {
 				s.maxTxID = r.txID
