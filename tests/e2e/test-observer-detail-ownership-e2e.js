@@ -190,6 +190,22 @@ for (const first of ['analytics', 'clock']) test('progressive-' + first + '-firs
   if (ARTIFACTS) await h.page.screenshot({ path: path.join(ARTIFACTS, h.label + '-complete.png'), fullPage: true });
 }, { holdClock: true });
 
+test('window-direction-counts', async h => {
+  await h.open('A');
+  const counts = h.page.locator('#obsDirectionCounts');
+  await h.release('A', 7, 200, {
+    timeline: [{ label: 'week', count: 25 }], reportsByDirection: { rx: 22, tx: 1, unknown: 2 },
+  });
+  assert.strictEqual(await counts.count(), 1, 'show the full window direction counts');
+  assert.match(await counts.innerText(), /7 days.*Received \(RX\) 22.*Transmitted \(TX\) 1.*Unknown 2/s);
+  await h.page.selectOption('#obsDaysSelect', '1');
+  await h.release('A', 1, 200, {
+    timeline: [{ label: 'day', count: 1 }], reportsByDirection: { rx: 0, tx: 1, unknown: 0 },
+  });
+  assert.match(await counts.innerText(), /24 hours.*Received \(RX\) 0.*Transmitted \(TX\) 1.*Unknown 0/s);
+  assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 2);
+});
+
 test('analytics-error-keeps-identity', async h => {
   await h.open('B');
   await h.release('B', 7, 500);

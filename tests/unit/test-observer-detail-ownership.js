@@ -213,6 +213,24 @@ async function test(name, fn) {
     }
   }
 
+  await test('direction totals include zeroes and omit unavailable counts', async () => {
+    const h = harness();
+    for (const reportsByDirection of [{ rx: '0', tx: 2, unknown: 1 }, undefined, { rx: 5, tx: 1 }, { rx: null, tx: 0, unknown: 0 }]) {
+      const [info, data, clock] = h.visit('A');
+      info.resolve(identity('A'));
+      data.resolve({ ...analytics('sample'), reportsByDirection });
+      clock.resolve([]);
+      await settled();
+      const html = h.elements.get('obsAnalytics').innerHTML;
+      if (reportsByDirection?.tx === 2) {
+        assert.match(html, /Received \(RX\) 0.*Transmitted \(TX\) 2.*Unknown 1/);
+      } else {
+        assert.doesNotMatch(html, /Received \(RX\)/, 'missing counts must not imply zero');
+      }
+      assert.strictEqual(h.snapshot().charts.length, 4);
+    }
+  });
+
   await test('current success renders four charts and the last matching calibration without extra calls', async () => {
     const h = harness();
     complete(h.visit('A /?'), 'A /?', 'Current observer');
