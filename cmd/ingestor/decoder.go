@@ -560,6 +560,16 @@ func normalizeChannelName(name string) string {
 	return name
 }
 
+// channelKeyFitsHash reports whether key can have sent a packet carrying
+// channel hash byte hash. The firmware only tries channels whose hash byte
+// matches (BaseChatMesh::searchChannelsByHash) before the 2-byte MAC check;
+// trying every key lets a wrong one pass the MAC about once in 65,536 tries
+// and name the wrong channel. A key the hash cannot be computed for is tried.
+func channelKeyFitsHash(keyHex string, hash byte) bool {
+	hb, ok := channelKeyHashByte(keyHex)
+	return !ok || hb == hash
+}
+
 func decodeGrpTxt(buf []byte, channelKeys map[string]string) Payload {
 	if len(buf) < 3 {
 		return Payload{Type: "GRP_TXT", Error: "too short", RawHex: hex.EncodeToString(buf)}
@@ -574,6 +584,9 @@ func decodeGrpTxt(buf []byte, channelKeys map[string]string) Payload {
 	// Match Node.js: only attempt decryption if encrypted data >= 5 bytes (10 hex chars)
 	if hasKeys && len(encryptedData) >= 10 {
 		for name, key := range channelKeys {
+			if !channelKeyFitsHash(key, buf[0]) {
+				continue
+			}
 			result, err := decryptChannelMessage(encryptedData, mac, key)
 			if err != nil {
 				continue
@@ -630,6 +643,9 @@ func decodeGrpData(buf []byte, channelKeys map[string]string) Payload {
 	hasKeys := len(channelKeys) > 0
 	if hasKeys && len(encryptedData) >= 10 {
 		for name, key := range channelKeys {
+			if !channelKeyFitsHash(key, buf[0]) {
+				continue
+			}
 			plain, err := decryptChannelBlock(encryptedData, mac, key)
 			if err != nil {
 				continue
