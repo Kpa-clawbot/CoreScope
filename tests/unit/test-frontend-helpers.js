@@ -651,6 +651,49 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     });
   }
 
+  test('buildDupNameMap treats Constructor as a node name (#2696)', () => {
+    const map = ex.buildDupNameMap([
+      { name: 'Constructor', public_key: 'key1' },
+      { name: 'CONSTRUCTOR', public_key: 'key2' },
+      { name: 'constructor', public_key: 'key1' },
+    ]);
+    assert.deepStrictEqual(Array.from(map.constructor), ['key1', 'key2']);
+    assert.ok(ex.dupNameBadge('Constructor', 'key1', map).includes('>(2)</span>'));
+  });
+
+  test('dupNameBadge bounds the preview but counts all distinct keys sharing a default name (#2696)', () => {
+    const size = 4096;
+    const nodes = Array.from({ length: size }, (_, i) => ({
+      name: i % 2 ? 'Default' : 'DEFAULT',
+      public_key: i.toString(16).padStart(8, '0') + 'a'.repeat(56),
+    }));
+    const map = ex.buildDupNameMap([...nodes, { ...nodes[0], name: 'default' }]);
+    assert.strictEqual(map.default.length, size);
+    // The current key may be inside or outside the preview window.
+    for (const node of [nodes[0], nodes[size - 1]]) {
+      const html = ex.dupNameBadge(node.name, node.public_key, map);
+      assert.ok(html.includes('>(' + size + ')</span>'), 'badge must show the full unique count');
+      const title = /title="([^"]+)"/.exec(html)[1];
+      assert.ok(title.length <= 200, 'tooltip grew to ' + title.length + ' characters');
+      const prefixes = title.match(/[a-f0-9]{8}/gi) || [];
+      assert.ok(prefixes.includes(nodes[1].public_key.slice(0, 8)), 'show another key');
+      assert.ok(!prefixes.includes(node.public_key.slice(0, 8)), 'exclude the current key');
+      assert.ok(title.includes((size - 1 - prefixes.length) + ' more'), 'count only omitted peers');
+    }
+  });
+
+  test('dupNameBadge reads a bounded number of keys per row (#2696)', () => {
+    let reads = 0;
+    const keys = new Proxy(Array.from({ length: 4096 }, (_, i) => String(i)), {
+      get(target, prop) {
+        if (/^\d+$/.test(String(prop))) reads++;
+        return target[prop];
+      },
+    });
+    ex.dupNameBadge('Default', '4095', { default: keys });
+    assert.ok(reads <= 32, 'one badge read ' + reads + ' keys');
+  });
+
   // --- advertHashSizeBadge: the path byte follows the transport codes ---
   if (ex.advertHashSizeBadge) {
     const badge = ex.advertHashSizeBadge;

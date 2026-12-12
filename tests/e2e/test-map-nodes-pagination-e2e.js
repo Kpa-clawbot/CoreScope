@@ -202,6 +202,45 @@ async function checkMapTeardown(browser, stage, revisit) {
   }
 }
 
+// #2696: the list shows a short preview, while Details links every other key.
+async function checkDuplicateNames(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const nodes = Array.from({ length: 64 }, (_, i) => ({
+    public_key: i.toString(16).padStart(8, '0') + 'b'.repeat(56),
+    name: i % 2 ? 'Default' : 'DEFAULT', role: 'repeater',
+    last_seen: new Date().toISOString(), advert_count: 1,
+  }));
+  const selected = nodes[0];
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/nodes') return route.fulfill({ json: {
+      nodes: [...nodes, selected], total: nodes.length, has_more: false, counts: { repeaters: nodes.length },
+    } });
+    if (path === '/api/nodes/' + selected.public_key) return route.fulfill({ json: { node: selected, recentAdverts: [] } });
+    return route.fulfill({ json: {} });
+  });
+  try {
+    await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nodesLeft[data-loaded="true"]');
+    const row = page.locator('#nodesBody tr[data-key="' + selected.public_key + '"]');
+    const badge = row.locator('.dup-name-badge');
+    assert(await badge.textContent() === '(' + nodes.length + ')', 'list badge must count distinct keys across name variants');
+    const title = await badge.getAttribute('title');
+    assert(title && !title.includes(selected.public_key.slice(0, 8)), 'preview must exclude the selected key');
+
+    await row.locator('strong').click();
+    await page.locator('#nodesRight .node-detail-btn').click();
+    const links = page.locator('#nodeFullBody .dup-also-known a');
+    await links.first().waitFor();
+    const hrefs = await links.evaluateAll(anchors => anchors.map(a => a.getAttribute('href')));
+    const expected = nodes.slice(1).map(n => '#/nodes/' + n.public_key);
+    assert(hrefs.sort().join() === expected.sort().join(), 'full detail must link every other key exactly once');
+    assert(title.length <= 200, 'list tooltip grew to ' + title.length + ' characters');
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const launchOpts = {
     headless: true,
@@ -322,6 +361,7 @@ async function checkMapTeardown(browser, stage, revisit) {
     await step('moving to longitude ' + lng + ' saves a canonical view that reloads visibly', () =>
       checkSavedMapView(browser, JSON.stringify(center), '#/map', center, lng));
   }
+  await step('#2696: shared names have short list previews and complete detail links', () => checkDuplicateNames(browser));
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
