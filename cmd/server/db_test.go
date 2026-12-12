@@ -1793,6 +1793,45 @@ func TestGetChannelsRegionFiltering(t *testing.T) {
 	}
 }
 
+// With a region, a channel counts messages, not receptions: one message heard
+// by three observers of that region, over two paths at one of them, is 1.
+func TestGetChannelsRegionCountsMessages(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	mustExecDB(t, db, `INSERT INTO observers (id, name, iata) VALUES ('o1', 'O1', 'BRU'), ('o2', 'O2', 'BRU'), ('o3', 'O3', 'BRU'), ('o4', 'O4', 'ANR')`)
+	mustExecDB(t, db, `INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash) VALUES
+		('AA', 'h1', '2026-01-15T10:00:00Z', 1, 5, '{"type":"CHAN","channel":"#public","text":"A: hi","sender":"A"}', '#public'),
+		('BB', 'h2', '2026-01-15T10:05:00Z', 1, 5, '{"type":"CHAN","channel":"#public","text":"B: yo","sender":"B"}', '#public'),
+		('CC', 'h3', '2026-01-15T10:06:00Z', 1, 5, '{"type":"GRP_TXT","channelHashHex":"A1","decryptionStatus":"no_key"}', 'enc_A1')`)
+	mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp) VALUES
+		(1, 1, '["aa"]', 1736935200), (1, 1, '["bb"]', 1736935201), (1, 2, '[]', 1736935202), (1, 3, '[]', 1736935203),
+		(2, 4, '[]', 1736935500),
+		(3, 1, '[]', 1736935560), (3, 2, '[]', 1736935561)`)
+
+	bru, err := db.GetChannels("BRU")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bru) != 1 || bru[0]["messageCount"] != 1 {
+		t.Fatalf("BRU channels = %v, want #public with messageCount 1 (one message, four receptions)", bru)
+	}
+	all, err := db.GetChannels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0]["messageCount"] != 2 {
+		t.Fatalf("all channels = %v, want #public with messageCount 2", all)
+	}
+	enc, err := db.GetEncryptedChannels("BRU")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(enc) != 1 || enc[0]["messageCount"] != 1 {
+		t.Fatalf("BRU encrypted = %v, want enc_A1 with messageCount 1 (one message, two receptions)", enc)
+	}
+}
+
 func TestNodeTelemetryFields(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
