@@ -274,6 +274,7 @@
     "process": "readonly",
     "pullReconnect": "readonly",
     "qrcode": "readonly",
+    "rawHexRouteType": "readonly",
     "registerPage": "readonly",
     "renderVersionCard": "readonly",
     "renderSkewBadge": "readonly",
