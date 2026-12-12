@@ -285,6 +285,11 @@ console.log('\n=== map.js: region-scope filter (#1862) ===');
     assert.strictEqual(m.filters.scopeState, 'observed');
   });
 
+  test('a saved scope filter this build no longer offers starts on All', () => {
+    const m = makeSandbox({ 'meshcore-map-scope-filter': 'no-flood' }).window.__meshcoreMapInternals;
+    assert.strictEqual(m.filters.scopeState, 'all');
+  });
+
   test('with nothing stored the region filter starts on All', () => {
     const m = makeSandbox().window.__meshcoreMapInternals;
     assert.strictEqual(m.filters.regionScope, '');

@@ -255,12 +255,12 @@
       label: 'No unscoped', cls: 'ns-decl-quiet', summary: 'not forwarding unscoped floods',
       title: 'Declares named regions but not \'*\' — does not forward plain unscoped floods. Exact, not an inference.'
     },
-    'no-flood': {
-      label: 'No flood', cls: 'ns-decl-unknown', summary: 'nothing flood-allowed',
-      title: 'Declares neither named regions nor \'*\' — an answered-but-empty list. Nothing is flood-allowed by this repeater, not even plain unscoped traffic.'
+    'empty': {
+      label: 'Empty answer', cls: 'ns-decl-unknown', summary: 'answered with an empty list',
+      title: 'Answered the declared-regions request with an empty list: neither named regions nor \'*\'. Firmware sends that only when every region and the wildcard deny flooding, but empty answers have come back from repeaters seen forwarding plenty of floods, so this shows what was received, not how the repeater is configured. The Status column on its row shows whether the traffic disagrees.'
     }
   };
-  var CONFIG_STATE_ORDER = ['no-scopes', 'no-unscoped', 'full', 'no-flood'];
+  var CONFIG_STATE_ORDER = ['no-scopes', 'no-unscoped', 'full', 'empty'];
 
   function configStateHtml(row) {
     var meta = CONFIG_STATES[row.configState];
@@ -272,7 +272,7 @@
   // tallied straight off d.repeaters[].configState, the same array the table
   // below renders, so they can never drift out of sync with the rows.
   function configStateSummaryHtml(repeaters) {
-    var counts = { full: 0, 'no-scopes': 0, 'no-unscoped': 0, 'no-flood': 0 };
+    var counts = { full: 0, 'no-scopes': 0, 'no-unscoped': 0, 'empty': 0 };
     repeaters.forEach(function (r) { counts[r.configState]++; });
     return '<div class="sa-summary">' +
       CONFIG_STATE_ORDER.map(function (state) {
@@ -703,7 +703,8 @@
     // builder (#1356/#1933).
     window.__meshcoreScopeAuditInternals = { mergedScopeChips: mergedScopeChips, emptyStateHtml: emptyStateHtml, sourcesLineHtml: sourcesLineHtml, unmatchedCaveat: unmatchedCaveat,
       buildHash: buildHash, apiPath: apiPath, introHtml: introHtml, normRegion: normRegion, declaredCellHtml: declaredCellHtml, transportScopeChips: transportScopeChips,
-      transportRowHtml: transportRowHtml, transportSummaryHtml: transportSummaryHtml, transportRegions: transportRegions, statusHtml: statusHtml };
+      transportRowHtml: transportRowHtml, transportSummaryHtml: transportSummaryHtml, transportRegions: transportRegions, statusHtml: statusHtml,
+      configStateHtml: configStateHtml, configStateSummaryHtml: configStateSummaryHtml };
   }
 
   registerPage('scope-audit', { init: init, destroy: destroy });

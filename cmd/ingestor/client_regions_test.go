@@ -128,7 +128,7 @@ func TestHandleClientRegionsRejectsWrongLengthTarget(t *testing.T) {
 }
 
 // TestHandleClientRegionsEmptyListIsValid proves an empty regions array is a
-// genuine, storable observation ("nothing flood-allowed"), not treated as a
+// genuine, storable observation ("Empty answer"), not treated as a
 // malformed/missing field.
 func TestHandleClientRegionsEmptyListIsValid(t *testing.T) {
 	s := newTestStore(t)
@@ -397,8 +397,8 @@ func TestDeclaredRegionsIdempotent(t *testing.T) {
 }
 
 // TestDeclaredRegionsEmptyListRoundTrips proves an empty regions_csv is a
-// valid, retrievable observation — "a repeater with nothing flood-allowed
-// genuinely declares nothing, and that gets a row." Nothing in the insert or
+// valid, retrievable observation: a repeater that answers with an empty
+// list gets a row. Nothing in the insert or
 // query path may special-case the empty string into a NULL or a dropped row;
 // this test would fail against a later "helpful" `if regionsCSV == "" {
 // return }` guard.

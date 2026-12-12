@@ -101,9 +101,9 @@ func enrichNodeDeclaredScope(node map[string]interface{}, answer declaredAnswer,
 // declaredCSV is the node's most recent declared-regions answer (the raw
 // regions_csv) and hasDeclared says whether such an answer exists at all —
 // the two cannot be collapsed into "declaredCSV != \"\"", because answering
-// with an empty list is itself a state (ScopeConfigNoFlood: nothing is
-// flood-allowed, not even unscoped traffic) and is different from never
-// having been asked.
+// with an empty list is itself a state (ScopeConfigEmpty: an answer that
+// named nothing, not even '*') and is different from never having been
+// asked.
 //
 // A declared answer always wins over transportedScopes. The answer is the
 // repeater's own word about its configuration; traffic is what we happened to

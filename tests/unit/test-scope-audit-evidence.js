@@ -62,6 +62,33 @@ function row(over) {
   }, over);
 }
 
+console.log('\n=== scope-audit.js: config states match the server ===');
+
+// The page indexes CONFIG_STATES by the server's configState, so a value the
+// page has no entry for throws and the table never renders. Read the values
+// from the Go constants rather than a copy, so a rename on one side fails here.
+const goStates = [...fs.readFileSync('cmd/server/scope_audit.go', 'utf8')
+  .matchAll(/^\s*ScopeConfig\w+\s*=\s*"([^"]+)"/gm)].map((m) => m[1]);
+
+test('the Go source declares the four audit config states', () => {
+  assert.deepStrictEqual(goStates.slice().sort(), ['empty', 'full', 'no-scopes', 'no-unscoped']);
+});
+
+test('every server config state renders a badge and a summary count', () => {
+  for (const state of goStates) {
+    const h = sa.configStateHtml(row({ configState: state }));
+    assert.ok(/class="ns-decl /.test(h), state + ': ' + h);
+  }
+  const summary = sa.configStateSummaryHtml(goStates.map((s) => row({ configState: s })));
+  assert.strictEqual((summary.match(/>1<\/span>/g) || []).length, 4, summary);
+});
+
+test('an empty answer reads as "Empty answer", not as a configuration', () => {
+  const h = sa.configStateHtml(row({ configState: 'empty' }));
+  assert.ok(/>Empty answer</.test(h), h);
+  assert.ok(!/nothing is flood-allowed by this repeater/i.test(h), h);
+});
+
 console.log('\n=== scope-audit.js: no-evidence state ===');
 
 test('a noEvidence region renders neither observed nor unobserved', () => {

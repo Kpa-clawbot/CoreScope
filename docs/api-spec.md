@@ -391,7 +391,7 @@ Paginated node list with filtering.
       "hash_sizes_seen": [number] | undefined, // present only if >1 unique size seen
       "last_heard":    string (ISO) | undefined, // from in-memory packets or path relay
       "default_scope": string | null | undefined, // Most recently observed transport scope for this node. null = never observed transport-scoped, "" = observed scoped but no configured region matched, "#name" = matched region. Only present when ingestor has applied the nodes_default_scope_v1 migration.
-      "scope_config_state": string | undefined, // Repeater/room only. How this node's region config reads: "full" | "no-unscoped" | "no-scopes" | "no-flood" from its own declared-regions answer, "observed" when it never answered but has been seen forwarding scoped traffic, "none" when it never answered and nothing scoped was observed. Absent for other roles and when the declared-regions lookup failed.
+      "scope_config_state": string | undefined, // Repeater/room only. How this node's region config reads: "full" | "no-unscoped" | "no-scopes" | "empty" from its own declared-regions answer, "observed" when it never answered but has been seen forwarding scoped traffic, "none" when it never answered and nothing scoped was observed. Absent for other roles and when the declared-regions lookup failed.
       "declared_regions": [string] | undefined, // Repeater/room only. Named regions from this node's newest declared-regions answer, spelled like GET /api/scope-audit `declaredRegions` (leading "#" stripped, "*" excluded). [] = answered with no named region. Absent = never answered, other roles, no declared-regions source, or the declared-regions lookup failed.
       "declared_regions_truncated": true | undefined // Repeater/room only. Present, and true, only when the answer behind declared_regions was flagged as truncated: the list is partial. Same flag as GET /api/scope-audit `truncated`.
     }
@@ -2736,7 +2736,7 @@ not being the same as "declared nothing"), which apply here identically.
       "role":             string,      // "" if unknown
       "declaredRegions":  [string],    // '*' excluded — see declaredWildcard
       "declaredWildcard": boolean,     // '*' present in the raw declared list
-      "configState":      string,      // "full" | "no-scopes" | "no-unscoped" | "no-flood" — see note below
+      "configState":      string,      // "full" | "no-scopes" | "no-unscoped" | "empty" — see note below
       "declaredAt":       string (ISO),// age of the DECLARED answer, not bounded by window
       "truncated":        boolean,     // declared list may have had entries silently dropped
 
@@ -2862,12 +2862,15 @@ or, for an unknown `mode`:
   - `"no-unscoped"` — named regions declared, `'*'` absent: this repeater does **not**
     forward plain unscoped floods. This reading is exact — `'*'` absent from the export
     always means the wildcard denies flooding.
-  - `"no-flood"` — neither named regions nor `'*'`: the repeater answered, but nothing at
-    all is flood-allowed, not even plain unscoped traffic. The "no unscoped forwarding"
-    half of this is exact for the same reason as `"no-unscoped"`; the "no named regions"
-    half carries the same caveat as `"no-scopes"` below.
+  - `"empty"` — neither named regions nor `'*'`: the repeater answered with an empty list.
+    Firmware sends that only when every region and the wildcard deny flooding, but such
+    answers have come back from repeaters observed forwarding hundreds of unscoped and
+    scoped floods, so the value names what was received and a client MUST NOT present it
+    as "nothing is flood-allowed". `wildcardContradiction` and `undeclaredObserved` on the
+    same row say whether the traffic disagrees. Before this value existed the same case
+    was sent as `"no-flood"`.
 
-  **Caveat on `"no-scopes"` and `"no-flood"`:** the firmware exports the FLOOD-*allowed*
+  **Caveat on `"no-scopes"`:** the firmware exports the FLOOD-*allowed*
   set (`region_map.exportNamesTo(..., REGION_DENY_FLOOD)` in
   `examples/simple_repeater/MyMesh.cpp`), not "every region this repeater has configured".
   A repeater with regions defined but every one of them marked deny-flood exports exactly

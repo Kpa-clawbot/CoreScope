@@ -105,13 +105,21 @@
       title: 'Declares named regions but not \'*\': does not forward plain unscoped floods. Exact, not an inference.' },
     { key: 'no-scopes', label: 'No scopes',
       title: 'Declares only \'*\', no named regions: no region is flood-allowed. Almost always means no scopes are configured, but a repeater whose regions are all set to deny flooding looks identical.' },
-    { key: 'no-flood', label: 'No flood',
-      title: 'Declares neither named regions nor \'*\': an answered-but-empty list. Nothing is flood-allowed by this repeater, not even plain unscoped traffic.' },
+    { key: 'empty', label: 'Empty answer',
+      title: 'Answered the declared-regions request with an empty list: neither named regions nor \'*\'. Firmware sends that only when every region and the wildcard deny flooding, but empty answers have come back from repeaters seen forwarding plenty of floods, so this shows what was received, not how the repeater is configured.' },
     { key: 'none', label: 'No data',
       title: 'Never answered a declared-regions request and nothing scoped has been observed through it. That is missing information, not a finding: a repeater with no region config and one nobody sends scoped traffic past look the same from here.' },
   ];
   var SCOPE_STATE_KEYS = {};
   SCOPE_STATES.forEach(function (s) { SCOPE_STATE_KEYS[s.key] = true; });
+
+  // normalizeScopeSelection turns a saved filter this build no longer offers
+  // into 'all'. 'no-flood' was renamed 'empty', and a stale value would hide
+  // every repeater behind a button that is not drawn.
+  function normalizeScopeSelection(selection) {
+    return Object.prototype.hasOwnProperty.call(SCOPE_STATE_KEYS, selection) ? selection : 'all';
+  }
+  filters.scopeState = normalizeScopeSelection(filters.scopeState);
 
   // scopeFilterAccepts answers whether a node survives the scope filter.
   // A node with no scope_config_state is unclassified, never 'none': the
@@ -2750,6 +2758,7 @@
       // #2001: the three pure pieces of the scope-state layer, so the filter
       // rule and the tint can be asserted without a browser.
       scopeFilterAccepts: scopeFilterAccepts,
+      normalizeScopeSelection: normalizeScopeSelection,
       scopeTint: scopeTint,
       scopeTintEnabled: scopeTintEnabled,
       scopeStateLabel: scopeStateLabel,
