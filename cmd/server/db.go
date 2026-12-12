@@ -1315,13 +1315,19 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 	return nodes, total, counts, nil
 }
 
-// SearchNodes searches nodes by name or pubkey prefix.
-func (db *DB) SearchNodes(query string, limit int) ([]map[string]interface{}, error) {
+// SearchNodes searches nodes by name or pubkey prefix. With exact, only nodes
+// whose name equals query (ASCII case-insensitive) match, so a name shared by
+// many newer nodes with longer names is still found.
+func (db *DB) SearchNodes(query string, limit int, exact bool) ([]map[string]interface{}, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE name LIKE ? OR public_key LIKE ? ORDER BY last_seen DESC LIMIT ?", db.nodeSelectCols()),
-		"%"+query+"%", query+"%", limit)
+	where, args := "name LIKE ? OR public_key LIKE ?", []interface{}{"%" + query + "%", query + "%"}
+	if exact {
+		where, args = "name = ? COLLATE NOCASE", []interface{}{query}
+	}
+	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE %s ORDER BY last_seen DESC LIMIT ?", db.nodeSelectCols(), where),
+		append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1964,7 +1970,7 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 			args = append(append(make([]interface{}, 0, len(regionCodes)*2), args...), args...)
 			if db.isV3 {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(*) AS msg_count,
+						COUNT(DISTINCT t.id) AS msg_count,
 						MAX(t.first_seen) AS last_activity,
 						(SELECT t2.decoded_json FROM transmissions t2
 						 JOIN observations o2 ON o2.transmission_id = t2.id
@@ -1983,7 +1989,7 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 					ORDER BY last_activity DESC`, regionPlaceholder, regionPlaceholder)
 			} else {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(*) AS msg_count,
+						COUNT(DISTINCT t.id) AS msg_count,
 						MAX(t.first_seen) AS last_activity,
 						(SELECT t2.decoded_json FROM transmissions t2
 						 JOIN observations o2 ON o2.transmission_id = t2.id
@@ -2112,7 +2118,7 @@ func (db *DB) GetEncryptedChannels(region ...string) ([]map[string]interface{}, 
 			regionPlaceholder := strings.Join(placeholders, ",")
 			if db.isV3 {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(*) AS msg_count,
+						COUNT(DISTINCT t.id) AS msg_count,
 						MAX(t.first_seen) AS last_activity
 					FROM transmissions t
 					JOIN observations o ON o.transmission_id = t.id
@@ -2124,7 +2130,7 @@ func (db *DB) GetEncryptedChannels(region ...string) ([]map[string]interface{}, 
 					ORDER BY last_activity DESC`, regionPlaceholder)
 			} else {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(*) AS msg_count,
+						COUNT(DISTINCT t.id) AS msg_count,
 						MAX(t.first_seen) AS last_activity
 					FROM transmissions t
 					JOIN observations o ON o.transmission_id = t.id
