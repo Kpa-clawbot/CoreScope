@@ -479,6 +479,9 @@ type Observer struct {
 	ClockSkewSeconds  *int64  `json:"clock_skew_seconds"`
 	ClockSkewCount24h int     `json:"clock_skew_count_24h"`
 	ClockLastNaiveAt  *string `json:"clock_last_naive_at"`
+	// ClockNaiveSince is the first event of the current run; the count
+	// covers the run, not a rolling 24 h. Nil when the run predates it.
+	ClockNaiveSince *string `json:"clock_naive_since"`
 	// Issue #1290: firmware 1.16 `repeat: on|off` flag persisted by the
 	// ingestor. true = relay-capable, false = listener-only, nil =
 	// unknown (legacy observer that never sent the field — drives the
@@ -1556,9 +1559,13 @@ func (db *DB) GetObservers() ([]Observer, error) {
 	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); hasCol {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
+	naiveSinceClause := "NULL"
+	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "clock_naive_since"); hasCol {
+		naiveSinceClause = "clock_naive_since"
+	}
 	rows, err := db.conn.Query(`SELECT id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
-		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
+		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at, ` + naiveSinceClause + `,
 		` + canRelayClause + `, ` + canRelaySeenClause + `
 		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
 	if err != nil {
@@ -1575,7 +1582,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		var canRelay, canRelaySeen int
 		if err := rows.Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
-			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen); err != nil {
+			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &o.ClockNaiveSince, &canRelay, &canRelaySeen); err != nil {
 			continue
 		}
 		if canRelaySeen != 0 {
@@ -1674,14 +1681,18 @@ func (db *DB) GetObserverByID(id string) (*Observer, error) {
 	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); hasCol {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
+	naiveSinceClause := "NULL"
+	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "clock_naive_since"); hasCol {
+		naiveSinceClause = "clock_naive_since"
+	}
 	err := db.conn.QueryRow(`SELECT id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
-		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
+		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at, `+naiveSinceClause+`,
 		`+canRelayClause+`, `+canRelaySeenClause+`
 		FROM observers WHERE id = ?`, id).
 		Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
-			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen)
+			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &o.ClockNaiveSince, &canRelay, &canRelaySeen)
 	if err != nil {
 		return nil, err
 	}

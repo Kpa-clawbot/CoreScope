@@ -21,9 +21,10 @@ window.ObserversNaiveChip = {
     }
     var dir = sec < 0 ? 'behind' : 'ahead of';
     var count = Number(o.clock_skew_count_24h || 0);
+    var since = o.clock_naive_since ? new Date(o.clock_naive_since).toLocaleString() : '';
     var tip = 'Observer\u2019s local clock is ' + magnitude + ' ' + dir
       + ' UTC — per-packet timing for this observer is being clamped to ingest time'
-      + (count > 0 ? ' (' + count + ' events in last 24h)' : '')
+      + (count > 0 ? ' (' + count + ' event' + (count === 1 ? '' : 's') + (since ? ' since ' + since : '') + ')' : '')
       + '. Fix: set the host clock to UTC, or emit Z-suffixed/offset-aware timestamps.';
     return '<span class="obs-clock-naive-chip" title="' + tip.replace(/"/g, '&quot;')
       + '" aria-label="' + tip.replace(/"/g, '&quot;')

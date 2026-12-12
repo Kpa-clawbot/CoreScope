@@ -97,6 +97,19 @@ console.log('\n=== Issue #1478 — Observers list ⚠️ chip ===');
     assert.strictEqual(html || '', '');
   });
 
+  test('chip count is since the run start, never "in last 24h"', () => {
+    const since = '2026-12-01T10:00:00Z';
+    const html = ctx.window.ObserversNaiveChip.render({
+      id: 'x', clock_naive: true, clock_skew_seconds: -28800, clock_skew_count_24h: 17, clock_naive_since: since,
+    });
+    assert.ok(html.includes('17 events since ' + new Date(since).toLocaleString()), html);
+    assert.ok(!/24 ?h/.test(html.replace('host clock', '')), html);
+    const unknown = ctx.window.ObserversNaiveChip.render({
+      id: 'x', clock_naive: true, clock_skew_seconds: -28800, clock_skew_count_24h: 1,
+    });
+    assert.ok(unknown.includes('(1 event)'), unknown);
+  });
+
   test('chip tooltip mentions skew magnitude', () => {
     const html = ctx.window.ObserversNaiveChip.render({
       id: 'x', clock_naive: true, clock_skew_seconds: -28800,
@@ -137,6 +150,16 @@ console.log('\n=== Issue #1478 — Observer detail banner ===');
   test('renders nothing when clock_naive=false', () => {
     const html = ctx.window.ObserverDetailNaiveBanner.render({ id: 'y', clock_naive: false });
     assert.strictEqual(html || '', '');
+  });
+
+  test('banner count is since the run start, never "in 24 h"', () => {
+    const since = '2026-12-01T10:00:00Z';
+    const html = ctx.window.ObserverDetailNaiveBanner.render({
+      id: 'x', clock_naive: true, clock_skew_seconds: -28800, clock_skew_count_24h: 17,
+      clock_last_naive_at: new Date().toISOString(), clock_naive_since: since,
+    });
+    assert.ok(html.includes('(17 occurrences since ' + new Date(since).toLocaleString() + ')'), html);
+    assert.ok(!html.includes('in 24 h'), html);
   });
 })();
 

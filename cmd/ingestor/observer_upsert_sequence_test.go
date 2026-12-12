@@ -313,3 +313,47 @@ func dumpQueryCols(t *testing.T, db *sql.DB, query string) []string {
 	}
 	return out
 }
+
+// clock_naive_since is the first event of the current run; the count runs
+// on until 24 h pass without an event, then both restart.
+func TestRecordNaiveSkewTracksRunStart(t *testing.T) {
+	s := newTestStore(t)
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	read := func(id string) (string, int) {
+		var since string
+		var count int
+		if err := s.db.QueryRow(`SELECT clock_naive_since, clock_skew_count_24h FROM observers WHERE id = ?`, id).Scan(&since, &count); err != nil {
+			t.Fatal(err)
+		}
+		return since, count
+	}
+	// An unknown observer: the INSERT path starts the run.
+	for i := 0; i < 3*24; i++ {
+		if err := s.RecordNaiveSkew("obs-run", -3600, start.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if since, count := read("obs-run"); since != start.Format(time.RFC3339) || count != 72 {
+		t.Fatalf("after 72 hourly events: since %s count %d, want %s and 72", since, count, start.Format(time.RFC3339))
+	}
+	restart := start.Add(100 * time.Hour)
+	if err := s.RecordNaiveSkew("obs-run", -3600, restart); err != nil {
+		t.Fatal(err)
+	}
+	if since, count := read("obs-run"); since != restart.Format(time.RFC3339) || count != 1 {
+		t.Fatalf("after a gap over 24 h: since %s count %d, want %s and 1", since, count, restart.Format(time.RFC3339))
+	}
+	// An observer that already has a row: the UPDATE path starts it too.
+	if err := s.UpsertObserverAt("obs-known", "K", "sjc", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordNaiveSkew("obs-known", 7200, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordNaiveSkew("obs-known", 7200, start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if since, count := read("obs-known"); since != start.Format(time.RFC3339) || count != 2 {
+		t.Fatalf("known observer: since %s count %d, want %s and 2", since, count, start.Format(time.RFC3339))
+	}
+}

@@ -1021,6 +1021,7 @@ type ObserverResp struct {
 	ClockSkewSeconds  interface{} `json:"clock_skew_seconds"`
 	ClockSkewCount24h int         `json:"clock_skew_count_24h"`
 	ClockLastNaiveAt  interface{} `json:"clock_last_naive_at"`
+	ClockNaiveSince   interface{} `json:"clock_naive_since"`
 	// Issue #1290: firmware 1.16 `repeat` flag — true=repeater,
 	// false=listener-only, nil=unknown (legacy observer never sent the
 	// field). UI tri-state badge renders nothing when nil so legacy
