@@ -518,8 +518,7 @@
   }
 
   // Hash size badge of one advert. pathHashSize (app.js) reads the path byte
-  // after the transport codes on a transport route; reading byte 1 there gave
-  // the first transport code byte.
+  // after the transport codes on a transport route.
   function advertHashSizeBadge(rawHex) {
     const hs = pathHashSize(rawHex);
     if (!hs) return '';

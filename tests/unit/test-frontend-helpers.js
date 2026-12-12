@@ -631,9 +631,14 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
       assert.ok(badge('11' + '42' + 'aaaabbbb' + '00').includes('>2B<'));
     });
     test('advertHashSizeBadge skips the transport codes on a transport route', () => {
-      // Header 0x10 = ADVERT on TRANSPORT_FLOOD; codes c0ff 0000 (byte 1 = 0xC0
-      // would read as 4-byte hashes); path byte 0x81 = one 3-byte hop.
-      assert.ok(badge('10' + 'c0ff0000' + '81' + 'aabbcc' + '00').includes('>3B<'));
+      // Header 0x10 = ADVERT on TRANSPORT_FLOOD; codes c1ff 0000 (byte 1 = 0xC1
+      // read as a path byte gave 4-byte hashes, "4B"); path byte 0x81 = one
+      // 3-byte hop.
+      assert.ok(badge('10' + 'c1ff0000' + '81' + 'aabbcc' + '00').includes('>3B<'));
+    });
+    test('advertHashSizeBadge: a zero-hop flood advert carries its size, a direct zero-hop none', () => {
+      assert.ok(badge('11' + '40' + '00').includes('>2B<'));
+      assert.strictEqual(badge('12' + '00' + '00'), '');
     });
     test('advertHashSizeBadge is empty without raw_hex', () => {
       assert.strictEqual(badge(null), '');
