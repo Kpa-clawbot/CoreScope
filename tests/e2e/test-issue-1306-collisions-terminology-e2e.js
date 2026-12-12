@@ -14,7 +14,7 @@
  *     table with at least 2 node links (`#/nodes/<pubkey>`).
  *  3. The Collisions (Hash Issues) tab body contains the reverse
  *     cross-reference link back to `#/analytics?tab=prefix-tool`
- *     framed around "actually observed" / packet traffic wording.
+ *     and says it compares node keys, not packet paths.
  *  4. #1914: shared Hash Issues links restore the selected byte size and
  *     its server data; selection survives navigation and refreshes.
  *  5. #1710: Prefix Tool results describe only loaded repeaters, including
@@ -99,11 +99,11 @@ async function assertHashView(page, bytes, collisionData) {
   const riskTitle = await page.locator('#collisionRiskTitle').textContent();
   assert(riskTitle.includes(bytes + '-Byte Collision Risk'), 'Risk title does not match selected byte size');
   const usingCard = page.locator('#hashMatrix .analytics-stat-card').nth(1);
-  assert((await usingCard.textContent()).includes('Using ' + bytes + '-byte ID'), 'Matrix uses the wrong byte-size data');
+  assert((await usingCard.textContent()).includes('Repeaters on ' + bytes + '-byte ID'), 'Matrix uses the wrong byte-size data');
   const expected = collisionData.by_size[String(bytes)];
   assert(!!expected, 'Fixture must include ' + bytes + '-byte collision data');
   const usingCount = Number((await usingCard.locator('.analytics-stat-value').textContent()).replace(/,/g, ''));
-  assert(usingCount === (expected.stats.using_this_size || 0), 'Matrix count differs from the selected server data');
+  assert(usingCount === (expected.stats.nodes_for_byte || 0), 'Matrix count differs from the selected server data');
   assert(await page.locator('#hashMatrix .hash-matrix-table').count() === (bytes === 3 ? 0 : 1), 'Expected a grid only for 1-byte and 2-byte views');
   const prefixes = await page.locator('#collisionList tbody tr > td:first-child').allTextContents();
   assert(JSON.stringify(prefixes) === JSON.stringify((expected.collisions || []).map(c => c.prefix)), 'Collision risk rows differ from the selected server data');
@@ -233,12 +233,12 @@ async function assertHashView(page, bytes, collisionData) {
 
   await step('Collisions tab includes reverse cross-reference to Prefix Tool', async () => {
     await openCollisions(page);
-    // Look for a link back to the prefix-tool tab with "actually observed" framing nearby
+    // Look for a link back to the prefix-tool tab and the "compares node keys" framing
     const bodyText = (await page.locator('#hashIssuesToc, .analytics-card').first().locator('xpath=ancestor-or-self::*').last().textContent()) || '';
     const fullText = await page.evaluate(() => document.body.innerText);
     const lower = fullText.toLowerCase();
-    const hasObservedFraming = lower.includes('actually observed') || lower.includes('observed in actual packet') || lower.includes('observed in packet traffic');
-    assert(hasObservedFraming, 'Collisions tab missing "actually observed" framing line');
+    const hasKeyFraming = lower.includes('compares node keys');
+    assert(hasKeyFraming, 'Collisions tab missing "compares node keys" framing line');
     const xref = await page.locator('a[href="#/analytics?tab=prefix-tool"]').count();
     assert(xref >= 1, 'Collisions tab missing cross-reference link to #/analytics?tab=prefix-tool');
   });

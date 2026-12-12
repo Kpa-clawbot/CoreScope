@@ -64,46 +64,61 @@ function fakeEl() {
 
 console.log('\n=== Hash Stats: adopter table sorting ===');
 {
+  // Four rows chosen so every column gives a different order.
   const nodes = [
-    { name: 'bravo', pubkey: 'b1', role: 'room', hashSize: 2, packets: 9, lastSeen: '2026-12-01T09:00:00Z' },
-    { name: 'Alpha', pubkey: 'a1', role: 'repeater', hashSize: 3, packets: 10, lastSeen: '2026-12-01T10:00:00+02:00' },
-    { name: 'charlie', pubkey: 'c1', role: 'companion', hashSize: 2, packets: 100, lastSeen: '2026-11-30T23:00:00Z' },
+    { name: 'bravo', pubkey: 'b1', role: 'sensor', hashSize: 2, packets: 9, lastSeen: '2026-12-01T09:00:00Z' },
+    // 10:00+02:00 is 08:00Z: by time before bravo, by text after delta.
+    { name: 'Alpha', pubkey: 'a1', role: 'room', hashSize: 3, packets: 10, lastSeen: '2026-12-01T10:00:00+02:00' },
+    { name: 'charlie', pubkey: 'c1', role: 'repeater', hashSize: 3, packets: 100, lastSeen: '2026-11-30T23:00:00Z' },
+    { name: 'delta', pubkey: 'd1', role: 'companion', hashSize: 2, packets: 1000, lastSeen: '2026-12-01T09:30:00Z' },
   ];
   const caps = [
-    { pubkey: 'b1', status: 'unknown' },
-    { pubkey: 'a1', status: 'suspected' },
-    { pubkey: 'c1', status: 'confirmed' },
+    { pubkey: 'b1', status: 'confirmed' },
+    { pubkey: 'a1', status: 'unknown' },
+    { pubkey: 'c1', status: 'unknown' },
+    { pubkey: 'd1', status: 'suspected' },
   ];
 
-  // Render, then drive the real click handler with a header click.
-  function orderAfterClicks(cols) {
+  // Render, then drive the real click handler with header and filter clicks.
+  function orderAfterClicks(clicks) {
     elements.mbAdoptersSection = fakeEl();
     elements.mbAdoptersTableWrap = { innerHTML: '' };
     W._analyticsRenderMultiByteAdopters(nodes, caps);
     const click = elements.mbAdoptersSection.listeners.click;
     assert.ok(click, 'click handler registered on the adopter section');
-    for (const col of cols) {
-      const th = { dataset: { sort: col } };
-      click({ target: { closest: sel => (sel === '[data-sort]' ? th : null) } });
+    for (const c of clicks) {
+      if (c.startsWith('filter:')) {
+        const btn = { dataset: { mbFilter: c.slice(7) } };
+        click({ target: { closest: sel => (sel === '[data-mb-filter]' ? btn : null) } });
+      } else {
+        const th = { dataset: { sort: c } };
+        click({ target: { closest: sel => (sel === '[data-sort]' ? th : null) } });
+      }
     }
     return [...elements.mbAdoptersTableWrap.innerHTML.matchAll(/<strong>([^<]+)<\/strong>/g)].map(m => m[1]);
   }
 
+  const orders = {};
   test('Node sorts by name, case-insensitive', () =>
-    assert.deepStrictEqual(orderAfterClicks(['name']), ['Alpha', 'bravo', 'charlie']));
+    assert.deepStrictEqual(orders.name = orderAfterClicks(['name']), ['Alpha', 'bravo', 'charlie', 'delta']));
   test('Role sorts by role', () =>
-    assert.deepStrictEqual(orderAfterClicks(['role']), ['charlie', 'Alpha', 'bravo']));
+    assert.deepStrictEqual(orders.role = orderAfterClicks(['role']), ['delta', 'charlie', 'Alpha', 'bravo']));
   test('Status sorts confirmed, suspected, unknown', () =>
-    assert.deepStrictEqual(orderAfterClicks(['status']), ['charlie', 'Alpha', 'bravo']));
-  test('Hash Size sorts by hash size', () =>
-    assert.deepStrictEqual(orderAfterClicks(['hashSize', 'hashSize']), ['Alpha', 'bravo', 'charlie']));
-  test('Adverts sorts numerically (9 < 10 < 100)', () =>
-    assert.deepStrictEqual(orderAfterClicks(['packets']), ['bravo', 'Alpha', 'charlie']));
+    assert.deepStrictEqual(orders.status = orderAfterClicks(['status']).slice(0, 2), ['bravo', 'delta']));
+  test('Hash Size sorts by hash size, largest first on the second click', () =>
+    assert.deepStrictEqual(orders.hashSize = orderAfterClicks(['hashSize', 'hashSize']).slice(0, 2).sort(), ['Alpha', 'charlie']));
+  test('Adverts sorts numerically (9 < 10 < 100 < 1000)', () =>
+    assert.deepStrictEqual(orders.packets = orderAfterClicks(['packets']), ['bravo', 'Alpha', 'charlie', 'delta']));
   test('Last Seen sorts by time, not by text', () =>
-    // 10:00+02:00 is 08:00Z, before bravo's 09:00Z.
-    assert.deepStrictEqual(orderAfterClicks(['lastSeen']), ['charlie', 'Alpha', 'bravo']));
+    assert.deepStrictEqual(orders.lastSeen = orderAfterClicks(['lastSeen']), ['charlie', 'Alpha', 'bravo', 'delta']));
   test('second click on the same column reverses it', () =>
-    assert.deepStrictEqual(orderAfterClicks(['packets', 'packets']), ['charlie', 'Alpha', 'bravo']));
+    assert.deepStrictEqual(orderAfterClicks(['packets', 'packets']), ['delta', 'charlie', 'Alpha', 'bravo']));
+  test('the full orders of Node, Role, Adverts and Last Seen all differ', () => {
+    const keys = ['name', 'role', 'packets', 'lastSeen'].map(k => JSON.stringify(orders[k]));
+    assert.strictEqual(new Set(keys).size, 4);
+  });
+  test('changing the status filter keeps the sort', () =>
+    assert.deepStrictEqual(orderAfterClicks(['name', 'name', 'filter:unknown']), ['charlie', 'Alpha']));
 }
 
 console.log('\n=== Hash Issues: cards agree with the server stats ===');

@@ -8923,7 +8923,7 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 	// packet store for the longer packet window. It still advertised a
 	// multi-byte hash, so it is confirmed like any other adopter.
 	for pk, hs := range adopterHashSizes {
-		if _, ok := nodeByPK[pk]; ok || hs < 2 {
+		if _, ok := nodeByPK[pk]; ok {
 			continue
 		}
 		result = append(result, MultiByteCapEntry{
@@ -8941,7 +8941,12 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		if oi != oj {
 			return oi < oj
 		}
-		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+		ni, nj := strings.ToLower(result[i].Name), strings.ToLower(result[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		// Adopters without a nodes row have no name: keep their order fixed.
+		return result[i].PublicKey < result[j].PublicKey
 	})
 
 	return result
