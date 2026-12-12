@@ -1244,8 +1244,9 @@ type AnalyticsConfig struct {
 	// refresh. Off by default (always recompute on the interval).
 	PauseWhenIdle bool `json:"pauseWhenIdle,omitempty"`
 	// LoRaPreset is the assumed PHY preset used by the relay-airtime-share
-	// metric to compute true Time-on-Air (issue #1768). Defaults to the
-	// EU MeshCore deployment: 869.6 MHz / BW 62.5 kHz / SF 8 / CR 4/5.
+	// metric to compute true Time-on-Air (issue #1768). Unset fields come
+	// from the radio setting most active observers report, else from
+	// 869.6 MHz / BW 62.5 kHz / SF 8 / CR 4/5 (resolveLoRaPreset).
 	// freq is informational only and surfaces in the analytics caption.
 	LoRaPreset *LoRaPresetConfig `json:"loraPreset,omitempty"`
 }

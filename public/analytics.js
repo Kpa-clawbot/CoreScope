@@ -3311,6 +3311,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     window._analyticsChannelTbodyHtml = channelTbodyHtml;
     window._analyticsChannelTheadHtml = channelTheadHtml;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
+    window._analyticsRfDetailTimeRange = rfDetailTimeRange;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsHashStatCardsHtml = hashStatCardsHtml;
@@ -4619,9 +4620,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
       });
 
       // Compute shared time range across all charts
-      const allTimestamps = metrics.map(m => new Date(m.timestamp).getTime());
-      const minT = Math.min(...allTimestamps);
-      const maxT = Math.max(...allTimestamps);
+      const { minT, maxT } = rfDetailTimeRange(metrics, reboots);
 
       // Render noise floor chart
       const nfEl = document.getElementById('rfDetailNFChart');
@@ -4657,6 +4656,15 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     } catch (e) {
       container.innerHTML = `<div class="text-muted" style="padding:10px">Failed to load detail: ${esc(e.message)}</div>`;
     }
+  }
+
+  // Shared time axis of the detail charts: the metric timestamps and the
+  // reboots. At 1h a metric timestamp is the hour label while a reboot is
+  // the raw sample time, so a reboot in the newest hour lies past the last
+  // label; the axis is extended to it so its marker is drawn.
+  function rfDetailTimeRange(metrics, reboots) {
+    const ts = metrics.map(m => new Date(m.timestamp).getTime()).concat(reboots || []);
+    return { minT: Math.min(...ts), maxT: Math.max(...ts) };
   }
 
   // Shared helper: render reboot markers as vertical hairlines

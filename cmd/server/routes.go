@@ -3614,7 +3614,7 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	if window == "" {
 		window = "24h"
 	}
-	region := r.URL.Query().Get("region")
+	regions := normalizeRegionCodes(r.URL.Query().Get("region"))
 
 	// Parse window duration
 	dur, err := parseWindowDuration(window)
@@ -3634,12 +3634,15 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 		summary = []MetricsSummaryRow{}
 	}
 
-	// Filter by region if specified
-	if region != "" {
+	// Filter by region if specified: one code or a comma list, as elsewhere.
+	if regions != nil {
 		filtered := make([]MetricsSummaryRow, 0)
 		for _, row := range summary {
-			if strings.EqualFold(row.IATA, region) {
-				filtered = append(filtered, row)
+			for _, code := range regions {
+				if strings.EqualFold(row.IATA, code) {
+					filtered = append(filtered, row)
+					break
+				}
 			}
 		}
 		summary = filtered

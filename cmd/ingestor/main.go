@@ -1583,8 +1583,11 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 			hasData = true
 		}
 	}
+	// 0 is the firmware's noise floor before its first calibration
+	// (RadioLibWrappers.cpp sets _noise_floor = 0 on begin and reset), not a
+	// reading: stored as no value.
 	if v := nestedOrTopLevel(stats, msg, "noise_floor"); v != nil {
-		if f, ok := toFloat64(v); ok {
+		if f, ok := toFloat64(v); ok && f != 0 {
 			meta.NoiseFloor = &f
 			hasData = true
 		}

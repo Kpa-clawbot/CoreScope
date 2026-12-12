@@ -1563,7 +1563,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
 	rows, err := db.conn.Query(`SELECT id, name, iata, last_seen, first_seen, packet_count,
-		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
+		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
 		` + canRelayClause + `, ` + canRelaySeenClause + `
 		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
@@ -1681,7 +1681,7 @@ func (db *DB) GetObserverByID(id string) (*Observer, error) {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
 	err := db.conn.QueryRow(`SELECT id, name, iata, last_seen, first_seen, packet_count,
-		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
+		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
 		`+canRelayClause+`, `+canRelaySeenClause+`
 		FROM observers WHERE id = ?`, id).
@@ -2936,44 +2936,30 @@ type rawMetricsSample struct {
 // GetObserverMetrics returns time-series metrics with server-side delta computation.
 // resolution: "5m" (raw), "1h", "1d"
 // sampleIntervalSec: expected interval between samples (default 300)
+//
+// Every resolution reads the raw samples: reboots are found between raw
+// samples, so two reboots in one hour stay two, and a 1h or 1d point is the
+// rate over the time its samples actually cover, so the hour in progress is
+// not divided by a full hour.
 func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sampleIntervalSec int) ([]MetricsSample, []string, error) {
 	if sampleIntervalSec <= 0 {
 		sampleIntervalSec = 300
 	}
 
-	// Build query based on resolution
-	var query string
-	args := []interface{}{observerID}
-
-	// Determine the effective bucket size for gap threshold scaling.
-	// For raw data (5m), use sampleIntervalSec. For aggregated resolutions,
-	// use the bucket duration so consecutive buckets aren't treated as gaps.
-	bucketSizeSec := sampleIntervalSec
+	var bucket time.Duration
 	switch resolution {
 	case "1h":
-		bucketSizeSec = 3600
-		// Use LAST value per bucket (latest timestamp) instead of MAX to preserve
-		// reboot semantics: if a device reboots mid-bucket, the last sample is the
-		// post-reboot baseline, not the pre-reboot high-water mark.
-		query = `SELECT ts, noise_floor, tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv FROM (
-			SELECT
-				strftime('%Y-%m-%dT%H:00:00Z', timestamp) as ts,
-				noise_floor, tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv,
-				ROW_NUMBER() OVER (PARTITION BY observer_id, strftime('%Y-%m-%dT%H:00:00Z', timestamp) ORDER BY timestamp DESC) as rn
-			FROM observer_metrics WHERE observer_id = ?`
+		bucket = time.Hour
 	case "1d":
-		bucketSizeSec = 86400
-		query = `SELECT ts, noise_floor, tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv FROM (
-			SELECT
-				strftime('%Y-%m-%dT00:00:00Z', timestamp) as ts,
-				noise_floor, tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv,
-				ROW_NUMBER() OVER (PARTITION BY observer_id, strftime('%Y-%m-%dT00:00:00Z', timestamp) ORDER BY timestamp DESC) as rn
-			FROM observer_metrics WHERE observer_id = ?`
-	default: // "5m" or raw
-		query = `SELECT timestamp, noise_floor, tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv
-			FROM observer_metrics WHERE observer_id = ?`
+		bucket = 24 * time.Hour
 	}
 
+	// noise_floor 0 is the firmware's value before its first calibration
+	// (RadioLibWrappers.cpp sets _noise_floor = 0 on begin and reset), not a
+	// reading, so every read here turns it into no value.
+	query := `SELECT timestamp, NULLIF(noise_floor, 0), tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv
+		FROM observer_metrics WHERE observer_id = ?`
+	args := []interface{}{observerID}
 	if since != "" {
 		query += " AND timestamp >= ?"
 		args = append(args, since)
@@ -2982,13 +2968,7 @@ func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sa
 		query += " AND timestamp <= ?"
 		args = append(args, until)
 	}
-
-	switch resolution {
-	case "1h", "1d":
-		query += ") WHERE rn = 1 ORDER BY ts ASC"
-	default:
-		query += " ORDER BY timestamp ASC"
-	}
+	query += " ORDER BY timestamp ASC"
 
 	rows, err := db.conn.Query(query, args...)
 	if err != nil {
@@ -3008,22 +2988,85 @@ func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sa
 		return nil, nil, err
 	}
 
-	// Compute deltas between consecutive samples.
-	// bucketSizeSec determines gap threshold: for raw data it's sampleIntervalSec,
-	// for aggregated resolutions it's the bucket duration (3600 for 1h, 86400 for 1d).
-	return computeDeltas(raw, bucketSizeSec)
+	if bucket == 0 {
+		return computeDeltas(raw, sampleIntervalSec)
+	}
+	return aggregateMetrics(raw, bucket)
+}
+
+// countersDecreased reports a counter reset: a cumulative counter went down.
+// That is a restart, a `clear stats` (CommonCLI.cpp, which zeroes the packet
+// and error counters without a restart) or a wrapped airtime counter. Either
+// way the sample is a new baseline with no rate across it, and it is listed
+// as a reboot. It holds across a gap in the samples too.
+func countersDecreased(prev, cur rawMetricsSample) bool {
+	down := func(p, c *int) bool { return p != nil && c != nil && *c < *p }
+	return down(prev.TxAirSecs, cur.TxAirSecs) || down(prev.RxAirSecs, cur.RxAirSecs) ||
+		down(prev.RecvErrors, cur.RecvErrors) || down(prev.PacketsSent, cur.PacketsSent) ||
+		down(prev.PacketsRecv, cur.PacketsRecv)
+}
+
+// intervalSecs is the time between two samples, ok=false when it cannot carry
+// a rate: unparseable, not increasing, or longer than gapThreshold.
+func intervalSecs(prev, cur rawMetricsSample, gapThreshold float64) (float64, bool) {
+	curT, err1 := time.Parse(time.RFC3339, cur.Timestamp)
+	prevT, err2 := time.Parse(time.RFC3339, prev.Timestamp)
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return spanSecs(prevT, curT, gapThreshold)
+}
+
+// spanSecs is curT-prevT in seconds, ok=false when not increasing or longer
+// than gapThreshold.
+func spanSecs(prevT, curT time.Time, gapThreshold float64) (float64, bool) {
+	secs := curT.Sub(prevT).Seconds()
+	if secs <= 0 || secs > gapThreshold {
+		return 0, false
+	}
+	return secs, true
+}
+
+// counterDelta is c-p, ok=false when either is missing.
+func counterDelta(p, c *int) (float64, bool) {
+	if p == nil || c == nil {
+		return 0, false
+	}
+	return float64(*c - *p), true
+}
+
+// airtimePct is busySecs as a share of secs, clamped to 0..100, two decimals.
+func airtimePct(busySecs, secs float64) *float64 {
+	pct := (busySecs / secs) * 100.0
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	pct = math.Round(pct*100) / 100
+	return &pct
+}
+
+// recvErrorRate is errors as a share of all receptions, nil when there were none.
+func recvErrorRate(errors, recv float64) *float64 {
+	total := recv + errors
+	if total <= 0 {
+		return nil
+	}
+	rate := math.Round((errors/total)*100.0*100) / 100
+	return &rate
 }
 
 // computeDeltas computes per-interval rates from cumulative counters.
 // Handles reboots (counter reset) and gaps (missing samples).
-// bucketSizeSec is the expected interval between consecutive points
-// (sampleInterval for raw data, bucket duration for aggregated resolutions).
-func computeDeltas(raw []rawMetricsSample, bucketSizeSec int) ([]MetricsSample, []string, error) {
+// sampleIntervalSec is the expected interval between consecutive samples.
+func computeDeltas(raw []rawMetricsSample, sampleIntervalSec int) ([]MetricsSample, []string, error) {
 	if len(raw) == 0 {
 		return nil, nil, nil
 	}
 
-	gapThreshold := float64(bucketSizeSec) * 2.0
+	gapThreshold := float64(sampleIntervalSec) * 2.0
 	result := make([]MetricsSample, 0, len(raw))
 	var reboots []string
 
@@ -3033,103 +3076,133 @@ func computeDeltas(raw []rawMetricsSample, bucketSizeSec int) ([]MetricsSample, 
 			NoiseFloor: cur.NoiseFloor,
 			BatteryMv:  cur.BatteryMv,
 		}
-
 		if i == 0 {
-			// First sample: no delta possible
 			result = append(result, s)
 			continue
 		}
-
 		prev := raw[i-1]
 
-		// Check for gap
-		curT, err1 := time.Parse(time.RFC3339, cur.Timestamp)
-		prevT, err2 := time.Parse(time.RFC3339, prev.Timestamp)
-		if err1 != nil || err2 != nil {
-			result = append(result, s)
-			continue
-		}
-		intervalSecs := curT.Sub(prevT).Seconds()
-		if intervalSecs > gapThreshold {
-			// Gap detected: insert null deltas (don't interpolate)
-			result = append(result, s)
-			continue
-		}
-		if intervalSecs <= 0 {
-			result = append(result, s)
-			continue
-		}
-
-		// Detect reboot: any cumulative counter decreased
-		isReboot := false
-		if cur.TxAirSecs != nil && prev.TxAirSecs != nil && *cur.TxAirSecs < *prev.TxAirSecs {
-			isReboot = true
-		}
-		if cur.RxAirSecs != nil && prev.RxAirSecs != nil && *cur.RxAirSecs < *prev.RxAirSecs {
-			isReboot = true
-		}
-		if cur.RecvErrors != nil && prev.RecvErrors != nil && *cur.RecvErrors < *prev.RecvErrors {
-			isReboot = true
-		}
-		if cur.PacketsSent != nil && prev.PacketsSent != nil && *cur.PacketsSent < *prev.PacketsSent {
-			isReboot = true
-		}
-		if cur.PacketsRecv != nil && prev.PacketsRecv != nil && *cur.PacketsRecv < *prev.PacketsRecv {
-			isReboot = true
-		}
-
-		if isReboot {
+		// A reboot sample is a new baseline: no rate across it.
+		if countersDecreased(prev, cur) {
 			s.IsReboot = true
 			reboots = append(reboots, cur.Timestamp)
-			// Skip delta computation for reboot samples — use as new baseline
 			result = append(result, s)
 			continue
 		}
-
-		// Compute TX airtime percentage
-		if cur.TxAirSecs != nil && prev.TxAirSecs != nil {
-			delta := float64(*cur.TxAirSecs - *prev.TxAirSecs)
-			pct := (delta / intervalSecs) * 100.0
-			if pct < 0 {
-				pct = 0
-			}
-			if pct > 100 {
-				pct = 100
-			}
-			result_pct := math.Round(pct*100) / 100
-			s.TxAirtimePct = &result_pct
+		secs, ok := intervalSecs(prev, cur, gapThreshold)
+		if !ok {
+			// Gap: null rates, don't interpolate.
+			result = append(result, s)
+			continue
 		}
-
-		// Compute RX airtime percentage
-		if cur.RxAirSecs != nil && prev.RxAirSecs != nil {
-			delta := float64(*cur.RxAirSecs - *prev.RxAirSecs)
-			pct := (delta / intervalSecs) * 100.0
-			if pct < 0 {
-				pct = 0
-			}
-			if pct > 100 {
-				pct = 100
-			}
-			result_pct := math.Round(pct*100) / 100
-			s.RxAirtimePct = &result_pct
+		if d, ok := counterDelta(prev.TxAirSecs, cur.TxAirSecs); ok {
+			s.TxAirtimePct = airtimePct(d, secs)
 		}
-
-		// Compute recv error rate
-		if cur.RecvErrors != nil && prev.RecvErrors != nil &&
-			cur.PacketsRecv != nil && prev.PacketsRecv != nil {
-			deltaErrors := float64(*cur.RecvErrors - *prev.RecvErrors)
-			deltaRecv := float64(*cur.PacketsRecv - *prev.PacketsRecv)
-			total := deltaRecv + deltaErrors
-			if total > 0 {
-				rate := (deltaErrors / total) * 100.0
-				rate = math.Round(rate*100) / 100
-				s.RecvErrorRate = &rate
-			}
+		if d, ok := counterDelta(prev.RxAirSecs, cur.RxAirSecs); ok {
+			s.RxAirtimePct = airtimePct(d, secs)
 		}
-
+		dErr, okErr := counterDelta(prev.RecvErrors, cur.RecvErrors)
+		dRecv, okRecv := counterDelta(prev.PacketsRecv, cur.PacketsRecv)
+		if okErr && okRecv {
+			s.RecvErrorRate = recvErrorRate(dErr, dRecv)
+		}
 		result = append(result, s)
 	}
 
+	return result, reboots, nil
+}
+
+// metricsBucket sums the raw intervals that end inside one bucket.
+type metricsBucket struct {
+	sample                  MetricsSample
+	txBusy, txSecs          float64
+	rxBusy, rxSecs          float64
+	errs, recv              float64
+	hasTx, hasRx, hasErrors bool
+}
+
+// aggregateMetrics turns raw samples into one point per bucket (1h or 1d).
+// Each raw interval belongs to the bucket of its later sample. A bucket's
+// rate is its summed counter deltas over the seconds those intervals cover,
+// so a partial bucket (the hour in progress) is not divided by a full one.
+// Intervals across a reboot or longer than two buckets carry no rate.
+// Noise floor is the bucket's last reading, battery its last sample. Reboots are the raw
+// sample timestamps, and a bucket holding one has IsReboot set.
+func aggregateMetrics(raw []rawMetricsSample, bucket time.Duration) ([]MetricsSample, []string, error) {
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	gapThreshold := 2 * bucket.Seconds()
+	var buckets []*metricsBucket
+	var reboots []string
+	var prevT time.Time // parsed time of raw[i-1], zero when unparseable
+
+	for i, cur := range raw {
+		curT, err := time.Parse(time.RFC3339, cur.Timestamp)
+		lastT := prevT
+		prevT = curT
+		if err != nil {
+			prevT = time.Time{}
+			continue
+		}
+		label := curT.UTC().Truncate(bucket).Format(time.RFC3339)
+		if len(buckets) == 0 || buckets[len(buckets)-1].sample.Timestamp != label {
+			buckets = append(buckets, &metricsBucket{sample: MetricsSample{Timestamp: label}})
+		}
+		b := buckets[len(buckets)-1]
+		if cur.NoiseFloor != nil {
+			b.sample.NoiseFloor = cur.NoiseFloor
+		}
+		b.sample.BatteryMv = cur.BatteryMv
+		if i == 0 {
+			continue
+		}
+		prev := raw[i-1]
+		if countersDecreased(prev, cur) {
+			b.sample.IsReboot = true
+			reboots = append(reboots, cur.Timestamp)
+			continue
+		}
+		if lastT.IsZero() {
+			continue
+		}
+		secs, ok := spanSecs(lastT, curT, gapThreshold)
+		if !ok {
+			continue
+		}
+		if d, ok := counterDelta(prev.TxAirSecs, cur.TxAirSecs); ok {
+			b.txBusy += d
+			b.txSecs += secs
+			b.hasTx = true
+		}
+		if d, ok := counterDelta(prev.RxAirSecs, cur.RxAirSecs); ok {
+			b.rxBusy += d
+			b.rxSecs += secs
+			b.hasRx = true
+		}
+		dErr, okErr := counterDelta(prev.RecvErrors, cur.RecvErrors)
+		dRecv, okRecv := counterDelta(prev.PacketsRecv, cur.PacketsRecv)
+		if okErr && okRecv {
+			b.errs += dErr
+			b.recv += dRecv
+			b.hasErrors = true
+		}
+	}
+
+	result := make([]MetricsSample, 0, len(buckets))
+	for _, b := range buckets {
+		s := b.sample
+		if b.hasTx {
+			s.TxAirtimePct = airtimePct(b.txBusy, b.txSecs)
+		}
+		if b.hasRx {
+			s.RxAirtimePct = airtimePct(b.rxBusy, b.rxSecs)
+		}
+		if b.hasErrors {
+			s.RecvErrorRate = recvErrorRate(b.errs, b.recv)
+		}
+		result = append(result, s)
+	}
 	return result, reboots, nil
 }
 
@@ -3156,15 +3229,15 @@ type MetricsSummaryRow struct {
 func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
 	query := `
 		WITH ranked AS (
-			SELECT observer_id, noise_floor, battery_mv,
+			SELECT observer_id, NULLIF(noise_floor, 0) AS noise_floor, battery_mv,
 				ROW_NUMBER() OVER (PARTITION BY observer_id ORDER BY timestamp DESC) as rn
 			FROM observer_metrics
 			WHERE timestamp >= ?
 		)
 		SELECT m.observer_id, o.name, COALESCE(o.iata, '') as iata,
 			r.noise_floor as current_nf,
-			AVG(m.noise_floor) as avg_nf,
-			MAX(m.noise_floor) as max_nf,
+			AVG(NULLIF(m.noise_floor, 0)) as avg_nf,
+			MAX(NULLIF(m.noise_floor, 0)) as max_nf,
 			r.battery_mv as current_batt,
 			COUNT(*) as sample_count
 		FROM observer_metrics m
@@ -3194,7 +3267,7 @@ func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRo
 
 	// Fetch sparkline data (noise_floor series) for all observers in one query
 	if len(result) > 0 {
-		sparkQuery := `SELECT observer_id, noise_floor FROM observer_metrics
+		sparkQuery := `SELECT observer_id, NULLIF(noise_floor, 0) FROM observer_metrics
 			WHERE timestamp >= ? ORDER BY observer_id, timestamp ASC`
 		sparkRows, err := db.conn.Query(sparkQuery, since)
 		if err != nil {

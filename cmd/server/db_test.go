@@ -2234,9 +2234,9 @@ func TestLastValuePreservesReboot(t *testing.T) {
 	db := setupTestDB(t)
 	seedTestData(t, db)
 
-	// Hour bucket with two samples: pre-reboot (high) and post-reboot (low).
-	// With MAX(), the pre-reboot value wins and the reboot is hidden.
-	// With LAST (latest timestamp), the post-reboot value wins.
+	// Hour bucket with samples before (high) and after (low) a reboot.
+	// Reboots are found between raw samples, so the reboot lands in the
+	// first bucket and the next bucket is a normal increase from it.
 	db.conn.Exec("INSERT INTO observer_metrics (observer_id, timestamp, noise_floor, tx_air_secs, rx_air_secs, recv_errors, packets_sent, packets_recv) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 		"obs_rb", "2026-04-05T10:00:00Z", -110.0, 1000, 2000, 500, 400, 800) // pre-reboot baseline
 	db.conn.Exec("INSERT INTO observer_metrics (observer_id, timestamp, noise_floor, tx_air_secs, rx_air_secs, recv_errors, packets_sent, packets_recv) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2256,18 +2256,20 @@ func TestLastValuePreservesReboot(t *testing.T) {
 		t.Fatalf("expected 2 rows, got %d", len(m))
 	}
 
-	// First bucket should use the LAST value (post-reboot: tx_air_secs=10).
-	// Second bucket (tx_air_secs=100) is a normal increase from 10→100.
-	// With LAST-value semantics, the second bucket should have valid deltas (not a reboot).
-	// With MAX(), first bucket would have tx_air_secs=5000, and second=100 would
-	// trigger a false reboot detection.
+	// The reboot (10:40) is in the first bucket. The second bucket covers
+	// 10:40->11:00, tx 10->100: a normal increase, not a reboot.
+	if !m[0].IsReboot {
+		t.Error("first bucket holds the 10:40 reboot")
+	}
 	if m[1].IsReboot {
-		t.Error("second bucket should NOT be flagged as reboot with LAST-value aggregation")
+		t.Error("second bucket should NOT be flagged as reboot")
 	}
 	if m[1].TxAirtimePct == nil {
 		t.Error("second bucket should have non-nil tx_airtime_pct")
 	}
-	_ = reboots // reboots list is informational
+	if len(reboots) != 1 || reboots[0] != "2026-04-05T10:40:00Z" {
+		t.Errorf("reboots = %v, want the raw 10:40 sample", reboots)
+	}
 }
 
 func TestParseWindowDuration(t *testing.T) {
