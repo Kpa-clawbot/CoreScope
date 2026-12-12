@@ -82,6 +82,39 @@ test('Slow card shows the total, the list says it is the newest 20 of it', async
   assert.ok(html.includes('<td>503</td>'), 'slow list must show the recorded status');
 });
 
+test('P50 and P95 columns say they cover the last 100 requests', async () => {
+  const html = await renderPerf(basePerf({
+    endpoints: { '/api/a': { count: 500, avgMs: 2, p50Ms: 1, p95Ms: 3, maxMs: 9 } },
+  }));
+  assert.ok(html.includes('<th scope="col">P50 (last 100)</th>'), 'P50 header must name its window');
+  assert.ok(html.includes('<th scope="col">P95 (last 100)</th>'), 'P95 header must name its window');
+});
+
+test('the /api/perf/sqlite hit rate is labelled as the app result cache', async () => {
+  const html = await renderPerf(basePerf(), { walSizeMB: 1, pageCount: 10, pageSize: 4096, cacheHitRate: 0.75 });
+  assert.ok(html.includes('App Result Cache Hit Rate'), 'hit rate must be labelled as the app result cache');
+  assert.ok(!/<div class="perf-label">Cache Hit Rate<\/div>/.test(html), 'bare "Cache Hit Rate" reads as SQLite page cache');
+});
+
+test('no Stale Hits or Recomputes cards: one is always 0, the other copies misses', async () => {
+  const html = await renderPerf(basePerf({
+    cache: { size: 3, hits: 10, misses: 4, staleHits: 0, recomputes: 4, hitRate: 71.4 },
+  }));
+  assert.ok(html.includes('Server Misses'), 'Cache section must render');
+  assert.ok(!html.includes('Stale Hits'), 'Stale Hits card must not render');
+  assert.ok(!html.includes('>Recomputes<'), 'Recomputes card must not render');
+});
+
+test('Memory Limit 0 (unset) reads as none, a set limit shows MB', async () => {
+  const ps = (maxMB) => ({ packetStore: { inMemory: 1, trackedMB: 1, maxMB, estimatedMB: 1, queries: 0,
+    inserts: 0, evicted: 0, indexes: { byHash: 1, byObserver: 1, byNode: 1 } } });
+  const unset = await renderPerf(basePerf(ps(0)));
+  assert.ok(unset.includes('<div class="perf-num">none</div><div class="perf-label">Memory Limit'),
+    'maxMB 0 must render as none, not 0MB');
+  const set = await renderPerf(basePerf(ps(512)));
+  assert.ok(set.includes('<div class="perf-num">512MB</div><div class="perf-label">Memory Limit'), 'set limit renders in MB');
+});
+
 Promise.all(pending).then(() => {
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);
