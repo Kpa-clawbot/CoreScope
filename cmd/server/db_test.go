@@ -403,12 +403,39 @@ func TestSearchNodes(t *testing.T) {
 	defer db.Close()
 	seedTestData(t, db)
 
-	nodes, err := db.SearchNodes("Test", 10)
+	nodes, err := db.SearchNodes("Test", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(nodes) != 3 {
 		t.Errorf("expected 3 nodes matching 'Test', got %d", len(nodes))
+	}
+}
+
+// With exact, a name matches only itself (ignoring ASCII case), even when more
+// than the limit of newer nodes contain it.
+func TestSearchNodesExactName(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, last_seen) VALUES ('bob1', 'Bob', '2026-01-01T00:00:00Z'), ('bob2', 'BOB', '2026-01-02T00:00:00Z')`)
+	for i := 0; i < 12; i++ {
+		mustExecDB(t, db, `INSERT INTO nodes (public_key, name, last_seen) VALUES ('bobby`+strconv.Itoa(i)+`', 'Bobby `+strconv.Itoa(i)+`', '2026-02-01T00:00:00Z')`)
+	}
+	loose, err := db.SearchNodes("Bob", 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range loose {
+		if n["public_key"] == "bob1" {
+			t.Fatalf("fixture: loose search should be filled by newer Bobby nodes, got bob1 in %v", loose)
+		}
+	}
+	exact, err := db.SearchNodes("Bob", 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exact) != 2 || exact[0]["public_key"] != "bob2" || exact[1]["public_key"] != "bob1" {
+		t.Fatalf("exact search = %v, want bob2 then bob1 (equal names only, newest first)", exact)
 	}
 }
 
@@ -1790,6 +1817,64 @@ func TestGetChannelsRegionFiltering(t *testing.T) {
 	}
 	if sfo[0]["name"] != "#sfo-only" {
 		t.Errorf("expected channel '#sfo-only', got %q", sfo[0]["name"])
+	}
+}
+
+// With a region, a channel counts messages, not receptions: one message heard
+// by three observers of that region, over two paths at one of them, is 1. Both
+// schemas (v3 observer_idx, legacy observer_id) have their own query branch.
+// The list count equals the total of the opened channel's message list.
+func TestGetChannelsRegionCountsMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T) *DB
+		obs   string
+	}{
+		{"v3", func(t *testing.T) *DB { return setupTestDB(t) }, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp) VALUES
+			(1, 1, '["aa"]', 1736935200), (1, 1, '["bb"]', 1736935201), (1, 2, '[]', 1736935202), (1, 3, '[]', 1736935203),
+			(2, 4, '[]', 1736935500),
+			(3, 1, '[]', 1736935560), (3, 2, '[]', 1736935561)`},
+		{"legacy", setupTestDBV2, `INSERT INTO observations (transmission_id, observer_id, path_json, timestamp) VALUES
+			(1, 'o1', '["aa"]', 1736935200), (1, 'o1', '["bb"]', 1736935201), (1, 'o2', '[]', 1736935202), (1, 'o3', '[]', 1736935203),
+			(2, 'o4', '[]', 1736935500),
+			(3, 'o1', '[]', 1736935560), (3, 'o2', '[]', 1736935561)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := tc.setup(t)
+			defer db.Close()
+
+			mustExecDB(t, db, `INSERT INTO observers (id, name, iata) VALUES ('o1', 'O1', 'BRU'), ('o2', 'O2', 'BRU'), ('o3', 'O3', 'BRU'), ('o4', 'O4', 'ANR')`)
+			mustExecDB(t, db, `INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash) VALUES
+				('AA', 'h1', '2026-01-15T10:00:00Z', 1, 5, '{"type":"CHAN","channel":"#public","text":"A: hi","sender":"A"}', '#public'),
+				('BB', 'h2', '2026-01-15T10:05:00Z', 1, 5, '{"type":"CHAN","channel":"#public","text":"B: yo","sender":"B"}', '#public'),
+				('CC', 'h3', '2026-01-15T10:06:00Z', 1, 5, '{"type":"GRP_TXT","channelHashHex":"A1","decryptionStatus":"no_key"}', 'enc_A1')`)
+			mustExecDB(t, db, tc.obs)
+
+			bru, err := db.GetChannels("BRU")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(bru) != 1 || bru[0]["messageCount"] != 1 {
+				t.Fatalf("BRU channels = %v, want #public with messageCount 1 (one message, four receptions)", bru)
+			}
+			if _, total, err := db.GetChannelMessages("#public", 50, 0, "BRU"); err != nil || total != 1 {
+				t.Errorf("BRU #public message list total = %d (%v), want 1, the list count", total, err)
+			}
+			all, err := db.GetChannels()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(all) != 1 || all[0]["messageCount"] != 2 {
+				t.Fatalf("all channels = %v, want #public with messageCount 2", all)
+			}
+			enc, err := db.GetEncryptedChannels("BRU")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(enc) != 1 || enc[0]["messageCount"] != 1 {
+				t.Fatalf("BRU encrypted = %v, want enc_A1 with messageCount 1 (one message, two receptions)", enc)
+			}
+		})
 	}
 }
 

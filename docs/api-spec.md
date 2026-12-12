@@ -464,6 +464,7 @@ Quick node search for autocomplete/typeahead.
 | Param | Type   | Required | Description                          |
 |-------|--------|----------|--------------------------------------|
 | `q`   | string | yes      | Search term (name substring or pubkey prefix) |
+| `exact` | string | no     | `1`: only nodes whose name equals `q` (ASCII case-insensitive), newest first, at most 10 |
 
 ### Response `200`
 
@@ -1336,14 +1337,14 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
 ```jsonc
 {
   "timeline": [
-    { "label": string, "count": number }    // bucketed by hours/days
+    { "label": string, "bucket": string, "count": number }  // bucketed by hours/days; label in UTC, bucket = start (RFC3339 UTC); zero buckets fill from the first one with data up to now
   ],
   "packetTypes": {
     "4": number,                             // keyed by payload_type number
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "count": number }    // unique nodes per time bucket
+    { "label": string, "bucket": string, "count": number }  // nodes heard directly per time bucket, by the Heard By rule: the last relay of a flood path when its hop is at least 2 bytes and names one node, or the sender of an advert with no hops; never the observer itself. Filled the same way from its own first bucket
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"
@@ -1413,15 +1414,18 @@ Messages for a specific channel.
       "packetId":         number,
       "packetHash":       string,
       "repeats":          number,           // dedup count
-      "observers":        [string],         // observer names
-      "hops":             number,
-      "snr":              number | null,
+      "observers":        [string],         // every observer that heard it (in the region, if one is set)
+      "observer":         string | null,    // the reception hops and snr are from: the longest path (in the region, if one is set)
+      "hops":             number,           // path length at `observer`
+      "snr":              number | null,    // SNR at `observer`
       "scope_name":       string | null     // region scope, see below
     }
   ],
   "total": number                           // total deduplicated messages
 }
 ```
+
+The Channels page shows `hops` and `snr` with `observer` ("3 hops · SNR -4 dB at Obs B"). A message that arrives over the WebSocket shows its own reception there until the next load; a channel decrypted in the browser shows the reception of its `/api/packets` row.
 
 `scope_name` is the transmission's region scope (`transmissions.scope_name`), the same field `/api/packets` returns:
 
