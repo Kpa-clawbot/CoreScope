@@ -3479,17 +3479,16 @@
     // Single source of truth — derived from the same bytes we display, so a
     // post-#882 per-obs raw_hex with a different path length than the top-level
     // packet's raw_hex still gets accurate byte highlights.
-    const obsRawHexForRanges = effectivePkt.raw_hex || pkt.raw_hex || '';
+    const obsRawHex = effectivePkt.raw_hex || pkt.raw_hex || '';
     // An observer can receive a different route type than the transmission
     // row records (a transport flood one observer hears as a plain flood):
     // the bytes shown are this observation's, so read its own header.
-    const shownRouteType = rawHexRouteType(obsRawHexForRanges) ?? pkt.route_type;
-    const ranges = obsRawHexForRanges
-      ? computeBreakdownRanges(obsRawHexForRanges, shownRouteType, pkt.payload_type)
+    const shownRouteType = rawHexRouteType(obsRawHex) ?? pkt.route_type;
+    const ranges = obsRawHex
+      ? computeBreakdownRanges(obsRawHex, shownRouteType, pkt.payload_type)
       : [];
 
     // Cross-check: hop count from raw_hex path_len byte vs path_json length
-    const obsRawHex = effectivePkt.raw_hex || pkt.raw_hex || '';
     let rawHopCount = null;
     if (obsRawHex.length >= 4) {
       // path_len byte position depends on route type
@@ -3654,14 +3653,15 @@
       ? `<span style="font-size:0.8em;color:var(--text-muted);margin-left:6px">(observation ${observations.indexOf(currentObs) + 1} of ${observations.length})</span>`
       : '';
 
-    // #1279 P2 #3 — Transport codes detail row (firmware/src/Packet.h:46,
-    // parsed at cmd/server/decoder.go:492-498). Present on TRANSPORT_FLOOD/
-    // TRANSPORT_DIRECT routes only.
+    // #1279 P2 #3 — Transport codes detail row (firmware/src/Packet.h:46).
+    // Read from the shown bytes, as the decoder does (bytes 1-4 on a
+    // TRANSPORT_FLOOD/TRANSPORT_DIRECT header): decoded_json holds only the
+    // payload, not the codes.
     var tcCode1 = '—', tcCode2 = '—', tcShow = false;
-    if (decoded.transportCodes && isTransportRoute(shownRouteType)) {
+    if (isTransportRoute(shownRouteType) && obsRawHex.length >= 10) {
       tcShow = true;
-      if (decoded.transportCodes.code1) tcCode1 = String(decoded.transportCodes.code1).toUpperCase();
-      if (decoded.transportCodes.code2) tcCode2 = String(decoded.transportCodes.code2).toUpperCase();
+      tcCode1 = obsRawHex.slice(2, 6).toUpperCase();
+      tcCode2 = obsRawHex.slice(6, 10).toUpperCase();
     }
     var transportCodesRow = tcShow
       ? `<dt>Transport Codes</dt><dd class="transport-codes">Code1: <code>${escapeHtml(tcCode1)}</code> · Code2: <code>${escapeHtml(tcCode2)}</code></dd>`
@@ -3707,7 +3707,7 @@
         ${locationHtml ? `<dt>Location</dt><dd>${locationHtml}</dd>` : ''}
         <dt>SNR / RSSI</dt><dd>${snr != null ? snr + ' dB' : '—'} / ${rssi != null ? rssi + ' dBm' : '—'}</dd>
         <dt>Route Type</dt><dd>${routeTypeName(shownRouteType)}</dd>
-        ${pkt.scope_name != null ? `<dt>Scope</dt><dd>${pkt.scope_name !== '' ? escapeHtml(pkt.scope_name) : '<span style="color:var(--text-muted)">unknown scope</span>'}</dd>` : ''}
+        ${pkt.scope_name != null && isTransportRoute(shownRouteType) ? `<dt>Scope</dt><dd>${pkt.scope_name !== '' ? escapeHtml(pkt.scope_name) : '<span style="color:var(--text-muted)">unknown scope</span>'}</dd>` : ''}
         ${hashSize ? `<dt>Hash Size</dt><dd>${hashSize} byte${hashSize !== 1 ? 's' : ''}</dd>` : ''}
         <dt>Propagation</dt><dd>${propagationHtml}</dd>
         ${transportCodesRow}

@@ -159,14 +159,16 @@ test('transport route, raw hex cut short: no scope label', () => {
 console.log('\n=== packet detail: the observation\'s own route type ===');
 
 // The transmission row says TRANSPORT_FLOOD (header 0x14: payload 5, route 0,
-// codes 1234/0000), one observer received it as a plain FLOOD (0x15, no codes).
+// codes 3412/0000, path byte 0x00), one observer received it as a plain FLOOD
+// (0x15, no codes, path byte 0x40: 2-byte hashes). decoded_json carries no
+// transportCodes, as the server stores it (payload only).
 const PAYLOAD = 'aa'.repeat(10);
 const MIXED = {
   packet: { id: 1, hash: 'h1', route_type: 0, payload_type: 5, raw_hex: '14' + '3412' + '0000' + '00' + PAYLOAD,
-    decoded_json: JSON.stringify({ type: 'GRP_TXT', transportCodes: { code1: '3412', code2: '0000' } }), path_json: '[]' },
+    decoded_json: JSON.stringify({ type: 'GRP_TXT' }), path_json: '[]', scope_name: '#be' },
   observations: [
     { id: 11, observer_id: 'o1', raw_hex: '14' + '3412' + '0000' + '00' + PAYLOAD, path_json: '[]', timestamp: '2026-12-12T10:00:00Z' },
-    { id: 12, observer_id: 'o2', raw_hex: '15' + '00' + PAYLOAD, path_json: '[]', timestamp: '2026-12-12T10:00:01Z' },
+    { id: 12, observer_id: 'o2', raw_hex: '15' + '40' + PAYLOAD, path_json: '[]', timestamp: '2026-12-12T10:00:01Z' },
   ],
 };
 async function detailHtml(obsId) {
@@ -174,7 +176,8 @@ async function detailHtml(obsId) {
   await ctx._packetsTestAPI.renderDetail(panel, JSON.parse(JSON.stringify(MIXED)), obsId);
   return panel.innerHTML;
 }
-const metaRoute = html => (html.match(/<dt>Route Type<\/dt><dd>([^<]*)<\/dd>/) || [])[1];
+const meta = (html, dt) => (html.match(new RegExp('<dt>' + dt + '</dt><dd[^>]*>([^<]*)</dd>')) || [])[1];
+const metaRoute = html => meta(html, 'Route Type');
 
 (async () => {
   await atest('flood observation of a transport flood: FLOOD, path length at byte 1, no codes', async () => {
@@ -183,15 +186,21 @@ const metaRoute = html => (html.match(/<dt>Route Type<\/dt><dd>([^<]*)<\/dd>/) |
     assert.strictEqual(row(html, 'Path Length').offset, 1, html);
     assert.strictEqual(row(html, 'Scope Code'), null, 'no transport code rows');
     assert.ok(!html.includes('<dt>Transport Codes</dt>'), 'no Transport Codes meta row');
+    assert.ok(!html.includes('<dt>Scope</dt>'), 'no Scope row for bytes without a scope');
+    assert.ok(!html.includes('hex-transport'), 'no transport code bytes coloured in the hex dump');
+    assert.strictEqual(meta(html, 'Hash Size'), '2 bytes', 'hash size from the shown path byte');
   });
   await atest('transport observation keeps the transport layout', async () => {
     const html = await detailHtml(11);
     assert.strictEqual(metaRoute(html), 'TRANSPORT_FLOOD');
     assert.strictEqual(row(html, 'Path Length').offset, 5, html);
     assert.strictEqual(row(html, 'Scope Code').value, '3412');
-    assert.ok(html.includes('<dt>Transport Codes</dt>'));
+    assert.ok(html.includes('Code1: <code>3412</code> · Code2: <code>0000</code>'), 'codes read from the bytes');
+    assert.strictEqual(meta(html, 'Scope'), '#be');
+    assert.ok(html.includes('hex-transport'), 'transport code bytes coloured');
+    assert.strictEqual(meta(html, 'Hash Size'), '1 byte');
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
-if (failed) process.exit(1);
+  if (failed) process.exit(1);
 })();
