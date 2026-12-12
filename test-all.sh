@@ -250,6 +250,7 @@ node tests/unit/test-rx-coverage-viewport.js
 node tests/unit/test-rx-coverage-app-qr.js
 node tests/unit/test-scope-audit-styles-linked.js
 node tests/unit/test-scope-audit-evidence.js
+node tests/unit/test-scope-audit-search-hash.js
 node tests/unit/test-settings-sync.js
 node tests/unit/test-slideover-1056-rowsel-strict.js
 node tests/unit/test-top-routes-overlay.js

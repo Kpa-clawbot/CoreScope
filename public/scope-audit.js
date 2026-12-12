@@ -9,6 +9,10 @@
    there), and '*' is never listed as a scope. */
 'use strict';
 (function () {
+  // MIN_EVIDENCE_PACKETS mirrors scopeAuditMinEvidencePackets in
+  // cmd/server/scope_audit.go: the traffic each half of the evidence rule
+  // needs before a verdict is drawn.
+  var MIN_EVIDENCE_PACKETS = 2;
   var loadGen = 0; // bumped per load; guards against in-flight races (mirrors node-reach.js)
   var DEFAULT_WINDOW = '24h';
   var WINDOWS = [
@@ -95,7 +99,7 @@
         : 'weak evidence — an hour with no traffic proves very little; treat this as a hint to re-check on 24h or 7d');
     return '<div class="sa-window-note">Rows below are ranked by declared regions with <strong>zero observed forwarding in the last ' +
       escapeHtml(w) + '</strong>. At this window, that absence is ' + strength + '. ' +
-      'A region nobody was seen carrying in this window, and every region of a repeater credited with no packet at all, is shown as <em>no evidence</em>: neither observed nor missing.</div>';
+      'A region fewer than ' + MIN_EVIDENCE_PACKETS + ' transmissions carried in this window, and every region of a repeater credited with fewer than ' + MIN_EVIDENCE_PACKETS + ' packets, is marked <em>no data</em>: too little traffic to call it observed or missing.</div>';
   }
 
   function pageHtml() {
@@ -176,8 +180,12 @@
         var why = hits === 1
           ? n + ': declared, and exactly one forwarded packet derives to it. That is one match in 65536 by chance alone, so it is not treated as evidence. '
           : n + ': declared. ';
+        // The visible "no data" suffix carries the state without hover and
+        // without relying on the chip's border, which barely differs from the
+        // unobserved chip's in the light theme.
         return '<span class="sa-chip sa-chip-noevidence" title="' + escapeHtml(why +
-          'No evidence either way in this window: nobody was seen carrying this region, or this repeater was credited with no packet at all.') + '">' + escapeHtml(n) + '</span>';
+          'No evidence either way in this window: fewer than ' + MIN_EVIDENCE_PACKETS + ' transmissions carried this region, or fewer than ' + MIN_EVIDENCE_PACKETS + ' packets were credited to this repeater.') + '">' +
+          escapeHtml(n) + ' <span class="sa-chip-why">no data</span></span>';
       }
       var observed = !missing[n];
       // A green chip with evidence was established by verifying the repeater's
@@ -351,12 +359,12 @@
   // misses anything, so it gets a neutral badge instead of "agrees".
   function statusHtml(row) {
     var issues = [];
-    if (row.notObserved.length) issues.push('<span class="ns-decl ns-decl-quiet" title="Declared flood-allowed but not observed forwarding it this window.">' + row.notObserved.length + ' not observed</span>');
+    if (row.notObserved.length) issues.push('<span class="ns-decl ns-decl-quiet" title="Declared flood-allowed but not observed forwarding it this window, although both the region and this repeater had traffic in the window.">' + row.notObserved.length + ' not observed</span>');
     if (row.wildcardContradiction) issues.push('<span class="ns-decl ns-decl-warn" title="Observed forwarding plain (unscoped) floods, but the declared list omits the &#39;*&#39; wildcard that would allow that.">wildcard contradiction</span>');
     if (row.undeclaredObserved.length) issues.push('<span class="ns-decl ns-decl-unknown" title="Observed forwarding scopes absent from the declared list.">' + row.undeclaredObserved.length + ' undeclared</span>');
     if (issues.length) return issues.join(' ');
-    if (row.attributedPackets === 0) {
-      return '<span class="ns-decl ns-decl-unknown" title="No packet in this window could be credited to this repeater, so nothing can be said about its declared regions either way.">no evidence</span>';
+    if (typeof row.attributedPackets === 'number' && row.attributedPackets < MIN_EVIDENCE_PACKETS) {
+      return '<span class="ns-decl ns-decl-unknown" title="Fewer than ' + MIN_EVIDENCE_PACKETS + ' packets in this window could be credited to this repeater, so nothing can be said about its declared regions either way.">no evidence</span>';
     }
     return '<span class="ns-decl ns-decl-yes" title="Every declared region with evidence in this window was observed forwarding, and nothing undeclared was observed.">agrees</span>';
   }
@@ -566,7 +574,7 @@
       '<th data-sort-key="name">Repeater</th>' +
       '<th data-sort-key="status" data-type="numeric">Status</th>' +
       '<th data-sort-key="config">Config</th>' +
-      '<th data-sort-key="notObserved" data-type="numeric" title="Declared regions, coloured by whether forwarding was observed in this window. Green = observed, grey = declared but not observed, dotted = no evidence either way.">Scopes</th>' +
+      '<th data-sort-key="notObserved" data-type="numeric" title="Declared regions, coloured by whether forwarding was observed in this window. Green = observed, grey = declared but not observed, italic with &quot;no data&quot; = too little traffic to tell.">Scopes</th>' +
       '<th data-sort-key="declaredAt" data-type="numeric">Declared age</th>' +
       '</tr></thead><tbody>' +
       d.repeaters.map(rowHtml).join('') +
@@ -674,7 +682,7 @@
     var rf = document.getElementById('saObsRegionFilter');
     if (rf && typeof RegionFilter !== 'undefined') {
       RegionFilter.init(rf);
-      regionChangeHandler = RegionFilter.onChange(function () { load(win); });
+      regionChangeHandler = RegionFilter.onChange(function () { syncHash(); load(win); });
     }
     load(win);
   }

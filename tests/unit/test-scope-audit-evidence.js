@@ -4,7 +4,7 @@
  * forwarding into notObserved (a finding) and noEvidence (the window says
  * nothing: nobody carried the region, or the repeater was credited with no
  * packet). The page must show noEvidence as neither green nor grey-missing,
- * and a row with attributedPackets 0 as "no evidence", never "agrees".
+ * and a row with attributedPackets below 2 as "no evidence", never "agrees".
  *
  * Loads the real public/app.js and public/scope-audit.js in a vm sandbox, with
  * deployment.js and api-base.js first (tests/unit/api-base-sandbox.js).
@@ -72,6 +72,26 @@ test('a noEvidence region renders neither observed nor unobserved', () => {
   assert.ok(/no evidence/i.test(h), 'the chip says why in its title');
 });
 
+test('a noEvidence chip states its state in visible text, not only in a title', () => {
+  const h = sa.mergedScopeChips(row({ declaredRegions: ['bx'], noEvidence: ['bx'] }));
+  const visible = h.replace(/title="[^"]*"/g, '').replace(/<[^>]+>/g, '');
+  assert.ok(/no data/.test(visible), visible);
+});
+
+test('the noEvidence chip differs from the unobserved chip by more than its border', () => {
+  const css = fs.readFileSync('public/scope-audit.css', 'utf8');
+  const rule = (sel) => {
+    const m = css.match(new RegExp('\\.' + sel + '\\s*\\{([^}]*)\\}'));
+    assert.ok(m, 'no rule for .' + sel);
+    return m[1];
+  };
+  const noEv = rule('sa-chip-noevidence');
+  assert.ok(/font-style:\s*italic/.test(noEv), 'italic text: ' + noEv);
+  assert.ok(/border:[^;]*dashed[^;]*var\(--text-muted\)/.test(noEv), 'dashed --text-muted border: ' + noEv);
+  assert.ok(!/#[0-9a-f]{3,6}\b|rgb\(/i.test(noEv), 'CSS variables only: ' + noEv);
+  assert.ok(!/italic/.test(rule('sa-chip-unobserved')), 'the unobserved chip stays upright');
+});
+
 test('a one-hit region without evidence still says why one hit is not enough', () => {
   const h = sa.mergedScopeChips(row({ declaredRegions: ['fm-112'], noEvidence: ['fm-112'], regionEvidence: { 'fm-112': 1 } }));
   assert.ok(h.includes('sa-chip-noevidence'));
@@ -84,8 +104,18 @@ test('a row credited with no packet says "no evidence", not "agrees"', () => {
   assert.ok(!h.includes('agrees'));
 });
 
+test('a row credited with one packet still says "no evidence"', () => {
+  const h = sa.statusHtml(row({ declaredRegions: ['be'], attributedPackets: 1 }));
+  assert.ok(/>no evidence</.test(h), h);
+});
+
+test('the "not observed" badge says both the region and the repeater had traffic', () => {
+  const h = sa.statusHtml(row({ declaredRegions: ['be'], notObserved: ['be'], attributedPackets: 4 }));
+  assert.ok(/both the region and this repeater had traffic/.test(h), h);
+});
+
 test('a row with evidence and nothing missing still agrees', () => {
-  const h = sa.statusHtml(row({ declaredRegions: ['be'], attributedPackets: 3 }));
+  const h = sa.statusHtml(row({ declaredRegions: ['be'], attributedPackets: 2 }));
   assert.ok(/>agrees</.test(h), h);
 });
 
