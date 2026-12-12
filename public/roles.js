@@ -293,6 +293,25 @@
     window.syncBadgeColors();
   }
 
+  // A name in packet text (a channel sender) is not verified by the firmware,
+  // so it names a node only when exactly one node has that name:
+  // case-sensitive first, then ignoring case. Never a partial name, never the
+  // first search hit. nodes: the result of /nodes/search?exact=1&q=<name>
+  // (nodeByNamePath). Returns { node, same }: same is how many nodes share it.
+  window.pickNodeByName = function (nodes, name) {
+    var list = nodes || [];
+    var want = String(name == null ? '' : name).trim();
+    var exact = list.filter(function (n) { return n && n.name === want; });
+    if (!exact.length) {
+      var lower = want.toLowerCase();
+      exact = list.filter(function (n) { return n && n.name && n.name.toLowerCase() === lower; });
+    }
+    return { node: exact.length === 1 ? exact[0] : null, same: exact.length };
+  };
+  window.nodeByNamePath = function (name) {
+    return '/nodes/search?exact=1&q=' + encodeURIComponent(String(name == null ? '' : name).trim());
+  };
+
   window.ROLE_LABELS = {
     repeater: 'Repeaters', companion: 'Companions', room: 'Room Servers',
     sensor: 'Sensors', observer: 'Observers'
