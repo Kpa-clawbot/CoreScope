@@ -438,7 +438,7 @@
     const threshMs = isInfra ? HEALTH_THRESHOLDS.infraSilentMs : HEALTH_THRESHOLDS.nodeSilentMs;
     const threshold = threshMs >= 3600000 ? Math.round(threshMs / 3600000) + 'h' : Math.round(threshMs / 60000) + 'm';
     if (status === 'active') {
-      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters flood-advertise every 47h by default (3-168h).' : '');
+      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters and rooms flood-advertise every 47h by default (3-168h, or off).' : '');
     }
     if (role === 'companion') {
       return 'Stale \u2014 not heard for over ' + threshold + '. Companions only advertise when the user initiates \u2014 this may be normal.';
@@ -483,7 +483,7 @@
       const ageStr = ageDays >= 1 ? ageDays + 'd' : ageHours + 'h';
       const isInfra = role === 'repeater' || role === 'room';
       const reason = isInfra
-        ? 'repeaters flood-advertise every 47h by default (3-168h)'
+        ? 'repeaters and rooms flood-advertise every 47h by default (3-168h, or off)'
         : 'companions only advertise when user initiates, this may be normal';
       explanation = 'Not heard for ' + ageStr + ' — ' + reason;
     }

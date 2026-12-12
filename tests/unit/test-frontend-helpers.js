@@ -431,6 +431,9 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     test('active repeater tooltip mentions 72h', () => {
       assert.ok(gst('repeater', 'active').includes('72h'));
     });
+    test('active repeater tooltip names the firmware flood advert default', () => {
+      assert.ok(gst('repeater', 'active').includes('flood-advertise every 47h by default (3-168h, or off)'));
+    });
     test('stale companion tooltip mentions normal', () => {
       assert.ok(gst('companion', 'stale').includes('normal'));
     });
@@ -500,7 +503,7 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     assert.strictEqual(silent.status, 'stale');
     assert.ok(silent.statusLabel.includes('Stale'));
     assert.strictEqual(silent.lastHeardMs, Date.parse(old));
-    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters flood-advertise every 47h by default (3-168h)');
+    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters and rooms flood-advertise every 47h by default (3-168h, or off)');
     const never = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
     assert.strictEqual(never.status, 'stale');
     assert.strictEqual(never.lastHeardMs, 0);
@@ -515,6 +518,10 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
   });
 
   if (ex.renderNodeBadges) {
+    test('multibyte badge tooltip names the advert path byte, not Feat1/Feat2', () => {
+      const html = ex.renderNodeBadges({ role: 'repeater', public_key: 'abcdef1234', hash_size: 2, last_heard: new Date().toISOString() }, '#ff0000');
+      assert.ok(html.includes('path byte of its adverts') && !html.includes('Feat'), html);
+    });
     test('renderNodeBadges includes role', () => {
       const html = ex.renderNodeBadges({ role: 'repeater', public_key: 'abcdef1234', last_heard: new Date().toISOString() }, '#ff0000');
       assert.ok(html.includes('repeater'));

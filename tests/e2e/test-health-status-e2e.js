@@ -59,7 +59,7 @@ async function nodeStatusTimestamps(browser) {
     { pk: pk('1'), name: 'Status active', role: 'repeater', lastSeen: old, lastHeard: old, healthHeard: fresh, lastRelayed: relayed,
       label: 'Active', explanation: 'Last heard 5m ago', times: [['2025-06-10 11:55:00', '5m ago']] },
     { pk: pk('2'), name: 'Status stale', role: 'repeater', lastSeen: old, lastHeard: old, lastRelayed: relayed,
-      label: 'Stale', explanation: 'Not heard for 4d — repeaters flood-advertise every 47h by default (3-168h)', times: [] },
+      label: 'Stale', explanation: 'Not heard for 4d — repeaters and rooms flood-advertise every 47h by default (3-168h, or off)', times: [] },
     { pk: pk('4'), name: 'Status future clock', role: 'repeater', lastHeard: '2025-06-10T12:05:00Z',
       label: 'Active', explanation: 'Last heard 2025-06-10 12:05:00', times: [['in 5m', '2025-06-10 12:05:00']], future: true },
   ];
