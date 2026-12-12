@@ -14,7 +14,7 @@ func TestNodeAnalyticsObserverCoverageSignal(t *testing.T) {
 		{"rx-then-tx", report("rx", -8, -110), report("tx", 30, -10), -8.0, -110.0},
 		{"tx-only", report("tx", 30, -10), report("tx", 20, -15), nil, nil},
 		{"unmarked", report("", -12, -100), report("rx", -8, -110), -10.0, -105.0},
-		{"tx-then-zero-rx", report("tx", 30, -10), report("rx", 0, 0), 0.0, 0.0},
+		{"tx-then-zero-rx", report("tx", 30, -10), report("rx", 0, -110), 0.0, -110.0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ps := setupCoverageStore(t, 2)

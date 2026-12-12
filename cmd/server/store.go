@@ -9516,13 +9516,16 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 			obsMap[p.ObserverID] = o
 		}
 		o.count++
-		if p.SNR != nil {
-			o.snrSum += *p.SNR
-			o.snrCount++
-		}
-		if p.RSSI != nil {
-			o.rssiSum += *p.RSSI
-			o.rssiCount++
+		// TX reports count toward activity but carry no reception measurements.
+		if !isObserverTX(p.Direction) {
+			if p.SNR != nil {
+				o.snrSum += *p.SNR
+				o.snrCount++
+			}
+			if p.RSSI != nil {
+				o.rssiSum += *p.RSSI
+				o.rssiCount++
+			}
 		}
 		if p.FirstSeen < o.first {
 			o.first = p.FirstSeen
