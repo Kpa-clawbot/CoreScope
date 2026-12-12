@@ -24,7 +24,8 @@
   // server (planner_viewshed.go repeaterClass / viewshedNearClearance).
   var NEAR_PCT = -20;
   var REP_CLASSES = ['', 'Blocked by terrain', 'Slightly blocked (up to 20% of the Fresnel zone)', 'Line of sight'];   // codes 0..3
-  var REP_NOTE = 'Checked against real links: line of sight predicted the links heard up to about 20 km; beyond that it is not enough on its own.';
+  var REP_NOTE = 'A terrain prediction at the antenna heights set here, not a measurement. ' +
+    'Links heard on air are often predicted blocked, and predicted line of sight does not promise a link.';
   var USER_CLASSES = ['≥ 75%', '50–75%', '25–50%', '10–25%'];   // codes 5..2
   var HEIGHT_NOTE = 'Height mainly changes reach to other repeaters; user reach is measured and barely depends on height.';
   var OUTDATED_NOTE = 'Outdated, press Compute coverage.';
@@ -184,7 +185,7 @@
         '<span>' + esc(l.name || String(l.pubkey || '').slice(0, 8) || 'Unnamed repeater') + ' · ' +
         Number(k.distance_km).toFixed(1) + ' km · ' + esc(verdict) + '</span></li>';
     });
-    out += '</ul>';
+    out += '</ul><p class="mc-pa-hint">A repeater with a registered antenna height is checked at that height, the others at the height above.</p>';
     if (d.truncated) out += '<p class="mc-pa-note">More repeaters in range than the planner considers; the farthest were left out.</p>';
     return out;
   }

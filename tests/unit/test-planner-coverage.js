@@ -285,7 +285,8 @@ test('repeaters legend has no blocked swatch', () => {
   assert(html.indexOf('sw-rep-4') < 0, html);
   assert(html.indexOf('sw-rep-3') >= 0 && /Line of sight/.test(html), html);
   assert(html.indexOf('sw-rep-2') >= 0 && /Slightly blocked/.test(html), html);
-  assert(/20 km/.test(html), 'says line of sight alone stops predicting links beyond about 20 km');
+  assert(/not a measurement/.test(html) && /predicted blocked/.test(html), 'says the classes are a terrain prediction');
+  assert(!/Checked against real links/.test(html), 'does not claim the prediction was checked against real links');
 });
 
 test('linkClass follows the grid classes from clearance_pct', () => {
@@ -309,6 +310,7 @@ test('links list names the class, not the textbook verdict', () => {
   assert(/sw-rep-3[^]*A · 4\.0 km · Line of sight/.test(html), html);
   assert(/sw-rep-2[^]*B · 9\.0 km · Slightly blocked/.test(html), html);
   assert(/sw-rep-1[^]*C · 20\.0 km · Blocked by terrain/.test(html), html);
+  assert(/registered antenna height/.test(html), 'says which repeater height each link used');
 });
 
 test('layer switch repaints without another fetch', async () => {

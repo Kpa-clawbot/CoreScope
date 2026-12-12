@@ -1829,7 +1829,7 @@ Per-leg `error` codes (the request still returns `200`):
 
 Best relay for a link from point A to point B. The server analyses the direct path, then ranks candidate relay sites in two lists:
 
-- `existing`: known repeaters and rooms from the node store, with an assumed mast height (`planner.existingAntennaM`).
+- `existing`: known repeaters and rooms from the node store, at their registered antenna height (see [`/api/planner/coverage`](#get-apiplannercoverage)), else an assumed mast height (`planner.existingAntennaM`). Each option carries the height used in `antenna_m`.
 - `open`: sites picked from the terrain, with the new-relay height `hr`.
 
 Each candidate is checked as two legs, A to relay and relay to B. Common rules and the job protocol are described under [`/api/planner/profile`](#get-apiplannerprofile).
@@ -2019,7 +2019,7 @@ Abbreviated: `cells` is truncated for readability.
 | `rows`, `cols` | Grid size. Cell (r, c) is centred in the r-th of `rows` equal latitude bands from the north and the c-th of `cols` equal longitude bands from the west |
 | `cell_km` | Nominal cell size: 0.2 km, or `range_km / 150` above 30 km |
 | `cells` | Base64 of `rows × cols` bytes, row 0 north, row-major. Low nibble: Users class 1 to 5 from the handheld reach curve `P(d) = 1 / (1 + exp((ln d - ln d50) / slope))` (1: P below 0.10, 2: below 0.25, 3: below 0.50, 4: below 0.75, 5: 0.75 or more), two classes lower (at least 1) where a 1.5 m receiver is in deep terrain shadow. High nibble: Repeaters class for a receiver at `rx`, from the first-Fresnel clearance of the site-to-cell path: 1 blocked (below -20%), 2 slightly blocked (-20% to 0%), 3 line of sight (0% or more). These bounds differ from the link `verdict` on purpose: checked against one repeater's heard links, every link heard within 16 km had a clearance between 2% and 54%. A nibble of 0 means no data: outside `range_km`, or no terrain at the cell, the site or the path between |
-| `links` | Known repeaters within `range_km` (rooms and stale repeaters excluded, as in `/api/planner/relay`, and repeaters within 100 m of the site, which are the site itself), nearest first. Each carries `pubkey`, `name`, `lat`, `lon` and a `link` object (see [`/api/planner/relay`](#get-apiplannerrelay)) for the site at `h` to the repeater at `rx`. The `link` has no `elev_m` profile. Always an array |
+| `links` | Known repeaters within `range_km` (rooms and stale repeaters excluded, as in `/api/planner/relay`, and repeaters within 100 m of the site, which are the site itself), nearest first. Each carries `pubkey`, `name`, `lat`, `lon` and a `link` object (see [`/api/planner/relay`](#get-apiplannerrelay)) for the site at `h` to the repeater at its registered antenna height, else `rx`. The `link` has no `elev_m` profile. Always an array |
 | `warnings` | Human-readable notes, for example missing terrain tiles. Always an array |
 | `truncated` | `true` when the grid holds more repeaters and rooms than the planner reads for one job (300) and the farthest one kept is still within `range_km`, so a repeater in range may be missing from `links`. `false` when the cut only dropped nodes beyond `range_km` (the corners of the square grid) |
 
@@ -2064,11 +2064,13 @@ Each pick is the candidate that gives the best gain under this order, comparing 
 | `sites`    | int    | 3                              | Number of suggested sites, 1 to 10 |
 | `range`    | number | `planner.defaultRangeKm` (30)  | Largest link distance in km considered. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` |
 | `hr`       | number | `planner.newAntennaM` (10)     | Height of a new site, metres. Rounded to 1 m and clamped to 1 to 100 |
-| `he`       | number | `planner.existingAntennaM` (5) | Assumed mast height of existing repeaters and rooms, metres. Same limits as `hr` |
+| `he`       | number | `planner.existingAntennaM` (5) | Assumed mast height of existing repeaters and rooms without a registered antenna height, metres. Same limits as `hr` |
 | `baseline` | string | `predicted`                    | `predicted`: the backbone is every pair in range that terrain says is clear enough, plus observed links. `observed`: only links seen in real neighbour data (score × confidence of at least 0.1) |
 | `stale`    | string | `0`                            | `1` includes repeaters the node store marks as stale. `0` leaves them out and counts them in `stale_excluded` |
 
 The area must hold at least one repeater or room within 10 km of the box. Nodes are read from up to `planner.nodeMarginKm` (30 km by default) outside the box, at most 300 of them.
+
+With user management on, the repeater details registered on a repeater's page apply to the coverage, relay and viewshed endpoints: a repeater with a registered antenna height is checked at that height (rounded, 1 to 100 m) instead of `he` (`rx` for the viewshed links, `planner.existingAntennaM` for relay options), and a repeater whose status is `decommissioned` is left out. Without user management every existing repeater uses the assumed height.
 
 ### Response `200`
 
@@ -2127,11 +2129,13 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
 | `status` | `improved`: at least one site was picked and the backbone changed. `connected`: the baseline backbone was already a single component, so the sites added redundancy. `no_gain`: no candidate improved anything |
 | `baseline` | Backbone summary before any site is added |
 | `final` | Backbone summary after the last site |
-| `nodes[]` | Repeaters and rooms considered. Fields come from the same data `/api/nodes` shows. `component` is the baseline component id, `0` being the largest |
+| `nodes[]` | Repeaters and rooms considered. Fields come from the same data `/api/nodes` shows. `component` is the baseline component id, `0` being the largest. `antenna_m` is the registered antenna height the plan used for that node, absent when it used `he` |
 | `edges[]` | Backbone links. `a` and `b` are indexes into `nodes`. Capped at 2000 edges |
 | `sites[]` | Greedy picks in order. See the site object below |
 | `warnings` | Human-readable notes, for example `Area has no candidate high ground with a usable link`. Always an array |
-| `truncated` | `true` when the node or candidate set was capped (300 nodes, 500 candidates) |
+| `truncated` | `nodes_truncated` or `edges_truncated` |
+| `nodes_truncated` | `true` when the area held more than 300 repeaters and rooms: the nearest were kept, and links to the ones left out are not part of the plan |
+| `edges_truncated` | `true` when the backbone had more than 2000 edges: `edges[]` holds the first 2000 (observed, solid, marginal, each shortest first). The summaries count all of them |
 | `computed_at` | When the plan was computed (UTC) |
 
 **Summary object** (`baseline`, `final`, `sites[].after`):
@@ -2141,7 +2145,7 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
 | `repeaters` | In-area repeaters and rooms counted |
 | `components` | Number of backbone components. An isolated repeater counts as one |
 | `largest_component` | Size of the largest component |
-| `isolated` | Repeaters with no backbone link |
+| `isolated` | Repeaters with no backbone link: no observed link and, with `baseline` `predicted`, no solid predicted one. A marginal or never-measured link does not count, so it does not mean out of reach. The page labels it "No observed link" or "No observed or predicted solid link" |
 | `cut_vertices` | Single points of failure |
 | `stale_excluded` | Stale repeaters left out of the plan |
 
