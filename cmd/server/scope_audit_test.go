@@ -441,6 +441,7 @@ func TestHandleScopeAuditWildcardContradiction(t *testing.T) {
 	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0) // no '*'
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), RouteFlood, recent)
 
 	got := getScopeAudit(t, router, "")
 	if len(got.Repeaters) != 1 {
@@ -450,8 +451,27 @@ func TestHandleScopeAuditWildcardContradiction(t *testing.T) {
 	if !row.WildcardContradiction {
 		t.Error("wildcardContradiction = false, want true — observed unscoped forwarding but '*' not declared")
 	}
+	if row.ObservedUnscopedPackets != 2 {
+		t.Errorf("observedUnscopedPackets = %d, want 2", row.ObservedUnscopedPackets)
+	}
+}
+
+// TestHandleScopeAuditOnePacketIsNoWildcardContradiction: one unscoped packet
+// can be a neighbour sharing this repeater's 2-byte hop prefix, so it is not
+// enough to say the repeater contradicts its own declared list.
+func TestHandleScopeAuditOnePacketIsNoWildcardContradiction(t *testing.T) {
+	srv, router := setupScopeAuditServer(t)
+	pk := testFullPubkeyA
+	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0) // no '*'
+	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	seedTransmissionRouteAt(t, srv.store, pk[:4], scopeUnscoped(), RouteFlood, recent)
+
+	row := getScopeAudit(t, router, "").Repeaters[0]
 	if row.ObservedUnscopedPackets != 1 {
-		t.Errorf("observedUnscopedPackets = %d, want 1", row.ObservedUnscopedPackets)
+		t.Fatalf("observedUnscopedPackets = %d, want 1", row.ObservedUnscopedPackets)
+	}
+	if row.WildcardContradiction {
+		t.Errorf("wildcardContradiction = true on one packet, want false below %d packets", scopeAuditMinContradictionPackets)
 	}
 }
 

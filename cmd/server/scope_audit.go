@@ -67,6 +67,15 @@ const scopeConformanceForwarderRouteTypesSQL = "t.route_type IN (0, 1)"
 // attributing none.
 const minForwarderHopHexLen = 4
 
+// scopeAuditMinContradictionPackets is how many plain unscoped floods a
+// repeater must be credited with before its missing '*' is reported as a
+// wildcard contradiction. One is not enough: attribution is by truncated hop
+// prefix, matched only against the declared targets, so a single packet
+// relayed by an undeclared repeater that shares a 2-byte prefix with this one
+// is credited here. Two independent packets is the same bar
+// scopeVerifyMinCorroboration sets for verifying a region.
+const scopeAuditMinContradictionPackets = 2
+
 type DeclaredRegions struct {
 	Regions    []string `json:"regions"`
 	ObservedAt string   `json:"observedAt"`
@@ -840,8 +849,9 @@ type ScopeAuditRow struct {
 	// counterpart, per DeclaredWildcard's doc comment.
 	ObservedUnscopedPackets int64 `json:"observedUnscopedPackets"`
 	// WildcardContradiction is true when this repeater was observed
-	// forwarding unscoped floods but its declared list omits '*' — it says
-	// it does NOT forward them, and the traffic says otherwise.
+	// forwarding at least scopeAuditMinContradictionPackets unscoped floods
+	// but its declared list omits '*': it says it does NOT forward them, and
+	// the traffic says otherwise.
 	WildcardContradiction bool `json:"wildcardContradiction"`
 
 	// AmbiguousHops counts forwarder-hop observations in the window whose
@@ -1338,7 +1348,7 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 			NotObserved:              notObserved,
 			UndeclaredObserved:       undeclared,
 			ObservedUnscopedPackets:  unscopedPackets,
-			WildcardContradiction:    unscopedPackets > 0 && !declaredWildcard,
+			WildcardContradiction:    unscopedPackets >= scopeAuditMinContradictionPackets && !declaredWildcard,
 			AmbiguousHops:            ambiguousHops,
 			ObservedUnmatchedPackets: unmatchedPackets,
 			ObservedUnmatchedSampled: unmatchedSampled,

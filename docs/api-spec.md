@@ -2738,7 +2738,7 @@ not being the same as "declared nothing"), which apply here identically.
         { "scope": string, "packets": number, "firstSeen": string (ISO), "lastSeen": string (ISO) }
       ],
       "observedUnscopedPackets": number,               // plain-FLOOD packets forwarded this window
-      "wildcardContradiction":   boolean,               // observed unscoped forwarding but '*' not declared
+      "wildcardContradiction":   boolean,               // at least 2 unscoped packets forwarded but '*' not declared
       "ambiguousHops":            number,                // forwarder hops this window that could not be attributed — see note below
       "observedUnmatchedPackets": number,                // forwarded packets whose scope this instance holds no key for — see note below
       "observedUnmatchedSampled": number,                // how many of those verification could examine — see note below
@@ -2853,9 +2853,12 @@ or, for an unknown `mode`:
   from this data alone. In practice `"no-scopes"` is almost always "no scopes configured",
   but a client MUST NOT present it as proven absence of configuration; word it as "no
   region is flood-allowed" rather than "no regions exist".
-- `wildcardContradiction` is `true` when the repeater was observed forwarding unscoped
-  (plain-`FLOOD`) traffic this window but its declared list omits `'*'` — it declares it
-  will NOT forward those packets, and the traffic says otherwise.
+- `wildcardContradiction` is `true` when the repeater was observed forwarding at least
+  **2** unscoped (plain-`FLOOD`) packets this window but its declared list omits `'*'`: it
+  declares it will NOT forward those packets, and the traffic says otherwise. One packet
+  is not enough: a hop is attributed by its truncated prefix against the declared
+  repeaters only, so a single packet relayed by another repeater sharing a 2-byte prefix
+  is credited here.
 - Rows are sorted with the interesting cases first: most `notObserved` entries first, then
   `wildcardContradiction`, then most `undeclaredObserved` entries, then alphabetically by
   name. A repeater in full agreement (no `notObserved`, no `wildcardContradiction`, no
