@@ -306,6 +306,9 @@ func TestPushRelaySelfEnrollChoice(t *testing.T) {
 		got.RelayName != "NodeScope" || got.OriginLocked || got.Presets != nil {
 		t.Fatalf("existing enrollment: %+v", got)
 	}
+	if got := a.relayEnrollmentStatus().Usage; got == nil || *got != (pushUsage{}) {
+		t.Fatalf("connected usage = %+v, want zero counts", got)
+	}
 	if got := a.relaySettings().relayPlatforms; strings.Join(got, ",") != "ios,android" {
 		t.Fatalf("enrollment without platforms = %v, want the iOS and Android default", got)
 	}

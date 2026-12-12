@@ -333,6 +333,7 @@ func (s *Store) PrunePushState(keepAnalyzerID string) (PushPruneCounts, error) {
 		{`DELETE FROM notification_push_bindings` + predicate, &counts.Bindings},
 		// Discard revocations queued by the binding trigger for retired analyzers.
 		{deleteJobs, nil},
+		{`DELETE FROM notification_push_sent` + predicate, nil},
 	} {
 		result, err := tx.Exec(step.query, keepAnalyzerID, keepAnalyzerID)
 		if err != nil {
@@ -402,6 +403,9 @@ func (s *Store) prunePushWork(now time.Time) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`DELETE FROM notification_push_sent WHERE sent_at < ?`, unix(now.Add(-pushSentRetention))); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -425,6 +429,75 @@ func (s *Store) PushJobEligible(job PushJob, now time.Time) (bool, error) {
 func (s *Store) CompletePushJob(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM notification_push_jobs WHERE id = ?`, id)
 	return err
+}
+
+// pushSentRetention keeps the delivery log a little past the 30-day window.
+// prunePushWork removes older rows.
+const pushSentRetention = 32 * 24 * time.Hour
+
+// CompletePushDelivery removes a finished delivery job and logs whether the
+// relay took it, for the admin push status. A job goes to one device, so the
+// log counts deliveries, not alerts.
+func (s *Store) CompletePushDelivery(id int64, analyzerID string, delivered bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM notification_push_jobs WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		now := s.now()
+		if _, err := tx.Exec(`INSERT INTO notification_push_sent (analyzer_id, sent_at, delivered) VALUES (?, ?, ?)`,
+			analyzerID, unix(now), delivered); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// PushSummary describes an analyzer's mobile push use for admins.
+type PushSummary struct {
+	Users        int        // active users with at least one live device link
+	Devices      int        // live device links
+	ExpiringSoon int        // live links that end within the soon window unless the app renews them
+	Queued       int        // unexpired deliveries (one per device) waiting to go to the relay
+	Delivered    int        // deliveries (one per device) the relay took since the given time
+	Failed       int        // deliveries dropped after errors since the given time
+	LastSent     *time.Time // newest delivery the relay took since the given time
+}
+
+// pushSentSummary reads an analyzer's delivery log since a time in one pass:
+// delivered, failed and the newest delivered sent_at. Arguments: since (unix
+// seconds), analyzer ID.
+const pushSentSummary = `SELECT COALESCE(SUM(delivered), 0) AS delivered, COALESCE(SUM(1 - delivered), 0) AS failed,
+	MAX(CASE WHEN delivered = 1 THEN sent_at END) AS last
+	FROM notification_push_sent WHERE sent_at >= ? AND analyzer_id = ?`
+
+// PushSummaryFor counts analyzerID's push users, links, queue and deliveries
+// since since. It reads no device or subscription identifiers. The delivery
+// log is read in one pass over the covering index (sent_at, analyzer_id,
+// delivered): the query holds the store's only connection.
+func (s *Store) PushSummaryFor(analyzerID string, since time.Time, soon time.Duration) (PushSummary, error) {
+	var p PushSummary
+	var last sql.NullInt64
+	now := unix(s.now())
+	const live = `FROM notification_push_bindings b JOIN users u ON u.id = b.user_id AND u.status = 'active'
+		WHERE b.analyzer_id = ? AND b.expires_at > ?`
+	err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(DISTINCT b.user_id) `+live+`),
+		(SELECT COUNT(*) `+live+`),
+		(SELECT COUNT(*) `+live+` AND b.expires_at <= ?),
+		(SELECT COUNT(*) FROM notification_push_jobs WHERE analyzer_id = ? AND operation = 'deliver' AND expires_at > ?),
+		sent.delivered, sent.failed, sent.last
+		FROM (`+pushSentSummary+`) AS sent`,
+		analyzerID, now, analyzerID, now, analyzerID, now, now+int64(soon/time.Second),
+		analyzerID, now, unix(since), analyzerID).
+		Scan(&p.Users, &p.Devices, &p.ExpiringSoon, &p.Queued, &p.Delivered, &p.Failed, &last)
+	p.LastSent = fromNullUnix(last)
+	return p, err
 }
 
 func (s *Store) RetryPushJob(id int64, next time.Time) error {
