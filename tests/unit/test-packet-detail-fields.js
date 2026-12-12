@@ -282,6 +282,35 @@ test('MULTIPART with another inner type: inner payload row', () => {
   assert.strictEqual(row(html, 'Inner Payload').offset, 3);
 });
 
+console.log('\n=== packet detail: decoder anomaly and BYOP ===');
+
+const FLOOD_TRACE = { raw_hex: '25' + '00' + '78563412' + '00000000' + '00' + 'aabb', route_type: 1, payload_type: 9 };
+test('field table: a flood TRACE gets the decoder\'s anomaly row', () => {
+  const html = table(FLOOD_TRACE, { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabb' });
+  assert.ok(html.includes('anomaly-row') && html.includes('TRACE packet with non-DIRECT routing'), html);
+});
+test('field table: a direct TRACE has no anomaly row', () => {
+  const html = table(Object.assign({}, FLOOD_TRACE, { raw_hex: '26' + FLOOD_TRACE.raw_hex.slice(2), route_type: 2 }),
+    { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabb' });
+  assert.ok(!html.includes('anomaly-row'), html);
+});
+test('BYOP: transport codes in the header, TRACE route says hops so far', () => {
+  const html = ctx._packetsTestAPI.renderDecodedPacket({
+    header: { routeType: 3, payloadType: 9, payloadVersion: 0 },
+    transportCodes: { code1: '3412', code2: '0000' },
+    path: { hops: ['AA', 'BB', 'CC'], hashSize: 1, hashCount: 3, hopsCompleted: 1 },
+    payload: { type: 'TRACE' },
+  }, '27');
+  assert.ok(html.includes('Code1: <code>3412</code>'), html);
+  assert.ok(html.includes('Route (1 of 3 hops so far)'), html);
+});
+test('BYOP: other packets keep the Path title', () => {
+  const html = ctx._packetsTestAPI.renderDecodedPacket({
+    header: { routeType: 1, payloadType: 5, payloadVersion: 0 }, path: { hops: ['AA'], hashSize: 1, hashCount: 1 }, payload: { type: 'GRP_TXT' },
+  }, '15');
+  assert.ok(html.includes('Path (1 hops)') && !html.includes('Transport Codes'), html);
+});
+
 console.log('\n=== packet detail: the observation\'s own route type ===');
 
 // The transmission row says TRANSPORT_FLOOD (header 0x14: payload 5, route 0,
@@ -315,6 +344,12 @@ const metaRoute = html => meta(html, 'Route Type');
     assert.ok(!html.includes('<dt>Scope</dt>'), 'no Scope row for bytes without a scope');
     assert.ok(!html.includes('hex-transport'), 'no transport code bytes coloured in the hex dump');
     assert.strictEqual(meta(html, 'Hash Size'), '2 bytes', 'hash size from the shown path byte');
+  });
+  await atest('detail of a flood TRACE: anomaly banner from the route type', async () => {
+    const panel = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {} };
+    await ctx._packetsTestAPI.renderDetail(panel, { packet: Object.assign({ id: 2, hash: 'h2', path_json: '["AA","BB"]',
+      decoded_json: JSON.stringify({ type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabb' }) }, FLOOD_TRACE), observations: [] });
+    assert.ok(panel.innerHTML.includes('anomaly-banner'), 'banner');
   });
   await atest('transport observation keeps the transport layout', async () => {
     const html = await detailHtml(11);

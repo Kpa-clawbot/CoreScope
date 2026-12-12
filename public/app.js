@@ -11,6 +11,17 @@ function payloadTypeColor(n) { return PAYLOAD_COLORS[n] || 'unknown'; }
 function isTransportRoute(rt) { return rt === 0 || rt === 3; }
 /** Byte offset of path_len in raw_hex: 5 for transport routes (the 4 bytes of transport codes precede it), 1 otherwise. */
 function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
+/**
+ * The decoder's anomaly for a packet (cmd/server/decoder.go, DecodedPacket
+ * .anomaly): decoded_json holds only the payload, so pages that show a stored
+ * packet derive it here. Firmware only sends TRACE as DIRECT (Mesh.cpp).
+ */
+function packetAnomaly(payloadType, routeType) {
+  if (payloadType === 9 && routeType != null && routeType !== 2 && routeType !== 3) {
+    return 'TRACE packet with non-DIRECT routing (expected DIRECT or TRANSPORT_DIRECT)';
+  }
+  return '';
+}
 /** Route type from raw_hex's header byte (firmware Packet.h: bits 0-1), or null without one. */
 function rawHexRouteType(rawHex) {
   if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return null;
