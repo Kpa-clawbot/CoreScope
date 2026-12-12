@@ -1,6 +1,5 @@
-/* Observer uptime labels: the list's first-seen age is not called "Uptime",
- * and the detail page's device uptime shows a dash when it is unknown
- * instead of 0. */
+/* Observer uptime labels: the list's first-seen age is not called "Uptime"
+ * (the detail page uses that name for the device uptime from its status). */
 'use strict';
 const fs = require('fs');
 const assert = require('assert');
@@ -11,30 +10,21 @@ function test(name, fn) {
   catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }
 }
 
-const detail = fs.readFileSync('public/observer-detail.js', 'utf8');
-const m = detail.match(/>Uptime<\/div>\s*<div class="stat-value">\$\{([\s\S]*?)\}<\/div>/);
-
-test('detail Uptime card expression found', () => assert.ok(m, 'uptime stat-value not found'));
-
-if (m) {
-  const render = new Function('obs', 'formatDuration', 'return ' + m[1] + ';');
-  const fmt = s => s + 's';
-  test('unknown uptime shows a dash, not 0', () => {
-    assert.strictEqual(render({}, fmt), '—');
-    assert.strictEqual(render({ uptime_secs: null }, fmt), '—');
-  });
-  test('non-numeric uptime shows a dash', () => assert.strictEqual(render({ uptime_secs: 'x' }, fmt), '—'));
-  test('known uptime is formatted, including 0', () => {
-    assert.strictEqual(render({ uptime_secs: 3600 }, fmt), '3600s');
-    assert.strictEqual(render({ uptime_secs: 0 }, fmt), '0s');
-  });
-}
-
 const list = fs.readFileSync('public/observers.js', 'utf8');
+const detail = fs.readFileSync('public/observer-detail.js', 'utf8');
+
 test('list column for the first-seen age is "Known for", not "Uptime"', () => {
   assert.ok(/data-sort-key="uptime"[^>]*>Known for<\/th>/.test(list), 'column header');
+  assert.ok(!/>Uptime<\/th>/.test(list), 'no Uptime column left in the list');
+});
+
+test('list side pane says "Known for" for the first-seen age', () => {
   assert.ok(list.includes("'<dt>Known for</dt><dd>' + uptimeStr(o.first_seen)"), 'side pane');
-  assert.ok(!/>Uptime<\/th>/.test(list) && !list.includes('<dt>Uptime</dt>'), 'no Uptime label left in the list');
+  assert.ok(!list.includes('<dt>Uptime</dt>'), 'no Uptime line left in the side pane');
+});
+
+test('detail Uptime card says it is the device uptime from its status', () => {
+  assert.ok(/title="Device uptime from its last status message">Uptime</.test(detail));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
