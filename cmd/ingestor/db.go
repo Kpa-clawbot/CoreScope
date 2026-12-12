@@ -93,7 +93,7 @@ type Store struct {
 	hopMaintMu                 sync.Mutex         // serializes the hop index backfill and trim
 	stmtUpsertNode             *sql.Stmt
 	stmtIncrementAdvertCount   *sql.Stmt
-	stmtUpdateObserver         *sql.Stmt // UpsertObserverAt fast path; see upsertObserver
+	stmtUpdateObserver         *sql.Stmt // UpsertObserverAt/StatusAt fast path; see upsertObserver
 	stmtUpsertObserver         *sql.Stmt // its INSERT fallback for a new observer
 	stmtGetObserverIdx         *sql.Stmt
 	stmtUpdateObserverLastSeen *sql.Stmt
@@ -1391,8 +1391,8 @@ type ObserverMeta struct {
 }
 
 // UpsertObserver inserts or updates an observer using the current wall-clock
-// time as last_seen. Use UpsertObserverAt when the message envelope provides
-// an observer receive-time (e.g. MQTT status and data packet handlers).
+// time as last_seen, counting one packet. The MQTT packet handler uses
+// UpsertObserverAt, the live status handler UpsertObserverStatusAt.
 func (s *Store) UpsertObserver(id, name, iata string, meta *ObserverMeta) error {
 	return s.UpsertObserverAt(id, name, iata, meta, time.Now().UTC().Format(time.RFC3339))
 }
