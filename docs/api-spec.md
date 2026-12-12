@@ -1414,7 +1414,7 @@ Messages for a specific channel.
       "packetHash":       string,
       "repeats":          number,           // dedup count
       "observers":        [string],         // every observer that heard it (in the region, if one is set)
-      "observer":         string | null,    // the reception that hops and snr are from
+      "observer":         string | null,    // the reception hops and snr are from: the longest path (in the region, if one is set)
       "hops":             number,           // path length at `observer`
       "snr":              number | null,    // SNR at `observer`
       "scope_name":       string | null     // region scope, see below
@@ -1423,6 +1423,8 @@ Messages for a specific channel.
   "total": number                           // total deduplicated messages
 }
 ```
+
+The Channels page shows `hops` and `snr` with `observer` ("3 hops · SNR -4 dB at Obs B"). A message that arrives over the WebSocket shows its own reception there until the next load; a channel decrypted in the browser shows the reception of its `/api/packets` row.
 
 `scope_name` is the transmission's region scope (`transmissions.scope_name`), the same field `/api/packets` returns:
 

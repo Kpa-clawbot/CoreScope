@@ -671,7 +671,8 @@
     // #1851: a cache written before messages carried scope_name (or
     // path_hash_size) would keep those messages without it on the delta path,
     // so decrypt them again.
-    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m); });
+    // A cache from before messages carried observer has hops 0 and no observer.
+    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m) || !('observer' in m); });
     var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields;
 
     // M5: Delta fetch — only decrypt packets newer than lastTs
@@ -801,12 +802,13 @@
   // Hops and SNR are of one reception: the observer in msg.observer. Name it,
   // so "3 hops" and "SNR 7" are not read as the message's or every observer's.
   function measuredAtHtml(msg) {
-    var out = [];
-    var at = msg.observer ? ' at ' + escapeHtml(msg.observer) : '';
-    var title = msg.observer ? ' title="Reception at ' + escapeHtml(msg.observer) + '; other observers can differ"' : '';
-    if (msg.hops > 0) out.push('<span' + title + '>' + msg.hops + ' hop' + (msg.hops !== 1 ? 's' : '') + at + '</span>');
-    if (msg.snr !== null && msg.snr !== undefined) out.push('<span' + title + '>SNR ' + escapeHtml(String(msg.snr)) + ' dB' + at + '</span>');
-    return out;
+    var parts = [];
+    if (msg.hops > 0) parts.push(msg.hops + ' hop' + (msg.hops !== 1 ? 's' : ''));
+    if (msg.snr !== null && msg.snr !== undefined) parts.push('SNR ' + escapeHtml(String(msg.snr)) + ' dB');
+    if (!parts.length) return [];
+    if (!msg.observer) return parts;
+    return ['<span title="Reception at ' + escapeHtml(msg.observer) + '; other observers can differ">' +
+      parts.join(' · ') + ' at ' + escapeHtml(msg.observer) + '</span>'];
   }
   window._channelsMeasuredAtHtmlForTest = measuredAtHtml;
   window._channelsPathHopsForTest = pathHops;

@@ -6,10 +6,12 @@ import (
 	"testing"
 )
 
-// One channel message heard by three observers, one of them outside the
-// region: observers lists every observer that heard it, once each (within
-// the region when one is set), and observer names the reception that hops and snr are
-// from (the store's longest path).
+// One channel message heard by three observers. observers lists every
+// observer that heard it, once each; observer, hops and snr are of the
+// reception with the longest path. With a region both are limited to it, so
+// the longest path (at the ANR observer) is not the one named for BRU. The
+// in-memory store and the database (which serves the endpoint), on both
+// schemas, agree.
 func TestChannelMessageObservers(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
@@ -17,42 +19,68 @@ func TestChannelMessageObservers(t *testing.T) {
 	mustExecDB(t, db, `INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
 		VALUES ('1500', 'hm1', '2026-01-15T10:00:00Z', 1, 5, '{"type":"CHAN","channel":"#obs","text":"Al: hi","sender":"Al"}', '#obs')`)
 	mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, snr, path_json, timestamp) VALUES
-		(1, 1, 9.5, '["aa"]', 1736935200), (1, 2, -4.0, '["aa","bb","cc"]', 1736935201), (1, 3, 1.0, '["dd"]', 1736935202)`)
+		(1, 1, 9.5, '["aa"]', 1736935200), (1, 2, -4.0, '["aa","bb","cc"]', 1736935201), (1, 3, 1.0, '["dd","ee","ff","11"]', 1736935202)`)
 
 	store := NewPacketStore(db, nil)
 	if err := store.Load(); err != nil {
 		t.Fatal(err)
 	}
-	msgs, _ := store.GetChannelMessages("#obs", 100, 0)
-	if len(msgs) != 1 {
-		t.Fatalf("got %d messages, want 1", len(msgs))
+	get := map[string]func(region ...string) []map[string]interface{}{
+		"store": func(region ...string) []map[string]interface{} {
+			m, _ := store.GetChannelMessages("#obs", 100, 0, region...)
+			return m
+		},
+		"db": func(region ...string) []map[string]interface{} {
+			m, _, err := db.GetChannelMessages("#obs", 100, 0, region...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m
+		},
 	}
-	m := msgs[0]
-	if got := sortedNames(m["observers"]); got != "Obs A,Obs B,Obs C" {
-		t.Errorf("observers = %v, want [Obs A Obs B Obs C]", m["observers"])
+	legacy := setupTestDBV2(t)
+	defer legacy.Close()
+	mustExecDB(t, legacy, `INSERT INTO observers (id, name, iata) VALUES ('oa', 'Obs A', 'BRU'), ('ob', 'Obs B', 'BRU'), ('oc', 'Obs C', 'ANR')`)
+	mustExecDB(t, legacy, `INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
+		VALUES ('1500', 'hm1', '2026-01-15T10:00:00Z', 1, 5, '{"type":"CHAN","channel":"#obs","text":"Al: hi","sender":"Al"}', '#obs')`)
+	mustExecDB(t, legacy, `INSERT INTO observations (transmission_id, observer_id, observer_name, snr, path_json, timestamp) VALUES
+		(1, 'oa', 'Obs A', 9.5, '["aa"]', 1736935200), (1, 'ob', 'Obs B', -4.0, '["aa","bb","cc"]', 1736935201), (1, 'oc', 'Obs C', 1.0, '["dd","ee","ff","11"]', 1736935202)`)
+	get["db-legacy"] = func(region ...string) []map[string]interface{} {
+		m, _, err := legacy.GetChannelMessages("#obs", 100, 0, region...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
 	}
-	if m["observer"] != "Obs B" || m["hops"] != 3 || m["snr"] != -4.0 {
-		t.Errorf("observer/hops/snr = %v/%v/%v, want Obs B/3/-4 (the longest path)", m["observer"], m["hops"], m["snr"])
-	}
-
-	bru, _ := store.GetChannelMessages("#obs", 100, 0, "BRU")
-	if len(bru) != 1 {
-		t.Fatalf("BRU: got %d messages, want 1", len(bru))
-	}
-	if got := sortedNames(bru[0]["observers"]); got != "Obs A,Obs B" {
-		t.Errorf("BRU observers = %v, want [Obs A Obs B]", bru[0]["observers"])
-	}
-
-	dbMsgs, _, err := db.GetChannelMessages("#obs", 100, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(dbMsgs) != 1 {
-		t.Fatalf("db: got %d messages, want 1", len(dbMsgs))
-	}
-	obs, _ := dbMsgs[0]["observers"].([]string)
-	if len(obs) == 0 || dbMsgs[0]["observer"] != obs[0] {
-		t.Errorf("db: observer = %v, want the first observer of %v (its hops and snr)", dbMsgs[0]["observer"], obs)
+	for name, fn := range get {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				region, observers, observer string
+				hops                        int
+				snr                         float64
+			}{
+				{"", "Obs A,Obs B,Obs C", "Obs C", 4, 1.0},
+				{"BRU", "Obs A,Obs B", "Obs B", 3, -4.0},
+			} {
+				var msgs []map[string]interface{}
+				if tc.region == "" {
+					msgs = fn()
+				} else {
+					msgs = fn(tc.region)
+				}
+				if len(msgs) != 1 {
+					t.Fatalf("region %q: got %d messages, want 1", tc.region, len(msgs))
+				}
+				m := msgs[0]
+				if got := sortedNames(m["observers"]); got != tc.observers {
+					t.Errorf("region %q: observers = %s, want %s", tc.region, got, tc.observers)
+				}
+				if m["observer"] != tc.observer || m["hops"] != tc.hops || m["snr"] != tc.snr {
+					t.Errorf("region %q: observer/hops/snr = %v/%v/%v, want %s/%d/%v",
+						tc.region, m["observer"], m["hops"], m["snr"], tc.observer, tc.hops, tc.snr)
+				}
+			}
+		})
 	}
 }
 

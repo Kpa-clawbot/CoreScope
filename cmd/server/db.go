@@ -2335,9 +2335,10 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		return empty, total, nil
 	}
 
-	// 3) Fetch observations for just this page of transmissions. We keep
-	//    the original "first observation wins" semantic for hops/snr/observer
-	//    by ordering observations by id ASC and breaking after first per tx.
+	// 3) Fetch observations for just this page of transmissions. hops, snr
+	//    and observer are of the reception with the longest path (in the
+	//    region, if one is set; the first by id on a tie), as on the
+	//    in-memory store; observers lists every observer (in the region).
 	idPlaceholders := make([]string, len(pageIDs))
 	obsArgs := make([]interface{}, len(pageIDs))
 	for i, id := range pageIDs {
@@ -2355,7 +2356,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	var obsSQL string
 	if db.isV3 {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				obs.id, obs.name, o.snr, o.path_json, o.timestamp` + scopeNameCol + `
+				obs.id, obs.name, o.snr, o.path_json, o.timestamp, COALESCE(obs.iata, '')` + scopeNameCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -2363,9 +2364,10 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			ORDER BY o.id ASC`
 	} else {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				o.observer_id, o.observer_name, o.snr, o.path_json, o.timestamp` + scopeNameCol + `
+				o.observer_id, o.observer_name, o.snr, o.path_json, o.timestamp, COALESCE(obs.iata, '')` + scopeNameCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
+			LEFT JOIN observers obs ON obs.id = o.observer_id
 			WHERE t.id IN (` + strings.Join(idPlaceholders, ",") + `)
 			ORDER BY o.id ASC`
 	}
@@ -2380,8 +2382,52 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		Data        map[string]interface{}
 		Repeats     int
 		LatestEpoch int64 // max observation timestamp (unix seconds) — issue #1366
+		Observers   []string
+		BestHops    int // -1 until an observation in the region is seen
 	}
 	msgMap := make(map[int]*msg, len(pageIDs))
+	inRegion := map[string]bool{}
+	for _, code := range regionCodes {
+		inRegion[code] = true
+	}
+	// measure records one observation: its observer joins observers, and it
+	// becomes the shown reception when its path is the longest so far.
+	measure := func(m *msg, obsID, obsName, pathJSON sql.NullString, snr sql.NullFloat64, iata string) {
+		if len(inRegion) > 0 && !inRegion[strings.ToUpper(strings.TrimSpace(iata))] {
+			return
+		}
+		name := ""
+		if obsName.Valid && obsName.String != "" {
+			name = obsName.String
+		} else if obsID.Valid {
+			name = obsID.String
+		}
+		if name != "" {
+			seen := false
+			for _, o := range m.Observers {
+				if o == name {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				m.Observers = append(m.Observers, name)
+			}
+		}
+		hops := 0
+		if pathJSON.Valid {
+			var h []interface{}
+			if json.Unmarshal([]byte(pathJSON.String), &h) == nil {
+				hops = len(h)
+			}
+		}
+		if hops > m.BestHops {
+			m.BestHops = hops
+			m.Data["hops"] = hops
+			m.Data["snr"] = nullFloat(snr)
+			m.Data["observer"] = strOrNil(name)
+		}
+	}
 
 	for rows.Next() {
 		var pktID, txID int
@@ -2389,7 +2435,8 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		var snr sql.NullFloat64
 		var obsTs sql.NullInt64
 		var scopeName sql.NullString
-		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &pathJSON, &obsTs}
+		var obsIATA string
+		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &pathJSON, &obsTs, &obsIATA}
 		if db.hasScopeName {
 			scanArgs = append(scanArgs, &scopeName)
 		}
@@ -2402,6 +2449,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			if obsTs.Valid && obsTs.Int64 > existing.LatestEpoch {
 				existing.LatestEpoch = obsTs.Int64
 			}
+			measure(existing, obsID, obsName, pathJSON, snr, obsIATA)
 			continue
 		}
 		var decoded map[string]interface{}
@@ -2423,13 +2471,6 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 				displayText = text[idx+2:]
 			}
 		}
-		var hops int
-		if pathJSON.Valid {
-			var h []interface{}
-			if json.Unmarshal([]byte(pathJSON.String), &h) == nil {
-				hops = len(h)
-			}
-		}
 		senderTs := decoded["sender_timestamp"]
 		m := &msg{
 			Data: map[string]interface{}{
@@ -2442,27 +2483,19 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 				"packetHash":       nullStr(pktHash),
 				"repeats":          1,
 				"observers":        []string{},
-				"hops":             hops,
-				"snr":              nullFloat(snr),
+				"observer":         nil,
+				"hops":             0,
+				"snr":              nil,
 				"scope_name":       nullStr(scopeName),
 				"path_hash_size":   packetpath.HashSize(rawHexHead.String),
 			},
-			Repeats: 1,
+			Repeats:  1,
+			BestHops: -1,
 		}
 		if obsTs.Valid {
 			m.LatestEpoch = obsTs.Int64
 		}
-		if obsName.Valid {
-			m.Data["observers"] = []string{obsName.String}
-		} else if obsID.Valid {
-			m.Data["observers"] = []string{obsID.String}
-		}
-		// The observer whose path (hops) and SNR this entry shows.
-		if o, _ := m.Data["observers"].([]string); len(o) == 1 {
-			m.Data["observer"] = o[0]
-		} else {
-			m.Data["observer"] = nil
-		}
+		measure(m, obsID, obsName, pathJSON, snr, obsIATA)
 		msgMap[txID] = m
 	}
 
@@ -2485,6 +2518,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			continue
 		}
 		m.Data["repeats"] = m.Repeats
+		m.Data["observers"] = append([]string{}, m.Observers...)
 		// Issue #1366: emit LatestSeen (max obs timestamp) as the rendered
 		// `timestamp` field. `first_seen` stays alongside for debug.
 		if m.LatestEpoch > 0 {
