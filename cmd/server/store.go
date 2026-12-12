@@ -6260,8 +6260,9 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 					}
 				}
 
-				// SNR/RSSI
-				if obs.SNR != nil {
+				// TX reports count as traffic but carry no reception samples.
+				includeSignal := !obs.isOwnTransmission()
+				if includeSignal && obs.SNR != nil {
 					snrVals = append(snrVals, *obs.SNR)
 					typeName := "UNK"
 					if tx != nil && tx.PayloadType != nil {
@@ -6293,7 +6294,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 						sigTime[hr].count++
 					}
 				}
-				if obs.RSSI != nil {
+				if includeSignal && obs.RSSI != nil {
 					rssiVals = append(rssiVals, *obs.RSSI)
 				}
 
@@ -6377,7 +6378,8 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 						}
 					}
 
-					if obs.SNR != nil {
+					includeSignal := !obs.isOwnTransmission()
+					if includeSignal && obs.SNR != nil {
 						snr := *obs.SNR
 						snrVals = append(snrVals, snr)
 						entry := snrByType[typeName]
@@ -6405,7 +6407,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 							st.count++
 						}
 					}
-					if obs.RSSI != nil {
+					if includeSignal && obs.RSSI != nil {
 						rssiVals = append(rssiVals, *obs.RSSI)
 					}
 
@@ -6423,10 +6425,11 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 			} else {
 				// Legacy: transmission without observations
 				totalObs++
-				if tx.SNR != nil {
+				includeSignal := !isObserverTX(tx.Direction)
+				if includeSignal && tx.SNR != nil {
 					snrVals = append(snrVals, *tx.SNR)
 				}
-				if tx.RSSI != nil {
+				if includeSignal && tx.RSSI != nil {
 					rssiVals = append(rssiVals, *tx.RSSI)
 				}
 				ts := tx.FirstSeen
