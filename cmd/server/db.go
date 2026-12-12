@@ -430,8 +430,8 @@ func (db *DB) scanTransmissionRow(rows *sql.Rows) map[string]interface{} {
 		"observer_id":       nullStr(observerID),
 		"observer_name":     nullStr(observerName),
 		"observer_iata":     nullStr(observerIATA),
-		"snr":               nullFloat(snr),
-		"rssi":              nullFloat(rssi),
+		"snr":               floatPtrOrNil(obsSNR(snr, rssi)),
+		"rssi":              floatPtrOrNil(obsRSSI(snr, rssi)),
 		"path_json":         nullStr(pathJSON),
 		"direction":         nullStr(direction),
 	}
@@ -872,8 +872,8 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			"route_type":        nullInt(routeType),
 			"raw_hex":           nullStr(rawHex),
 			"decoded_json":      nullStr(decodedJSON),
-			"snr":               nullFloat(snr),
-			"rssi":              nullFloat(rssi),
+			"snr":               floatPtrOrNil(obsSNR(snr, rssi)),
+			"rssi":              floatPtrOrNil(obsRSSI(snr, rssi)),
 			"scope_name":        nullStr(scopeName),
 		})
 	}
@@ -1529,8 +1529,8 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"radio":           strOrNil(observationRadio(obsID, observerID.String, strVal(ts))),
 			"direction":       nullStr(direction),
-			"snr":             nullFloat(snr),
-			"rssi":            nullFloat(rssi),
+			"snr":             floatPtrOrNil(obsSNR(snr, rssi)),
+			"rssi":            floatPtrOrNil(obsRSSI(snr, rssi)),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}
@@ -1868,8 +1868,8 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			"observer":      nullStr(obsID),
 			"observer_name": nullStr(obsName),
 			"time":          nullStr(ts),
-			"snr":           nullFloat(snr),
-			"rssi":          nullFloat(rssi),
+			"snr":           floatPtrOrNil(obsSNR(snr, rssi)),
+			"rssi":          floatPtrOrNil(obsRSSI(snr, rssi)),
 			"path_json":     nullStr(pathJSON),
 		})
 	}

@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
@@ -1003,8 +1004,8 @@ func (s *PacketStore) Load() error {
 				ObserverName:   internStr(nullStrVal(observerName)),
 				ObserverIATA:   internStr(nullStrVal(observerIATA)),
 				Direction:      internStr(nullStrVal(direction)),
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi),
+				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -1284,8 +1285,8 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				ObserverName:   internStr(nullStrVal(observerName)),
 				ObserverIATA:   internStr(nullStrVal(observerIATA)),
 				Direction:      internStr(nullStrVal(direction)),
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi),
+				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -3020,8 +3021,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			relayHopHexLen: n,
 			reception:      reception,
 			scopeName:      nullStrPtr(scopeName),
-			snr:            nullFloatPtr(snrVal),
-			rssi:           nullFloatPtr(rssiVal),
+			snr:            obsSNR(snrVal, rssiVal),
+			rssi:           obsRSSI(snrVal, rssiVal),
 			score:          nullIntPtr(scoreVal),
 		}
 		if obsIDVal.Valid {
@@ -3378,8 +3379,8 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			observerName:   internStr(nullStrVal(observerName)),
 			observerIATA:   internStr(nullStrVal(observerIATA)),
 			direction:      internStr(nullStrVal(direction)),
-			snr:            nullFloatPtr(snr),
-			rssi:           nullFloatPtr(rssi),
+			snr:            obsSNR(snr, rssi),
+			rssi:           obsRSSI(snr, rssi),
 			score:          nullIntPtr(score),
 			pathJSON:       nullStrVal(pathJSON),
 			relayHopHexLen: n,
@@ -4308,6 +4309,19 @@ func nullIntPtr(ni sql.NullInt64) *int {
 		return &v
 	}
 	return nil
+}
+
+// obsSNR and obsRSSI read an observation's signal as measured
+// (lora.NormalizeSignal): rows written before the ingestor normalized it
+// still hold wrapped RSSI bytes and 0/0 pairs.
+func obsSNR(snr, rssi sql.NullFloat64) *float64 {
+	s, _ := lora.NormalizeSignal(nullFloatPtr(snr), nullFloatPtr(rssi))
+	return s
+}
+
+func obsRSSI(snr, rssi sql.NullFloat64) *float64 {
+	_, r := lora.NormalizeSignal(nullFloatPtr(snr), nullFloatPtr(rssi))
+	return r
 }
 
 func nullFloatPtr(nf sql.NullFloat64) *float64 {
