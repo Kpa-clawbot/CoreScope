@@ -3953,7 +3953,8 @@
     off += 1;
 
     // Path — render hops from path_json (what this observation reported).
-    // Byte offsets advance by hashSize * pathHops.length to match.
+    // Byte offsets advance by hashSize * pathHops.length to match. A TRACE's
+    // header path is SNR bytes instead; its route is in the payload.
     const hashSize = isNaN(pathByte0) ? 1 : ((pathByte0 >> 6) + 1);
     if (isTrace) {
       const snrCount = isNaN(pathByte0) ? 0 : hashCountVal;
@@ -3964,7 +3965,7 @@
           const snr = isNaN(b) ? null : ((b << 24) >> 24) / 4; // int8, quarter dB
           rows += fieldRow(off + i, 'SNR (hop ' + i + ')', snr == null ? '—' : (snr >= 0 ? '+' : '') + snr.toFixed(2) + ' dB', '');
         }
-        off += snrCount;
+        off += hashSize * snrCount; // firmware never sets size bits on a TRACE
       }
     } else if (pathHops.length > 0) {
       rows += sectionRow('Path (' + pathHops.length + ' hops)', 'section-path');
@@ -4022,16 +4023,17 @@
       rows += fieldRow(off + 4, 'Auth Code (4B)', decoded.authCode ? '0x' + decoded.authCode.toString(16).toUpperCase().padStart(8, '0') : '—', '');
       rows += fieldRow(off + 8, 'Flags', decoded.traceFlags != null ? '0x' + decoded.traceFlags.toString(16).padStart(2, '0') : '—', decoded.traceFlags != null ? 'hash_size=' + (1 << (decoded.traceFlags & 0x03)) + ' byte(s)' : '');
       // Route hashes, (1 << flags bits 0-1) bytes each; the first SNR-count
-      // of them have forwarded it.
+      // of them have forwarded this copy. The packet hash includes path_len,
+      // so each leg is its own packet: the rest may forward a later copy.
       const traceSz = decoded.traceFlags != null ? 1 << (decoded.traceFlags & 0x03) : 1;
       const completed = isNaN(pathByte0) ? 0 : hashCountVal;
-      if (pathHops.length > 0) {
-        rows += sectionRow('Route (' + Math.min(completed, pathHops.length) + ' of ' + pathHops.length + ' hops completed)', 'section-path');
+      if (decoded.pathData && pathHops.length > 0) {
+        rows += sectionRow('Route (' + Math.min(completed, pathHops.length) + ' of ' + pathHops.length + ' hops so far)', 'section-path');
         for (let i = 0; i < pathHops.length; i++) {
           const hex = String(pathHops[i] || '').toUpperCase();
           const hopHtml = HopDisplay.renderHop(hex, hopEntries && hopEntries[i]);
           const label = `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${hopHtml}</span>`;
-          rows += fieldRow(off + 9 + i * traceSz, label, hex, i < completed ? 'forwarded' : 'not reached');
+          rows += fieldRow(off + 9 + i * traceSz, label, hex, i < completed ? 'forwarded' : 'not yet in this copy');
         }
       } else if (decoded.pathData) {
         rows += fieldRow(off + 9, 'Route Hops', decoded.pathData.toUpperCase(), '');

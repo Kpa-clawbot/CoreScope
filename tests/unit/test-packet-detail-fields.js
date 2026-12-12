@@ -162,7 +162,7 @@ console.log('\n=== packet detail: TRACE layout ===');
 // per hop that forwarded it; the route's hashes follow tag, auth code and flags
 // in the payload. Header 0x26 = TRACE, DIRECT; 2 of 4 hops done, SNR +10, -4.
 const TRACE_PKT = { raw_hex: '26' + '02' + '28f0' + '78563412' + '00000000' + '00' + 'aabbccdd', route_type: 2, payload_type: 9 };
-const TRACE_DEC = { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabbccdd', snrValues: [10, -4] };
+const TRACE_DEC = { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabbccdd' };
 function traceTable() {
   return ctx._packetsTestAPI.buildFieldTable(TRACE_PKT, TRACE_DEC, ['AA', 'BB', 'CC', 'DD'], []);
 }
@@ -182,11 +182,35 @@ test('TRACE: payload offsets start after the SNR bytes', () => {
 });
 test('TRACE: route hops in the payload, 2 of 4 completed', () => {
   const html = traceTable();
-  assert.ok(html.includes('Route (2 of 4 hops completed)'), html);
+  assert.ok(html.includes('Route (2 of 4 hops so far)'), html);
   const hops = [...html.matchAll(/<td class="mono">(\d+)<\/td><td>Hop (\d)[^]*?<td class="mono">([0-9A-F]+)<\/td><td[^>]*>([^<]*)<\/td>/g)]
     .map(m => [Number(m[1]), m[3], m[4]]);
-  assert.deepStrictEqual(hops, [[13, 'AA', 'forwarded'], [14, 'BB', 'forwarded'], [15, 'CC', 'not reached'], [16, 'DD', 'not reached']]);
+  assert.deepStrictEqual(hops, [[13, 'AA', 'forwarded'], [14, 'BB', 'forwarded'], [15, 'CC', 'not yet in this copy'], [16, 'DD', 'not yet in this copy']]);
   assert.ok(!html.includes('Path (4 hops)'), 'route hashes are not header path');
+});
+test('TRACE, transport direct, 2-byte hashes, last leg: offsets and all forwarded', () => {
+  // Header 0x27 = TRACE, TRANSPORT_DIRECT, scope 3412; 2 of 2 hops done
+  // (SNR +1, +2); flags 01 = 2-byte route hashes.
+  const pkt = { raw_hex: '27' + '3412' + '0000' + '02' + '0408' + '00000000' + '00000000' + '01' + 'aabbccdd', route_type: 3, payload_type: 9 };
+  const html = ctx._packetsTestAPI.buildFieldTable(pkt, { type: 'TRACE', tag: 0, authCode: 0, traceFlags: 1, pathData: 'aabbccdd' }, ['AABB', 'CCDD'], []);
+  assert.strictEqual(row(html, 'SNR (hop 0)').offset, 6, html);
+  assert.strictEqual(row(html, 'SNR (hop 1)').value, '+2.00 dB');
+  assert.strictEqual(row(html, 'Flags').offset, 16);
+  assert.ok(html.includes('Route (2 of 2 hops so far)'));
+  const hops = [...html.matchAll(/<td class="mono">(\d+)<\/td><td>Hop \d[^]*?<td class="mono">([0-9A-F]+)<\/td><td[^>]*>([^<]*)<\/td>/g)].map(m => [Number(m[1]), m[2], m[3]]);
+  assert.deepStrictEqual(hops, [[17, 'AABB', 'forwarded'], [19, 'CCDD', 'forwarded']]);
+});
+test('TRACE from its originator: no SNR section, route not yet forwarded', () => {
+  const pkt = { raw_hex: '26' + '00' + '00000000' + '00000000' + '00' + 'aabb', route_type: 2, payload_type: 9 };
+  const html = ctx._packetsTestAPI.buildFieldTable(pkt, { type: 'TRACE', tag: 0, authCode: 0, traceFlags: 0, pathData: 'aabb' }, ['AA', 'BB'], []);
+  assert.ok(!html.includes('SNR Path'), html);
+  assert.strictEqual(row(html, 'Trace Tag (4B)').offset, 2);
+  assert.ok(html.includes('Route (0 of 2 hops so far)'));
+});
+test('TRACE without a payload route: no route section from the header bytes', () => {
+  const pkt = { raw_hex: '26' + '02' + '28f0' + '00000000' + '00000000' + '00', route_type: 2, payload_type: 9 };
+  const html = ctx._packetsTestAPI.buildFieldTable(pkt, { type: 'TRACE', tag: 0, authCode: 0, traceFlags: 0 }, ['28', 'F0'], []);
+  assert.ok(!html.includes('Route ('), html);
 });
 
 console.log('\n=== packet detail: the observation\'s own route type ===');
