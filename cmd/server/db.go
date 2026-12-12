@@ -3475,7 +3475,8 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	// Time series. Same definitions as the summary: scoped counts transport
 	// routes with a scope_name, unscoped counts transport routes without one
 	// plus every FLOOD and DIRECT transmission, so the chart's lines add up to
-	// the cards.
+	// the cards. route_type IN (0, 1, 2, 3) leaves out NULL route types, as
+	// the summary queries do.
 	tsQuery := fmt.Sprintf(`
 		SELECT %s AS bucket,
 			SUM(CASE WHEN `+routeTypeTransportSQL+` AND scope_name IS NOT NULL THEN 1 ELSE 0 END) AS scoped,

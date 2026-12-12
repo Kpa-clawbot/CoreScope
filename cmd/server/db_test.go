@@ -2375,6 +2375,9 @@ func TestGetScopeStats(t *testing.T) {
 	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('d', ?, 1, NULL)`, now)
 	// Non-transport DIRECT (route_type=2) — inherently unscoped per MeshCore protocol (#1838)
 	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('e', ?, 2, NULL)`, now)
+	// FLOOD with a scope_name: the ingestor never writes one, but the counts
+	// must still treat FLOOD as unscoped, as the summary does.
+	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('f', ?, 1, '#x')`, now)
 
 	stats, err := db.GetScopeStats("24h")
 	if err != nil {
@@ -2388,21 +2391,21 @@ func TestGetScopeStats(t *testing.T) {
 		t.Errorf("Scoped = %d, want 2", stats.Summary.Scoped)
 	}
 	// Unscoped now folds in non-transport (routes 1+2) — see #1838.
-	// 1 transport-NULL + 2 non-transport (routes 1 and 2) = 3.
-	if stats.Summary.Unscoped != 3 {
-		t.Errorf("Unscoped = %d, want 3 (1 transport-null + 2 non-transport)", stats.Summary.Unscoped)
+	// 1 transport-NULL + 3 non-transport (two route 1, one route 2) = 4.
+	if stats.Summary.Unscoped != 4 {
+		t.Errorf("Unscoped = %d, want 4 (1 transport-null + 3 non-transport)", stats.Summary.Unscoped)
 	}
 	if stats.Summary.UnknownScope != 1 {
 		t.Errorf("UnknownScope = %d, want 1", stats.Summary.UnknownScope)
 	}
 	// #2364: per-route split of Unscoped, and a Total the summary adds up to.
 	s := stats.Summary
-	if s.UnscopedTransport != 1 || s.UnscopedFlood != 1 || s.UnscopedDirect != 1 {
-		t.Errorf("unscoped split = transport %d / flood %d / direct %d, want 1/1/1",
+	if s.UnscopedTransport != 1 || s.UnscopedFlood != 2 || s.UnscopedDirect != 1 {
+		t.Errorf("unscoped split = transport %d / flood %d / direct %d, want 1/2/1",
 			s.UnscopedTransport, s.UnscopedFlood, s.UnscopedDirect)
 	}
-	if s.Total != 5 {
-		t.Errorf("Total = %d, want 5 (all routes)", s.Total)
+	if s.Total != 6 {
+		t.Errorf("Total = %d, want 6 (all routes)", s.Total)
 	}
 	if s.TransportTotal != s.Scoped+s.UnscopedTransport {
 		t.Errorf("transportTotal %d != scoped %d + unscopedTransport %d", s.TransportTotal, s.Scoped, s.UnscopedTransport)
