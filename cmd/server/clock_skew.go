@@ -668,9 +668,11 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 
 	var severity SkewSeverity
 	if goodFraction < 0.10 {
-		// Essentially no real clock — classify as no_clock regardless
-		// of the raw skew magnitude.
-		severity = SkewNoClock
+		// No recent sample within the hour: the clock is set but wrong, or
+		// never set. The size of the recent median says which: hours to
+		// days is critical, over 30 days absurd, over a year an
+		// uninitialized RTC (no_clock), as classifySkew grades it.
+		severity = classifySkew(math.Abs(recentSkew))
 	} else if goodFraction < 0.80 && recentBadCount > 0 {
 		// Bimodal: use median of GOOD samples as the "real" skew.
 		severity = SkewBimodalClock
