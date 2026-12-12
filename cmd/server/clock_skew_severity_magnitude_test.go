@@ -77,6 +77,13 @@ func TestClockSkewSeverityByMagnitudeWhenNoGoodSample(t *testing.T) {
 			}
 			return -3 * h
 		}, SkewNoClock},
+		// The newest advert is in the minority: graded on the window, not on it.
+		{"recent: four 3 hours off, then one 400 days off", 0, func(i int) int64 {
+			if i == 9 {
+				return -400 * d
+			}
+			return -3 * h
+		}, SkewCritical},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
