@@ -450,6 +450,13 @@ async function atest(name, fn) {
     assert.ok(/Observed<\/dt>[\s\S]*#de/.test(byName('de-observed').popup), 'observed row missing from popup');
   });
 
+  await atest('observer pin labels the cumulative counter as updates (#2614)', async () => {
+    const observers = [{ ...RENDER_OBSERVERS[0], packet_count: 2, packetsLastHour: 1 }];
+    const p = await makePage({ nodes: RENDER_NODES, observers });
+    const [pin] = observerMarkers(p.markers());
+    assert.match(pin.popup, />Updates<\/dt>\s*<dd[^>]*>2<\/dd>/);
+  });
+
   await atest('changing the picker stores the choice and re-renders filtered', async () => {
     const p = await makePage({ nodes: RENDER_NODES, observers: RENDER_OBSERVERS });
     p.markRender();

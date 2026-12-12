@@ -96,20 +96,21 @@ async function run() {
 
   await test('observers thead has data-sort-key + data-type on numeric columns', async () => {
     await gotoObservers(page);
-    const totalPktsTh = await page.$('#obsTable thead th[data-sort-key="packet_count"]');
-    assert(totalPktsTh, 'Total Packets <th> must carry data-sort-key="packet_count"');
-    const type = await totalPktsTh.getAttribute('data-type');
+    const updates = await page.$('#obsTable thead th[data-sort-key="packet_count"]');
+    assert(updates, 'Observer Updates <th> must carry data-sort-key="packet_count"');
+    assert((await updates.textContent()).trim() === 'Observer Updates', 'Status messages also count as updates');
+    const type = await updates.getAttribute('data-type');
     assert(type === 'numeric',
-      `Total Packets <th> must have data-type="numeric", got "${type}"`);
+      `Observer Updates <th> must have data-type="numeric", got "${type}"`);
   });
 
-  await test('clicking Total Packets header reorders rows numerically (desc)', async () => {
+  await test('clicking Observer Updates header reorders rows numerically (desc)', async () => {
     await gotoObservers(page);
     const before = await readNumeric(page, 'obs-cell-packet-count');
     assert(before.length >= 2, `need >=2 rows, got ${before.length}`);
 
     const th = await page.$('#obsTable thead th[data-sort-key="packet_count"]');
-    assert(th, 'Total Packets <th> not found');
+    assert(th, 'Observer Updates <th> not found');
     await th.click();
     await page.waitForTimeout(300);
 
@@ -120,7 +121,7 @@ async function run() {
   });
 
   // finding #13: toggle (second click on the same header → ascending)
-  await test('second click on Total Packets header toggles to ascending', async () => {
+  await test('second click on Observer Updates header toggles to ascending', async () => {
     await gotoObservers(page);
     const th = await page.$('#obsTable thead th[data-sort-key="packet_count"]');
     await th.click(); // desc
@@ -162,6 +163,24 @@ async function run() {
       assert(after[i].localeCompare(after[i + 1]) <= 0,
         `Name asc broken at idx ${i}: ${JSON.stringify(after[i])} > ${JSON.stringify(after[i + 1])}`);
     }
+  });
+
+  await test('observer updates include live status messages in the list, preview and detail (#2614)', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await gotoObservers(page);
+    const explanation = /packet reports and live status messages/i;
+    assert(explanation.test(await page.locator('#obsContent').innerText()), 'List must explain updates');
+    const row = page.locator('#obsTable tbody tr').first();
+    const count = await row.locator('[data-testid="obs-cell-packet-count"]').textContent();
+    await row.click();
+    const panel = page.locator('.slide-over-panel[data-state="open"]');
+    const preview = panel.locator('dt:has-text("Observer updates") + dd');
+    assert(await preview.textContent() === count, 'Preview must preserve the update count');
+    await panel.getByText('Open full detail').click();
+    await page.keyboard.press('Escape');
+    const card = page.locator('.obs-info-grid .stat-card').filter({ hasText: 'Observer Updates' });
+    assert(await card.locator('.stat-value').textContent() === count, 'Detail must preserve the update count');
+    assert(explanation.test(await card.innerText()), 'Detail must explain updates');
   });
 
   await browser.close();
