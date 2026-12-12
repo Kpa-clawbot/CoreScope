@@ -2559,6 +2559,24 @@ console.log('\n=== analytics.js: rfNFColumnChart ===');
     const svg = rfNFColumnChart(data, 700, 180, reboots);
     assert.ok(svg.includes('reboot'), 'should render reboot marker');
   });
+
+  const rfDetailTimeRange = ctx2.window._analyticsRfDetailTimeRange;
+  test('a reboot in the newest hourly bucket is on the shared axis and drawn', () => {
+    // At 1h the metrics carry hour labels, the reboot its raw sample time.
+    const metrics = [{ timestamp: '2024-01-01T10:00:00Z' }, { timestamp: '2024-01-01T11:00:00Z' }];
+    const reboots = [new Date('2024-01-01T11:25:00Z').getTime()];
+    const r = rfDetailTimeRange(metrics, reboots);
+    assert.strictEqual(r.minT, new Date('2024-01-01T10:00:00Z').getTime());
+    assert.strictEqual(r.maxT, reboots[0]);
+    const data = [{ t: '2024-01-01T10:00:00Z', v: -105 }, { t: '2024-01-01T11:00:00Z', v: -95 }];
+    const svg = rfNFColumnChart(data, 700, 180, reboots, r.minT, r.maxT);
+    assert.ok(svg.includes('>reboot<'), 'the 11:25 reboot marker must be drawn');
+  });
+
+  test('without reboots the axis spans the metric timestamps', () => {
+    const r = rfDetailTimeRange([{ timestamp: '2024-01-01T10:00:00Z' }, { timestamp: '2024-01-01T12:00:00Z' }], []);
+    assert.strictEqual(r.maxT - r.minT, 2 * 3600 * 1000);
+  });
 }
 
 
