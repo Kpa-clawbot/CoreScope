@@ -2990,13 +2990,12 @@
       case 'type': accessor = function(p) { return typeName(p.payload_type); }; break;
       case 'hash': accessor = function(p) { return p.hash || ''; }; break;
       case 'observer': accessor = function(p) { return obsName(p.observer_id); }; break;
-      case 'size': accessor = function(p) { return p.packet_size || 0; }; break;
-      case 'hb': accessor = function(p) { return p.hash_byte_count != null ? p.hash_byte_count : (p.hash_size || 0); }; break;
-      case 'rpt': accessor = function(p) {
-        try { var pj = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : p.path_json; return Array.isArray(pj) ? pj.length : 0; } catch(e) { return 0; }
-      }; break;
+      // Each accessor reads what its column shows (buildGroupRowHtml, buildFlatRowHtml).
+      case 'size': accessor = function(p) { return p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0; }; break;
+      case 'hb': accessor = function(p) { return p.payload_type === 9 ? 0 : (pathHashSize(p.raw_hex) || 0); }; break;
+      case 'rpt': accessor = function(p) { return p.observation_count || 0; }; break;
       case 'scope': accessor = function(p) { return p.scope_name || ''; }; break;
-      case 'region': accessor = function(p) { return (regionMap && regionMap[p.observer_id]) || ''; }; break;
+      case 'region': accessor = function(p) { return (p.observer_id && observerMap.get(p.observer_id)?.iata) || ''; }; break;
       case 'path': accessor = function(p) {
         try { var pj = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : p.path_json; return Array.isArray(pj) ? pj.join(',') : ''; } catch(e) { return ''; }
       }; break;
@@ -4456,6 +4455,9 @@
       applyObserverFilter,
       renderTableRows,
       _setPackets: function(p) { packets = p; },
+      _getPackets: function() { return packets; },
+      _sortBy: function(col, dir) { _packetSortColumn = col; _packetSortDirection = dir; sortPacketsArray(); },
+      _setObserverMap: function(m) { observerMap = m; },
       _setFilter: function(k, v) { filters[k] = v; },
       _setFullNames: function(v) { showFullNames = !!v; },
     };
