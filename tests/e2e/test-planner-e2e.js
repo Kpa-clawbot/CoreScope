@@ -290,7 +290,7 @@ const job202 = (gate) => ({ gate, fulfill: json(202, { state: 'loading_terrain',
     });
 
     await step('relay: direct card, 2 existing and 2 open options render', async () => {
-      assert(/Terrain blocks/.test(await page.locator('.mc-pl-direct .mc-pl-note').textContent()), 'direct note');
+      assert(/predicts the direct link is blocked/.test(await page.locator('.mc-pl-direct .mc-pl-note').textContent()), 'direct note');
       const sub = await page.locator('.mc-pl-direct .mc-pl-sub').textContent();
       assert(sub.includes('terrain blocks the path') && !sub.includes('999'), 'direct link line: ' + sub);
       const warn = await page.locator('.mc-pl-warnings').textContent();
