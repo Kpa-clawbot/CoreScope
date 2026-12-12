@@ -113,10 +113,10 @@ type Store struct {
 	// neighbor-edges builder tick (60s).
 	prefixIdx prefixIdxHolder
 
-	// neighborGraph holds the in-memory NeighborGraph snapshot used
-	// by the context-aware resolver (#1560). Rebuilt on startup and
-	// once per neighbor-edges builder tick (60s).
-	neighborGraph neighborGraphHolder
+	// pathTrust is the operator's threshold for a hop prefix in
+	// resolved_path (#1784). Set once at startup; the zero value is the
+	// default, every length counts.
+	pathTrust packetpath.TrustConfig
 
 	// relayTouched is the debounce map for touchRelayNodesLocked:
 	// pubkey -> rxTime of the last last_seen write (#1598). Guarded by
@@ -550,7 +550,6 @@ func applySchema(db *sql.DB) error {
 			CREATE INDEX idx_observations_transmission_id ON observations(transmission_id);
 			CREATE INDEX idx_observations_observer_idx ON observations(observer_idx);
 			CREATE INDEX idx_observations_timestamp ON observations(timestamp);
-			CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_dedup ON observations(transmission_id, observer_idx, COALESCE(path_json, ''));
 		`
 		if _, err := db.Exec(obs); err != nil {
 			return fmt.Errorf("observations schema: %w", err)
@@ -1024,7 +1023,7 @@ func (s *Store) prepareStatements() error {
 	s.stmtInsertObservation, err = s.db.Prepare(`
 		INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, raw_hex, resolved_path)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(transmission_id, observer_idx, COALESCE(path_json, '')) DO UPDATE SET
+		ON CONFLICT(` + dbschema.ObservationDedupKey + `) DO UPDATE SET
 			snr           = COALESCE(excluded.snr,           snr),
 			rssi          = COALESCE(excluded.rssi,          rssi),
 			score         = COALESCE(excluded.score,         score),
@@ -1248,7 +1247,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	// Run even for malformed incoming raw: the surviving old frame is valid
 	// evidence independently of whether the new frame contributes a bit.
 	if !isNew && data.PayloadType == 4 && observerIdx != nil && data.RawHex != "" {
-		if err := s.preserveLegacyAdvertObservation(txID, *observerIdx, data.PathJSON); err != nil {
+		if err := s.preserveLegacyAdvertObservation(txID, *observerIdx, data.PathJSON, data.Direction); err != nil {
 			s.Stats.WriteErrors.Add(1)
 			log.Printf("[db] preserve legacy advert evidence (non-fatal): %v", err)
 		}
@@ -1260,21 +1259,18 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		epochTs = t.Unix()
 	}
 
-	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`.
-	// Per #1547: this writer was lost in the #1289 refactor and lives in
-	// the ingestor now. Per #1560: use the context-aware resolver so
-	// 1-byte prefix collisions are disambiguated via NeighborGraph
-	// adjacency (anchored on from_pubkey for ADVERTs, previous hop
-	// otherwise). A TRACE route may revisit a node (#2520). Empty resolved
-	// JSON → NULL via nilIfEmpty.
+	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`
+	// (#1547): only hops that certainly name one node (resolveCertainPath).
+	// A TRACE route may revisit a node (#2520). Empty resolved JSON → NULL
+	// via nilIfEmpty.
 	hops := parsePathArray(data.PathJSON)
 	prefixIdx := s.prefixIdx.load()
-	resolved := resolvePathWithContext(
+	resolved := resolveCertainPath(
 		hops,
-		strings.ToLower(data.FromPubkey),
-		s.neighborGraph.load(),
+		data.FromPubkey,
 		prefixIdx,
-		packetpath.PathMayRevisit(byte(data.PayloadType)),
+		&s.pathTrust,
+		byte(data.PayloadType),
 	)
 	resolvedJSON := marshalResolvedPath(resolved)
 
@@ -1294,9 +1290,9 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		s.Stats.ObservationsInserted.Add(1)
 		s.recordObservationRadio(obsID, data.RxRadioID)
 		// #1598: refresh last_seen from flood relay activity, not just ADVERTs.
-		// #2329: adjacency can resolve a path for display but cannot prove
-		// which colliding node transmitted. Use only unique prefixes for
-		// liveness, with the same prefix snapshot as the stored path.
+		// #2329: only a unique prefix proves which node transmitted. Liveness
+		// takes one of any length, pathTrust limits mapping evidence only,
+		// with the same prefix snapshot as the stored path.
 		if pathHopsTransmitted(data) {
 			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
 		}
@@ -2179,7 +2175,13 @@ func (s *Store) LogStats() {
 // and a TRACE's path_json is the route it was asked to take, its header path
 // bytes being SNR, so neither proves a hop transmitted. Same rule as the
 // server's certain liveness (cmd/server/certain_heard.go relayHopHexLen).
+// A frame the decoder rejected is no evidence either (server decodeFailed):
+// a flipped path-length byte turns payload bytes into "hops" (seen live:
+// 0x36 instead of 0x06 on an advert touched 19 unique-prefix repeaters).
 func pathHopsTransmitted(data *PacketData) bool {
+	if data.DecodeError != "" {
+		return false
+	}
 	return packetpath.PathHopsTransmitted(data.RouteType, byte(data.PayloadType))
 }
 
@@ -2197,8 +2199,7 @@ func pathHopsTransmitted(data *PacketData) bool {
 // cmd/server/readonly_invariant_test.go now guards against reintroduction.
 //
 // Callers pass only unique-prefix results from resolvePath, deduplicated by
-// resolvedPubkeys. Contextual resolution for observations.resolved_path must
-// not refresh liveness for a colliding prefix.
+// resolvedPubkeys. A colliding prefix must not refresh liveness.
 //
 // Never inserts: the UPDATE matches an existing row or does nothing.
 // Never rewinds: the last_seen guard makes out-of-order ingest a no-op.
@@ -2437,6 +2438,7 @@ type PacketData struct {
 	Foreign           bool   // true when ADVERT GPS lies outside configured geofilter (#730)
 	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
 	RxRadioID         string // multi-radio observer: which of its radios heard it (#1869), "" otherwise
+	DecodeError       string // the decoder's Error: a corrupted frame, whose path is no evidence either
 }
 
 // nilIfEmpty returns nil for empty strings (for nullable DB columns).
@@ -2728,6 +2730,7 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID,
 		PathJSON:       pathJSON,
 		RxRadioID:      msg.RxRadioID,
 		DecodedJSON:    PayloadJSON(&decoded.Payload),
+		DecodeError:    decoded.Payload.Error,
 	}
 
 	// Region priority: payload field > topic-derived parameter (#788)

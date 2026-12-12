@@ -99,7 +99,8 @@
     'node.battery': 'A watched node reports a low battery or recovers',
     'foreign.new': 'A new foreign node appears (admin)',
     'observer.offline': 'An observer goes offline or comes back (admin)',
-    'observer.offline.own': 'My observers go offline'
+    'observer.offline.own': 'My observers go offline',
+    'repeater.claim_request': 'Someone asks to help maintain a repeater I can approve requests for'
   };
 
   function eventLabel(e, data) {

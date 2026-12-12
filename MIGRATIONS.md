@@ -126,6 +126,19 @@ and operator runbook expectation (e.g. "index build expected ~10 min on
 a 5M-row table; ingestor remains responsive; monitor via
 `SELECT status, error FROM _async_migrations WHERE name = ...`").
 
+## Observation direction (#2550)
+
+On the first ingestor start after this update, SQLite replaces the old observation
+deduplication index in one transaction. Packet intake starts after the rebuild.
+Allow space for the SQLite WAL and index build alongside your database. Later
+starts reuse the index. Existing observation IDs and frames stay in place. An
+earlier release may already have combined a TX and RX report into one row. Its
+missing frame cannot be recovered from that row.
+
+Keep a consistent pre-upgrade database backup if you may need to go back to an
+older ingestor. Its UPSERT requires the previous unique key. Restore the backup
+with the old binary when rolling back.
+
 ## Why this exists
 
 Pattern that keeps repeating:

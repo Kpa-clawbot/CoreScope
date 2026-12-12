@@ -381,6 +381,7 @@ type ObservationResp struct {
 	ObserverID     interface{} `json:"observer_id"`
 	ObserverName   interface{} `json:"observer_name"`
 	ObserverIATA   interface{} `json:"observer_iata"`
+	Radio          *string     `json:"radio"`
 	SNR            interface{} `json:"snr"`
 	RSSI           interface{} `json:"rssi"`
 	PathJSON       interface{} `json:"path_json"`
@@ -812,10 +813,11 @@ type ChannelAnalyticsResponse struct {
 // ─── Analytics — Distance ──────────────────────────────────────────────────────
 
 type DistanceSummary struct {
-	TotalHops  int     `json:"totalHops"`
-	TotalPaths int     `json:"totalPaths"`
-	AvgDist    float64 `json:"avgDist"`
-	MaxDist    float64 `json:"maxDist"`
+	TotalHops      int     `json:"totalHops"`
+	TotalPaths     int     `json:"totalPaths"`
+	UncertainPaths int     `json:"uncertainPaths"`
+	AvgDist        float64 `json:"avgDist"`
+	MaxDist        float64 `json:"maxDist"`
 }
 
 type DistanceHop struct {
@@ -913,8 +915,9 @@ type SubpathResp struct {
 }
 
 type SubpathsResponse struct {
-	Subpaths   []SubpathResp `json:"subpaths"`
-	TotalPaths int           `json:"totalPaths"`
+	Subpaths       []SubpathResp `json:"subpaths"`
+	TotalPaths     int           `json:"totalPaths"`
+	UncertainPaths int           `json:"uncertainPaths"`
 }
 
 type SubpathNode struct {
@@ -1070,21 +1073,20 @@ type TraceResponse struct {
 // ─── Resolve Hops ──────────────────────────────────────────────────────────────
 
 type HopCandidate struct {
-	Name          interface{} `json:"name"`
-	Pubkey        string      `json:"pubkey"`
-	Lat           interface{} `json:"lat"`
-	Lon           interface{} `json:"lon"`
-	AffinityScore *float64    `json:"affinityScore"`
+	Name   string   `json:"name"`
+	Pubkey string   `json:"pubkey"`
+	Lat    *float64 `json:"lat"`
+	Lon    *float64 `json:"lon"`
 }
 
+// HopResolution names the node of a hop when it is certain (Name and Pubkey
+// set, Confidence unique_prefix) and lists the relays that share its prefix.
 type HopResolution struct {
-	Name          interface{}    `json:"name"`
-	Pubkey        interface{}    `json:"pubkey,omitempty"`
-	Ambiguous     *bool          `json:"ambiguous,omitempty"`
-	Candidates    []HopCandidate `json:"candidates"`
-	Conflicts     []interface{}  `json:"conflicts"`
-	BestCandidate *string        `json:"bestCandidate,omitempty"`
-	Confidence    string         `json:"confidence,omitempty"`
+	Name       *string        `json:"name"`
+	Pubkey     string         `json:"pubkey,omitempty"`
+	Ambiguous  bool           `json:"ambiguous,omitempty"`
+	Candidates []HopCandidate `json:"candidates"`
+	Confidence string         `json:"confidence"` // unique_prefix, ambiguous or no_match
 }
 
 type ResolveHopsResponse struct {
@@ -1139,6 +1141,9 @@ type ClientConfigResponse struct {
 	// is a valid https URL: the coverage page shows it as a QR code.
 	ClientRxAppURL string           `json:"clientRxAppUrl,omitempty"`
 	PathTrust      *PathTrustConfig `json:"pathTrust,omitempty"`
+	// packetStore.retentionHours: how far back any packet statistic can go.
+	// Absent when the server keeps everything.
+	PacketRetentionHours float64 `json:"packetRetentionHours,omitempty"`
 	// Present only when user management is on, so the payload is unchanged
 	// for every instance that leaves it off.
 	UserManagement *ClientUserManagement `json:"userManagement,omitempty"`

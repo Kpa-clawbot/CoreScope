@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // ─── resolveWithContext unit tests ─────────────────────────────────────────────
@@ -157,151 +159,62 @@ func TestGeoDistApprox_Ordering(t *testing.T) {
 	}
 }
 
-// ─── handleResolveHops enhanced response (API tests) ───────────────────────────
+// ─── handleResolveHops (API tests) ─────────────────────────────────────────────
 
-func TestResolveHopsAPI_UniquePrefix(t *testing.T) {
+// A hop has a name only when its node is certain (certainHopNode).
+func TestResolveHopsAPI_NamesCertainNodesOnly(t *testing.T) {
 	srv, router := setupTestServer(t)
-	_ = srv
-
-	// Insert a unique node
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"ff11223344", "UniqueNode", 37.0, -122.0, "repeater")
+	for _, n := range [][2]string{
+		{"ff11223344", "Unique"}, {"ee1aaaaaaa", "E1"}, {"ee1bbbbbbb", "E2"},
+		{"dd1aaaaaaa", "Retired namesake"}, {"b1b2aaaaaa", "Hidden one"}, {"b1b2bbbbbb", "B2"},
+	} {
+		if _, err := srv.db.conn.Exec("INSERT INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, 37.0, -122.0, 'repeater')", n[0], n[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv.store.InvalidateNodeCache()
+	_, pm := srv.store.getCachedNodesAndPM()
+	pm.retired = map[string]struct{}{"dd1a": {}}
+	pm.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 2}
+	srv.cfg.SetHiddenNamePrefixes([]string{"Hidden"})
 
-	req := httptest.NewRequest("GET", "/api/resolve-hops?hops=ff11223344", nil)
+	req := httptest.NewRequest("GET", "/api/resolve-hops?hops=FF11,ff,ee1a,ee,dd1a,b1b2,0000,ff11223344", nil)
 	rr := httptest.NewRecorder()
 	router.ServeHTTP(rr, req)
-
-	var result ResolveHopsResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil {
-		t.Fatalf("bad JSON: %v", err)
+	var got ResolveHopsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
 	}
-
-	hr, ok := result.Resolved["ff11223344"]
-	if !ok {
-		t.Fatal("expected hop in resolved map")
-	}
-	if hr.Confidence != "unique_prefix" {
-		t.Fatalf("expected unique_prefix, got %s", hr.Confidence)
-	}
-}
-
-func TestResolveHopsAPI_AmbiguousNoContext(t *testing.T) {
-	srv, router := setupTestServer(t)
-
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"ee1aaaaaaa", "Node-E1", 37.0, -122.0, "repeater")
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"ee1bbbbbbb", "Node-E2", 38.0, -121.0, "repeater")
-	srv.store.InvalidateNodeCache()
-
-	req := httptest.NewRequest("GET", "/api/resolve-hops?hops=ee1", nil)
-	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, req)
-
-	var result ResolveHopsResponse
-	json.Unmarshal(rr.Body.Bytes(), &result)
-
-	hr := result.Resolved["ee1"]
-	if hr == nil {
-		t.Fatal("expected hop in resolved map")
-	}
-	// With both candidates having GPS and no affinity context, the resolver
-	// picks the GPS-preferred candidate → confidence is "gps_preference".
-	if hr.Confidence != "gps_preference" {
-		t.Fatalf("expected gps_preference, got %s", hr.Confidence)
-	}
-	if len(hr.Candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(hr.Candidates))
-	}
-	for _, c := range hr.Candidates {
-		if c.AffinityScore != nil {
-			t.Fatal("expected nil affinity score without context")
+	for _, tc := range []struct {
+		hop, name, confidence string
+		candidates            int
+	}{
+		{"FF11", "Unique", "unique_prefix", 1},
+		{"ff11223344", "Unique", "unique_prefix", 1},
+		{"ff", "", "ambiguous", 1}, // below pathTrust
+		{"ee1a", "E1", "unique_prefix", 1},
+		{"ee", "", "ambiguous", 2},
+		{"dd1a", "", "ambiguous", 1},
+		{"b1b2", "", "ambiguous", 1}, // the other one has a hidden name
+		{"0000", "", "no_match", 0},
+	} {
+		hr := got.Resolved[tc.hop]
+		if hr == nil {
+			t.Errorf("%s: missing", tc.hop)
+			continue
 		}
-	}
-}
-
-func TestResolveHopsAPI_WithAffinityContext(t *testing.T) {
-	srv, router := setupTestServer(t)
-
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"dd1aaaaaaa", "Node-D1", 37.0, -122.0, "repeater")
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"dd1bbbbbbb", "Node-D2", 38.0, -121.0, "repeater")
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"c0c0c0c0c0", "Context", 37.1, -122.1, "repeater")
-
-	// Invalidate node cache so the PM includes newly inserted nodes.
-	srv.store.cacheMu.Lock()
-	srv.store.nodeCacheTime = time.Time{}
-	srv.store.cacheMu.Unlock()
-
-	// Build graph with strong affinity
-	graph := NewNeighborGraph()
-	for i := 0; i < 100; i++ {
-		graph.upsertEdge("c0c0c0c0c0", "dd1aaaaaaa", "dd1", "obs1", nil, time.Now())
-	}
-	graph.builtAt = time.Now()
-	srv.neighborMu.Lock()
-	srv.neighborGraph = graph
-	srv.neighborMu.Unlock()
-
-	req := httptest.NewRequest("GET", "/api/resolve-hops?hops=dd1&from_node=c0c0c0c0c0", nil)
-	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, req)
-
-	var result ResolveHopsResponse
-	json.Unmarshal(rr.Body.Bytes(), &result)
-
-	hr := result.Resolved["dd1"]
-	if hr == nil {
-		t.Fatal("expected hop in resolved map")
-	}
-	if hr.Confidence != "neighbor_affinity" {
-		t.Fatalf("expected neighbor_affinity, got %s", hr.Confidence)
-	}
-	if hr.BestCandidate == nil || *hr.BestCandidate != "dd1aaaaaaa" {
-		t.Fatalf("expected bestCandidate dd1aaaaaaa, got %v", hr.BestCandidate)
-	}
-
-	// Verify affinity scores present
-	hasScore := false
-	for _, c := range hr.Candidates {
-		if c.AffinityScore != nil && *c.AffinityScore > 0 {
-			hasScore = true
+		name := ""
+		if hr.Name != nil {
+			name = *hr.Name
 		}
-	}
-	if !hasScore {
-		t.Fatal("expected at least one candidate with affinity score")
-	}
-}
-
-func TestResolveHopsAPI_ResponseShape(t *testing.T) {
-	srv, router := setupTestServer(t)
-
-	srv.db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, lat, lon, role) VALUES (?, ?, ?, ?, ?)",
-		"bb1aaaaaaa", "Node-B1", 37.0, -122.0, "repeater")
-
-	req := httptest.NewRequest("GET", "/api/resolve-hops?hops=bb1a", nil)
-	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, req)
-
-	var raw map[string]json.RawMessage
-	json.Unmarshal(rr.Body.Bytes(), &raw)
-
-	if _, ok := raw["resolved"]; !ok {
-		t.Fatal("missing 'resolved' key")
-	}
-
-	var resolved map[string]map[string]interface{}
-	json.Unmarshal(raw["resolved"], &resolved)
-
-	for _, hr := range resolved {
-		if _, ok := hr["confidence"]; !ok {
-			t.Error("missing 'confidence' field in HopResolution")
+		if name != tc.name || (hr.Pubkey != "") != (tc.name != "") || hr.Confidence != tc.confidence ||
+			hr.Ambiguous != (tc.confidence == "ambiguous") || len(hr.Candidates) != tc.candidates {
+			t.Errorf("%s: %+v name %q, want %+v", tc.hop, *hr, name, tc)
 		}
-		if _, ok := hr["candidates"]; !ok {
-			t.Error("missing 'candidates' field")
+		for _, c := range hr.Candidates {
+			if c.Lat == nil || *c.Lat != 37 || c.Name == "Hidden one" {
+				t.Errorf("%s: candidate %+v", tc.hop, c)
+			}
 		}
 	}
 }

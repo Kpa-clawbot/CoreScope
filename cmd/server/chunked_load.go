@@ -27,7 +27,6 @@ package main
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -364,35 +363,38 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			avgBytes = sample
 		}
 		maxPackets = (int64(s.maxMemoryMB) * 1048576) / avgBytes
-		if maxPackets < 1000 {
-			maxPackets = 1000
+		if maxPackets < minCapPackets {
+			maxPackets = minCapPackets
 		}
 	}
 
-	// #2501: with a memory cap, keep the NEWEST maxPackets rows (what legacy
-	// Load() documents), not the oldest that fit: the walk below is id-ASC
-	// and stops at the cap, so without a lower bound it would end far below
-	// the id the poller resumes from. Find the id of the maxPackets-th
-	// newest matching row and start the walk there. Same filter as the walk;
-	// an id-DESC scan of the primary key stops after maxPackets matches.
-	// No such row (fewer than maxPackets match) means no lower bound.
+	// #2501: with a memory cap, keep the NEWEST rows that fit (what legacy
+	// Load() documents), not the oldest: the walk below is id-ASC and stops
+	// at the cap, so without a lower bound it would end far below the id the
+	// poller resumes from. Find the oldest id of the newest window that fits
+	// and start the walk there. Same filter as the walk.
+	// #2547: the window is sized by the observations actually in it, so
+	// maxPackets (ten observations per transmission) is only its upper limit.
+	// No bound means every matching row fits.
 	var capStartID int64
 	var capBound bool
 	var baseConditions []string
 	if maxPackets > 0 {
 		baseConditions = append([]string{}, loadConditions...)
-		startSQL := "SELECT t2.id FROM transmissions t2"
-		if len(loadConditions) > 0 {
-			startSQL += " WHERE " + strings.Join(loadConditions, " AND ")
-		}
-		startSQL += fmt.Sprintf(" ORDER BY t2.id DESC LIMIT 1 OFFSET %d", maxPackets-1)
-		var startID int64
-		switch err := s.db.conn.QueryRow(startSQL).Scan(&startID); {
-		case err == nil:
-			loadConditions = append(loadConditions, fmt.Sprintf("t2.id >= %d", startID))
-			capStartID, capBound = startID, true
-		case !errors.Is(err, sql.ErrNoRows):
+		tw := time.Now()
+		w, err := s.memoryCapWindow(loadConditions, maxPackets, int64(s.maxMemoryMB)*1048576)
+		if err != nil {
 			return fmt.Errorf("start id for memory cap: %w", err)
+		}
+		if w.bound {
+			loadConditions = append(loadConditions, fmt.Sprintf("t2.id >= %d", w.startID))
+			capStartID, capBound = w.startID, true
+			if w.txs < maxPackets {
+				log.Printf("[store] LoadChunked: memory cap admits the newest %d transmissions (%d observations, ~%d MB of %d MB), not %d: more than 10 observations per transmission (window sized in %v)",
+					w.txs, w.obs, w.estBytes/1048576, s.maxMemoryMB, maxPackets, time.Since(tw).Round(time.Millisecond))
+			}
+			// The walk stops, and reports itself capped, at this count.
+			maxPackets = w.txs
 		}
 	}
 
@@ -410,28 +412,20 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// that semantic by starting one below SQLite's minimum rowid (-1).
 	var cursorID int64 = -1
 
-	// Relay-hop fallback inputs, fetched ONCE before the chunk-query loop.
-	// getCachedNodesAndPM issues its own DB query, so calling it while a
-	// chunk cursor is open would deadlock on a single-connection SQLite
-	// pool. resolved_path is never persisted post-#1287, so scanAndMergeChunk
-	// re-resolves relay hops from path_json using these snapshots.
-	// PR #1643 R1 munger #1: cold load uses unique_prefix-only gate, so
-	// the neighbor graph is no longer consulted here (affinity-tier
-	// resolution against ≤168h-old observations would silently mis-attribute).
+	// The prefix map resolves the relay hops (relayLoader), fetched ONCE
+	// before the chunk-query loop: getCachedNodesAndPM issues its own DB
+	// query, so calling it while a chunk cursor is open would deadlock on a
+	// single-connection SQLite pool.
 	s.mu.RLock()
 	_, relayPM := s.getCachedNodesAndPM()
 	s.mu.RUnlock()
-	var coldLoadAmbiguousHopsSkipped int
+	relays := newRelayLoader(relayPM)
 
 	for {
 		conds := append([]string{}, loadConditions...)
 		conds = append(conds, fmt.Sprintf("t2.id > %d", cursorID))
 		whereClause := "WHERE " + strings.Join(conds, " AND ")
 
-		rpCol := ""
-		if s.db.hasResolvedPath {
-			rpCol = ", o.resolved_path"
-		}
 		obsRawHexCol := ""
 		if s.db.hasObsRawHex {
 			obsRawHexCol = ", o.raw_hex"
@@ -448,7 +442,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 					t.payload_type, t.payload_version, t.decoded_json,
 					o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-					o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + rpCol + scopeNameCol + `
+					o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
 				FROM (SELECT * FROM transmissions t2 ` + whereClause + ` ORDER BY t2.id ASC LIMIT ` + fmt.Sprintf("%d", chunkSize) + `) AS t
 				LEFT JOIN observations o ON o.transmission_id = t.id
 				LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -457,7 +451,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 					t.payload_type, t.payload_version, t.decoded_json,
 					o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, ''), o.direction,
-					o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + rpCol + scopeNameCol + `
+					o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 				FROM (SELECT * FROM transmissions t2 ` + whereClause + ` ORDER BY t2.id ASC LIMIT ` + fmt.Sprintf("%d", chunkSize) + `) AS t
 				LEFT JOIN observations o ON o.transmission_id = t.id
 				LEFT JOIN observers obs ON obs.id = o.observer_id
@@ -482,7 +476,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			s.chunkQueriedHook(chunkIdx + 1)
 		}
 
-		chunkTxCount, lastID, err := s.scanAndMergeChunk(rows, relayPM, &coldLoadAmbiguousHopsSkipped)
+		chunkTxCount, lastID, err := s.scanAndMergeChunk(rows, relays)
 		rows.Close()
 		s.advertEvidenceMu.Unlock()
 		if err != nil {
@@ -559,9 +553,9 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	elapsed := time.Since(t0)
 	log.Printf("[store] LoadChunked: %d transmissions (%d observations) across %d chunk(s) in %v (chunkSize=%d, DB total=%d)",
 		totalLoaded, s.totalObs, chunkIdx, elapsed, chunkSize, totalInDB)
-	if coldLoadAmbiguousHopsSkipped > 0 {
-		log.Printf("[store] LoadChunked: skipped %d ambiguous-prefix relay hops (unique_prefix gate, PR #1643 R1)",
-			coldLoadAmbiguousHopsSkipped)
+	if relays.skipped > 0 {
+		log.Printf("[store] LoadChunked: skipped %d relay hops that do not certainly name one node",
+			relays.skipped)
 	}
 	s.loadMultibyteCapFromDB()
 	// Mark complete on the success path only — see the function-level
@@ -575,7 +569,8 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 // scanAndMergeChunk consumes one chunk's rows under s.mu.Lock and
 // returns the number of distinct transmissions seen + the max
 // transmission id (cursor for the next chunk).
-func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, coldLoadAmbiguousHopsSkipped *int) (int, int64, error) {
+func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (int, int64, error) {
+	relayPM := relays.pm
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -593,7 +588,6 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
-	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
 
 	scanArgs := []interface{}{&txID, &rawHex, &hash, &firstSeen, &routeType, &payloadType,
@@ -602,9 +596,6 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 		&snr, &rssi, &score, &pathJSON, &obsTimestamp}
 	if s.db.hasObsRawHex {
 		scanArgs = append(scanArgs, &obsRawHex)
-	}
-	if s.db.hasResolvedPath {
-		scanArgs = append(scanArgs, &resolvedPathStr)
 	}
 	if s.db.hasScopeName {
 		scanArgs = append(scanArgs, &scopeName)
@@ -656,7 +647,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			obsPJ := nullStrVal(pathJSON)
 
 			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
-			if obs := tx.mergeObservationEvidence(obsIDStr, obsPJ, n); obs != nil {
+			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				s.noteCertainRelays(tx, obs, relayPM)
 				continue
@@ -679,23 +670,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				reception:      reception,
 			}
 
-			rpStr := nullStrVal(resolvedPathStr)
-			if rpStr != "" {
-				pks := resolvedPubkeysFromJSON(rpStr)
-				s.indexResolvedPathHops(tx, pks, hopsSeen, relayPM, obs)
-			} else if relayPM != nil && obsPJ != "" && obsPJ != "[]" {
-				// resolved_path is NULL on live (since #1287 relay data is
-				// persisted as neighbor_edges, not per-observation). Re-resolve
-				// relay-hop attribution from path_json so relay nodes keep their
-				// analytics history across a restart instead of rebuilding only
-				// from post-restart live traffic. relayPM is passed in from
-				// LoadChunked (fetched before any chunk cursor opened).
-				// byNode ONLY — see the Load() counterpart for why the
-				// resolved_path/path-hop indexes must NOT be populated here.
-				// PR #1643 R1 munger #1: unique_prefix-only gate.
-				rp := resolvePathForObsColdLoad(obsPJ, obsIDStr, tx, relayPM, coldLoadAmbiguousHopsSkipped)
-				s.indexColdLoadRelayHops(tx, extractResolvedPubkeys(rp), relayPM, obs)
-			}
+			s.indexResolvedPathHops(tx, relays.relays(obsPJ, tx), hopsSeen, relayPM, obs)
 
 			tx.addObservation(obs)
 			if obs.Timestamp > tx.LatestSeen {
@@ -758,6 +733,77 @@ func loadStatusMiddleware(s *PacketStore, next http.Handler) http.Handler {
 // reminder keeps the chunked-load surface easy to audit.
 var _ = sync.Once{}
 var _ atomic.Bool
+
+// minCapPackets is the fewest transmissions a memory-capped cold load admits,
+// however small packetStore.maxMemoryMB is.
+const minCapPackets = 1000
+
+// capWindow is the newest-first run of transmissions a memory-capped cold
+// load admits.
+type capWindow struct {
+	startID  int64 // oldest admitted id
+	txs      int64 // transmissions admitted
+	obs      int64 // their observation rows
+	estBytes int64 // their estimated store bytes
+	// bound is false when every matching row was admitted: the walk then
+	// needs no lower id bound.
+	bound bool
+}
+
+// memoryCapWindow walks the transmissions matching conds newest-first with
+// each one's observation count, and admits them while their estimated store
+// bytes fit budgetBytes (#2547). It admits at most maxPackets rows, and at
+// least minCapPackets when that many match.
+//
+// One streamed query, closed at the first row that does not fit. It reads
+// transmission ids off the primary key and observation counts off an index on
+// observations(transmission_id), never an observation row, so it costs one
+// index entry per admitted observation: at most budgetBytes divided by the
+// estimated bytes per observation, plus maxPackets index seeks. The LEFT JOIN
+// rather than a correlated COUNT lets SQLite build a transient index where
+// that index is missing (test fixtures) instead of scanning observations once
+// per transmission.
+func (s *PacketStore) memoryCapWindow(conds []string, maxPackets, budgetBytes int64) (capWindow, error) {
+	txBytes := estimateStoreTxBytesTypical(0)
+	obsBytes := estimateStoreTxBytesTypical(1) - txBytes
+
+	q := "SELECT t.id, COUNT(o.transmission_id) FROM (SELECT t2.id FROM transmissions t2"
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	q += fmt.Sprintf(` ORDER BY t2.id DESC LIMIT %d) AS t
+		LEFT JOIN observations o ON o.transmission_id = t.id
+		GROUP BY t.id ORDER BY t.id DESC`, maxPackets)
+	rows, err := s.db.conn.Query(q)
+	if err != nil {
+		return capWindow{}, err
+	}
+	defer rows.Close()
+
+	var w capWindow
+	for rows.Next() {
+		var id, nObs int64
+		if err := rows.Scan(&id, &nObs); err != nil {
+			return capWindow{}, err
+		}
+		cost := txBytes + nObs*obsBytes
+		if w.txs >= minCapPackets && w.estBytes+cost > budgetBytes {
+			w.bound = true
+			return w, nil
+		}
+		w.startID = id
+		w.txs++
+		w.obs += nObs
+		w.estBytes += cost
+	}
+	if err := rows.Err(); err != nil {
+		return capWindow{}, err
+	}
+	// maxPackets rows fit: bound the walk there, as before #2547. Fewer than
+	// that means the table ran out first.
+	w.bound = w.txs >= maxPackets
+	return w, nil
+}
 
 // capEdge returns the loadCapEdge for a startup load the memory cap cut
 // short (#2501). With the start-id bound applied the store holds every

@@ -79,11 +79,6 @@ func (s *Store) StartNeighborEdgesBuilder(interval time.Duration, trust *packetp
 	if err := s.RefreshPrefixIndex(); err != nil {
 		log.Printf("[neighbor-build] initial prefix-index refresh error: %v", err)
 	}
-	// Prime the neighbor graph (#1560) so the context-aware resolver
-	// has adjacency data on the very first InsertTransmission.
-	if err := s.RefreshNeighborGraph(); err != nil {
-		log.Printf("[neighbor-build] initial neighbor-graph refresh error: %v", err)
-	}
 	for {
 		n, err := s.buildAndPersistNeighborEdges(trust)
 		if err != nil {
@@ -112,12 +107,6 @@ func (s *Store) StartNeighborEdgesBuilder(interval time.Duration, trust *packetp
 					log.Printf("[neighbor-build] prefix-index refresh error: %v", err)
 				}
 				n, err := s.buildAndPersistNeighborEdges(trust)
-				// Refresh the neighbor-graph snapshot after the edges
-				// build (#1560) so the context-aware resolver picks up
-				// newly persisted adjacencies on the next ingest.
-				if grErr := s.RefreshNeighborGraph(); grErr != nil {
-					log.Printf("[neighbor-build] neighbor-graph refresh error: %v", grErr)
-				}
 				dur := time.Since(start)
 				if err != nil {
 					log.Printf("[neighbor-build] tick error after %s: %v", dur, err)
@@ -170,6 +159,10 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 	prefixIdx, err := buildPrefixIndex(s.db)
 	if err != nil {
 		return 0, fmt.Errorf("build prefix index: %w", err)
+	}
+	positions, err := nodePositions(s.db)
+	if err != nil {
+		return 0, fmt.Errorf("node positions: %w", err)
 	}
 
 	// Derive the watermark from the existing edges table. RFC3339
@@ -251,13 +244,17 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 			continue
 		}
 		if hasFullOriginator && fromNode != "" {
-			if resolved, ok := resolvePrefix(prefixIdx, path[0], trust); ok && resolved != fromNode {
+			notFirst := "" // the observer is not the last hop it heard
+			if len(path) == 1 {
+				notFirst = observerPK
+			}
+			if resolved, ok := neighbourHop(prefixIdx, path[0], trust, fromNode, notFirst); ok && !positions.unprovenFar(fromNode, resolved, path[0]) {
 				edges = append(edges, canonEdge(fromNode, resolved, ts))
 			}
 		}
 		if observerPK != "" {
 			last := path[len(path)-1]
-			if resolved, ok := resolvePrefix(prefixIdx, last, trust); ok && resolved != observerPK {
+			if resolved, ok := neighbourHop(prefixIdx, last, trust, observerPK, ""); ok && !positions.unprovenFar(observerPK, resolved, last) {
 				edges = append(edges, canonEdge(observerPK, resolved, ts))
 			}
 		}
@@ -299,6 +296,42 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 	return inserted, nil
 }
 
+// nodePositionMap holds the advertised position of each node that has one, by
+// lower-case pubkey.
+type nodePositionMap map[string][2]float64
+
+func nodePositions(db *sql.DB) (nodePositionMap, error) {
+	rows, err := db.Query(`SELECT lower(public_key), lat, lon FROM nodes
+		WHERE lat IS NOT NULL AND lon IS NOT NULL AND NOT (lat = 0 AND lon = 0)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := nodePositionMap{}
+	for rows.Next() {
+		var pk string
+		var p [2]float64
+		if err := rows.Scan(&pk, &p[0], &p[1]); err != nil {
+			return nil, err
+		}
+		m[pk] = p
+	}
+	return m, rows.Err()
+}
+
+// unprovenFar reports whether a and b are further apart than
+// packetpath.FarLinkKm while hop, the hash that links them, is too short to
+// prove it. neighbor_edges does not keep the hash size, so every observation
+// of a far link is judged by itself.
+func (m nodePositionMap) unprovenFar(a, b, hop string) bool {
+	if len(hop) >= 2*packetpath.FarLinkHashBytes {
+		return false
+	}
+	p, okA := m[a]
+	q, okB := m[b]
+	return okA && okB && packetpath.HaversineKm(p[0], p[1], q[0], q[1]) > packetpath.FarLinkKm
+}
+
 // canonEdge orders the pair so node_a <= node_b (matches the existing
 // schema convention used by the loader and the bridge recomputer).
 func canonEdge(a, b, ts string) edgeRow {
@@ -321,37 +354,82 @@ func parsePathArray(s string) []string {
 	return arr
 }
 
-// prefixIndex maps a hop prefix (lowercase) → all full pubkeys whose
-// public_key starts with that prefix. Prefixes with > 1 candidate are
+// prefixIndex maps a hop prefix (lowercase) → the full pubkeys of the nodes
+// that can be a path hop with that prefix. Prefixes with > 1 candidate are
 // considered ambiguous and skipped during resolution.
 type prefixIndex map[string][]string
 
-// buildPrefixIndex reads nodes.public_key and builds the prefix → pubkey
-// map. We index every 1-byte (2 hex char) prefix length the firmware
-// uses (1, 2, 3, 4, 6, 8). Memory cost is O(nodes × len(prefixLens)).
+// buildPrefixIndex builds the prefix → pubkey map under the server's rule
+// (certainHopNode), so a stored path names the nodes the server would:
+// nodes of a relaying role, without the listeners (observers that reported
+// repeat:off, #1290), and no prefix a recently retired relay shares
+// (inactive_nodes, packetpath.RetiredRelayWindow: it may still relay). We
+// index every prefix length the firmware uses (1, 2, 3 bytes) plus longer
+// legacy ones. Memory cost is O(nodes × len(prefixLens)).
 func buildPrefixIndex(db *sql.DB) (prefixIndex, error) {
-	rows, err := db.Query(`SELECT public_key FROM nodes`)
+	idx := make(prefixIndex, 1024)
+	err := eachRelayPrefix(db, `SELECT public_key, COALESCE(role, '') FROM nodes
+		WHERE lower(public_key) NOT IN (SELECT lower(id) FROM observers
+			WHERE COALESCE(can_relay, 1) = 0 AND (inactive IS NULL OR inactive = 0))`,
+		func(prefix, pk string) { idx[prefix] = append(idx[prefix], pk) })
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	idx := make(prefixIndex, 1024)
-	var prefixLens = []int{1 * 2, 2 * 2, 3 * 2, 4 * 2, 6 * 2, 8 * 2}
-	for rows.Next() {
-		var pk string
-		if err := rows.Scan(&pk); err != nil {
-			continue
-		}
-		pkLower := strings.ToLower(pk)
-		for _, n := range prefixLens {
-			if len(pkLower) < n {
-				continue
-			}
-			prefix := pkLower[:n]
-			idx[prefix] = append(idx[prefix], pkLower)
-		}
+	err = eachRelayPrefix(db, `SELECT public_key, COALESCE(role, '') FROM inactive_nodes
+		WHERE last_seen >= ? AND lower(public_key) NOT IN (SELECT lower(public_key) FROM nodes)`,
+		func(prefix, _ string) { delete(idx, prefix) }, packetpath.RetiredRelayCutoff(time.Now()))
+	if err != nil {
+		return nil, err
 	}
 	return idx, nil
+}
+
+// eachRelayPrefix calls fn for every hop prefix of every relay-capable node
+// in query's (public_key, role) rows.
+func eachRelayPrefix(db *sql.DB, query string, fn func(prefix, pk string), args ...any) error {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	prefixLens := []int{1 * 2, 2 * 2, 3 * 2, 4 * 2, 6 * 2, 8 * 2}
+	for rows.Next() {
+		var pk, role string
+		if err := rows.Scan(&pk, &role); err != nil {
+			return err
+		}
+		if !packetpath.CanAppearInPath(role) {
+			continue
+		}
+		pk = strings.ToLower(pk)
+		for _, n := range prefixLens {
+			if len(pk) >= n {
+				fn(pk[:n], pk)
+			}
+		}
+	}
+	return rows.Err()
+}
+
+// neighbourHop returns the node a hop names as the neighbour of known, when no
+// other relay has that prefix. known itself is no candidate, because a packet
+// does not revisit a node, and neither is not ("" for none). Same rule as the
+// server's neighbour graph (upsertEdgeWithCandidates).
+func neighbourHop(idx prefixIndex, hop string, trust *packetpath.TrustConfig, known, not string) (string, bool) {
+	if !packetpath.MeetsPathTrust(len(hop)/2, trust) {
+		return "", false
+	}
+	found := ""
+	for _, pk := range idx[strings.ToLower(hop)] {
+		if pk == known || pk == not {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = pk
+	}
+	return found, found != ""
 }
 
 // resolvePrefix returns the single resolved pubkey if exactly one

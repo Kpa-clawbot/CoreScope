@@ -309,7 +309,7 @@ func (s *Server) handlePushoverTest(w http.ResponseWriter, r *http.Request, u *u
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pushoverClientTimeout)
 	err = a.set.notify.pushover.client.Send(ctx, p.UserKey, pushoverMessage{
-		Title:   a.set.baseURL.Host,
+		Title:   a.pushoverTitle(),
 		Message: "Test from " + a.set.baseURL.Host + ": Pushover alerts for your watched nodes are set up.",
 		URL:     a.set.baseURL.String() + "/#/account?section=notifications", URLTitle: "Open notifications",
 	})

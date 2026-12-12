@@ -156,12 +156,14 @@ func TestInsertTransmission_TouchesOnlyFloodRelays(t *testing.T) {
 		routeType   int
 		payloadType int
 		rawHex      string
+		decodeError string
 		wantTouch   bool
 	}{
-		{"flood TXT_MSG", 1, 2, "09414b60", true},
-		{"transport flood TXT_MSG", 0, 2, "0811223344414b60", true},
-		{"direct TXT_MSG", 2, 2, "0a414b60", false},
-		{"direct TRACE", 2, 9, "260032", false},
+		{"flood TXT_MSG", 1, 2, "09414b60", "", true},
+		{"undecodable flood ADVERT", 1, 4, "11414b60", "too short for advert", false},
+		{"transport flood TXT_MSG", 0, 2, "0811223344414b60", "", true},
+		{"direct TXT_MSG", 2, 2, "0a414b60", "", false},
+		{"direct TRACE", 2, 9, "260032", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,6 +183,7 @@ func TestInsertTransmission_TouchesOnlyFloodRelays(t *testing.T) {
 			data := &PacketData{
 				Hash: "touch-" + tc.name, RouteType: tc.routeType, PayloadType: tc.payloadType,
 				RawHex: tc.rawHex, PathJSON: `["4b60"]`, ObserverID: "fixture-observer", Timestamp: rxTime,
+				DecodeError: tc.decodeError,
 			}
 			if _, err := store.InsertTransmission(data); err != nil {
 				t.Fatal(err)
@@ -197,13 +200,13 @@ func TestInsertTransmission_TouchesOnlyFloodRelays(t *testing.T) {
 	}
 }
 
-// Adjacency can select a useful displayed path through a prefix collision,
-// but only unique prefixes prove which relay should have its liveness touched.
-func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T) {
+// A hop shared by two relays names neither of them: resolved_path stores
+// null for it and neither relay's liveness is touched.
+func TestInsertTransmission_CollidingHopNamesNobody(t *testing.T) {
 	store := newTestStore(t)
-	unique := "aa" + strings.Repeat("11", 31)
-	adjacent := "bb" + strings.Repeat("22", 31)
-	other := "bb" + strings.Repeat("33", 31)
+	unique := "aa11" + strings.Repeat("11", 30)
+	adjacent := "bb22" + strings.Repeat("22", 30)
+	other := "bb22" + strings.Repeat("33", 30)
 	const before = "2026-07-01T00:00:00Z"
 	const rxTime = "2026-07-10T12:00:00Z"
 	for _, pubkey := range []string{unique, adjacent, other} {
@@ -212,17 +215,14 @@ func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T)
 	if err := store.RefreshPrefixIndex(); err != nil {
 		t.Fatal(err)
 	}
-	graph := NewNeighborGraph()
-	graph.AddEdge(unique, adjacent)
-	store.neighborGraph.store(graph)
 	if err := store.UpsertObserver("fixture-observer", "Fixture observer", "", nil); err != nil {
 		t.Fatal(err)
 	}
 
-	// FLOOD ACK: header 0x0d, two 1-byte hops, then the 4-byte ACK payload.
+	// FLOOD ACK: header 0x0d, two 2-byte hops (0x42), then the 4-byte ACK.
 	data := &PacketData{
 		Hash: "relay-certainty", RouteType: 1, PayloadType: 3,
-		RawHex: "0d02aabb11223344", PathJSON: `["aa","bb"]`,
+		RawHex: "0d42aa11bb2211223344", PathJSON: `["aa11","bb22"]`,
 		ObserverID: "fixture-observer", Timestamp: rxTime,
 	}
 	if _, err := store.InsertTransmission(data); err != nil {
@@ -234,8 +234,8 @@ func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T)
 		t.Fatal(err)
 	}
 	resolved := unmarshalResolvedPathLocal(stored)
-	if len(resolved) != 2 || deref(resolved[0]) != unique || deref(resolved[1]) != adjacent {
-		t.Fatalf("resolved_path = %s, want unique hop followed by adjacent collision candidate", stored)
+	if len(resolved) != 2 || deref(resolved[0]) != unique || resolved[1] != nil {
+		t.Fatalf("resolved_path = %s, want the unique hop, then null for the shared prefix", stored)
 	}
 	if got := nodeLastSeen(t, store, unique); got != rxTime {
 		t.Errorf("unique relay last_seen = %q, want %q", got, rxTime)
@@ -247,5 +247,23 @@ func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T)
 	}
 	if got := store.Stats.RelayTouches.Load(); got != 1 {
 		t.Errorf("RelayTouches = %d, want 1 (the unique hop only)", got)
+	}
+}
+
+// The live frame behind the fix: a flood advert from SAO-VILASOFIA-CD6E whose
+// path byte read 0x36 (54 one-byte hops) instead of 0x06. BuildPacketData
+// must carry the decoder's verdict so its "hops" touch nobody.
+func TestBuildPacketData_CarriesDecodeError(t *testing.T) {
+	const raw = "11364549C95C19EFCD6E0CAC6E4DDC1B2DBCDAE199DB1AE41960D8A3F4E0FA18901BAB15C8EF86A3A631B56985D4F3F4F165982F20692F95A674130B20E628EA156C9488E2B1E2EA4E5A6B6F2EB7A401BCBD5671F43B40DD0BA3084F5F813D29A7DFDB7C3A232B26BC6C9D0D92ACFC96FED77C37FD53414F2D56494C41534F4649412D43443645"
+	decoded, err := DecodePacket(raw, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pd := BuildPacketData(&MQTTPacketMessage{Raw: raw}, decoded, "obs", "", nil)
+	if pd.DecodeError != "too short for advert" {
+		t.Fatalf("DecodeError = %q", pd.DecodeError)
+	}
+	if pathHopsTransmitted(pd) {
+		t.Error("a corrupted frame's path counted as transmitted hops")
 	}
 }

@@ -80,6 +80,13 @@ func TestHandleMessageAdvertForeign_DropModeStillDrops(t *testing.T) {
 	if nodeCount != 0 {
 		t.Errorf("nodes=%d, want 0 (drop mode preserves legacy silent-drop behavior)", nodeCount)
 	}
+	var observers int
+	if err := store.db.QueryRow("SELECT COUNT(*) FROM observers").Scan(&observers); err != nil {
+		t.Fatal(err)
+	}
+	if observers != 0 {
+		t.Errorf("dropped advert registered %d observers, want 0", observers)
+	}
 }
 
 // TestHandleMessageAdvertInRegion_NotFlaggedForeign asserts in-region

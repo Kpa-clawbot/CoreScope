@@ -11,7 +11,7 @@ import (
 // returned writer plays the ingestor's key backfill.
 func txRewriteFixture(t *testing.T, withFeed bool) (*DB, *sql.DB) {
 	t.Helper()
-	path := createTestDBWithResolvedPath(t, 1, []string{"fixture-relay"})
+	path := createTestDBWithRelays(t, 1, []string{"fixture-relay"})
 	w, err := sql.Open("sqlite3", path+"?_journal_mode=WAL")
 	if err != nil {
 		t.Fatal(err)

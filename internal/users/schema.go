@@ -296,6 +296,38 @@ var migrations = [][]string{
 			DELETE FROM notification_pushover_jobs WHERE user_id = OLD.user_id;
 		END`,
 	},
+	// v13: requests to join a claimed repeater's claimers, for the
+	// claimers and admin approval policies (#2537). A row is pending while
+	// declined_at is NULL; a declined row stays for the re-request cooldown.
+	{
+		`CREATE TABLE repeater_claim_requests (
+			pubkey TEXT NOT NULL,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			requested_at INTEGER NOT NULL,
+			declined_at INTEGER,
+			declined_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+			PRIMARY KEY (pubkey, user_id)
+		)`,
+		`CREATE INDEX repeater_claim_requests_user ON repeater_claim_requests(user_id)`,
+	},
+	// v14: the repeater.claim_request mail is chosen by default, so existing
+	// preferences get it too (#2537), except where notifications are on with
+	// every event turned off: that user chose no mails. Users can turn it off
+	// like any event. claim_request_mails remembers when a requester's request
+	// for a repeater was last mailed, so withdrawing and asking again does not
+	// mail the reviewers again within a day.
+	{
+		`UPDATE notification_prefs SET events = CASE WHEN events = '' THEN 'repeater.claim_request'
+			ELSE events || ',repeater.claim_request' END
+			WHERE instr(',' || events || ',', ',repeater.claim_request,') = 0
+			AND NOT (enabled = 1 AND events = '')`,
+		`CREATE TABLE claim_request_mails (
+			pubkey TEXT NOT NULL,
+			requester_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			mailed_at INTEGER NOT NULL,
+			PRIMARY KEY (pubkey, requester_user_id)
+		)`,
+	},
 }
 
 func (s *Store) migrate() error {

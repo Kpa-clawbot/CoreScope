@@ -122,6 +122,7 @@ function makeNodesEnv(totalNodes, serverCap) {
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;
@@ -212,6 +213,7 @@ test('B1: after api() throws mid-pagination, _allNodes resets so next call refet
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;
@@ -280,6 +282,7 @@ test('M1: pagination fetches all pages even when total is understated (filter in
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;
@@ -357,6 +360,7 @@ test('M2: progress feedback is shown between page fetches', async () => {
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;

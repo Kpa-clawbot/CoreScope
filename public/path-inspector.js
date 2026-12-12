@@ -115,7 +115,7 @@
       html += '<td>' + (i + 1) + '</td>';
       html += '<td class="' + (c.speculative ? 'speculative-warning' : '') + '">' +
         c.score.toFixed(3) +
-        (c.speculative ? ' <span class="speculative-badge status-warn" title="Low evidence; may be wrong"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg></span>' : '') +
+        (c.speculative ? ' <span class="speculative-badge status-warn" title="May be wrong: the links are weak, or a prefix does not certainly name one node (shared, too short, shared with a recently retired node, or the same node twice)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg></span>' : '') +
         '</td>';
       html += '<td>' + escapeHtml(c.names.join(' → ')) + '</td>';
       html += '<td><button class="btn btn-sm" data-idx="' + i + '">Show on Map</button></td>';
@@ -127,7 +127,7 @@
         var h = c.evidence.perHop[j];
         html += '<div class="hop-evidence">Hop ' + (j + 1) + ': prefix=' + h.prefix +
           ', candidates=' + h.candidatesConsidered +
-          ', edge=' + h.edgeWeight.toFixed(3);
+          (h.edgeWeight == null ? '' : ', edge=' + h.edgeWeight.toFixed(3));
         if (h.alternatives && h.alternatives.length > 0) {
           html += '<div class="hop-alternatives" style="margin-left:12px;font-size:12px;color:var(--text-muted);">';
           for (var k = 0; k < h.alternatives.length; k++) {

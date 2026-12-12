@@ -30,7 +30,7 @@ function buildCtx({ storageValue = null, fetchResponse = [] } = {}) {
     removeItem: (k) => { delete storage[k]; },
   };
 
-  const fetchMock = () => Promise.resolve({ json: () => Promise.resolve(fetchResponse) });
+  const fetchMock = () => Promise.resolve({ ok: true, json: () => Promise.resolve(fetchResponse) });
 
   // Minimal document stub for render() calls and cleanup registration.
   const listeners = [];
@@ -178,15 +178,69 @@ console.log('\n=== onChange / offChange ===');
 // Helper: minimal DOM container stub for init/render calls
 // ---------------------------------------------------------------------------
 function makeDomContainer() {
+  const trigger = { setAttribute: () => {} };
+  const menu = { hidden: true };
   const container = {
     innerHTML: '',
     style: {},
     _areaCleanup: null,
-    querySelector: () => ({ onclick: null, hidden: true, setAttribute: () => {} }),
+    querySelector: sel => sel === '.area-dropdown-menu' ? menu : trigger,
     contains: () => false,
   };
   return container;
 }
+
+console.log('\n=== shared view area ===');
+(async () => {
+  const areas = [{ key: 'east', label: 'East' }, { key: 'west', label: 'West' }];
+  const { AF, storage } = buildCtx({ storageValue: 'east', fetchResponse: areas });
+  const view = makeDomContainer();
+  const changes = [];
+  AF.onChange(area => changes.push(area));
+  await AF.init(view, 'west');
+  test('the linked area controls both the label and the query', () => {
+    assert.match(view.querySelector('.region-dropdown-trigger').textContent, /West/);
+    assert.equal(AF.areaQueryString(), '&area=west');
+  });
+  view.querySelector('.area-dropdown-menu').onclick({ target: { closest: () => ({ dataset: { area: '__all__' } }) } });
+  test('clicking All in the shared view changes the query without changing the preference', () => {
+    assert.deepEqual(changes, [null]);
+    assert.equal(AF.areaQueryString(), '');
+    assert.equal(storage['meshcore-area-filter'], 'east');
+  });
+  await AF.init(view, 'renamed');
+  test('a key missing from the catalogue shows and queries All without changing the preference', () => {
+    assert.equal(AF.getSelected(), null);
+    assert.equal(AF.areaQueryString(), '');
+    assert.match(view.querySelector('.region-dropdown-trigger').textContent, /Area: All/);
+    assert.equal(storage['meshcore-area-filter'], 'east');
+  });
+  await AF.init(makeDomContainer());
+  test('a later ordinary view falls back to the saved area', () => assert.equal(AF.areaQueryString(), '&area=east'));
+})();
+
+(async () => {
+  const { AF, ctx, storage } = buildCtx({ storageValue: 'east' });
+  const view = makeDomContainer();
+  ctx.fetch = async () => ({ ok: false, json: async () => [] });
+  await AF.init(view);
+  test('a failed catalogue load names the saved area that still narrows the query', () => {
+    assert.match(view.textContent, /east/);
+    assert.equal(AF.areaQueryString(), '&area=east');
+  });
+  await AF.init(view, 'west');
+  test('a failed catalogue load reports unavailable filtering and preserves the saved area', () => {
+    assert.equal(storage['meshcore-area-filter'], 'east');
+    assert.equal(AF.areaQueryString(), '');
+    assert.match(view.textContent, /area.*unavailable/i);
+  });
+  ctx.fetch = async () => ({ ok: true, json: async () => [{ key: 'west', label: 'West' }, { key: 'east', label: 'East' }] });
+  await AF.init(view, 'west');
+  test('a later successful load can apply the original shared area', () => {
+    assert.equal(AF.areaQueryString(), '&area=west');
+    assert.match(view.querySelector('.region-dropdown-trigger').textContent, /West/);
+  });
+})();
 
 // Print synchronous results immediately; async tests append on their own.
 setImmediate(() => {

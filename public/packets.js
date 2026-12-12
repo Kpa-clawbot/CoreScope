@@ -758,7 +758,7 @@
   const PACKET_LIMIT = isMobile ? 1000 : 50000;
   const DEFAULT_TIME_WINDOW = 15;
   function normalizeTimeWindow(value, fallback = DEFAULT_TIME_WINDOW) {
-    // Only an explicit zero means All time; absent/empty preferences do not.
+    // Only an explicit zero means everything the server has loaded; absent/empty preferences do not.
     if (value == null || String(value).trim() === '') return fallback;
     const minutes = Number(value);
     if (!Number.isFinite(minutes) || minutes < 0) return fallback;
@@ -767,8 +767,8 @@
   }
   let savedTimeWindowMin = normalizeTimeWindow(localStorage.getItem('meshcore-time-window'));
   let totalCount = 0;
+  let loadCap = null; // { shown, total } when the server cut the list off
   let expandedHashes = new Set();
-  let hopNameCache = {};
   // The latest renderDetail() of each panel. A redraw scheduled by an earlier
   // render of the same panel (refreshDetailHops) is dropped.
   const detailRenders = new WeakMap();
@@ -990,40 +990,8 @@
     }, { passive: false });
   }
 
-  // Ensure HopResolver is initialized with the nodes list + observer IATA data
-  async function ensureHopResolver() {
-    if (!HopResolver.ready()) {
-      try {
-        const [nodeData, obsData, coordData] = await Promise.all([
-          fetchAllNodes('', { ttl: 60000 }),
-          api('/observers', { ttl: 60000 }),
-          api('/iata-coords', { ttl: 300000 }).catch(() => ({ coords: {} })),
-        ]);
-        const obsList = obsData.observers || obsData || [];
-        HopResolver.init(nodeData.nodes || [], {
-          observers: obsList,
-          iataCoords: coordData.coords || {},
-        });
-        // #2097 — seed the lookup resolveHops() needs for the anchor, in case a
-        // render gets here before loadObservers() has run.
-        if (!observerMap || !observerMap.size) {
-          observerMap = new Map(obsList.map(o => [o.id, o]));
-        }
-      } catch (e) {
-        // Non-fatal: hops will render as unresolved hex prefixes until a later
-        // call succeeds. Log so a paginated /api/nodes failure isn't silent.
-        console.warn('[packets] HopResolver init failed:', e);
-      }
-    }
-  }
-
-  // Resolve hop hex prefixes to node names (cached, client-side)
-  // #2097 — the cache key carries the observer, because an ambiguous hop
-  // resolves differently depending on who heard it. renderHop() has always
-  // looked for this key; nothing ever wrote it.
-  // #2097 — the observer's own position, used as the anchor at the receiving
-  // end of the path. It works for every observer that reports lat/lon; the
-  // IATA region (#2098) only narrows the hop the observer heard directly.
+  // #2097 — the observer's own position, the anchor at the receiving end of
+  // the path when the candidates of a hop are ranked.
   function observerPosition(observerId) {
     const o = observerId && observerMap ? observerMap.get(observerId) : null;
     const lat = o && Number.isFinite(Number(o.lat)) ? Number(o.lat) : null;
@@ -1031,98 +999,10 @@
     return (lat === null || lon === null) ? [null, null] : [lat, lon];
   }
 
-  // #2098 — the last hop of a path is resolved against the observer's region
-  // and an earlier hop is not, so the same prefix can resolve differently in
-  // the two positions. `direct` keeps them in separate entries.
-  function hopCacheKey(h, observerId, direct) {
-    return observerId ? h + ':' + observerId + (direct ? ':d' : '') : h;
-  }
-
-  // #2097 — resolve WITH the observer. Every 1-byte prefix on the network is
-  // shared by several nodes, and the observer is what lets HopResolver filter
-  // candidates by region and report the rest as conflicts. Called with the hops
-  // alone, it returns the first candidate with no signal that it guessed, which
-  // is how a repeater 126 km outside the observer's region ended up displayed
-  // as a certainty.
-  async function resolveHops(hops, observerId, direct) {
-    const unknown = hops.filter(h => !(hopCacheKey(h, observerId, direct) in hopNameCache));
-    if (!unknown.length) return;
-    await ensureHopResolver();
-    const [obsLat, obsLon] = observerPosition(observerId);
-    const resolved = HopResolver.resolve(unknown, null, null, obsLat, obsLon, observerId,
-      { directHops: direct ? unknown : [] }) || {};
-    for (const h of unknown) {
-      const entry = resolved[h] || null;
-      hopNameCache[hopCacheKey(h, observerId, direct)] = entry;
-      // Bare key as a fallback for any render that has no observer in hand.
-      // Not from a direct resolve: that entry is narrowed to one observer's region.
-      if (!direct && !(h in hopNameCache)) hopNameCache[h] = entry;
-    }
-  }
-
-  // Resolve every hop of every packet, grouped by the observer that heard it.
-  // #2098 — within a group, the last hop of each path (heard directly) and the
-  // earlier hops are resolved apart, because only the first get the region.
-  async function resolveHopsForPackets(packets) {
-    const groups = new Map();
-    for (const p of packets || []) {
-      const obs = (p && p.observer_id) ? String(p.observer_id) : '';
-      let g = groups.get(obs);
-      if (!g) { g = { relayed: new Set(), direct: new Set() }; groups.set(obs, g); }
-      try {
-        const path = getParsedPath(p);
-        path.forEach((h, i) => (i === path.length - 1 ? g.direct : g.relayed).add(h));
-      } catch {}
-    }
-    // ensureHopResolver() is idempotent and awaited once inside resolveHops;
-    // the resolve itself is local computation, so the loop costs no requests.
-    for (const [obs, g] of groups) {
-      if (g.relayed.size) await resolveHops([...g.relayed], obs || undefined, false);
-      if (g.direct.size) await resolveHops([...g.direct], obs || undefined, true);
-    }
-  }
-
-  /**
-   * Pre-populate hopNameCache from server-side resolved_path on packets.
-   * Packets with resolved_path skip client-side HopResolver entirely.
-   * Must call ensureHopResolver() first so nodesList is available for name lookup.
-   */
-  async function cacheResolvedPaths(packets) {
-    if (!packets || !packets.length) return;
-    let needsInit = false;
-    for (const p of packets) {
-      const rp = getResolvedPath(p);
-      if (rp) { needsInit = true; break; }
-    }
-    if (!needsInit) return;
-    await ensureHopResolver();
-    for (const p of packets) {
-      const rp = getResolvedPath(p);
-      if (!rp) continue;
-      const hops = getParsedPath(p);
-      const resolved = HopResolver.resolveFromServer(hops, rp);
-      Object.assign(hopNameCache, resolved);
-    }
-  }
-
-  function hopEntry(h, observerId, direct) {
-    return (direct && hopNameCache[hopCacheKey(h, observerId, true)]) ||
-      hopNameCache[hopCacheKey(h, observerId)] || hopNameCache[h];
-  }
-
-  function renderHop(h, observerId, opts, direct) {
-    // Use per-packet cache key if observer context available (ambiguous hops differ by region)
-    const entry = hopEntry(h, observerId, direct);
-    return HopDisplay.renderHop(h, entry, Object.assign({ hexMode: showHexHashes }, opts || {}));
-  }
-
-  // #2097 — opts.summary renders the list form: names without a badge on every
-  // hop, and one indicator for the whole path. A row with five 1-byte hops was
-  // five warning triangles, which is noise in a table; the detail pane keeps
-  // the per-hop badges, because that is where the question gets answered.
-  // opts.entries — one inferred entry per hop (HopResolver.inferPath), used in
-  // place of the per-prefix cache: a prefix seen twice can be two nodes.
-  function renderPath(hops, observerId, opts) {
+  // The hops of one path. entries — one HopResolver entry per hop; without them
+  // (the nodes are still loading) the hops show their prefixes. opts.summary —
+  // the list form: no badge behind a hop, the detail pane answers the question.
+  function renderPath(hops, entries, opts) {
     if (!hops || !hops.length) return '—';
     // #1633 — render-time filter (default OFF). Applies at every consumer
     // because every site funnels through this function (group header, child
@@ -1132,30 +1012,9 @@
     const shown = [];
     hops.forEach((h, i) => { if (isVisible(h)) shown.push(i); });
     if (!shown.length) return '— <span class="text-muted" title="All path hops were 1-byte and are hidden by the customizer toggle">(1-byte filtered)</span>';
-    const summary = !!(opts && opts.summary);
-    const entries = opts && opts.entries && opts.entries.length === hops.length ? opts.entries : null;
-    // #2098 — the path's last hop is the one the observer heard directly.
-    const isDirect = i => i === hops.length - 1;
-    const body = shown
-      .map(i => entries
-        ? HopDisplay.renderHop(hops[i], entries[i], { hexMode: showHexHashes })
-        : renderHop(hops[i], observerId, summary ? { badge: false } : null, isDirect(i)))
+    const hopOpts = { hexMode: showHexHashes, badge: !(opts && opts.summary) };
+    return shown.map(i => HopDisplay.renderHop(hops[i], entries && entries[i], hopOpts))
       .join('<span class="arrow">→</span>');
-    if (!summary) return body;
-
-    let uncertain = 0;
-    shown.forEach(i => {
-      const entry = hopEntry(hops[i], observerId, isDirect(i));
-      if (entry && entry.ambiguous) uncertain++;
-    });
-    if (!uncertain) return body;
-    const label = uncertain + ' of ' + shown.length + ' hops have more than one candidate';
-    // Leads the hops: .path-hops clips at its right edge, and a trailing
-    // indicator was the one thing clipped, with no +N pill to show for it.
-    const warn = '<span class="hop-path-warn status-warn" title="' + escapeHtml(label) +
-      '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>' +
-      uncertain + '</span>';
-    return warn + body;
   }
 
   let directPacketId = null;
@@ -1404,14 +1263,15 @@
         // A new packet or observation can be requested before hashchange runs.
         const sameLink = location.hash.split('?')[0] === routePath && (getHashParams().get('obs') || null) === obsTarget;
         if (gen === initGeneration && sameLink && data?.packet) {
-          if (obsTarget && data.observations) {
+          const observations = data.observations || data.packet.observations;
+          if (obsTarget && observations) {
             // Find the matching observation by its unique id
-            const obs = data.observations.find(o => String(o.id) === String(obsTarget));
+            const obs = observations.find(o => String(o.id) === String(obsTarget));
             if (obs) {
               expandedHashes.add(h);
               const obsPacket = {...data.packet, observer_id: obs.observer_id, observer_name: obs.observer_name, snr: obs.snr, rssi: obs.rssi, path_json: obs.path_json, resolved_path: obs.resolved_path, direction: obs.direction, timestamp: obs.timestamp, first_seen: obs.timestamp};
               clearParsedCache(obsPacket);
-              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id);
+              selectPacket(obs.id, h, {packet: obsPacket, observations}, obs.id);
             } else {
               selectPacket(data.packet.id, h, data);
             }
@@ -1472,9 +1332,7 @@
           const content = document.createElement('div');
           panel.appendChild(content);
           const pkt = data.packet;
-          try {
-            await resolveHopsForPackets([pkt]);
-          } catch {}
+          await ensureHopResolver();
           if (gen !== initGeneration) return;
           await renderDetail(content, data, obsTarget);
           if (gen === initGeneration) initPanelResize();
@@ -1520,19 +1378,8 @@
       });
       if (!filtered.length) return;
 
-      // Resolve any new hops, then update and re-render
-      // Pre-populate from server-side resolved_path, then fall back for remaining
-      const newHops = new Set();
-      for (const p of filtered) {
-        const rp = getResolvedPath(p);
-        const hops = getParsedPath(p);
-        if (rp && rp.length === hops.length && window.HopResolver && HopResolver.ready()) {
-          const resolved = HopResolver.resolveFromServer(hops, rp);
-          Object.assign(hopNameCache, resolved);
-        }
-        try { hops.forEach(h => { if (!(h in hopNameCache)) newHops.add(h); }); } catch {}
-      }
-      (newHops.size ? resolveHopsForPackets(filtered) : Promise.resolve()).then(() => {
+      // Once the hops can be named, update and re-render
+      ensureHopResolver().then(() => {
         if (groupByHash) {
           // Update existing groups or create new ones
           for (const p of filtered) {
@@ -1568,6 +1415,7 @@
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
                 path_json: p.path_json,
+                resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
                 raw_hex: p.raw_hex,
                 decoded_json: p.decoded_json,
@@ -1621,6 +1469,7 @@
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
     if (_docColMenuCloseHandler) { document.removeEventListener('click', _docColMenuCloseHandler); _docColMenuCloseHandler = null; }
+    if (window.FilterUX && typeof window.FilterUX.destroy === 'function') window.FilterUX.destroy();
     if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; }
     if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; }
     removeAllByopOverlays();
@@ -1629,7 +1478,6 @@
     filtersBuilt = false;
     delete filters.node;
     expandedHashes = new Set();
-    hopNameCache = {};
     totalCount = 0;
     observers = [];
     observerMap = new Map();
@@ -1696,6 +1544,10 @@
     return params;
   }
 
+  function capNote(cap) {
+    return `from the newest ${cap.shown.toLocaleString()} of ${cap.total.toLocaleString()} packets in this selection`;
+  }
+
   async function loadPackets() {
     try {
       const windowMin = normalizeTimeWindow(document.getElementById('fTimeWindow')?.value, savedTimeWindowMin);
@@ -1713,6 +1565,7 @@
       hashIndex = new Map();
       for (const p of packets) { if (p.hash) hashIndex.set(p.hash, p); }
       totalCount = data.total || packets.length;
+      loadCap = data.total > packets.length ? { shown: packets.length, total: data.total } : null;
 
       // When ungrouped, flatten observations inline (single API call, no N+1)
       if (!groupByHash) {
@@ -1720,7 +1573,7 @@
         for (const p of packets) {
           if (p.observations && p.observations.length > 1) {
             for (const o of p.observations) {
-              flat.push(clearParsedCache({...p, ...o, _isObservation: true, observations: undefined}));
+              flat.push(clearParsedCache({...p, ...o, resolved_path: o.resolved_path, _isObservation: true, observations: undefined}));
             }
           } else {
             flat.push(p);
@@ -1730,28 +1583,14 @@
         totalCount = flat.length;
       }
 
-      // #1693 — hop resolution is OFF the critical path. Previously
-      // cacheResolvedPaths() + resolveHops() each chained through
-      // ensureHopResolver(), which calls api('/observers'). Under the
-      // packets-init race (#1692) the observers fetch is still in-flight
-      // (parallelised but slow), and the api() in-flight dedupe maps the
-      // hop-resolver's /observers call onto the same pending promise.
-      // Result: rows can't render until observers resolves, defeating the
-      // #1692 parallelisation. Hop *names* are a presentation enhancement
-      // (paths render as hex prefixes until names arrive), so resolve them
-      // in the background and re-render rows when done.
-      const hopJob = (async () => {
-        try {
-          await cacheResolvedPaths(packets);
-          await resolveHopsForPackets(packets);
-          // Re-render rows so resolved hop names replace hex prefixes.
-          if (filtersBuilt) renderTableRows();
-        } catch (e) {
-          console.warn('[packets] background hop resolution failed:', e);
-        }
-      })();
-      // Don't await — let rows render with hex hops, then upgrade in place.
-      void hopJob;
+      // #1693 — hop resolution is OFF the critical path: ensureHopResolver()
+      // needs /observers, which can still be in flight (#1692). Paths render
+      // as hex prefixes until the names arrive, then the rows are redrawn.
+      if (!HopResolver.ready()) {
+        void ensureHopResolver().then(() => {
+          if (filtersBuilt && HopResolver.ready()) renderTableRows();
+        });
+      }
 
       // Restore expanded group children (parallel fetch, Map lookup)
       if (groupByHash && expandedHashes.size > 0) {
@@ -1777,7 +1616,7 @@
             // the aggregate. Each child's `id` is the observation id (unique per observer).
             const obs = data.observations || [];
             group._children = obs.length
-              ? obs.map(o => clearParsedCache({...pkt, ...o, _isObservation: true}))
+              ? obs.map(o => clearParsedCache({...pkt, ...o, resolved_path: o.resolved_path, _isObservation: true}))
               : [pkt];
             group._fetchedData = { packet: pkt, observations: obs };
             sortGroupChildren(group);
@@ -1811,7 +1650,7 @@
 
     el.innerHTML = `
       <div class="page-header">
-        <h2>Latest Packets <span class="count">(${totalCount})</span></h2>
+        <h2>Latest Packets <span class="count">(${totalCount})</span> <span class="text-muted" id="pktCapNote" style="font-size:var(--fs-sm,12px);font-weight:normal"></span></h2>
         <div>
           <button class="btn-icon" data-action="pkt-refresh" title="Refresh" aria-label="Refresh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrow-clockwise"/></svg></button>
           <button class="btn-icon" id="pktPauseBtn" data-action="pkt-pause" title="Pause live updates" aria-label="Pause live updates"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-pause"/></svg></button>
@@ -1856,7 +1695,7 @@
             <option value="360"${isMobile ? ' disabled title="Disabled on mobile to prevent browser crashes"' : ''}>Last 6 hours</option>
             <option value="720"${isMobile ? ' disabled title="Disabled on mobile to prevent browser crashes"' : ''}>Last 12 hours</option>
             <option value="1440"${isMobile ? ' disabled title="Disabled on mobile to prevent browser crashes"' : ''}>Last 24 hours</option>
-            ${isMobile ? '' : '<option value="0">All time</option>'}
+            ${isMobile ? '' : '<option value="0">Everything loaded</option>'}
           </select>
         </div>
         <!-- Group 4: Dropdowns (observers, regions, types, channels) -->
@@ -2292,7 +2131,7 @@
               for (const p of toFetch) {
                 const obs = results[p.hash];
                 if (obs && obs.length) {
-                  p._children = obs.map(o => clearParsedCache({...p, ...o, _isObservation: true}));
+                  p._children = obs.map(o => clearParsedCache({...p, ...o, resolved_path: o.resolved_path, _isObservation: true}));
                   p._fetchedData = {packet: p, observations: obs};
                 }
               }
@@ -2304,8 +2143,6 @@
       for (const p of packets) {
         if (p._children) sortGroupChildren(p);
       }
-      // Resolve any new hops from updated header paths
-      await resolveHopsForPackets(packets);
       renderTableRows();
     });
 
@@ -2580,19 +2417,14 @@
   // Build HTML for a single grouped packet row
   function buildGroupRowHtml(p, entryIdx = -1) {
     const isExpanded = expandedHashes.has(p.hash);
-    let headerObserverId = p.observer_id;
-    let headerPathJson = p.path_json;
+    let header = p;
     if (_observerFilterSet && p._children?.length) {
-      const match = p._children.find(c => _observerFilterSet.has(String(c.observer_id)));
-      if (match) {
-        headerObserverId = match.observer_id;
-        headerPathJson = match.path_json;
-      }
+      header = p._children.find(c => _observerFilterSet.has(String(c.observer_id))) || p;
     }
+    const headerObserverId = header.observer_id;
     const groupRegion = headerObserverId ? (observerMap.get(headerObserverId)?.iata || '') : '';
-    let groupPath = [];
-    try { groupPath = JSON.parse(headerPathJson || '[]'); } catch {}
-    const groupPathStr = renderPath(groupPath, headerObserverId, { summary: true });
+    const groupPath = getParsedPath(header);
+    const groupPathStr = renderPath(groupPath, packetHopEntries(header), { summary: true });
     const groupTypeName = payloadTypeName(p.payload_type);
     const groupTypeClass = payloadTypeColor(p.payload_type);
     const groupSize = p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0;
@@ -2641,7 +2473,7 @@
             : (childPath.length > 0 ? childPath[0].length / 2 : 0));
         const _cHashSizeTitle = _cIsTrace ? ' title="TRACE path bytes are SNR readings, not hash prefixes — see sidebar decoder for actual hop count"' : '';
         const childRegion = c.observer_id ? (observerMap.get(c.observer_id)?.iata || '') : '';
-        const childPathStr = renderPath(childPath, c.observer_id, { summary: true });
+        const childPathStr = renderPath(childPath, packetHopEntries(c), { summary: true });
         const _childHashStripe = _hashStripeStyle(c.hash || p.hash);
         html += `<tr class="group-child" data-id="${c.id}" data-hash="${c.hash || ''}" data-action="select-observation" data-value="${c.id}" data-parent-hash="${p.hash}" data-entry-idx="${entryIdx}" tabindex="0" role="row"${_childHashStripe ? ' style="' + _childHashStripe + '"' : ''}>
               <td class="col-expand"></td><td class="col-region">${childRegion ? `<span class="badge-region">${escapeHtml(childRegion)}</span>` : '—'}</td>
@@ -2675,7 +2507,7 @@
     const _flatIsTrace = p.payload_type === 9;
     const hashBytes = _flatIsTrace ? '—' : hashBytesText(p.raw_hex);
     const _flatHashSizeTitle = _flatIsTrace ? ' title="TRACE path bytes are SNR readings, not hash prefixes — see sidebar decoder for actual hop count"' : '';
-    const pathStr = renderPath(pathHops, p.observer_id, { summary: true });
+    const pathStr = renderPath(pathHops, packetHopEntries(p), { summary: true });
     const detail = getDetailPreview(decoded);
     const _flatHashStripe = _hashStripeStyle(p.hash);
     const _flatStyle = _flatHashStripe + _chanStyle;
@@ -2972,7 +2804,7 @@
     var kids = Array.prototype.slice.call(host.children);
     for (var i = 0; i < kids.length; i++) {
       var k = kids[i];
-      if (k.classList.contains('path-overflow-pill') || k.classList.contains('hop-path-warn')) continue;
+      if (k.classList.contains('path-overflow-pill')) continue;
       if (k.classList.contains('arrow')) {
         if (current) segments.push(current);
         current = '';
@@ -3302,6 +3134,8 @@
     }
 
     if (countEl) countEl.textContent = `(${displayPackets.length})`;
+    const capEl = document.getElementById('pktCapNote');
+    if (capEl) capEl.textContent = loadCap ? capNote(loadCap) : '';
 
     if (!displayPackets.length) {
       _displayPackets = [];
@@ -3581,9 +3415,7 @@
       // Resolve path hops for detail view
       const pkt = data.packet;
       canonicalRoute = `#/packets/${pkt.hash || pkt.id}`;
-      try {
-        await resolveHopsForPackets([pkt]);
-      } catch {}
+      await ensureHopResolver();
       if (gen !== detailGeneration) return;
       panel.innerHTML = isMobileNow ? '' : (useSlideOver ? '' : ('<div class="panel-resize-handle" id="pktResizeHandle"></div>' + PANEL_CLOSE_HTML));
       const content = document.createElement('div');
@@ -3602,9 +3434,26 @@
     return window.RfParams ? window.RfParams.radioText(radio) : escapeHtml(radio || '');
   }
 
-  async function renderDetail(panel, data, chosenObsId) {
+  function packetDetailObservations(data) {
+    const nested = data.packet.observations || [];
+    const rows = data.observations || nested;
+    if (!rows.some(o => o.radio === undefined)) return rows;
+    // Older detail responses carried the setting only on the nested row.
+    // Match IDs once when opening the packet. A sole row can use its header.
+    const radios = new Map();
+    for (const o of nested) {
+      if (o.id != null && o.radio !== undefined) radios.set(String(o.id), o.radio);
+    }
+    return rows.map(o => {
+      if (o.radio !== undefined) return o;
+      const key = String(o.id);
+      const radio = radios.has(key) ? radios.get(key) : (rows.length === 1 ? data.packet.radio : null);
+      return {...o, radio};
+    });
+  }
+
+  async function renderDetail(panel, data, chosenObsId, observations = packetDetailObservations(data)) {
     const pkt = data.packet;
-    const observations = data.observations || [];
     // #1869: the Radio column only earns its width when the server reports one.
     const obsHaveRadio = observations.some(o => o.radio);
 
@@ -3675,7 +3524,7 @@
     // Infer the shown observation's hops as one path, anchored on the observer
     // that heard it, and keep them by position: a prefix seen twice in a path
     // can be two nodes. The aggregate row gets the same for the packet's own
-    // (longest) path. Neither touches hopNameCache, which serves the list.
+    // (longest) path.
     // The neighbour graph is evidence, not a prerequisite, and is not awaited:
     // until the first one lands the pane renders without it, and the hop rows
     // are redrawn in place when it does (see the end of this function).
@@ -3690,7 +3539,7 @@
         const origin = senderLat != null && senderLon != null ? { lat: senderLat, lon: senderLon } : null;
         inferFor = o => {
           const [lat, lon] = observerPosition(o.observer_id);
-          return inferObservationPath(o, lat === null ? null : { lat, lon }, origin, pkt.payload_type);
+          return inferObservationPath(o, lat === null ? null : { lat, lon }, origin, pkt);
         };
         pathEntries = inferFor(currentObs || pkt);
         if (observations.length > 1) aggregateEntries = inferFor(pkt);
@@ -3847,7 +3696,7 @@
       ${messageHtml}
       <dl class="detail-meta">
         <dt>Payload Type</dt><dd><span class="badge badge-${payloadTypeColor(pkt.payload_type)}">${typeName}</span></dd>
-        <dt>Path</dt><dd>${displayHopCount > 0 ? `<span class="badge badge-info">${displayHopCount} hop${displayHopCount !== 1 ? 's' : ''}</span> ` + '<span class="detail-path-hops">' + renderPath(pathHops, effectivePkt.observer_id, { entries: pathEntries }) + '</span>' : '— (direct)'}</dd>
+        <dt>Path</dt><dd>${displayHopCount > 0 ? `<span class="badge badge-info">${displayHopCount} hop${displayHopCount !== 1 ? 's' : ''}</span> ` + '<span class="detail-path-hops">' + renderPath(pathHops, pathEntries) + '</span>' : '— (direct)'}</dd>
         <dt>Timestamp</dt><dd>${renderTimestampCell(effectivePkt.timestamp)}</dd>
         <dt>Observer</dt><dd>${escapeHtml(obsNameOnly(effectivePkt.observer_id))}${obsIataBadge(effectivePkt)}</dd>
         ${effectivePkt.radio ? `<dt>Radio</dt><dd data-testid="detail-radio" title="Radio setting the observer was on when it heard this packet">${radioSettingHtml(effectivePkt.radio)}</dd>` : ''}
@@ -3908,7 +3757,7 @@
         const aggregatePath = getParsedPath(pkt) || [];
         return `<div class="detail-aggregate" style="margin-top:12px;padding:10px;background:var(--card-bg);border-radius:6px;border:1px solid var(--border);font-size:0.9em">
           <div style="font-weight:600;margin-bottom:4px;color:var(--text-muted)">Cross-observer aggregate</div>
-          <div>Longest observed path: ${aggregatePath.length ? `${aggregatePath.length} hops — <span class="detail-aggregate-hops">${renderPath(aggregatePath, pkt.observer_id, { entries: aggregateEntries })}</span>` : '— (direct)'}</div>
+          <div>Longest observed path: ${aggregatePath.length ? `${aggregatePath.length} hops — <span class="detail-aggregate-hops">${renderPath(aggregatePath, aggregateEntries)}</span>` : '— (direct)'}</div>
           <div style="font-size:0.8em;color:var(--text-muted);margin-top:2px">Longest path seen across all ${uniqueObservers} observer${uniqueObservers !== 1 ? 's' : ''}</div>
         </div>`;
       })() : ''}
@@ -3924,7 +3773,7 @@
         const obsParam = obsId ? `?obs=${obsId}` : '';
         history.replaceState(null, '', `#/packets/${pktHash}${obsParam}`);
         updatePacketsUrl();
-        renderDetail(panel, data, obsId);
+        renderDetail(panel, data, obsId, observations);
       });
     });
 
@@ -3947,10 +3796,9 @@
     if (replayBtn) {
       replayBtn.addEventListener('click', () => {
         // Build replay packets for ALL observations of this transmission
-        const obs = data.observations || [];
         const replayPackets = [];
-        if (obs.length > 1) {
-          for (const o of obs) {
+        if (observations.length > 1) {
+          for (const o of observations) {
             const oPath = getParsedPath(o);
             const oDec = getParsedDecoded(o);
             replayPackets.push({
@@ -4019,8 +3867,8 @@
       graphLanding.then(landed => {
         if (!landed || detailRenders.get(panel) !== renderToken) return;
         refreshDetailHops(panel, {
-          pathHops, observerId: effectivePkt.observer_id, entries: inferFor(currentObs || pkt),
-          aggregatePath: getParsedPath(pkt), aggregateObserverId: pkt.observer_id,
+          pathHops, entries: inferFor(currentObs || pkt),
+          aggregatePath: getParsedPath(pkt),
           aggregateEntries: observations.length > 1 ? inferFor(pkt) : null,
         });
       });
@@ -4032,9 +3880,9 @@
   // in the pane stays as it is.
   function refreshDetailHops(panel, v) {
     const path = panel.querySelector('.detail-path-hops');
-    if (path) path.innerHTML = renderPath(v.pathHops, v.observerId, { entries: v.entries });
+    if (path) path.innerHTML = renderPath(v.pathHops, v.entries);
     const agg = panel.querySelector('.detail-aggregate-hops');
-    if (agg && v.aggregateEntries) agg.innerHTML = renderPath(v.aggregatePath, v.aggregateObserverId, { entries: v.aggregateEntries });
+    if (agg && v.aggregateEntries) agg.innerHTML = renderPath(v.aggregatePath, v.aggregateEntries);
     panel.querySelectorAll('.detail-hop-name').forEach(el => {
       const i = Number(el.dataset.hopIdx);
       if (v.entries[i]) el.innerHTML = HopDisplay.renderHop(String(v.pathHops[i] || '').toUpperCase(), v.entries[i]);
@@ -4050,7 +3898,7 @@
     return rows ? `<table class="detail-decoded" style="width:100%;border-collapse:collapse;margin-top:8px">${rows}</table>` : '';
   }
 
-  // hopEntries — optional inferPath entries aligned with pathHops.
+  // hopEntries — optional HopResolver entries aligned with pathHops.
   function buildFieldTable(pkt, decoded, pathHops, ranges, hopEntries) {
     const buf = pkt.raw_hex || '';
     const size = Math.floor(buf.length / 2);
@@ -4093,8 +3941,7 @@
       for (let i = 0; i < pathHops.length; i++) {
         const hopOff = off + i * hashSize;
         const hex = String(pathHops[i] || '').toUpperCase();
-        const entry = hopEntries && hopEntries.length === pathHops.length ? hopEntries[i] : hopNameCache[hex];
-        const hopHtml = HopDisplay.renderHop(hex, entry);
+        const hopHtml = HopDisplay.renderHop(hex, hopEntries && hopEntries[i]);
         const label = `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${hopHtml}</span>`;
         rows += fieldRow(hopOff, label, hex, '');
       }
@@ -4442,7 +4289,9 @@
       group.snr = first.snr;
       group.rssi = first.rssi;
       group.path_json = first.path_json;
+      group.resolved_path = first.resolved_path;
       group.direction = first.direction;
+      clearParsedCache(group);
     }
   }
 
@@ -4466,12 +4315,11 @@
         // Other group arrows on this list expand independently of the preview.
         if (!group || hashIndex.get(hash) !== group) return;
         if (data.observations) {
-          group._children = data.observations.map(o => clearParsedCache({...data.packet, ...o, _isObservation: true}));
+          group._children = data.observations.map(o => clearParsedCache({...data.packet, ...o, resolved_path: o.resolved_path, _isObservation: true}));
           group._fetchedData = data;
           sortGroupChildren(group);
         }
-        await cacheResolvedPaths(group._children || []);
-        await resolveHopsForPackets(group._children || []);
+        await ensureHopResolver();
         if (hashIndex.get(hash) !== group) return;
         expandedHashes.add(hash);
         renderTableRows();
@@ -4543,7 +4391,6 @@
       _setPackets: function(p) { packets = p; },
       _setFilter: function(k, v) { filters[k] = v; },
       _setFullNames: function(v) { showFullNames = !!v; },
-      resolveHopsForPackets,
     };
   }
 
@@ -4555,7 +4402,7 @@
         await loadObservers();
         const data = await api(`/packets/${param}`);
         if (!data?.packet) { app.innerHTML = `<div style="max-width:800px;margin:0 auto;padding:40px;text-align:center"><h2>Packet not found</h2><p>Packet ${param} doesn't exist.</p><a href="#/packets">← Back to packets</a></div>`; return; }
-        await resolveHopsForPackets([data.packet]);
+        await ensureHopResolver();
         const container = document.createElement('div');
         container.style.cssText = 'max-width:800px;margin:0 auto;padding:20px';
         container.innerHTML = `<div style="margin-bottom:16px"><a href="#/packets" style="color:var(--link-color);text-decoration:none">← Back to packets</a></div>`;

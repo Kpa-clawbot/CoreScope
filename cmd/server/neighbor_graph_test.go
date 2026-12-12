@@ -33,7 +33,7 @@ func ngTestStore(nodes []nodeInfo, packets []*StoreTx) *PacketStore {
 		hashCache:      make(map[string]*cachedResult),
 		collisionCache: make(map[string]*cachedResult),
 		chanCache:      make(map[string]*cachedResult),
-		distCache:      make(map[string]*cachedResult),
+		distCache:      make(map[string]*cachedDistance),
 		subpathCache:   make(map[string]*cachedResult),
 	}
 	ps.nodeCache = nodes
@@ -304,11 +304,9 @@ func TestBuildNeighborGraph_JaccardScoring(t *testing.T) {
 	}
 }
 
-func TestBuildNeighborGraph_ConfidenceAutoResolve(t *testing.T) {
-	// Setup: NodeX has known neighbors N1, N2, N3 (resolved edges).
-	// CandidateA also has known neighbors N1, N2, N3 (high Jaccard with X).
-	// CandidateB has no known neighbors (Jaccard = 0).
-	// An ambiguous edge X↔prefix "a3" with candidates [A, B] should auto-resolve to A.
+// Sharing all its neighbours with the known end makes a candidate likely, not
+// certain: the edge stays ambiguous.
+func TestBuildNeighborGraph_SharedNeighboursNameNoCandidate(t *testing.T) {
 	nodes := []nodeInfo{
 		{Role: "repeater", PublicKey: "aaaa1111", Name: "NodeX"},
 		{Role: "repeater", PublicKey: "n1111111", Name: "N1"},
@@ -352,23 +350,17 @@ func TestBuildNeighborGraph_ConfidenceAutoResolve(t *testing.T) {
 	store := ngTestStore(nodes, txs)
 	g := BuildFromStore(store)
 
-	// The ambiguous edge X↔a300 should have been resolved to CandidateA
-	neighbors := g.Neighbors("aaaa1111")
-	foundA := false
-	for _, e := range neighbors {
-		other := e.NodeB
-		if e.NodeA != "aaaa1111" {
-			other = e.NodeA
+	var ambiguous *NeighborEdge
+	for _, e := range g.Neighbors("aaaa1111") {
+		if e.NodeA == "a3001111" || e.NodeB == "a3001111" {
+			t.Errorf("edge to candidate A: %+v", *e)
 		}
-		if other == "a3001111" {
-			foundA = true
-			if e.Ambiguous {
-				t.Error("edge should have been resolved (not ambiguous)")
-			}
+		if e.Ambiguous {
+			ambiguous = e
 		}
 	}
-	if !foundA {
-		t.Error("expected edge X↔CandidateA to be auto-resolved")
+	if ambiguous == nil || ambiguous.Count != 3 || len(ambiguous.Candidates) != 2 {
+		t.Fatalf("ambiguous edge = %+v, want 3 observations and both candidates", ambiguous)
 	}
 }
 
@@ -902,10 +894,11 @@ func BenchmarkBuildFromStore(b *testing.B) {
 	const numPackets = 1000
 	packets := make([]*StoreTx, 0, numPackets)
 	for i := 0; i < numPackets; i++ {
-		pt := 4 // ADVERT
+		pt, rt := PayloadADVERT, RouteFlood
 		packets = append(packets, &StoreTx{
 			ID:          i,
 			PayloadType: &pt,
+			RouteType:   &rt,
 			DecodedJSON: `{"pubKey":"aaaa1111"}`,
 			Observations: []*StoreObs{
 				{ObserverID: "bbbb2222", PathJSON: `["cccc"]`, Timestamp: nowStr, SNR: ngFloatPtr(-5.0)},
@@ -1077,6 +1070,30 @@ var ngDirectNodes = []nodeInfo{
 	{Role: "repeater", PublicKey: "r1aabbcc", Name: "R1"},
 	{Role: "repeater", PublicKey: "r2bbccdd", Name: "R2"},
 	{Role: "repeater", PublicKey: "obs00001", Name: "Observer"},
+}
+
+// A flood GRP_TXT reports the last hop heard even after a key backfill
+// supplies its decoded message. Its payload cannot identify the originator.
+func TestBuildNeighborGraph_GroupTextNeedsNoPayloadDecode(t *testing.T) {
+	obs := []*StoreObs{ngMakeObs("obs00001", `["r1aa","r2bb"]`, nowStr, ngFloatPtr(-4))}
+	store := ngTestStore(ngDirectNodes, make([]*StoreTx, 1))
+	var graph *NeighborGraph
+	buildAllocs := func(decoded string) float64 {
+		return testing.AllocsPerRun(25, func() {
+			// Start every build with a fresh packet and a cold decoded cache.
+			store.packets[0] = ngMakeTx(1, PayloadGRP_TXT, decoded, obs)
+			graph = BuildFromStore(store)
+		})
+	}
+	empty := buildAllocs("")
+	message := buildAllocs(`{"type":"CHAN","channel":"fixture","sender":"demo","text":"test message","timestamp":42}`)
+	if message > empty+2 {
+		t.Errorf("group payload added %.0f allocations to a cold graph build (%.0f vs %.0f)", message-empty, message, empty)
+	}
+	edge := ngEdge(graph, "obs00001", "r2bbccdd")
+	if len(graph.edges) != 1 || edge == nil || edge.Count != 1 || edge.SNRCount != 1 || edge.SNRSum != -4 {
+		t.Fatalf("want just the observer-to-last-hop reception at -4 dB, got %v", graph.AllEdges())
+	}
 }
 
 // TRACE reuses the path bytes for per-hop SNR values (packetpath.PathBytesAreHops),
