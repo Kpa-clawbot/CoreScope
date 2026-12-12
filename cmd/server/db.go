@@ -3472,13 +3472,16 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 		resp.ByRegion = []ScopeRegionCount{}
 	}
 
-	// Time series
+	// Time series. Same definitions as the summary: scoped counts transport
+	// routes with a scope_name, unscoped counts transport routes without one
+	// plus every FLOOD and DIRECT transmission, so the chart's lines add up to
+	// the cards.
 	tsQuery := fmt.Sprintf(`
 		SELECT %s AS bucket,
-			COUNT(scope_name) AS scoped,
-			SUM(CASE WHEN scope_name IS NULL THEN 1 ELSE 0 END) AS unscoped
+			SUM(CASE WHEN `+routeTypeTransportSQL+` AND scope_name IS NOT NULL THEN 1 ELSE 0 END) AS scoped,
+			SUM(CASE WHEN `+routeTypeNonTransportSQL+` OR scope_name IS NULL THEN 1 ELSE 0 END) AS unscoped
 		FROM transmissions
-		WHERE `+routeTypeTransportSQL+` AND first_seen >= ?
+		WHERE route_type IN (0, 1, 2, 3) AND first_seen >= ?
 		GROUP BY bucket
 		ORDER BY bucket
 	`, bucketExpr)

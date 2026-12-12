@@ -2416,6 +2416,17 @@ func TestGetScopeStats(t *testing.T) {
 	if len(stats.ByRegion) != 1 || stats.ByRegion[0].Name != "#belgium" || stats.ByRegion[0].Count != 1 {
 		t.Errorf("ByRegion = %+v, want [{#belgium 1}]", stats.ByRegion)
 	}
+	// The chart uses the card definitions: its buckets add up to Scoped and
+	// Unscoped. Before, the Unscoped line left out FLOOD and DIRECT.
+	var tsScoped, tsUnscoped int
+	for _, p := range stats.TimeSeries {
+		tsScoped += p.Scoped
+		tsUnscoped += p.Unscoped
+	}
+	if tsScoped != s.Scoped || tsUnscoped != s.Unscoped {
+		t.Errorf("time series sums scoped %d / unscoped %d, want %d / %d (the cards)",
+			tsScoped, tsUnscoped, s.Scoped, s.Unscoped)
+	}
 }
 
 // TestGetScopeStatsAdvertsByRole covers the #1979 breakdown: flood adverts in
