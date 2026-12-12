@@ -43,8 +43,8 @@
 <h2>How it works</h2>
 <p>Geographic filtering restricts which nodes are ingested and returned in API responses. It operates at two levels:</p>
 <ul>
-  <li><strong>Ingest time</strong> — ADVERT packets carrying GPS coordinates are rejected by the ingestor if the node falls outside the configured area. The node never reaches the database.</li>
-  <li><strong>API responses</strong> — Nodes already in the database are filtered from the <code>/api/nodes</code> response if they fall outside the area. This covers nodes ingested before the filter was configured.</li>
+  <li><strong>Ingest time</strong> — what happens to an ADVERT whose GPS position lies outside the area depends on <code>foreignAdverts.mode</code>. In the default <code>"flag"</code> mode the ingestor stores the advert and the node and marks the node foreign (<code>"foreign": true</code> on <code>/api/nodes</code>), so bridged or leaked nodes stay visible. Only in <code>"drop"</code> mode is the advert discarded, and the node never reaches the database.</li>
+  <li><strong>API responses</strong> — nodes outside the area are left out of the <code>/api/nodes</code> response, except nodes marked foreign, which are kept so they can be seen. This also covers nodes ingested before the filter was configured.</li>
 </ul>
 <div class="note"><p>Nodes with no GPS fix (<code>lat=0, lon=0</code> or missing coordinates) always pass the filter regardless of configuration.</p></div>
 
