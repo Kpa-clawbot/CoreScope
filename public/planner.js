@@ -619,7 +619,7 @@
         ? 'A and B should reach each other directly; a relay adds margin.'
         : an.verdict === 'marginal'
           ? 'The direct link is marginal; a relay can make it dependable.'
-          : 'Terrain blocks the direct link, so a relay is needed.';
+          : 'The terrain model predicts the direct link is blocked at these antenna heights, so a relay may be needed. Only a test on site tells for sure.';
     var obst = an.verdict === 'blocked' && an.obstructionM > 0
       ? ' Terrain rises ' + fmtObstruction(an.obstructionM) + ' above the line ' + fmtKm(an.worstKm) + ' from ' + nameA + '.'
       : '';

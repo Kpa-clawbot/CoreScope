@@ -254,7 +254,7 @@ func TestPlannerHonoursForeignExemption(t *testing.T) {
 	all, _ := srv.store.getCachedNodesAndPM()
 	d := serverPlannerData{srv}
 	area := geoBBox{S: 32.4, W: -97.6, N: 32.6, E: -97.4}
-	sel, _ := selectPlannerNodes(all, nil, area, 0, d.filter(), time.Now())
+	sel, _, _ := selectPlannerNodes(all, nil, area, 0, d.filter(), time.Now())
 	var got []string
 	for _, n := range sel {
 		got = append(got, n.PubKey)
@@ -293,7 +293,7 @@ func TestNodeVisibilityAgreesAcrossSurfaces(t *testing.T) {
 	// Planner: the node selection and the known set behind its point checks.
 	d := serverPlannerData{srv}
 	now := time.Now()
-	sel, _ := selectPlannerNodes(all, nil, geoBBox{S: 29, W: -99, N: 34, E: -96}, 0, d.filter(), now)
+	sel, _, _ := selectPlannerNodes(all, nil, geoBBox{S: 29, W: -99, N: 34, E: -96}, 0, d.filter(), now)
 	var selKeys []string
 	for _, n := range sel {
 		selKeys = append(selKeys, n.PubKey)

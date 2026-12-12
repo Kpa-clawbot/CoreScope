@@ -506,7 +506,7 @@ func TestSelectPlannerNodesFilters(t *testing.T) {
 	f := plannerNodeFilter{
 		Visible: nodeVisibility{cfg: &Config{NodeBlacklist: []string{"aa10"}, HiddenNamePrefixes: []string{"Hidden"}}}.infoRule(nil),
 	}
-	got, trunc := selectPlannerNodes(all, nil, testArea, 30, f, now)
+	got, trunc, _ := selectPlannerNodes(all, nil, testArea, 30, f, now)
 	if trunc {
 		t.Fatal("unexpected truncation")
 	}
@@ -518,14 +518,14 @@ func TestSelectPlannerNodesFilters(t *testing.T) {
 	}
 
 	// A nil Visible hides nothing.
-	got, _ = selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
+	got, _, _ = selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
 	if want := []string{"aa01", "aa02", "aa10", "aa11"}; !slices.Equal(pubkeys(got), want) {
 		t.Fatalf("nil filters: got %v want %v", pubkeys(got), want)
 	}
 
 	// (0,0) is the "no fix" placeholder: dropped even when the area holds it.
 	gulf := geoBBox{S: -0.5, W: -0.5, N: 0.5, E: 0.5}
-	got, _ = selectPlannerNodes([]nodeInfo{rptr("null-island", 0, 0), rptr("near", 0.1, 0)}, nil, gulf, 0, plannerNodeFilter{}, now)
+	got, _, _ = selectPlannerNodes([]nodeInfo{rptr("null-island", 0, 0), rptr("near", 0.1, 0)}, nil, gulf, 0, plannerNodeFilter{}, now)
 	if want := []string{"near"}; !slices.Equal(pubkeys(got), want) {
 		t.Fatalf("(0,0): got %v want %v", pubkeys(got), want)
 	}
@@ -546,7 +546,7 @@ func TestSelectPlannerNodesMarginAndInArea(t *testing.T) {
 		rptr("b09-west-28km-at-north", testArea.N, lonOffsetKm(testArea.N, testArea.W, -28)),
 		rptr("b10-west-33km", midLat, lonOffsetKm(midLat, testArea.W, -33)),
 	}
-	got, _ := selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
+	got, _, _ := selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
 	in := map[string]bool{}
 	for _, n := range got {
 		in[n.PubKey] = n.InArea
@@ -570,7 +570,7 @@ func TestSelectPlannerNodesMarginAndInArea(t *testing.T) {
 	}
 
 	// marginKm 0: only the area itself.
-	got, _ = selectPlannerNodes(all, nil, testArea, 0, plannerNodeFilter{}, now)
+	got, _, _ = selectPlannerNodes(all, nil, testArea, 0, plannerNodeFilter{}, now)
 	if wantOrder := []string{"b01-centre", "b02-on-north-edge", "b03-on-west-edge"}; !slices.Equal(pubkeys(got), wantOrder) {
 		t.Fatalf("margin 0: %v", pubkeys(got))
 	}
@@ -634,7 +634,7 @@ func TestSelectPlannerNodesStale(t *testing.T) {
 		}
 		return 72 * time.Hour
 	}}
-	got, _ := selectPlannerNodes(all, heard, testArea, 30, f, now)
+	got, _, _ := selectPlannerNodes(all, heard, testArea, 30, f, now)
 	stale := map[string]bool{}
 	for _, n := range got {
 		stale[n.PubKey] = n.Stale
@@ -656,7 +656,7 @@ func TestSelectPlannerNodesStale(t *testing.T) {
 	}
 
 	// Nil SilentAfter: nothing is stale.
-	got, _ = selectPlannerNodes(all, heard, testArea, 30, plannerNodeFilter{}, now)
+	got, _, _ = selectPlannerNodes(all, heard, testArea, 30, plannerNodeFilter{}, now)
 	for _, n := range got {
 		if n.Stale {
 			t.Fatalf("%s stale with nil SilentAfter", n.PubKey)
@@ -686,7 +686,7 @@ func TestSelectPlannerNodesCapAndTruncation(t *testing.T) {
 		haversineKm(cLat, cLon, cLat, lonOffsetKm(cLat, testArea.E, 0.5+0.03*299)); far <= near {
 		t.Fatalf("fixture: corner %.1f km not beyond farthest margin node %.1f km", far, near)
 	}
-	got, trunc := selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
+	got, trunc, _ := selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
 	if !trunc || len(got) != plannerMaxNodes {
 		t.Fatalf("trunc=%v len=%d", trunc, len(got))
 	}
@@ -703,7 +703,7 @@ func TestSelectPlannerNodesCapAndTruncation(t *testing.T) {
 	}
 
 	// Exactly at the cap: nothing dropped, no truncation.
-	got, trunc = selectPlannerNodes(all[:plannerMaxNodes], nil, testArea, 30, plannerNodeFilter{}, now)
+	got, trunc, _ = selectPlannerNodes(all[:plannerMaxNodes], nil, testArea, 30, plannerNodeFilter{}, now)
 	if trunc || len(got) != plannerMaxNodes {
 		t.Fatalf("at cap: trunc=%v len=%d", trunc, len(got))
 	}
@@ -713,7 +713,7 @@ func TestSelectPlannerNodesCapAndTruncation(t *testing.T) {
 	for i := 0; i < plannerMaxNodes+5; i++ {
 		all = append(all, rptr(fmt.Sprintf("z-%03d", i), cLat, cLon+0.0005*float64(i)))
 	}
-	got, trunc = selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
+	got, trunc, _ = selectPlannerNodes(all, nil, testArea, 30, plannerNodeFilter{}, now)
 	if !trunc || len(got) != plannerMaxNodes || got[len(got)-1].PubKey != fmt.Sprintf("z-%03d", plannerMaxNodes-1) {
 		t.Fatalf("in-area cap: trunc=%v len=%d last=%s", trunc, len(got), got[len(got)-1].PubKey)
 	}
@@ -833,7 +833,7 @@ func TestSelectPlannerNodesHonoursGeoFilter(t *testing.T) {
 	area := geoBBox{S: 30.2, W: -97.9, N: 30.4, E: -97.6}
 	gf := &GeoFilterConfig{Polygon: [][2]float64{{30.2, -97.9}, {30.2, -97.75}, {30.4, -97.75}, {30.4, -97.9}}}
 	f := plannerNodeFilter{Visible: nodeVisibility{geo: gf}.infoRule(nil)}
-	nodes, _ := selectPlannerNodes(all, nil, area, 0, f, now)
+	nodes, _, _ := selectPlannerNodes(all, nil, area, 0, f, now)
 	if len(nodes) != 1 || nodes[0].PubKey != "aa01" {
 		t.Fatalf("geo-filtered node leaked into planner nodes: %+v", nodes)
 	}

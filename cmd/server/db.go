@@ -430,8 +430,8 @@ func (db *DB) scanTransmissionRow(rows *sql.Rows) map[string]interface{} {
 		"observer_id":       nullStr(observerID),
 		"observer_name":     nullStr(observerName),
 		"observer_iata":     nullStr(observerIATA),
-		"snr":               nullFloat(snr),
-		"rssi":              nullFloat(rssi),
+		"snr":               floatPtrOrNil(obsSNR(snr, rssi)),
+		"rssi":              floatPtrOrNil(obsRSSI(snr, rssi)),
 		"path_json":         nullStr(pathJSON),
 		"direction":         nullStr(direction),
 	}
@@ -595,23 +595,6 @@ func (db *DB) GetDBSizeStats() map[string]interface{} {
 	freelistMB := math.Round(float64(pageSize*freelistCount)/1048576*10) / 10
 	result["freelistMB"] = freelistMB
 
-	// WAL checkpoint info (matches Node.js: PRAGMA wal_checkpoint(PASSIVE))
-	var walBusy, walLog, walCheckpointed int
-	err := db.conn.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&walBusy, &walLog, &walCheckpointed)
-	if err == nil {
-		result["walPages"] = map[string]interface{}{
-			"total":        walLog,
-			"checkpointed": walCheckpointed,
-			"busy":         walBusy,
-		}
-	} else {
-		result["walPages"] = map[string]interface{}{
-			"total":        0,
-			"checkpointed": 0,
-			"busy":         0,
-		}
-	}
-
 	// Row counts per table
 	rows := map[string]int{}
 	for _, table := range []string{"transmissions", "observations", "nodes", "observers"} {
@@ -644,18 +627,6 @@ func (db *DB) GetDBSizeStatsTyped() SqliteStats {
 	db.conn.QueryRow("PRAGMA page_size").Scan(&pageSize)
 	db.conn.QueryRow("PRAGMA freelist_count").Scan(&freelistCount)
 	result.FreelistMB = math.Round(float64(pageSize*freelistCount)/1048576*10) / 10
-
-	var walBusy, walLog, walCheckpointed int
-	err := db.conn.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&walBusy, &walLog, &walCheckpointed)
-	if err == nil {
-		result.WalPages = &WalPages{
-			Total:        walLog,
-			Checkpointed: walCheckpointed,
-			Busy:         walBusy,
-		}
-	} else {
-		result.WalPages = &WalPages{}
-	}
 
 	result.Rows = db.cachedRowCounts()
 
@@ -872,8 +843,8 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			"route_type":        nullInt(routeType),
 			"raw_hex":           nullStr(rawHex),
 			"decoded_json":      nullStr(decodedJSON),
-			"snr":               nullFloat(snr),
-			"rssi":              nullFloat(rssi),
+			"snr":               floatPtrOrNil(obsSNR(snr, rssi)),
+			"rssi":              floatPtrOrNil(obsRSSI(snr, rssi)),
 			"scope_name":        nullStr(scopeName),
 		})
 	}
@@ -1535,8 +1506,8 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"radio":           strOrNil(observationRadio(obsID, observerID.String, strVal(ts))),
 			"direction":       nullStr(direction),
-			"snr":             nullFloat(snr),
-			"rssi":            nullFloat(rssi),
+			"snr":             floatPtrOrNil(obsSNR(snr, rssi)),
+			"rssi":            floatPtrOrNil(obsRSSI(snr, rssi)),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}
@@ -1874,8 +1845,8 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			"observer":      nullStr(obsID),
 			"observer_name": nullStr(obsName),
 			"time":          nullStr(ts),
-			"snr":           nullFloat(snr),
-			"rssi":          nullFloat(rssi),
+			"snr":           floatPtrOrNil(obsSNR(snr, rssi)),
+			"rssi":          floatPtrOrNil(obsRSSI(snr, rssi)),
 			"path_json":     nullStr(pathJSON),
 		})
 	}
@@ -2362,7 +2333,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	var obsSQL string
 	if db.isV3 {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				obs.id, obs.name, o.snr, o.path_json, o.timestamp, COALESCE(obs.iata, '')` + scopeNameCol + `
+				obs.id, obs.name, o.snr, o.rssi, o.path_json, o.timestamp, COALESCE(obs.iata, '')` + scopeNameCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -2370,7 +2341,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			ORDER BY o.id ASC`
 	} else {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				o.observer_id, o.observer_name, o.snr, o.path_json, o.timestamp, COALESCE(obs.iata, '')` + scopeNameCol + `
+				o.observer_id, o.observer_name, o.snr, o.rssi, o.path_json, o.timestamp, COALESCE(obs.iata, '')` + scopeNameCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.id = o.observer_id
@@ -2398,7 +2369,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	}
 	// measure records one observation: its observer joins observers, and it
 	// becomes the shown reception when its path is the longest so far.
-	measure := func(m *msg, obsID, obsName, pathJSON sql.NullString, snr sql.NullFloat64, iata string) {
+	measure := func(m *msg, obsID, obsName, pathJSON sql.NullString, snr, rssi sql.NullFloat64, iata string) {
 		if len(inRegion) > 0 && !inRegion[strings.ToUpper(strings.TrimSpace(iata))] {
 			return
 		}
@@ -2430,7 +2401,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		if hops > m.BestHops {
 			m.BestHops = hops
 			m.Data["hops"] = hops
-			m.Data["snr"] = nullFloat(snr)
+			m.Data["snr"] = nullFloat(measuredSNR(snr, rssi))
 			m.Data["observer"] = strOrNil(name)
 		}
 	}
@@ -2438,11 +2409,11 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	for rows.Next() {
 		var pktID, txID int
 		var pktHash, dj, fs, rawHexHead, obsID, obsName, pathJSON sql.NullString
-		var snr sql.NullFloat64
+		var snr, rssi sql.NullFloat64
 		var obsTs sql.NullInt64
 		var scopeName sql.NullString
 		var obsIATA string
-		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &pathJSON, &obsTs, &obsIATA}
+		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &rssi, &pathJSON, &obsTs, &obsIATA}
 		if db.hasScopeName {
 			scanArgs = append(scanArgs, &scopeName)
 		}
@@ -2455,7 +2426,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			if obsTs.Valid && obsTs.Int64 > existing.LatestEpoch {
 				existing.LatestEpoch = obsTs.Int64
 			}
-			measure(existing, obsID, obsName, pathJSON, snr, obsIATA)
+			measure(existing, obsID, obsName, pathJSON, snr, rssi, obsIATA)
 			continue
 		}
 		var decoded map[string]interface{}
@@ -2501,7 +2472,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		if obsTs.Valid {
 			m.LatestEpoch = obsTs.Int64
 		}
-		measure(m, obsID, obsName, pathJSON, snr, obsIATA)
+		measure(m, obsID, obsName, pathJSON, snr, rssi, obsIATA)
 		msgMap[txID] = m
 	}
 
@@ -3490,15 +3461,20 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 			COUNT(*) AS transport_total,
 			COUNT(scope_name) AS scoped,
 			COALESCE(SUM(CASE WHEN scope_name IS NULL THEN 1 ELSE 0 END), 0) AS unscoped,
-			COALESCE(SUM(CASE WHEN scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope
+			COALESCE(SUM(CASE WHEN scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope,
+			COALESCE(SUM(CASE WHEN route_type = 0 THEN 1 ELSE 0 END), 0) AS transport_flood,
+			COALESCE(SUM(CASE WHEN route_type = 0 AND scope_name IS NOT NULL THEN 1 ELSE 0 END), 0) AS scoped_flood
 		FROM transmissions
 		WHERE `+routeTypeTransportSQL+` AND first_seen >= ?
 	`, since)
+	var transportFlood int
 	if err := row.Scan(
 		&resp.Summary.TransportTotal,
 		&resp.Summary.Scoped,
 		&resp.Summary.UnscopedTransport,
 		&resp.Summary.UnknownScope,
+		&transportFlood,
+		&resp.Summary.ScopedFlood,
 	); err != nil {
 		return nil, fmt.Errorf("scope summary query: %w", err)
 	}
@@ -3520,6 +3496,7 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	}
 	resp.Summary.Unscoped = resp.Summary.UnscopedTransport + resp.Summary.UnscopedFlood + resp.Summary.UnscopedDirect
 	resp.Summary.Total = resp.Summary.Scoped + resp.Summary.Unscoped
+	resp.Summary.FloodTotal = transportFlood + resp.Summary.UnscopedFlood
 
 	// Per-region counts (named regions only)
 	rows, err := db.conn.Query(scopeStatsByRegionQuery, since)
@@ -3540,13 +3517,17 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 		resp.ByRegion = []ScopeRegionCount{}
 	}
 
-	// Time series
+	// Time series. Same definitions as the summary: scoped counts transport
+	// routes with a scope_name, unscoped counts transport routes without one
+	// plus every FLOOD and DIRECT transmission, so the chart's lines add up to
+	// the cards. route_type IN (0, 1, 2, 3) leaves out NULL route types, as
+	// the summary queries do.
 	tsQuery := fmt.Sprintf(`
 		SELECT %s AS bucket,
-			COUNT(scope_name) AS scoped,
-			SUM(CASE WHEN scope_name IS NULL THEN 1 ELSE 0 END) AS unscoped
+			SUM(CASE WHEN `+routeTypeTransportSQL+` AND scope_name IS NOT NULL THEN 1 ELSE 0 END) AS scoped,
+			SUM(CASE WHEN `+routeTypeNonTransportSQL+` OR scope_name IS NULL THEN 1 ELSE 0 END) AS unscoped
 		FROM transmissions
-		WHERE `+routeTypeTransportSQL+` AND first_seen >= ?
+		WHERE route_type IN (0, 1, 2, 3) AND first_seen >= ?
 		GROUP BY bucket
 		ORDER BY bucket
 	`, bucketExpr)

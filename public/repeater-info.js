@@ -23,7 +23,7 @@
   // detailRows renders the stored details as <dl> rows ('' when none).
   function detailRows(info) {
     var rows = '';
-    if (has(info.heightM)) rows += row('Antenna height', esc(info.heightM + ' m'));
+    if (has(info.heightM)) rows += row('Antenna height above ground', esc(info.heightM + ' m'));
     if (info.updatedAt) rows += row('Antenna gain', esc(Number(info.gainDbi || 0) + ' dBi'));
     if (has(info.status)) rows += row('Status', esc(info.status));
     if (has(info.power)) rows += row('Power', esc(info.power));
@@ -98,7 +98,7 @@
         (rows ? '<dl class="repeater-info-list">' + rows + '</dl>' : '<p class="text-muted">No details.</p>') + '</div>';
     }
     return '<form class="repeater-info-form" data-ri-form novalidate>' +
-      '<label>Antenna height (m)<input type="number" name="heightM" min="0" max="300" step="0.1" value="' + (has(info.heightM) ? esc(info.heightM) : '') + '"></label>' +
+      '<label>Antenna height above ground (m)<input type="number" name="heightM" min="0" max="300" step="0.1" value="' + (has(info.heightM) ? esc(info.heightM) : '') + '"></label>' +
       '<label>Antenna gain (dBi)<input type="number" name="gainDbi" min="-10" max="30" step="0.1" value="' + esc(has(info.gainDbi) ? info.gainDbi : 0) + '"></label>' +
       '<label>Status<select name="status">' + options(STATUSES, info.status) + '</select></label>' +
       '<label>Power<select name="power">' + options(POWERS, info.power) + '</select></label>' +

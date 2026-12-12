@@ -291,14 +291,10 @@ func TestGetDBSizeStats(t *testing.T) {
 	if _, ok := stats["freelistMB"]; !ok {
 		t.Error("expected freelistMB in DB size stats")
 	}
-	walPages, ok := stats["walPages"].(map[string]interface{})
-	if !ok {
-		t.Fatal("expected walPages object in DB size stats")
-	}
-	for _, key := range []string{"total", "checkpointed", "busy"} {
-		if _, ok := walPages[key]; !ok {
-			t.Errorf("expected %s in walPages", key)
-		}
+	// walPages came from PRAGMA wal_checkpoint, a write the read-only
+	// server must not run; the WAL size is reported as walSizeMB.
+	if _, ok := stats["walPages"]; ok {
+		t.Error("walPages must not be reported: it needs a WAL checkpoint")
 	}
 }
 
@@ -2377,34 +2373,44 @@ func TestGetScopeStats(t *testing.T) {
 	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('d', ?, 1, NULL)`, now)
 	// Non-transport DIRECT (route_type=2) — inherently unscoped per MeshCore protocol (#1838)
 	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('e', ?, 2, NULL)`, now)
+	// FLOOD with a scope_name: the ingestor never writes one, but the counts
+	// must still treat FLOOD as unscoped, as the summary does.
+	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('f', ?, 1, '#x')`, now)
+	// TRANSPORT_DIRECT (route 3) with a scope: scoped, but not a flood.
+	db.conn.Exec(`INSERT INTO transmissions (hash, first_seen, route_type, scope_name) VALUES ('g', ?, 3, '#belgium')`, now)
 
 	stats, err := db.GetScopeStats("24h")
 	if err != nil {
 		t.Fatalf("GetScopeStats: %v", err)
 	}
 	// TransportTotal still counts only routes 0+3 (transport-code-carrying).
-	if stats.Summary.TransportTotal != 3 {
-		t.Errorf("TransportTotal = %d, want 3", stats.Summary.TransportTotal)
+	if stats.Summary.TransportTotal != 4 {
+		t.Errorf("TransportTotal = %d, want 4", stats.Summary.TransportTotal)
 	}
-	if stats.Summary.Scoped != 2 {
-		t.Errorf("Scoped = %d, want 2", stats.Summary.Scoped)
+	if stats.Summary.Scoped != 3 {
+		t.Errorf("Scoped = %d, want 3", stats.Summary.Scoped)
 	}
 	// Unscoped now folds in non-transport (routes 1+2) — see #1838.
-	// 1 transport-NULL + 2 non-transport (routes 1 and 2) = 3.
-	if stats.Summary.Unscoped != 3 {
-		t.Errorf("Unscoped = %d, want 3 (1 transport-null + 2 non-transport)", stats.Summary.Unscoped)
+	// 1 transport-NULL + 3 non-transport (two route 1, one route 2) = 4.
+	if stats.Summary.Unscoped != 4 {
+		t.Errorf("Unscoped = %d, want 4 (1 transport-null + 3 non-transport)", stats.Summary.Unscoped)
 	}
 	if stats.Summary.UnknownScope != 1 {
 		t.Errorf("UnknownScope = %d, want 1", stats.Summary.UnknownScope)
 	}
 	// #2364: per-route split of Unscoped, and a Total the summary adds up to.
 	s := stats.Summary
-	if s.UnscopedTransport != 1 || s.UnscopedFlood != 1 || s.UnscopedDirect != 1 {
-		t.Errorf("unscoped split = transport %d / flood %d / direct %d, want 1/1/1",
+	if s.UnscopedTransport != 1 || s.UnscopedFlood != 2 || s.UnscopedDirect != 1 {
+		t.Errorf("unscoped split = transport %d / flood %d / direct %d, want 1/2/1",
 			s.UnscopedTransport, s.UnscopedFlood, s.UnscopedDirect)
 	}
-	if s.Total != 5 {
-		t.Errorf("Total = %d, want 5 (all routes)", s.Total)
+	if s.Total != 7 {
+		t.Errorf("Total = %d, want 7 (all routes)", s.Total)
+	}
+	// Floods are routes 0 and 1: a, b, c (route 0) plus d, f (route 1). Of
+	// those, a and b carry a scope; g (route 3) is scoped but no flood.
+	if s.FloodTotal != 5 || s.ScopedFlood != 2 {
+		t.Errorf("floodTotal %d / scopedFlood %d, want 5 / 2", s.FloodTotal, s.ScopedFlood)
 	}
 	if s.TransportTotal != s.Scoped+s.UnscopedTransport {
 		t.Errorf("transportTotal %d != scoped %d + unscopedTransport %d", s.TransportTotal, s.Scoped, s.UnscopedTransport)
@@ -2415,8 +2421,19 @@ func TestGetScopeStats(t *testing.T) {
 	if s.Total != s.Scoped+s.Unscoped {
 		t.Errorf("total %d != scoped %d + unscoped %d", s.Total, s.Scoped, s.Unscoped)
 	}
-	if len(stats.ByRegion) != 1 || stats.ByRegion[0].Name != "#belgium" || stats.ByRegion[0].Count != 1 {
-		t.Errorf("ByRegion = %+v, want [{#belgium 1}]", stats.ByRegion)
+	if len(stats.ByRegion) != 1 || stats.ByRegion[0].Name != "#belgium" || stats.ByRegion[0].Count != 2 {
+		t.Errorf("ByRegion = %+v, want [{#belgium 2}]", stats.ByRegion)
+	}
+	// The chart uses the card definitions: its buckets add up to Scoped and
+	// Unscoped. Before, the Unscoped line left out FLOOD and DIRECT.
+	var tsScoped, tsUnscoped int
+	for _, p := range stats.TimeSeries {
+		tsScoped += p.Scoped
+		tsUnscoped += p.Unscoped
+	}
+	if tsScoped != s.Scoped || tsUnscoped != s.Unscoped {
+		t.Errorf("time series sums scoped %d / unscoped %d, want %d / %d (the cards)",
+			tsScoped, tsUnscoped, s.Scoped, s.Unscoped)
 	}
 }
 

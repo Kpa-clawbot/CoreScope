@@ -626,7 +626,8 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 	// Split recent samples into "good" (|skew| <= 1h, real clock) and
 	// "bad" (|skew| > 1h, firmware nonsense from uninitialized RTC).
 	// Classification order (first match wins):
-	//   no_clock       — goodFraction < 0.10 (essentially no real clock)
+	//   by magnitude   — goodFraction < 0.10 (no real clock reading): the
+	//                    median |skew| grades critical, absurd or no_clock
 	//   bimodal_clock  — 0.10 <= goodFraction < 0.80 AND badCount > 0
 	//   ok/warn/etc.   — goodFraction >= 0.80 (normal, outliers filtered)
 	//
@@ -668,9 +669,18 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 
 	var severity SkewSeverity
 	if goodFraction < 0.10 {
-		// Essentially no real clock — classify as no_clock regardless
-		// of the raw skew magnitude.
-		severity = SkewNoClock
+		// No recent sample within the hour: the clock is set but wrong, or
+		// never set. The typical size of the offset says which: hours to
+		// days is critical, over 30 days absurd, over a year an
+		// uninitialized RTC (no_clock), as classifySkew grades it. The
+		// median of |skew|, not of skew: offsets of opposite sign must not
+		// cancel to a healthy-looking 0. Every value is over an hour, so
+		// this is at least critical.
+		abs := make([]float64, len(recentVals))
+		for i, v := range recentVals {
+			abs[i] = math.Abs(v)
+		}
+		severity = classifySkew(median(abs))
 	} else if goodFraction < 0.80 && recentBadCount > 0 {
 		// Bimodal: use median of GOOD samples as the "real" skew.
 		severity = SkewBimodalClock
@@ -687,7 +697,8 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		severity = classifySkew(math.Abs(recentSkew))
 	}
 
-	// For no_clock / bimodal_clock nodes, skip drift when data is unreliable.
+	// For no_clock / bimodal_clock nodes, skip drift: the samples are not one
+	// clock's reading. A wrong but steady clock (critical/absurd) keeps it.
 	var drift float64
 	if severity != SkewNoClock && severity != SkewBimodalClock && len(tsSkews) >= minDriftSamples {
 		drift = computeDrift(tsSkews)

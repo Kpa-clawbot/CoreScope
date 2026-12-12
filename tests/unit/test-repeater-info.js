@@ -80,6 +80,10 @@ test('height 0 is shown, null hides, nothing set says no details', () => {
   assert(h.includes('No details yet.'));
   assert(!h.includes('Antenna height'));
 });
+test('height is labelled as above ground (what the planner assumes)', () => {
+  assert(T.viewHtml(INFO({ heightM: 12, updatedAt: 'x' }), null).includes('Antenna height above ground'));
+  assert(T.formHtml(INFO()).includes('Antenna height above ground (m)<input'));
+});
 test('buttons by user and permission', () => {
   const none = T.viewHtml(INFO(), null);
   assert(!/Edit|Claim/.test(none));

@@ -18,6 +18,24 @@ type plannerNode struct {
 	Lat, Lon           float64
 	Stale              bool // no certain activity within the role's silent window
 	InArea             bool // inside the (snapped) bbox, not just the margin
+	// AntennaM is the operator-registered antenna height (users.db repeater
+	// info) after plannerHeight; 0 when none is registered.
+	AntennaM float64
+}
+
+// antennaM is the node's registered antenna height, else def.
+func (n *plannerNode) antennaM(def float64) float64 {
+	if n.AntennaM > 0 {
+		return n.AntennaM
+	}
+	return def
+}
+
+// plannerRegistered is what an operator registered for a repeater in
+// users.db (internal/users RepeaterInfo).
+type plannerRegistered struct {
+	AntennaM       float64 // after plannerHeight; 0 when no height is registered
+	Decommissioned bool
 }
 
 // plannerEdge: A/B index the plannerNode slice. Class: observed | solid | marginal.
@@ -34,20 +52,26 @@ type plannerNodeFilter struct {
 	// nil hides nothing.
 	Visible     func(n *nodeInfo) bool
 	SilentAfter func(role string) time.Duration
+	// Registered is keyed by lower-case pubkey; nil when user management is
+	// off. A decommissioned repeater is left out; a registered height is
+	// copied to plannerNode.AntennaM.
+	Registered map[string]plannerRegistered
 }
 
 // plannerKmPerDeg is one degree of latitude on haversineKm's sphere.
 const plannerKmPerDeg = earthRadiusKm * math.Pi / 180
 
 // selectPlannerNodes picks repeaters/rooms with GPS (not 0,0) that f.Visible
-// keeps, inside area expanded by marginKm, capped at
+// keeps and f.Registered does not mark decommissioned, inside area expanded
+// by marginKm, capped at
 // plannerMaxNodes (in-area first, then nearest the centre). Stale is set from
 // max(LastSeen, lastHeard[pk]) vs SilentAfter(role). A nil Visible hides
 // nothing; a nil SilentAfter marks nothing stale. A pubkey listed twice
 // (case-insensitively) is kept once, so pubkeys identify nodes downstream.
-// Output: in-area first, then by pubkey.
+// Output: in-area first, then by pubkey. decommissioned counts the in-area
+// repeaters/rooms left out for that status.
 func selectPlannerNodes(all []nodeInfo, lastHeard map[string]time.Time, area geoBBox, marginKm float64,
-	f plannerNodeFilter, now time.Time) (nodes []plannerNode, truncated bool) {
+	f plannerNodeFilter, now time.Time) (nodes []plannerNode, truncated bool, decommissioned int) {
 	outer := plannerExpandBBox(area, marginKm)
 	type candidate struct {
 		node   plannerNode
@@ -77,11 +101,19 @@ func selectPlannerNodes(all []nodeInfo, lastHeard map[string]time.Time, area geo
 			continue
 		}
 		seen[key] = struct{}{}
+		reg := f.Registered[key]
+		if reg.Decommissioned {
+			if plannerBBoxContains(area, ni.Lat, ni.Lon) {
+				decommissioned++
+			}
+			continue
+		}
 		cands = append(cands, candidate{node: plannerNode{
 			PubKey: ni.PublicKey, Name: ni.Name, Role: ni.Role,
 			Lat: ni.Lat, Lon: ni.Lon,
-			Stale:  plannerNodeStale(ni, lastHeard[ni.PublicKey], f.SilentAfter, now),
-			InArea: plannerBBoxContains(area, ni.Lat, ni.Lon),
+			Stale:    plannerNodeStale(ni, lastHeard[ni.PublicKey], f.SilentAfter, now),
+			InArea:   plannerBBoxContains(area, ni.Lat, ni.Lon),
+			AntennaM: reg.AntennaM,
 		}})
 	}
 	if len(cands) > plannerMaxNodes {
@@ -117,7 +149,7 @@ func selectPlannerNodes(all []nodeInfo, lastHeard map[string]time.Time, area geo
 		}
 		return strings.Compare(a.PubKey, b.PubKey)
 	})
-	return nodes, truncated
+	return nodes, truncated, decommissioned
 }
 
 func plannerFiniteCoord(lat, lon float64) bool {

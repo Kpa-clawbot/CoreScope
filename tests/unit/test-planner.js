@@ -182,7 +182,8 @@ async function main() {
     assert(!threw, 'linkAnalysis/chipFor: empty or prototype-named verdicts → muted n/a, no throw' + (threw ? ' (' + threw.message + ')' : ''));
     assert(/failed/.test(I.chipFor({ error: 'constructor' }).title), 'prototype-named error code → generic reason');
     const measured = I.directHtml({ distance_km: 41.3, clearance_pct: -45, verdict: 'blocked', obstruction_m: 30, worst_km: 9, elev_m: [1, 2, 3] }, 'A', 'B');
-    assert(measured.includes('Terrain blocks the direct link') && measured.includes('View profile') && !measured.includes('Not measured'), 'a measured direct link is unchanged');
+    assert(measured.includes('predicts the direct link is blocked') && measured.includes('View profile') && !measured.includes('Not measured'), 'a measured direct link is judged');
+    assert(!measured.includes('a relay is needed') && measured.includes('may be needed'), 'a predicted block does not claim a relay is needed');
   }
 
   console.log('\n=== parsePts / serializePts ===');

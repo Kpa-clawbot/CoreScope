@@ -195,6 +195,13 @@ type fakePlannerData struct {
 	ns    []nodeInfo
 	heard map[string]time.Time
 	es    []NeighborEdge
+	reg   map[string]plannerRegistered
+}
+
+func (d *fakePlannerData) registered() map[string]plannerRegistered {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.reg
 }
 
 func (d *fakePlannerData) nodes() []nodeInfo { d.mu.Lock(); defer d.mu.Unlock(); return d.ns }
@@ -1910,7 +1917,7 @@ func TestPlannerViewshedSkipsStale(t *testing.T) {
 	h.data.setNodes(append(plannerTestNodes(), nodeInfo{PublicKey: "aa09", Name: "Silent", Role: "repeater",
 		Lat: 30.115, Lon: -97.085, HasGPS: true}))
 	site := geoPoint{30.11, -97.09}
-	nodes, _ := h.p.snapshotNodes(viewshedBBox(site, 10), 0, h.clk.now())
+	nodes, _, _ := h.p.snapshotNodes(viewshedBBox(site, 10), 0, h.clk.now())
 	if i := slices.IndexFunc(nodes, func(n plannerNode) bool { return n.PubKey == "aa09" }); i < 0 || !nodes[i].Stale {
 		t.Fatalf("fixture: aa09 not selected as stale: %+v", nodes)
 	}

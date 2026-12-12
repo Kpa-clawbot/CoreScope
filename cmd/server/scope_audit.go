@@ -67,6 +67,22 @@ const scopeConformanceForwarderRouteTypesSQL = "t.route_type IN (0, 1)"
 // attributing none.
 const minForwarderHopHexLen = 4
 
+// scopeAuditMinContradictionPackets is how many plain unscoped floods a
+// repeater must be credited with before its missing '*' is reported as a
+// wildcard contradiction. One is not enough: attribution is by truncated hop
+// prefix, matched only against the declared targets, so a single packet
+// relayed by an undeclared repeater that shares a 2-byte prefix with this one
+// is credited here. Two independent packets is the same bar
+// scopeVerifyMinCorroboration sets for verifying a region.
+const scopeAuditMinContradictionPackets = 2
+
+// scopeAuditMinEvidencePackets is how much traffic each half of the evidence
+// rule (splitByEvidence) needs before "declared but not observed" is a
+// finding: transmissions carrying the region in the window, and packets
+// credited to the repeater. Two, for the same reason as the contradiction
+// minimum above: one packet can be a neighbour sharing a 2-byte hop prefix.
+const scopeAuditMinEvidencePackets = 2
+
 type DeclaredRegions struct {
 	Regions    []string `json:"regions"`
 	ObservedAt string   `json:"observedAt"`
@@ -612,7 +628,8 @@ type scopeAuditSeenKey struct {
 // same target; TestScopeAuditForwardingCountsOneTransmissionOncePerTarget pins
 // it.
 func (s *PacketStore) ScopeAuditForwarding(sinceISO string, targets []string) (map[string]*scopeAuditTargetAgg, error) {
-	return s.ScopeAuditForwardingHeardIn(sinceISO, targets, nil)
+	result, _, err := s.ScopeAuditForwardingHeardIn(sinceISO, targets, nil)
+	return result, err
 }
 
 // ScopeAuditForwardingHeardIn is ScopeAuditForwarding restricted to hops heard
@@ -620,9 +637,20 @@ func (s *PacketStore) ScopeAuditForwarding(sinceISO string, targets []string) (m
 // observer). The regions are resolved to their observers first and the scan
 // filters on the observation's own observer column, so the hop scan never
 // joins the observers table.
-func (s *PacketStore) ScopeAuditForwardingHeardIn(sinceISO string, targets []string, regionCodes []string) (map[string]*scopeAuditTargetAgg, error) {
+//
+// The second result counts, per named region scope (normScope'd), the
+// transmissions in the window that carried it and have at least one usable
+// forwarder hop, whoever forwarded them: how much evidence this window holds
+// about each region. A declared region with too little cannot be judged
+// "not observed" on any repeater (see splitByEvidence).
+func (s *PacketStore) ScopeAuditForwardingHeardIn(sinceISO string, targets []string, regionCodes []string) (map[string]*scopeAuditTargetAgg, map[string]int, error) {
 	byLen := scopeAuditPrefixIndex(targets)
 	result := make(map[string]*scopeAuditTargetAgg, len(targets))
+	windowScopes := map[string]int{}
+	// scopedCounted keeps one transmission from counting twice when its hop
+	// rows are not consecutive. Bounded by the scoped transmissions in the
+	// window, which meta already holds.
+	scopedCounted := map[int64]bool{}
 
 	// One read transaction for both queries. The hop scan and the per-
 	// transmission metadata are two passes over the same window, and a
@@ -631,22 +659,22 @@ func (s *PacketStore) ScopeAuditForwardingHeardIn(sinceISO string, targets []str
 	// snapshot rather than a rule about what to do with the leftovers.
 	tx, err := s.db.conn.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("scope audit forwarder scan begin: %w", err)
+		return nil, nil, fmt.Errorf("scope audit forwarder scan begin: %w", err)
 	}
 	defer tx.Rollback()
 
 	meta, err := scopeAuditWindowMeta(tx, sinceISO)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	observerClause, observerArgs, err := s.db.observerRegionClause(tx, regionCodes)
 	if err != nil {
-		return nil, fmt.Errorf("scope audit region observers: %w", err)
+		return nil, nil, fmt.Errorf("scope audit region observers: %w", err)
 	}
 	rows, err := tx.Query(scopeAuditForwarderScanQuery+observerClause, append([]interface{}{sinceISO}, observerArgs...)...)
 	if err != nil {
-		return nil, fmt.Errorf("scope audit forwarder scan: %w", err)
+		return nil, nil, fmt.Errorf("scope audit forwarder scan: %w", err)
 	}
 	defer rows.Close()
 
@@ -669,11 +697,22 @@ func (s *PacketStore) ScopeAuditForwardingHeardIn(sinceISO string, targets []str
 	// ToLower makes is paid millions of times to answer "no". byLen's keys are
 	// lowercase, and a map index expression on string(bytes) does not allocate.
 	var hopBuf [64]byte
+	// lastTxID skips the meta lookup on consecutive hop rows of the same
+	// transmission: one int compare per hop row, one map lookup per change of
+	// transmission.
+	lastTxID := int64(-1)
 	for rows.Next() {
 		var txID int64
 		var hopRaw sql.RawBytes
 		if err := rows.Scan(&txID, &hopRaw); err != nil {
-			return nil, fmt.Errorf("scope audit forwarder scan scan: %w", err)
+			return nil, nil, fmt.Errorf("scope audit forwarder scan scan: %w", err)
+		}
+		if txID != lastTxID {
+			lastTxID = txID
+			if m, ok := meta[txID]; ok && m.scopeName.Valid && m.scopeName.String != "" && !scopedCounted[txID] {
+				scopedCounted[txID] = true
+				windowScopes[normScope(m.scopeName.String)]++
+			}
 		}
 		n := len(hopRaw)
 		if n > len(hopBuf) {
@@ -753,9 +792,9 @@ func (s *PacketStore) ScopeAuditForwardingHeardIn(sinceISO string, targets []str
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("scope audit forwarder scan rows: %w", err)
+		return nil, nil, fmt.Errorf("scope audit forwarder scan rows: %w", err)
 	}
-	return result, nil
+	return result, windowScopes, nil
 }
 
 // Scope audit configuration-state values — see ScopeAuditRow.ConfigState and
@@ -829,7 +868,8 @@ type ScopeAuditRow struct {
 	Truncated   bool   `json:"truncated"`  // declared list may have had entries silently dropped
 
 	// NotObserved is declared regions with zero matched-forwarding observed
-	// in the window — the headline this endpoint exists to surface.
+	// in the window although the window holds evidence about both the region
+	// and this repeater: the headline this endpoint exists to surface.
 	NotObserved []string `json:"notObserved"`
 	// UndeclaredObserved is scopes this repeater was observed forwarding
 	// that are absent from its declared list.
@@ -840,9 +880,23 @@ type ScopeAuditRow struct {
 	// counterpart, per DeclaredWildcard's doc comment.
 	ObservedUnscopedPackets int64 `json:"observedUnscopedPackets"`
 	// WildcardContradiction is true when this repeater was observed
-	// forwarding unscoped floods but its declared list omits '*' — it says
-	// it does NOT forward them, and the traffic says otherwise.
+	// forwarding at least scopeAuditMinContradictionPackets unscoped floods
+	// but its declared list omits '*': it says it does NOT forward them, and
+	// the traffic says otherwise.
 	WildcardContradiction bool `json:"wildcardContradiction"`
+
+	// NoEvidence is declared regions this window can say nothing about for
+	// this repeater: fewer than scopeAuditMinEvidencePackets transmissions
+	// carried the region, or fewer than that many packets were credited to
+	// this repeater (see splitByEvidence). Disjoint from
+	// NotObserved; a declared region is in exactly one of observed,
+	// NotObserved and NoEvidence.
+	NoEvidence []string `json:"noEvidence"`
+	// AttributedPackets is every packet credited to this repeater in the
+	// window (named, unscoped and unmatched). Below
+	// scopeAuditMinEvidencePackets the row carries no evidence either way, so
+	// no verdict about it can be drawn.
+	AttributedPackets int64 `json:"attributedPackets"`
 
 	// AmbiguousHops counts forwarder-hop observations in the window whose
 	// truncated hash prefix matched this target's pubkey AND at least one
@@ -935,6 +989,10 @@ type ScopeTransportRow struct {
 	ConfigState      string   `json:"configState,omitempty"`
 	DeclaredAt       string   `json:"declaredAt,omitempty"`
 	NotObserved      []string `json:"notObserved"`
+	// NoEvidence is declared regions nobody was seen carrying in the window,
+	// so their absence here is no finding (see splitByEvidence). Null when
+	// not asked, like NotObserved.
+	NoEvidence []string `json:"noEvidence"`
 
 	// CarriesScope is set only when the request named a scope (?scope=):
 	// whether this repeater was seen carrying it in the window.
@@ -1193,6 +1251,57 @@ func (s *Server) scopeAuditStore(key string, resp *ScopeAuditResponse) {
 	s.scopeAuditCachedAt[key] = time.Now()
 }
 
+// scopeAuditPendingRow is one row between the two passes of
+// computeScopeAudit: everything but the NotObserved/NoEvidence split, plus the
+// two inputs that split needs.
+type scopeAuditPendingRow struct {
+	row      ScopeAuditRow
+	unnamed  []string        // declared regions with no named forwarding on this row
+	verified map[string]bool // of those, established by verification on this row
+}
+
+// scopeAuditAttributedPackets is how many packets the scan credited to this
+// target in the window: named, unscoped and unmatched. The three are disjoint
+// per (target, transmission), so the sum counts each packet once. Ambiguous
+// hops are excluded: they were credited to nobody.
+func scopeAuditAttributedPackets(agg *scopeAuditTargetAgg) int64 {
+	n := agg.unscopedPackets + agg.unmatchedPackets
+	for _, so := range agg.scopes {
+		n += so.Packets
+	}
+	return n
+}
+
+// splitByEvidence divides the declared regions a repeater was not seen
+// forwarding by name into the two cases the audit must keep apart:
+//
+//   - notObserved: the window holds evidence about this region (at least
+//     scopeAuditMinEvidencePackets transmissions carried it, by name or by
+//     verification) AND about this repeater (at least that many packets
+//     credited to it), and still this repeater was not seen carrying it.
+//     That is a finding.
+//   - noEvidence: one of the two is short, so absence says nothing. A region
+//     almost nobody carried in the window, or a repeater credited with almost
+//     nothing (quiet, or on 1-byte path hashes the scan cannot attribute),
+//     looks exactly like a repeater that does not forward it.
+//
+// Regions in verified are observed and belong to neither list. Both results
+// are non-nil.
+func splitByEvidence(unnamed []string, verified map[string]bool, rowPackets int64, windowScopes map[string]int) (notObserved, noEvidence []string) {
+	rowHasEvidence := rowPackets >= scopeAuditMinEvidencePackets
+	notObserved, noEvidence = []string{}, []string{}
+	for _, rgn := range unnamed {
+		switch {
+		case verified[rgn]:
+		case rowHasEvidence && windowScopes[rgn] >= scopeAuditMinEvidencePackets:
+			notObserved = append(notObserved, rgn)
+		default:
+			noEvidence = append(noEvidence, rgn)
+		}
+	}
+	return notObserved, noEvidence
+}
+
 // computeScopeAudit builds one window's audit response: the declared lists and
 // the forwarding evidence attributed to them. Split out of the handler so the
 // cache and its singleflight wrap a plain function instead of a request.
@@ -1208,8 +1317,9 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 	}
 
 	forwarding := map[string]*scopeAuditTargetAgg{}
+	windowScopes := map[string]int{}
 	if s.store != nil {
-		forwarding, err = s.store.ScopeAuditForwardingHeardIn(sinceISO, targets, regionCodes)
+		forwarding, windowScopes, err = s.store.ScopeAuditForwardingHeardIn(sinceISO, targets, regionCodes)
 		if err != nil {
 			return nil, err
 		}
@@ -1245,6 +1355,10 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 	identities := s.db.scopeAuditNodeIdentities(targets)
 
 	resp := &ScopeAuditResponse{Window: window, Since: sinceISO, Region: strings.Join(regionCodes, ","), Repeaters: []ScopeAuditRow{}}
+	// Two passes: a region verified on one repeater's own traffic is evidence
+	// that the region had traffic in this window, which the second pass needs
+	// before it can call that region "not observed" on any other repeater.
+	pending := make([]scopeAuditPendingRow, 0, len(declared))
 	for _, d := range declared {
 		pk := strings.ToLower(d.Target)
 		if s.cfg != nil && s.cfg.IsBlacklisted(pk) {
@@ -1293,12 +1407,12 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 			regionEvidence = verifier.evidence(agg.unmatchedTxIDs, capVerifyRegions(unnamed))
 			for _, rgn := range verifier.verified(regionEvidence) {
 				verifiedSet[rgn] = true
-			}
-		}
-		notObserved := []string{}
-		for _, rgn := range unnamed {
-			if !verifiedSet[rgn] {
-				notObserved = append(notObserved, rgn)
+				// Verified means at least scopeVerifyMinCorroboration of this
+				// repeater's own packets derive to rgn: evidence the region
+				// had traffic.
+				if windowScopes[rgn] < regionEvidence[rgn] {
+					windowScopes[rgn] = regionEvidence[rgn]
+				}
 			}
 		}
 
@@ -1316,7 +1430,7 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 			}
 		}
 
-		var unscopedPackets, ambiguousHops, unmatchedPackets, unmatchedSampled int64
+		var unscopedPackets, ambiguousHops, unmatchedPackets, unmatchedSampled, attributed int64
 		if agg != nil {
 			unscopedPackets = agg.unscopedPackets
 			ambiguousHops = agg.ambiguousHops
@@ -1324,9 +1438,10 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 			// What verification could actually see, against what was counted.
 			// The list is capped; the count is not.
 			unmatchedSampled = int64(len(agg.unmatchedTxIDs))
+			attributed = scopeAuditAttributedPackets(agg)
 		}
 
-		resp.Repeaters = append(resp.Repeaters, ScopeAuditRow{
+		pending = append(pending, scopeAuditPendingRow{unnamed: unnamed, verified: verifiedSet, row: ScopeAuditRow{
 			PublicKey:                pk,
 			Name:                     id.Name,
 			Role:                     id.Role,
@@ -1335,15 +1450,21 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 			ConfigState:              scopeAuditConfigState(declaredNamed, declaredWildcard),
 			DeclaredAt:               d.ObservedAt,
 			Truncated:                d.Truncated,
-			NotObserved:              notObserved,
 			UndeclaredObserved:       undeclared,
 			ObservedUnscopedPackets:  unscopedPackets,
-			WildcardContradiction:    unscopedPackets > 0 && !declaredWildcard,
+			WildcardContradiction:    unscopedPackets >= scopeAuditMinContradictionPackets && !declaredWildcard,
+			AttributedPackets:        attributed,
 			AmbiguousHops:            ambiguousHops,
 			ObservedUnmatchedPackets: unmatchedPackets,
 			ObservedUnmatchedSampled: unmatchedSampled,
 			RegionEvidence:           regionEvidence,
-		})
+		}})
+	}
+
+	for _, p := range pending {
+		row := p.row
+		row.NotObserved, row.NoEvidence = splitByEvidence(p.unnamed, p.verified, row.AttributedPackets, windowScopes)
+		resp.Repeaters = append(resp.Repeaters, row)
 	}
 
 	// Interesting rows first: a repeater silently not forwarding a declared
@@ -1491,8 +1612,9 @@ func (s *Server) computeScopeTransport(window, sinceISO string, regionCodes []st
 		return nil, err
 	}
 	forwarding := map[string]*scopeAuditTargetAgg{}
+	windowScopes := map[string]int{}
 	if s.store != nil {
-		forwarding, err = s.store.ScopeAuditForwardingHeardIn(sinceISO, targets, regionCodes)
+		forwarding, windowScopes, err = s.store.ScopeAuditForwardingHeardIn(sinceISO, targets, regionCodes)
 		if err != nil {
 			return nil, err
 		}
@@ -1512,7 +1634,7 @@ func (s *Server) computeScopeTransport(window, sinceISO string, regionCodes []st
 		if s.scopeTransportHidden(pk, id) {
 			continue
 		}
-		resp.Repeaters = append(resp.Repeaters, scopeTransportRow(pk, id, forwarding[pk], declaredByPK))
+		resp.Repeaters = append(resp.Repeaters, scopeTransportRow(pk, id, forwarding[pk], declaredByPK, windowScopes))
 	}
 	sortScopeTransportRows(resp.Repeaters)
 	return resp, nil
@@ -1559,7 +1681,7 @@ func (s *Server) scopeTransportHidden(pk string, id scopeAuditNodeIdentity) bool
 // scopeTransportRow is one repeater's row: the scopes it was seen carrying,
 // busiest first, and, when it answered a declared-regions request, what it
 // declares and which of those it was not seen carrying.
-func scopeTransportRow(pk string, id scopeAuditNodeIdentity, agg *scopeAuditTargetAgg, declaredByPK map[string]DeclaredRegionsRow) ScopeTransportRow {
+func scopeTransportRow(pk string, id scopeAuditNodeIdentity, agg *scopeAuditTargetAgg, declaredByPK map[string]DeclaredRegionsRow, windowScopes map[string]int) ScopeTransportRow {
 	transported := make([]ScopeObservation, 0, len(agg.scopes))
 	for _, so := range agg.scopes {
 		transported = append(transported, *so)
@@ -1589,12 +1711,15 @@ func scopeTransportRow(pk string, id scopeAuditNodeIdentity, agg *scopeAuditTarg
 	row.DeclaredWildcard = wildcard
 	row.ConfigState = scopeAuditConfigState(named, wildcard)
 	row.DeclaredAt = d.ObservedAt
-	row.NotObserved = []string{}
+	unnamed := []string{}
 	for _, rgn := range named {
 		if agg.scopes[rgn] == nil {
-			row.NotObserved = append(row.NotObserved, rgn)
+			unnamed = append(unnamed, rgn)
 		}
 	}
+	// The transport view runs no verification, so a region evidenced only by
+	// verification on the declared view is noEvidence here.
+	row.NotObserved, row.NoEvidence = splitByEvidence(unnamed, nil, scopeAuditAttributedPackets(agg), windowScopes)
 	return row
 }
 
