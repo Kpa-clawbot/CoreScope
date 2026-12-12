@@ -332,6 +332,19 @@
     return renderTimestampHtml(isoString);
   }
 
+  // SNR and RSSI of a recent advert. The row's observation is the one with
+  // the longest path, and with any hop in it the signal is the last relay's
+  // link, not this node's: shown only when that path is empty.
+  function advertSignal(p) {
+    let hops = null;
+    try { hops = p.path_json ? JSON.parse(p.path_json) : []; } catch { hops = null; }
+    if (!Array.isArray(hops) || hops.length) return ['', ''];
+    return [
+      p.snr != null ? ` · SNR ${p.snr}dB` : '',
+      p.rssi != null ? ` · RSSI ${p.rssi}dBm` : '',
+    ];
+  }
+
   /* === Shared helper functions for node detail rendering === */
 
   function renderNodeMetric(label, value, table, title = '', attributes = '') {
@@ -1052,8 +1065,7 @@
               const typeLabel = p.payload_type === 4 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Advert' : p.payload_type === 5 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> Channel' : p.payload_type === 2 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope"/></svg> DM' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> Packet';
               const detail = decoded?.text ? ': ' + escapeHtml(truncate(decoded.text, 50)) : decoded?.name ? ' — ' + escapeHtml(decoded.name) : '';
               const obs = p.observer_name || p.observer_id;
-              const snr = p.snr != null ? ` · SNR ${p.snr}dB` : '';
-              const rssi = p.rssi != null ? ` · RSSI ${p.rssi}dBm` : '';
+              const [snr, rssi] = advertSignal(p);
               const obsBadge = p.observation_count > 1 ? ` <span class="badge badge-obs" title="Seen ${p.observation_count} times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${p.observation_count}</span>` : '';
               // Show hash size per advert if inconsistent
               let hashSizeBadge = '';
