@@ -152,10 +152,43 @@ test('summaryRows: four rows, stale only when > 0', () => {
   const b = { components: 4, largest_component: 10, isolated: 2, cut_vertices: 3, stale_excluded: 0 };
   const f = { components: 1, largest_component: 16, isolated: 0, cut_vertices: 1, stale_excluded: 0 };
   const rows = I.summaryRows(b, f);
-  assert.strictEqual(rows.map((r) => r.label).join('|'), 'Clusters|Largest cluster|Isolated repeaters|Single points of failure');
+  assert.strictEqual(rows.map((r) => r.label).join('|'), 'Clusters|Largest cluster|No observed or predicted solid link|Single points of failure');
+  assert.strictEqual(I.summaryRows(b, f, 'predicted')[2].label, 'No observed or predicted solid link');
+  assert.strictEqual(I.summaryRows(b, f, 'observed')[2].label, 'No observed link');
+  assert(!rows.some((r) => /isolated/i.test(r.label)), 'no "isolated" claim');
   assert.strictEqual(rows[0].before, 4); assert.strictEqual(rows[0].after, 1);
   const r2 = I.summaryRows(Object.assign({}, b, { stale_excluded: 5 }), Object.assign({}, f, { stale_excluded: 5 }));
   assert.strictEqual(r2.length, 5); assert.strictEqual(r2[4].label, 'Stale excluded');
+  const r3 = I.summaryRows(Object.assign({}, b, { decommissioned_excluded: 2 }), Object.assign({}, f, { decommissioned_excluded: 2 }));
+  assert.strictEqual(r3.length, 5); assert.strictEqual(r3[4].label, 'Decommissioned excluded');
+  assert.strictEqual(r3[4].before, 2); assert.strictEqual(r3[4].after, 2);
+});
+
+test('truncationNotesHtml: one note per cap hit', () => {
+  assert.strictEqual(I.truncationNotesHtml({ truncated: false }), '');
+  const legacy = I.truncationNotesHtml({ truncated: true });
+  assert(/nearest 300/.test(legacy) && !/2000/.test(legacy), 'a server without the named flags gets the node note');
+  const nodes = I.truncationNotesHtml({ truncated: true, nodes_truncated: true, edges_truncated: false });
+  assert(/nearest 300/.test(nodes) && /left out are not counted/.test(nodes) && !/2000/.test(nodes), nodes);
+  const edges = I.truncationNotesHtml({ truncated: true, nodes_truncated: false, edges_truncated: true });
+  assert(/first 2000/.test(edges) && !/nearest 300/.test(edges), edges);
+  assert.strictEqual((I.truncationNotesHtml({ truncated: true, nodes_truncated: true, edges_truncated: true }).match(/mc-pa-note/g) || []).length, 2);
+  const html = I.resultsHtml(Object.assign(cannedData('x'), { nodes_truncated: false, edges_truncated: true }), { he: 5 }, esc);
+  assert(/first 2000/.test(html) && !/nearest 300/.test(html), 'results show the edge note, not the node note');
+});
+
+test('heights: inputs and parsing stop at the server maximum (100 m)', () => {
+  const p = I.parseAreaParams({ hr: '150', he: '200' }, CFG);
+  assert.strictEqual(p.hr, 100); assert.strictEqual(p.he, 100);
+  const html = I.controlsHtml(CFG);
+  assert(/data-f="hr" min="1" max="100"/.test(html) && /data-f="he" min="1" max="100"/.test(html), html);
+  assert(!/max="200"/.test(html));
+});
+
+test('siteLegs: a node profile uses its registered antenna height', () => {
+  const nodes = [{ lat: 30, lon: -98, name: 'R', antenna_m: 24 }, { lat: 30.1, lon: -98.1, name: 'S' }];
+  const legs = I.siteLegs({ links: [{ node: 0 }, { node: 1 }] }, nodes, [], 5);
+  assert.strictEqual(legs[0].peer.hb, 24); assert.strictEqual(legs[1].peer.hb, 5);
 });
 
 test('errorText: plain-language messages', () => {

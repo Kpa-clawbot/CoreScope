@@ -660,8 +660,8 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (in
 				ObserverName:   internStr(nullStrVal(observerName)),
 				ObserverIATA:   internStr(nullStrVal(observerIATA)),
 				Direction:      internStr(nullStrVal(direction)),
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi),
+				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				// Keep only this frame's relay eligibility, not its raw bytes.

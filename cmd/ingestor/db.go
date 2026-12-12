@@ -16,6 +16,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/meshcore-analyzer/dbschema"
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 )
 
@@ -1305,9 +1306,10 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	// RETURNING id: the upsert's DO UPDATE runs on every conflict, so the row
 	// id comes back for a new and for an existing observation alike (#1869).
 	var obsID int64
+	snr, rssi := lora.NormalizeSignal(data.SNR, data.RSSI)
 	err = s.stmtInsertObservation.QueryRow(
 		txID, observerIdx, data.Direction,
-		data.SNR, data.RSSI, data.Score,
+		snr, rssi, data.Score,
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
 		nilIfEmpty(resolvedJSON),
 	).Scan(&obsID)

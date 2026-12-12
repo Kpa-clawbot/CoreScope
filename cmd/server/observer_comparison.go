@@ -182,7 +182,7 @@ func (s *Server) queryObserverComparison(ctx context.Context, ref string) (*obse
 	// Count each transmission once per receiver. Pair their mean non-null SNR
 	// values so extra receptions of one transmission cannot give it more weight.
 	query := `WITH received AS MATERIALIZED (
-		SELECT transmission_id AS tx, ` + receiver + ` AS receiver, AVG(snr) AS snr
+		SELECT transmission_id AS tx, ` + receiver + ` AS receiver, AVG(` + measuredSNRSQL("") + `) AS snr
 		FROM observations WHERE ` + window + ` AND direction IS NOT 'tx'
 		GROUP BY transmission_id, ` + receiver + `
 	), baseline AS MATERIALIZED (

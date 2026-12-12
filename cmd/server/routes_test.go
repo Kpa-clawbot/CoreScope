@@ -2824,13 +2824,14 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	payloadType := 4
 
-	// Create three nodes: repeater, room_server, companion — all with inconsistent hash sizes
+	// Create three nodes: repeater, room, companion — all with inconsistent hash sizes.
+	// "room" is the role the ingestor stores for a room server (advertRole).
 	nodes := []struct {
 		pk   string
 		role string
 	}{
 		{"aa11111111111111111111111111111111111111111111111111111111111111", "repeater"},
-		{"bb22222222222222222222222222222222222222222222222222222222222222", "room_server"},
+		{"bb22222222222222222222222222222222222222222222222222222222222222", "room"},
 		{"cc33333333333333333333333333333333333333333333333333333333333333", "companion"},
 	}
 
@@ -2881,7 +2882,7 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 		}
 	}
 
-	// Repeater and room_server should be present
+	// Repeater and room should be present
 	roles := make(map[string]bool)
 	for _, item := range incon {
 		node := item.(map[string]interface{})
@@ -2890,8 +2891,8 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 	if !roles["repeater"] {
 		t.Error("expected repeater in inconsistent_nodes")
 	}
-	if !roles["room_server"] {
-		t.Error("expected room_server in inconsistent_nodes")
+	if !roles["room"] {
+		t.Error("expected room in inconsistent_nodes")
 	}
 }
 
@@ -4324,12 +4325,24 @@ func TestHandleScopeStats(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", w.Code, w.Body.String())
 	}
+	body := w.Body.Bytes()
 	var resp ScopeStatsResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if resp.Window != "24h" {
 		t.Errorf("window = %q, want 24h", resp.Window)
+	}
+	// The Scoped card reads these keys by name: floods are h1, h3, h4_null
+	// (route 0) and h5_nt1 (route 1); h1 and h3 carry a scope.
+	var raw struct {
+		Summary map[string]json.Number `json:"summary"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	if raw.Summary["floodTotal"] != "4" || raw.Summary["scopedFlood"] != "2" {
+		t.Errorf("summary floodTotal/scopedFlood = %q/%q, want 4/2", raw.Summary["floodTotal"], raw.Summary["scopedFlood"])
 	}
 	if resp.Summary.TransportTotal != 4 {
 		t.Errorf("transportTotal = %d, want 4", resp.Summary.TransportTotal)

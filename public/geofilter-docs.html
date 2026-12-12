@@ -41,10 +41,10 @@
 <main>
 
 <h2>How it works</h2>
-<p>Geographic filtering restricts which nodes are ingested and returned in API responses. It operates at two levels:</p>
+<p>Geographic filtering restricts which nodes are stored and shown in API responses. It operates at two levels:</p>
 <ul>
-  <li><strong>Ingest time</strong> — ADVERT packets carrying GPS coordinates are rejected by the ingestor if the node falls outside the configured area. The node never reaches the database.</li>
-  <li><strong>API responses</strong> — Nodes already in the database are filtered from the <code>/api/nodes</code> response if they fall outside the area. This covers nodes ingested before the filter was configured.</li>
+  <li><strong>Ingest time</strong> — what happens to an ADVERT whose GPS position lies outside the area depends on <code>foreignAdverts.mode</code>, a top-level key next to <code>geo_filter</code> (<code>"foreignAdverts": {"mode": "drop"}</code>). In the default <code>"flag"</code> mode the ingestor stores the advert and the node and marks the node foreign (<code>"foreign": true</code> on <code>/api/nodes</code>), so bridged or leaked nodes stay visible. Only in <code>"drop"</code> mode is the advert discarded, and the node never reaches the database.</li>
+  <li><strong>API responses</strong> — nodes outside the area are left out of the <code>/api/nodes</code> response, except nodes marked foreign, which are kept so they can be seen. The mark is never cleared, so nodes flagged earlier stay listed after switching to <code>"drop"</code> until they are pruned. This also covers nodes ingested before the filter was configured.</li>
 </ul>
 <div class="note"><p>Nodes with no GPS fix (<code>lat=0, lon=0</code> or missing coordinates) always pass the filter regardless of configuration.</p></div>
 
@@ -120,7 +120,7 @@
 <p>Prefer the polygon format — it supports irregular shapes and the <code>bufferKm</code> margin.</p>
 
 <h2>Cleaning up historical nodes</h2>
-<p>The ingestor prevents new out-of-bounds nodes from being ingested, but does not retroactively remove nodes stored before the filter was configured. Use the prune script for that:</p>
+<p>In <code>"drop"</code> mode the ingestor keeps new out-of-area nodes out, but it does not remove nodes stored earlier (before the filter was configured, or flagged in <code>"flag"</code> mode). Use the prune script for that. In <code>"flag"</code> mode a pruned node comes back with its next advert.</p>
 <pre><code># Dry run — shows what would be deleted without making any changes
 python3 scripts/prune-nodes-outside-geo-filter.py --dry-run
 
@@ -135,7 +135,7 @@ python3 scripts/prune-nodes-outside-geo-filter.py /path/to/meshcore.db \
 docker exec -it meshcore-analyzer \
   python3 /app/scripts/prune-nodes-outside-geo-filter.py --dry-run</code></pre>
 <p>The script reads <code>geo_filter.polygon</code> and <code>geo_filter.bufferKm</code> from config, lists nodes that fall outside, then asks for <code>yes</code> confirmation before deleting. Nodes without coordinates are always kept.</p>
-<p>This is a one-time migration tool — run it once after first configuring <code>geo_filter</code> to clean up pre-filter data.</p>
+<p>In <code>"drop"</code> mode this is a one-time cleanup: run it once after first configuring <code>geo_filter</code> to remove pre-filter data. In <code>"flag"</code> mode pruned nodes return with their next advert.</p>
 
 </main>
 </body>
