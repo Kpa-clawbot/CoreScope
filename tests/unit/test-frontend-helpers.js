@@ -434,12 +434,25 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     test('active repeater tooltip mentions 72h', () => {
       assert.ok(gst('repeater', 'active').includes('72h'));
     });
-    test('advertSignal: SNR and RSSI only when the observer heard the node itself', () => {
+    test('advertSignal: SNR and RSSI only from a reception of the node itself', () => {
       const sig = ex.advertSignal;
-      assert.deepStrictEqual(Array.from(sig({ path_json: '[]', snr: 7.5, rssi: -92 })), [' · SNR 7.5dB', ' · RSSI -92dBm']);
-      assert.deepStrictEqual(Array.from(sig({ path_json: null, snr: 0, rssi: null })), [' · SNR 0dB', '']);
-      assert.deepStrictEqual(Array.from(sig({ path_json: '["A1B2","C3D4"]', snr: 7.5, rssi: -92 })), ['', '']);
-      assert.deepStrictEqual(Array.from(sig({ path_json: 'not json', snr: 7.5, rssi: -92 })), ['', '']);
+      const pk = 'AABB';
+      const row = (o) => Object.assign({ observer_name: 'Obs A', observer_id: 'oa', snr: 7.5, rssi: -92 }, o);
+      assert.strictEqual(sig(row({ path_json: '[]' }), pk), ' · SNR 7.5dB · RSSI -92dBm');
+      assert.strictEqual(sig(row({ path_json: '[]', snr: 0, rssi: null }), pk), ' · SNR 0dB');
+      // A hop, a missing or unparsable path: no measurement of this node.
+      for (const path_json of ['["A1B2"]', null, '', 'not json', 'null', undefined]) {
+        assert.strictEqual(sig(row({ path_json }), pk), '', String(path_json));
+      }
+      // Its own logged transmission, or the node observing itself.
+      assert.strictEqual(sig(row({ path_json: '[]', direction: 'tx' }), pk), '');
+      assert.strictEqual(sig(row({ path_json: '[]', observer_id: 'aabb' }), pk), '');
+      // The row has the longest path; a direct reception among its observations is named.
+      const relayed = row({ path_json: '["A1B2"]', observations: [
+        { observer_name: 'Obs A', observer_id: 'oa', path_json: '["A1B2"]', snr: 7.5, rssi: -92 },
+        { observer_name: 'Obs <B>', observer_id: 'ob', path_json: '[]', snr: -3, rssi: -110 },
+      ] });
+      assert.strictEqual(sig(relayed, pk), ' · direct at Obs &lt;B&gt; · SNR -3dB · RSSI -110dBm');
     });
     test('stale companion tooltip mentions normal', () => {
       assert.ok(gst('companion', 'stale').includes('normal'));
