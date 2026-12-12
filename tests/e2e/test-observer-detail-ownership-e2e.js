@@ -433,6 +433,24 @@ test('charts-fit-and-resize', async h => {
   assert.strictEqual((await h.snapshot()).charts.length, 0, 'leaving the resized detail destroys its charts');
 });
 
+test('recent-packet-direction', async h => {
+  await h.open('A');
+  const packet = { timestamp: new Date().toISOString(), payload_type: 4, hash: 'abcd1234', path_json: '["aabb"]' };
+  await h.release('A', 7, 200, { recentPackets: [
+    { ...packet, direction: 'tx', snr: 5, rssi: -85 },
+    { ...packet, direction: 'rx', snr: 0, rssi: -97 },
+  ] });
+  const rows = h.page.locator('#obsRecentPackets tbody tr');
+  const tx = rows.nth(0).locator('td'), rx = rows.nth(1).locator('td');
+  assert.match(await tx.nth(1).innerText(), /\bTX\b/);
+  assert.match(await rx.nth(1).innerText(), /\bRX\b/);
+  assert.deepStrictEqual((await tx.allTextContents()).slice(3), ['—', '—', '1']);
+  assert.deepStrictEqual((await rx.allTextContents()).slice(3), ['0.0', '-97', '1']);
+  assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 1);
+  await rows.nth(1).press('Enter');
+  await h.page.waitForURL('**/#/packets/abcd1234');
+});
+
 test('empty-charts-and-long-metadata-fit', async h => {
   await h.open('A');
   await trackChartLayout(h.page);
