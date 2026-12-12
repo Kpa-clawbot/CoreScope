@@ -271,6 +271,62 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
     assert.strictEqual(afterSlow.fetchedAt, fetchedAtAfterFast,
       '_fetchedAt must NOT be updated by stale SLOW resolve (would mislead the "Last updated" pill)');
   });
+
+  // #2683: drive the registered page with controlled timers and requests.
+  function mountedList() {
+    const events = new EventTarget();
+    const content = { innerHTML: 'untouched' };
+    const app = { addEventListener() {}, querySelector: () => app };
+    const requests = [];
+    ctx.document.addEventListener = events.addEventListener.bind(events);
+    ctx.document.removeEventListener = events.removeEventListener.bind(events);
+    ctx.document.getElementById = id => id === 'obsContent' ? content : null;
+    ctx.document.hidden = false;
+    ctx.api = url => url === '/observers'
+      ? new Promise((resolve, reject) => requests.push({ resolve, reject }))
+      : Promise.resolve([]);
+    const visit = () => {
+      let tick, packet;
+      ctx.setInterval = cb => { tick = cb; return 1; };
+      ctx.clearInterval = () => {};
+      ctx.debouncedOnWS = cb => { packet = cb; return cb; };
+      ctx.__page.init(app);
+      return () => { tick(); packet([{ type: 'packet' }]); };
+    };
+    function hide(hidden) {
+      ctx.document.hidden = hidden;
+      events.dispatchEvent(new Event('visibilitychange'));
+    }
+    return { visit, hide, requests, content };
+  }
+
+  await t('observer timer and packets pause while hidden, catch up once and ignore past visits', () => {
+    const { visit, hide, requests } = mountedList();
+    const queued = visit();
+    hide(true);
+    queued();
+    const hidden = requests.length;
+    hide(false);
+    const resumed = requests.length;
+    ctx.__page.destroy();
+    const active = visit();
+    queued();
+    const revisited = requests.length;
+    active();
+    ctx.__page.destroy();
+    assert.deepStrictEqual([hidden, resumed, revisited, requests.length], [1, 2, 3, 5]);
+  });
+
+  for (const result of ['resolve', 'reject']) {
+    await t('a late observer ' + result + ' cannot render after teardown', async () => {
+      const { visit, requests, content } = mountedList();
+      visit();
+      ctx.__page.destroy();
+      requests[0][result](result === 'resolve' ? { observers: [] } : new Error('offline'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.strictEqual(content.innerHTML, 'untouched');
+    });
+  }
 })().then(() => {
   console.log('\n' + '='.repeat(40));
   console.log('  #1563 round-1: ' + passed + ' passed, ' + failed + ' failed');
