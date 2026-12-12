@@ -717,10 +717,9 @@
       }
 
       // Decrypt only new candidates
+      // The cached messages already prove the key; new packets that all
+      // fail are other channels on the byte, not a wrong key.
       var newDecrypted = await decryptCandidates(keyBytes, newCandidates);
-      if (newDecrypted.wrongKey) {
-        return { messages: cachedMsgs, wrongKey: true };
-      }
 
       // Merge: cached + new, deduplicate by packetHash, sort chronologically
       var merged = deduplicateAndMerge(cachedMsgs, newDecrypted.messages);
@@ -810,10 +809,11 @@
       }
     }
 
-    // Wrong key only when no MAC check passed at all: other channels share
-    // the hash byte, so the newest checks failing says nothing about older
-    // messages of this channel.
-    return { messages: decrypted, wrongKey: macCheckCount >= 10 && macOkCount === 0 };
+    // Wrong key only when no message was found at all: other channels share
+    // the hash byte, so failed MAC checks say nothing about this channel's
+    // older messages, and packets the server decrypted under this name are
+    // messages of it too.
+    return { messages: decrypted, wrongKey: macCheckCount >= 10 && macOkCount === 0 && decrypted.length === 0 };
   }
 
   /** Merge cached and new messages, deduplicate by packetHash, sort chronologically. */

@@ -515,10 +515,10 @@ async function openUserChannel(apiImpl, fx, seed) {
   const { ctx } = makeChannelsSandbox(apiImpl);
   if (seed) ctx.localStorage.setItem('corescope_channel_cache', JSON.stringify({ '#secret': seed }));
   for (let i = 0; i < 10; i++) await Promise.resolve();
-  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+  const selectResult = await ctx.window._channelsSelectChannelForTest('user:#secret', {
     userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
   });
-  return ctx.window._channelsGetStateForTest();
+  return Object.assign({ selectResult }, ctx.window._channelsGetStateForTest());
 }
 
 test('both replies are merged: each packet once, none dropped', async () => {
@@ -536,6 +536,32 @@ test('ten newer packets of another channel on the same byte do not hide older me
   const fx = encryptedChannelPackets('#secret');
   const foreign = Array.from({ length: 12 }, (_, i) => foreignOnByte(fx.channelHash, i));
   const state = await openUserChannel(packetsApi(fx.packets.concat(foreign)), fx);
+  assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender), ['Alice', 'Bob', 'Carol']);
+});
+
+test('packets the server decrypted under this name are not hidden as a wrong key', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  const chan = (i, sender) => ({ id: 50 + i, hash: 'c' + i, first_seen: `2026-09-01T09:0${i}:00Z`, scope_name: null,
+    decoded_json: JSON.stringify({ type: 'CHAN', channel: '#secret', sender, text: sender + ': hi' }) });
+  const foreign = Array.from({ length: 12 }, (_, i) => foreignOnByte(fx.channelHash, i));
+  const state = await openUserChannel(listApi((path) => {
+    if (path.indexOf('/packets?') !== 0) return Promise.resolve({});
+    return Promise.resolve({ packets: path.indexOf('channel=enc_') !== -1 ? foreign : [chan(1, 'Sam'), chan(2, 'Tom')] });
+  }), fx);
+  assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender), ['Sam', 'Tom']);
+});
+
+test('new packets that all fail do not replace a cache that proves the key', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  const foreign = Array.from({ length: 12 }, (_, i) => foreignOnByte(fx.channelHash, i));
+  // Cache: the three real messages; the reply adds 12 newer foreign ones but
+  // the count matches, so the delta path decrypts only those.
+  const seed = {
+    messages: fx.packets.map((p, i) => ({ sender: ['Alice', 'Bob', 'Carol'][i], text: 't', timestamp: p.first_seen, packetHash: p.hash, scope_name: p.scope_name, path_hash_size: 1 })),
+    lastTimestamp: fx.lastTs, count: 15, ts: Date.now(),
+  };
+  const state = await openUserChannel(packetsApi(fx.packets.concat(foreign)), fx, seed);
+  assert.ok(!(state.selectResult && state.selectResult.wrongKey), 'no "Key does not match"');
   assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender), ['Alice', 'Bob', 'Carol']);
 });
 
