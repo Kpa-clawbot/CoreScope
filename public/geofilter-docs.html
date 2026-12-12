@@ -135,7 +135,7 @@ python3 scripts/prune-nodes-outside-geo-filter.py /path/to/meshcore.db \
 docker exec -it meshcore-analyzer \
   python3 /app/scripts/prune-nodes-outside-geo-filter.py --dry-run</code></pre>
 <p>The script reads <code>geo_filter.polygon</code> and <code>geo_filter.bufferKm</code> from config, lists nodes that fall outside, then asks for <code>yes</code> confirmation before deleting. Nodes without coordinates are always kept.</p>
-<p>This is a one-time migration tool — run it once after first configuring <code>geo_filter</code> to clean up pre-filter data.</p>
+<p>In <code>"drop"</code> mode this is a one-time cleanup: run it once after first configuring <code>geo_filter</code> to remove pre-filter data. In <code>"flag"</code> mode pruned nodes return with their next advert.</p>
 
 </main>
 </body>
