@@ -82,9 +82,16 @@ func TestNoiseFloorZeroIsNoReading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, o := range list {
-		if o.ID == "obs1" && o.NoiseFloor != nil {
-			t.Errorf("observers list noise_floor = %v, want none", *o.NoiseFloor)
+		if o.ID == "obs1" {
+			found = true
+			if o.NoiseFloor != nil {
+				t.Errorf("observers list noise_floor = %v, want none", *o.NoiseFloor)
+			}
 		}
+	}
+	if !found {
+		t.Fatal("obs1 missing from the observers list")
 	}
 }

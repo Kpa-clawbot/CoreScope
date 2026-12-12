@@ -3126,7 +3126,7 @@ type metricsBucket struct {
 // rate is its summed counter deltas over the seconds those intervals cover,
 // so a partial bucket (the hour in progress) is not divided by a full one.
 // Intervals across a reboot or longer than two buckets carry no rate.
-// Noise floor and battery are the bucket's last sample. Reboots are the raw
+// Noise floor is the bucket's last reading, battery its last sample. Reboots are the raw
 // sample timestamps, and a bucket holding one has IsReboot set.
 func aggregateMetrics(raw []rawMetricsSample, bucket time.Duration) ([]MetricsSample, []string, error) {
 	if len(raw) == 0 {

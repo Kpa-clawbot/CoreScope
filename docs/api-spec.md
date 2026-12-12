@@ -1274,7 +1274,7 @@ List all observers with packet counts.
       "radio":           string | null,
       "battery_mv":      number | null,      // millivolts
       "uptime_secs":     number | null,
-      "noise_floor":     number | null,      // dBm
+      "noise_floor":     number | null,      // dBm; null also when the observer reported 0 (no calibrated reading)
       "packetsLastHour": number,             // computed, not from DB
       "lat":             number | null,      // from matched node
       "lon":             number | null,      // from matched node
@@ -1307,7 +1307,7 @@ Single observer detail.
   "radio":           string | null,
   "battery_mv":      number | null,
   "uptime_secs":     number | null,
-  "noise_floor":     number | null,
+  "noise_floor":     number | null,      // null also when the observer reported 0 (no calibrated reading)
   "packetsLastHour": number
 }
 ```
