@@ -332,6 +332,17 @@
     return renderTimestampHtml(isoString);
   }
 
+  // SNR and RSSI of a recent advert, only from a reception of the node
+  // itself (advertDirectSignal, roles.js). The row's observation has the
+  // longest path, so the direct one is often another observer: then named.
+  function advertSignal(p, nodePk) {
+    const d = window.advertDirectSignal(p, nodePk);
+    if (!d) return '';
+    let text = (d.snr != null ? ` · SNR ${d.snr}dB` : '') + (d.rssi != null ? ` · RSSI ${d.rssi}dBm` : '');
+    if (d.observer !== (p.observer_name || p.observer_id || '')) text = ` · direct at ${escapeHtml(d.observer)}${text}`;
+    return text;
+  }
+
   /* === Shared helper functions for node detail rendering === */
 
   function renderNodeMetric(label, value, table, title = '', attributes = '') {
@@ -438,7 +449,7 @@
     const threshMs = isInfra ? HEALTH_THRESHOLDS.infraSilentMs : HEALTH_THRESHOLDS.nodeSilentMs;
     const threshold = threshMs >= 3600000 ? Math.round(threshMs / 3600000) + 'h' : Math.round(threshMs / 60000) + 'm';
     if (status === 'active') {
-      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters typically advertise every 12-24h.' : '');
+      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters and rooms flood-advertise every 47h by default (3-168h, or off).' : '');
     }
     if (role === 'companion') {
       return 'Stale \u2014 not heard for over ' + threshold + '. Companions only advertise when the user initiates \u2014 this may be normal.';
@@ -483,7 +494,7 @@
       const ageStr = ageDays >= 1 ? ageDays + 'd' : ageHours + 'h';
       const isInfra = role === 'repeater' || role === 'room';
       const reason = isInfra
-        ? 'repeaters typically advertise every 12-24h'
+        ? 'repeaters and rooms flood-advertise every 47h by default (3-168h, or off)'
         : 'companions only advertise when user initiates, this may be normal';
       explanation = 'Not heard for ' + ageStr + ' — ' + reason;
     }
@@ -498,12 +509,11 @@
     if (n.hash_size) {
       html += ` <span class="badge pubkey-prefix-badge">${n.public_key.slice(0, n.hash_size * 2).toUpperCase()}</span>`;
     }
-    // #1279 P2 #4: multibyte capability badge — surfaced from the observable
-    // multibyte hash_size (firmware Feat1/Feat2 carry the wire capability bits
-    // per AdvertDataHelpers.h:14-16, but Feat1/Feat2 aren't persisted per-node
-    // in CoreScope today; hash_size is the observed effective capability).
+    // #1279 P2 #4: multibyte badge from the observed hash_size, the path hash
+    // size in the node's adverts. The advert flags carry no capability bit:
+    // ADV_FEAT1/ADV_FEAT2 are marked FUTURE (AdvertDataHelpers.h).
     if (n.hash_size && Number(n.hash_size) >= 2) {
-      html += ` <span class="badge multibyte-badge" title="Node advertises multibyte hash path (firmware Feat1/Feat2)">Multibyte: ${Number(n.hash_size)}-byte</span>`;
+      html += ` <span class="badge multibyte-badge" title="Node sends multibyte path hashes (path byte of its adverts)">Multibyte: ${Number(n.hash_size)}-byte</span>`;
     }
     if (n.hash_size_inconsistent) {
       html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;
@@ -515,6 +525,16 @@
   function renderStatusExplanation(n) {
     const info = getStatusInfo(n);
     return `<div style="font-size:12px;color:var(--text-muted);margin:4px 0 6px"><span title="${info.statusTooltip}">${info.statusLabel}</span> — ${info.explanation}</div>`;
+  }
+
+  // Hash size badge of one advert. pathHashSize (app.js) reads the path byte
+  // after the transport codes on a transport route.
+  function advertHashSizeBadge(rawHex) {
+    const hs = pathHashSize(rawHex);
+    if (!hs) return '';
+    const hsColor = hs >= 3 ? '#16a34a' : hs === 2 ? '#86efac' : '#f97316';
+    const hsFg = hs === 2 ? '#064e3b' : '#fff';
+    return ` <span class="badge" style="background:${hsColor};color:${hsFg};font-size:9px;font-family:var(--mono)">${hs}B</span>`;
   }
 
   function renderHashInconsistencyWarning(n) {
@@ -584,6 +604,20 @@
     return { icon: '<span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>', label: 'MEDIUM', cls: 'confidence-medium' };
   }
 
+  // Observations per hop hash size, as the server keys counts_by_mode: 1, 2
+  // or 3 bytes, and 0 for no hash size (a zero-hop reception, which names
+  // both ends in full, or an edge restored from the snapshot, which keeps
+  // only the total).
+  function neighborModeText(countsByMode) {
+    var parts = [];
+    if (!countsByMode) return '';
+    [1, 2, 3].forEach(function(m) {
+      if (countsByMode[m]) parts.push(m + '-byte: ' + countsByMode[m]);
+    });
+    if (countsByMode[0]) parts.push('no hash size: ' + countsByMode[0]);
+    return parts.length ? ' (' + parts.join(', ') + ')' : '';
+  }
+
   function renderNeighborRows(neighbors, limit) {
     var sorted = neighbors.slice().sort(function(a, b) {
       return (b.count || 0) - (a.count || 0);
@@ -599,14 +633,7 @@
       var roleBadge = nb.role
         ? '<span class="badge" style="background:' + (ROLE_COLORS[nb.role] || 'var(--surface-2)') + ';color:#fff;font-size:10px">' + escapeHtml(role) + '</span>'
         : '<span class="text-muted">—</span>';
-      var scoreTitle = 'Observations: ' + nb.count;
-      if (nb.counts_by_mode) {
-        var parts = [];
-        [1, 2, 4, 6].forEach(function(m) {
-          if (nb.counts_by_mode[m]) parts.push(m + '-byte: ' + nb.counts_by_mode[m]);
-        });
-        if (parts.length) scoreTitle += ' (' + parts.join(', ') + ')';
-      }
+      var scoreTitle = 'Observations: ' + nb.count + neighborModeText(nb.counts_by_mode);
       if (nb.avg_snr != null) scoreTitle += ' · Avg SNR: ' + Number(nb.avg_snr).toFixed(1) + ' dB';
       var distanceCell = nb.distance_km != null
         ? formatDistance(Number(nb.distance_km))
@@ -1052,23 +1079,13 @@
               const typeLabel = p.payload_type === 4 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Advert' : p.payload_type === 5 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> Channel' : p.payload_type === 2 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope"/></svg> DM' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> Packet';
               const detail = decoded?.text ? ': ' + escapeHtml(truncate(decoded.text, 50)) : decoded?.name ? ' — ' + escapeHtml(decoded.name) : '';
               const obs = p.observer_name || p.observer_id;
-              const snr = p.snr != null ? ` · SNR ${p.snr}dB` : '';
-              const rssi = p.rssi != null ? ` · RSSI ${p.rssi}dBm` : '';
+              const signal = advertSignal(p, n.public_key);
               const obsBadge = p.observation_count > 1 ? ` <span class="badge badge-obs" title="Seen ${p.observation_count} times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${p.observation_count}</span>` : '';
               // Show hash size per advert if inconsistent
-              let hashSizeBadge = '';
-              if (n.hash_size_inconsistent && p.payload_type === 4 && p.raw_hex) {
-                const pb = parseInt(p.raw_hex.slice(2, 4), 16);
-                if ((pb & 0x3F) !== 0) {
-                  const hs = ((pb >> 6) & 0x3) + 1;
-                  const hsColor = hs >= 3 ? '#16a34a' : hs === 2 ? '#86efac' : '#f97316';
-                  const hsFg = hs === 2 ? '#064e3b' : '#fff';
-                  hashSizeBadge = ` <span class="badge" style="background:${hsColor};color:${hsFg};font-size:9px;font-family:var(--mono)">${hs}B</span>`;
-                }
-              }
+              const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex) : '';
               return `<div class="node-activity-item">
                 <span class="node-activity-time">${renderNodeTimestampHtml(p.timestamp)}</span>
-                <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${snr}${rssi}</span>
+                <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${signal}</span>
                 <a href="#/packets/${p.hash}" class="ch-analyze-link" style="margin-left:8px;font-size:0.8em">Analyze →</a>
               </div>`;
             }).join('') : '<div class="text-muted">None in this recent sample</div>'}
@@ -2165,7 +2182,7 @@
                   <strong>${renderNodeTimestampHtml(a.timestamp)}</strong> ${icon} ${pType}${detail}
                   ${a.observation_count > 1 ? ' <span class="badge badge-obs"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + a.observation_count + '</span>' : ''}
                   ${obs ? ' via ' + escapeHtml(obs) : ''}
-                  ${a.snr != null ? ` · SNR ${a.snr}dB` : ''}${a.rssi != null ? ` · RSSI ${a.rssi}dBm` : ''}
+                  ${advertSignal(a, n.public_key)}
                   <br><a href="#/packets/${a.hash}" class="ch-analyze-link">Analyze →</a>
                 </div>
               </div>`;

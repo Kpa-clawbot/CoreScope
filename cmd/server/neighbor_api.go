@@ -28,7 +28,8 @@ type NeighborEntry struct {
 	Role   *string `json:"role"`
 	Count  int     `json:"count"`
 	// CountsByMode breaks Count down by observation hash-prefix mode in bytes
-	// (1, 2, 4, 6). Lets the frontend weight confidence by ambiguity rather
+	// (1, 2, 3; 0 = no hash size: a zero-hop reception or a snapshot edge,
+	// see incCountsByMode). Lets the frontend weight confidence by ambiguity rather
 	// than treating every sighting as equal evidence. Issue #1638.
 	CountsByMode map[int]int      `json:"counts_by_mode,omitempty"`
 	Score        float64          `json:"score"`

@@ -1104,6 +1104,31 @@
     };
   };
 
+  // A reception of a recent advert that measured the node itself: a parsed
+  // empty path (a hop means the observer heard a relay; a missing path is
+  // unknown), not the node's own logged transmission, not the node observing
+  // itself (same exclusions as the server's direct-heard rule). The row's own
+  // observation first, then its observations. Returns { observer, snr, rssi }
+  // or null.
+  window.advertDirectSignal = function (advert, nodePk) {
+    if (!advert) return null;
+    var pk = String(nodePk || '').toLowerCase();
+    var direct = function (o) {
+      if (!o || o.direction === 'tx' || (o.snr == null && o.rssi == null)) return false;
+      if (pk && String(o.observer_id || '').toLowerCase() === pk) return false;
+      var hops;
+      try { hops = JSON.parse(o.path_json); } catch (e) { return false; }
+      return Array.isArray(hops) && hops.length === 0;
+    };
+    var obs = [advert].concat(Array.isArray(advert.observations) ? advert.observations : []);
+    for (var i = 0; i < obs.length; i++) {
+      if (direct(obs[i])) {
+        return { observer: obs[i].observer_name || obs[i].observer_id || '', snr: obs[i].snr, rssi: obs[i].rssi };
+      }
+    }
+    return null;
+  };
+
   // The API accumulates route evidence across observations of the same advert.
   // A canonical frame or selected observation cannot prove an exclusive kind.
   window.classifyRecentAdvert = function (advert) {

@@ -181,18 +181,23 @@ func TestBuildSnrDistribution(t *testing.T) {
 		buildObsForTest(1, now, f(12.5), "[]"), // bucket 12
 		buildObsForTest(1, now, f(13.9), "[]"), // bucket 12
 		buildObsForTest(1, now, f(-1.0), "[]"), // bucket -2
+		buildObsForTest(1, now, f(-0.5), "[]"), // bucket -2, not 0 (truncation)
+		buildObsForTest(1, now, f(-2.5), "[]"), // bucket -4, not -2 (truncation)
+		buildObsForTest(1, now, f(-4.0), "[]"), // bucket -4
+		buildObsForTest(1, now, f(0), "[]"),    // bucket 0
+		buildObsForTest(1, now, f(-2.0), "[]"), // bucket -2: the lower edge belongs to its bucket
+		buildObsForTest(1, now, f(2.0), "[]"),  // bucket 2
 		buildObsForTest(1, now, nil, "[]"),     // no SNR → skip
 	}
 	got := buildSnrDistribution(filtered)
-	if len(got) != 2 {
-		t.Fatalf("snr entries = %d, want 2 (got %+v)", len(got), got)
+	want := []SnrDistributionEntry{{Range: "-4 to -2", Count: 2}, {Range: "-2 to 0", Count: 3}, {Range: "0 to 2", Count: 1}, {Range: "2 to 4", Count: 1}, {Range: "12 to 14", Count: 2}}
+	if len(got) != len(want) {
+		t.Fatalf("snr entries = %+v, want %+v", got, want)
 	}
-	// sorted ascending by bucket
-	if got[0].Range != "-2 to 0" || got[0].Count != 1 {
-		t.Errorf("snr[0] = %+v, want {Range:'-2 to 0', Count:1}", got[0])
-	}
-	if got[1].Range != "12 to 14" || got[1].Count != 2 {
-		t.Errorf("snr[1] = %+v, want {Range:'12 to 14', Count:2}", got[1])
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("snr[%d] = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }
 
