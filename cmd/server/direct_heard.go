@@ -166,7 +166,11 @@ func buildDirectHeardIndex(packets []*StoreTx, pm *prefixMap) directHeardIndex {
 				continue
 			}
 			pk := directHeardNode(tx, obs, pm)
-			if pk == "" {
+			// An observer is not heard by itself: a repeater that also
+			// observes reports its own retransmissions, and an observer
+			// without a direction field marks them as nothing (only "tx" is
+			// skipped above).
+			if pk == "" || strings.EqualFold(pk, obs.ObserverID) {
 				continue
 			}
 			byObs := idx[pk]

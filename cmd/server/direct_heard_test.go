@@ -367,6 +367,28 @@ func TestBuildDirectHeardIndex_SkipsOwnTransmissions(t *testing.T) {
 	}
 }
 
+// A repeater that also observes reports its own retransmissions; without a
+// direction field they are not marked "tx", and the last hop is the observer
+// itself. It must not appear in its own Heard By.
+func TestBuildDirectHeardIndex_ObserverNotHeardByItself(t *testing.T) {
+	snr := 0.0
+	relayed := dhTx(RouteFlood, PayloadTXT_MSG, "")
+	relayed.Observations = []*StoreObs{
+		{ObserverID: "BB11220000000000000000000000000000000000000000000000000000000003", ObserverName: "self", PathJSON: `["A433","BB11"]`, SNR: &snr},
+		{ObserverID: "cc00000000000000000000000000000000000000000000000000000000000004", ObserverName: "other", PathJSON: `["A433","BB11"]`, SNR: &snr},
+	}
+	ownAdvert := dhTx(RouteFlood, PayloadADVERT, `{"type":"ADVERT","pubKey":"`+dhUnique+`"}`)
+	ownAdvert.Observations = []*StoreObs{
+		{ObserverID: dhUnique, ObserverName: "self", PathJSON: `[]`, SNR: &snr},
+	}
+
+	idx := buildDirectHeardIndex([]*StoreTx{relayed, ownAdvert}, buildPrefixMap(directHeardNodes))
+
+	if len(idx[dhUnique]) != 1 || idx[dhUnique]["cc00000000000000000000000000000000000000000000000000000000000004"] == nil {
+		t.Fatalf("Heard By of the observing repeater = %#v, want only the other observer", idx[dhUnique])
+	}
+}
+
 // BenchmarkBuildDirectHeardIndex_MixedHops runs the compute pass over 50,000
 // transmissions with 10 observations each: mixed 1-, 2- and 3-byte last
 // hops, 5% zero-hop adverts.
