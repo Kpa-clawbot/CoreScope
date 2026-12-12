@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,5 +328,34 @@ func TestWarmup_TimeoutLiftsHangingCompute(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	if rc.IsWarmingUp_1659() {
 		t.Fatalf("expected fallback timeout to lift hung-compute warmup")
+	}
+}
+
+// The fallback timeout does not run while the store is still loading: a
+// load that takes longer than warmupForceTimeout keeps the 503, and the
+// timeout counts from the moment the load is done.
+func TestWarmup_TimeoutWaitsForTheLoad(t *testing.T) {
+	prev := warmupForceTimeout
+	warmupForceTimeout = 50 * time.Millisecond
+	defer func() { warmupForceTimeout = prev }()
+
+	var loaded atomic.Bool
+	rc := newAnalyticsRecomputer("test-slow-load", time.Hour, func() interface{} {
+		panic("never a qualifying pass")
+	})
+	rc.setWarmupReadyGate_1659(loaded.Load)
+	rc.noteWarmupStart_1659()
+
+	time.Sleep(80 * time.Millisecond)
+	if !rc.IsWarmingUp_1659() {
+		t.Fatal("the timeout lifted the gate while the store was still loading")
+	}
+	loaded.Store(true)
+	if !rc.IsWarmingUp_1659() {
+		t.Fatal("the timeout must count from the end of the load, not from start")
+	}
+	time.Sleep(80 * time.Millisecond)
+	if rc.IsWarmingUp_1659() {
+		t.Fatal("expected the timeout to lift the gate once the load was done")
 	}
 }
