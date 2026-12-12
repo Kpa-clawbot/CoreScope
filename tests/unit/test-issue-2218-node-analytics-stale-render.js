@@ -280,7 +280,7 @@ function loadRouter() {
   for (const [name, stats, value, perDay] of [
     ['with a rate', { forwardedCertain: 42, forwardedPerDay: 6 }, '42', ', 6 per day'],
     ['short window', { forwardedCertain: 3, forwardedPerDay: null }, '3', ''],
-    ['older server', {}, '0', ''],
+    ['older server', {}, '—', ''],
   ]) {
     const t = load();
     t.page.init(t.app, PK + '/analytics');
@@ -295,6 +295,48 @@ function loadRouter() {
     assert(!!card && card[2] === 'Packets this node certainly relayed (its hop prefix is unique)' + perDay, name + ': per-day rate only when the window allows it');
     assert(!html.includes('Relay %'), name + ': Relay % is gone');
     assert(!html.includes('Peer Interactions') && !html.includes('Example Peer'), name + ': peer interactions are not shown');
+  }
+
+  // Kept from the removed Last Contact column: the shared timestamp markup
+  // (escaping, future warning, Nodes = Packets).
+  console.log('Shared node timestamps (#1154 U10)');
+  for (const [name, lastContact, settings, text, title] of [
+    ['relative UTC', '2024-01-02T03:04:05.123Z', {}, '1h ago', '2024-01-02 03:04:05'],
+    ['absolute UTC', '2024-01-02T03:04:05.123Z', { mode: 'absolute' }, '2024-01-02 03:04:05', '1h ago'],
+    ['milliseconds', '2024-01-02T03:04:05.123Z', { format: 'iso-seconds' }, '1h ago', '2024-01-02 03:04:05.123'],
+    ['custom format escaping', '2024-01-02T03:04:05.123Z', { 'custom-format': 'YYYY-MM-DD <clock> "Z"' },
+      '1h ago', '2024-01-02 &lt;clock&gt; &quot;UTC&quot;'],
+    ['custom absolute escaping', '2024-01-02T03:04:05.123Z', { mode: 'absolute', 'custom-format': 'YYYY-MM-DD <clock> "Z"' },
+      '2024-01-02 &lt;clock&gt; &quot;UTC&quot;', '1h ago'],
+    ['future', '2024-01-02T05:04:05.123Z', {}, '2024-01-02 05:04:05', 'in 1h'],
+    ['null', null, {}, '—', '—'],
+    ['missing', undefined, {}, '—', '—'],
+    ['empty', '', {}, '—', '—'],
+    ['invalid', 'not-a-date', {}, '—', '—'],
+  ]) {
+    const shared = loadRouter().ctx;
+    shared.Date = class extends Date { static now() { return Date.parse('2024-01-02T04:04:05.123Z'); } };
+    shared.SITE_CONFIG = { timestamps: { allowCustomFormat: true } };
+    const prefs = Object.assign({ mode: 'ago', timezone: 'utc', format: 'iso' }, settings);
+    shared.localStorage.getItem = (key) => prefs[key.replace('meshcore-timestamp-', '')] || null;
+    // Load the actual page renderers alongside app.js, including its shared
+    // helpers; no copied timestamp formatting or markup in the test.
+    for (const file of ['payload-labels.js', 'nodes.js', 'packets.js']) {
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'public', file), 'utf8'), shared);
+    }
+    const contact = shared._nodesRenderNodeTimestampHtml(lastContact);
+    assert(!!contact && contact.includes('title="' + title + '"'), name + ': node timestamp has the expected tooltip');
+    const display = contact && contact.match(/<span class="timestamp-text"[^>]*>([\s\S]*?)<\/span>/);
+    assert(!!display && display[1] === text, name + ': node timestamp has the expected display text');
+    const future = name === 'future';
+    assert(!!contact && contact.includes('class="timestamp-future-icon"') === future,
+      name + ': only future contacts show a clock warning');
+    if (future) {
+      assert(contact.includes('title="Timestamp is in the future — node clock may be skewed"') &&
+        contact.includes('phosphor-sprite.svg#ph-warning'), 'future: clock warning explains the skew');
+    }
+    const packet = shared._packetsTestAPI.renderTimestampCell(lastContact);
+    assert(contact === packet, name + ': Nodes and Packets preserve identical timestamp markup');
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

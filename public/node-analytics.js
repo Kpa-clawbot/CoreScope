@@ -296,7 +296,7 @@
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Forwarded</div>
-            <div class="analytics-stat-value">${Number(s.forwardedCertain) || 0}</div>
+            <div class="analytics-stat-value">${s.forwardedCertain != null ? Number(s.forwardedCertain) : '—'}</div>
             <div class="analytics-stat-desc">Packets this node certainly relayed (its hop prefix is unique)${s.forwardedPerDay != null ? ', ' + rateText(s.forwardedPerDay) + ' per day' : ''}</div>
           </div>
           <div class="analytics-stat-card">

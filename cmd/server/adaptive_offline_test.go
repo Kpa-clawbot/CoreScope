@@ -379,8 +379,16 @@ func TestNodeAnalyticsForwardedCertain(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.ComputedStats.ForwardedCertain != 1 {
-		t.Fatalf("forwardedCertain = %d, want 1 (the 2-byte relay only)", body.ComputedStats.ForwardedCertain)
+	cs := body.ComputedStats
+	if cs.ForwardedCertain != 1 {
+		t.Fatalf("forwardedCertain = %d, want 1 (the 2-byte relay only)", cs.ForwardedCertain)
+	}
+	// The rate follows avgPacketsPerDay: null under minCoveredHours.
+	if (cs.ForwardedPerDay == nil) != (cs.AvgPacketsPerDay == nil) {
+		t.Fatalf("forwardedPerDay %v vs avgPacketsPerDay %v", cs.ForwardedPerDay, cs.AvgPacketsPerDay)
+	}
+	if cs.ForwardedPerDay != nil && (*cs.ForwardedPerDay <= 0 || *cs.ForwardedPerDay > *cs.AvgPacketsPerDay) {
+		t.Fatalf("forwardedPerDay = %v, want above 0 and at most avgPacketsPerDay %v", *cs.ForwardedPerDay, *cs.AvgPacketsPerDay)
 	}
 }
 
