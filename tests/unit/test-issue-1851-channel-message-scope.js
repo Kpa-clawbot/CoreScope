@@ -339,12 +339,12 @@ test('a decrypt cache written before scope_name existed is decrypted again', asy
     ['#belgium', '', null], 'the rewritten cache must carry scope_name');
 });
 
-test('a decrypt cache that already carries scope_name is still served by the delta path', async () => {
+test('a decrypt cache that already carries every field is still served by the delta path', async () => {
   const fx = encryptedChannelPackets('#secret');
   const { ctx } = makeChannelsSandbox(packetsApi(fx.packets));
   ctx.ChannelDecrypt.setCache('#secret', fx.packets.map((p, i) => ({
     sender: 'Old', text: 'cached ' + i, timestamp: p.first_seen, packetHash: p.hash, packetId: p.id,
-    hops: 0, snr: null, observers: [], scope_name: null, path_hash_size: 0, repeats: 1,
+    hops: 0, snr: null, observers: [], scope_name: null, path_hash_size: 0, observer: null, repeats: 1,
   })), fx.lastTs, fx.packets.length);
   for (let i = 0; i < 10; i++) await Promise.resolve();
   await ctx.window._channelsSelectChannelForTest('user:#secret', {
@@ -574,6 +574,71 @@ test('a cache cut to its newest messages is not served as the whole channel', as
   };
   const state = await openUserChannel(packetsApi(fx.packets), fx, seed);
   assert.deepStrictEqual(Array.from(state.messages, (m) => m.sender), ['Alice', 'Bob', 'Carol']);
+});
+
+// Hops and SNR are of one reception; the meta names that observer, and every
+// path (REST, WebSocket, client decrypt) takes hops from the path it has.
+test('message meta: hops and SNR name the observer they were measured at', () => {
+  const { ctx } = makeChannelsSandbox(listApi(() => Promise.resolve({})));
+  const html = (m) => Array.from(ctx.window._channelsMeasuredAtHtmlForTest(m)).join(' | ');
+  assert.strictEqual(html({ hops: 3, snr: -4, observer: 'Obs <B>' }),
+    '<span title="Reception at Obs &lt;B&gt;; other observers can differ">3 hops · SNR -4 dB at Obs &lt;B&gt;</span>');
+  assert.strictEqual(html({ hops: 0, snr: 2, observer: 'X' }),
+    '<span title="Reception at X; other observers can differ">SNR 2 dB at X</span>');
+  assert.strictEqual(html({ hops: 1, snr: 0, observer: null }), '1 hop | SNR 0 dB');
+  assert.strictEqual(html({ hops: 0, snr: null, observer: 'X' }), '');
+  const hops = ctx.window._channelsPathHopsForTest;
+  assert.strictEqual(hops('["aa","bb"]'), 2);
+  for (const v of [null, undefined, '', 'nope', '{}']) assert.strictEqual(hops(v), 0, String(v));
+});
+
+test('WebSocket message takes hops and observer from its own reception', () => {
+  const { ctx, dom } = makeChannelsSandbox(listApi(() => Promise.resolve({ messages: [] })));
+  ctx.window._channelsSetStateForTest({
+    selectedHash: 'general',
+    channels: [{ hash: 'general', name: 'general', messageCount: 0, lastActivityMs: 0 }],
+    messages: [],
+  });
+  ctx.window._channelsProcessWSBatchForTest([{
+    type: 'packet',
+    data: {
+      hash: 'w9', snr: 6.5,
+      decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { channel: 'general', text: 'Al: hi' } },
+      packet: { hash: 'w9', observer_name: 'Obs W', path_json: '["aa","bb"]', snr: 6.5 },
+    },
+  }], null);
+  const m = ctx.window._channelsGetStateForTest().messages[0];
+  assert.strictEqual(m.hops, 2);
+  assert.strictEqual(m.observer, 'Obs W');
+  assert.ok(dom.chMessages.innerHTML.includes('2 hops · SNR 6.5 dB at Obs W'), dom.chMessages.innerHTML);
+});
+
+test('a decrypt cache written before messages carried observer is decrypted again', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  fx.packets.forEach((p) => { p.path_json = '["aa","bb"]'; p.observer_name = 'Obs N'; });
+  const { ctx } = makeChannelsSandbox(packetsApi(fx.packets));
+  ctx.ChannelDecrypt.setCache('#secret', fx.packets.map((p, i) => ({
+    sender: 'Old', text: 'cached ' + i, timestamp: p.first_seen, packetHash: p.hash, packetId: p.id,
+    hops: 0, snr: null, observers: [], scope_name: null, path_hash_size: 1, repeats: 1,
+  })), fx.lastTs, fx.packets.length);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+    userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
+  });
+  const state = ctx.window._channelsGetStateForTest();
+  assert.deepStrictEqual(Array.from(state.messages, (m) => m.hops + '/' + m.observer), ['2/Obs N', '2/Obs N', '2/Obs N']);
+});
+
+test('client-side decrypted message takes hops and observer from the /api/packets row', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  fx.packets.forEach((p) => { p.path_json = '["aa","bb","cc"]'; p.observer_name = 'Obs D'; p.snr = 0; });
+  const { ctx } = makeChannelsSandbox(packetsApi(fx.packets));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+    userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
+  });
+  const msgs = ctx.window._channelsGetStateForTest().messages;
+  assert.deepStrictEqual(Array.from(msgs, (m) => m.hops + '/' + m.observer + '/' + m.snr), ['3/Obs D/0', '3/Obs D/0', '3/Obs D/0']);
 });
 
 Promise.all(pending).then(() => {

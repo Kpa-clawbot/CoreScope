@@ -706,7 +706,8 @@
     // #1851: a cache written before messages carried scope_name (or
     // path_hash_size) would keep those messages without it on the delta path,
     // so decrypt them again.
-    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m); });
+    // A cache from before messages carried observer has hops 0 and no observer.
+    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m) || !('observer' in m); });
     // A cache cut to its newest messages (ChannelDecrypt.setCache) cannot
     // serve the delta path: the older messages are not in it.
     var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields || !!(cached && cached.truncated);
@@ -790,7 +791,8 @@
           timestamp: c.packet.first_seen || c.packet.timestamp,
           sender_timestamp: d.sender_timestamp || null,
           packetHash: c.packet.hash, packetId: c.packet.id,
-          hops: d.path_len || 0, snr: c.packet.snr || null,
+          hops: pathHops(c.packet.path_json), snr: c.packet.snr ?? null,
+          observer: c.packet.observer_name || null,
           observers: c.packet.observer_name ? [c.packet.observer_name] : [],
           scope_name: c.packet.scope_name ?? null,
           path_hash_size: pathHashSize(c.packet.raw_hex),
@@ -808,7 +810,8 @@
           timestamp: c.packet.first_seen || c.packet.timestamp,
           sender_timestamp: result.timestamp || null,
           packetHash: c.packet.hash, packetId: c.packet.id,
-          hops: 0, snr: c.packet.snr || null,
+          hops: pathHops(c.packet.path_json), snr: c.packet.snr ?? null,
+          observer: c.packet.observer_name || null,
           observers: c.packet.observer_name ? [c.packet.observer_name] : [],
           scope_name: c.packet.scope_name ?? null,
           path_hash_size: pathHashSize(c.packet.raw_hex),
@@ -823,6 +826,27 @@
     // messages of it too.
     return { messages: decrypted, wrongKey: macCheckCount >= 10 && macOkCount === 0 && decrypted.length === 0 };
   }
+
+  // Hops in a stored path_json ("[\"aa\",\"bb\"]"); 0 when missing or unparsable.
+  function pathHops(pathJson) {
+    if (Array.isArray(pathJson)) return pathJson.length;
+    if (typeof pathJson !== 'string' || !pathJson) return 0;
+    try { var p = JSON.parse(pathJson); return Array.isArray(p) ? p.length : 0; } catch (e) { return 0; }
+  }
+
+  // Hops and SNR are of one reception: the observer in msg.observer. Name it,
+  // so "3 hops" and "SNR 7" are not read as the message's or every observer's.
+  function measuredAtHtml(msg) {
+    var parts = [];
+    if (msg.hops > 0) parts.push(msg.hops + ' hop' + (msg.hops !== 1 ? 's' : ''));
+    if (msg.snr !== null && msg.snr !== undefined) parts.push('SNR ' + escapeHtml(String(msg.snr)) + ' dB');
+    if (!parts.length) return [];
+    if (!msg.observer) return parts;
+    return ['<span title="Reception at ' + escapeHtml(msg.observer) + '; other observers can differ">' +
+      parts.join(' · ') + ' at ' + escapeHtml(msg.observer) + '</span>'];
+  }
+  window._channelsMeasuredAtHtmlForTest = measuredAtHtml;
+  window._channelsPathHopsForTest = pathHops;
 
   /** Merge cached and new messages, deduplicate by packetHash, sort chronologically. */
   function deduplicateAndMerge(cached, newMsgs) {
@@ -1607,7 +1631,8 @@
               packetHash: pktHash,
               repeats: 1,
               observers: observer ? [observer] : [],
-              hops: payload.path_len || 0,
+              observer: observer,
+              hops: pathHops(m.data?.packet?.path_json ?? m.data?.path_json),
               snr: snr,
               scope_name: scopeName,
               path_hash_size: hashSize,
@@ -2411,9 +2436,8 @@
       const meta = [];
       meta.push(date + ' ' + time);
       if (msg.repeats > 1) meta.push(`${msg.repeats}× heard`);
-      if (msg.observers?.length > 1) meta.push(`${msg.observers.length} observers`);
-      if (msg.hops > 0) meta.push(`${msg.hops} hops`);
-      if (msg.snr !== null && msg.snr !== undefined) meta.push(`SNR ${msg.snr}`);
+      if (msg.observers?.length > 1) meta.push(`<span title="${escapeHtml(msg.observers.join(', '))}">${msg.observers.length} observers</span>`);
+      meta.push.apply(meta, measuredAtHtml(msg));
       // Cast first: 0, missing or non-numeric all mean the packet encodes no size.
       const hs = Number(msg.path_hash_size) || 0;
       if (hs) meta.push(`<span class="ch-msg-hash-size" title="Path hash size the sender used">${hs}-byte${hs !== 1 ? 's' : ''}</span>`);
