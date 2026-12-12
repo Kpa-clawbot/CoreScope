@@ -6157,7 +6157,6 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 				if !window.Includes(obs.Timestamp) {
 					continue
 				}
-				totalObs++
 				tx := s.byTxID[obs.TransmissionID]
 				if areaNodes != nil && tx != nil {
 					d := tx.ParsedDecoded()
@@ -6169,6 +6168,7 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 						continue
 					}
 				}
+				totalObs++
 				hash := ""
 				if tx != nil {
 					hash = tx.Hash
