@@ -51,10 +51,22 @@ test('detailHtml: named and unnamed neighbors, metadata', () => {
   assert(html.includes('Rpt One') && html.includes('repeater'), 'name/role');
   assert(html.includes('ff00ff00…'), 'unknown node shown by key prefix');
   assert(html.includes('#/nodes/aabbccdd'), 'links to the node');
-  assert(html.includes('6.5 dB') && html.includes('1m ago'), 'snr/heard');
+  assert(html.includes('6.5 dB') && html.includes('1m before report'), 'snr/heard');
   assert(html.includes('(2 of 3 listed)'), 'truncated list noted');
   assert(html.includes('own scopes #tst') && html.includes('default scope *'), 'self');
 });
+test('detailHtml: heard counts from now, adding the report age', () => {
+  const now = Date.parse('2026-10-25T12:00:00Z');
+  const nb = { pubkey: 'aa' + '0'.repeat(62), heard_secs_ago: 90 };
+  const html = ON.detailHtml({ received_at: '2026-10-25T10:00:00Z', neighbors: [nb] }, now);
+  assert(html.includes('>2h ago<'), 'report 2 h old + 90 s: ' + html);
+  assert(html.includes('1m before the report'), 'tooltip keeps the reported value');
+  const noTime = ON.detailHtml({ neighbors: [nb] }, now);
+  assert(noTime.includes('1m before report') && !noTime.includes('ago'), 'no received_at: relative to the report');
+  const fresh = ON.detailHtml({ received_at: '2026-10-25T11:59:00Z', neighbors: [nb] }, now);
+  assert(fresh.includes('>2m ago<'), 'fresh report: ' + fresh);
+});
+
 test('detailHtml: empty list says so', () => {
   assert(ON.detailHtml({ neighbor_count: 0, neighbors: [] }).includes('lists no neighbors'));
 });
