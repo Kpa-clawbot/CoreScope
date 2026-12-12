@@ -568,7 +568,11 @@ window.ObserverDetailNaiveBanner = {
     el.innerHTML = `<table class="data-table" style="font-size:0.85em">
       <thead><tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Hash</th><th scope="col">SNR</th><th scope="col">RSSI</th><th scope="col">Hops</th></tr></thead>
       <tbody>${packets.map(p => {
-        const decoded = typeof p.decoded_json === 'string' ? JSON.parse(p.decoded_json) : (p.decoded_json || {});
+        const direction = String(p.direction || '').trim().toLowerCase();
+        const tx = direction === 'tx';
+        const label = tx ? '<abbr title="Transmitted by this observer">TX</abbr>'
+          : direction === 'rx' ? '<abbr title="Received by this observer">RX</abbr>'
+          : '<abbr title="Direction unknown">?</abbr>';
         const rawHops = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : (p.path_json || []);
         // #1689 r1 (adv #3): honor the customizer "hide 1-byte path hops"
         // toggle for the hops-count column. Counting raw hops here was
@@ -580,10 +584,10 @@ window.ObserverDetailNaiveBanner = {
         const typeName = window.PayloadLabels.api.displayName(p.payload_type);
         return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/packets/${p.hash || p.id}">
           <td>${timeAgo(p.timestamp)}</td>
-          <td>${typeName}</td>
+          <td>${typeName}<br>${label}</td>
           <td class="mono" style="font-size:0.85em">${(p.hash || '').substring(0, 10)}</td>
-          <td>${p.snr != null ? Number(p.snr).toFixed(1) : '—'}</td>
-          <td>${p.rssi != null ? p.rssi : '—'}</td>
+          <td>${!tx && p.snr != null ? Number(p.snr).toFixed(1) : '—'}</td>
+          <td>${!tx && p.rssi != null ? p.rssi : '—'}</td>
           <td>${hops.length}</td>
         </tr>`;
       }).join('')}</tbody>

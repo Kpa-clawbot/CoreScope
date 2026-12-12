@@ -314,6 +314,32 @@ async function test(name, fn) {
     assert.doesNotMatch(h.snapshot().html, /Clock Offset/);
   });
 
+  await test('recent packets identify the observer direction and omit TX signal (#2674)', async () => {
+    const h = harness();
+    const pending = h.visit('A');
+    const packet = { payload_type: 4, snr: 0, rssi: -96, path_json: '["aa"]' };
+    pending[0].resolve(identity('A'));
+    pending[1].resolve({ ...analytics('A'), recentPackets: [
+      { ...packet, direction: 'tx', snr: 12 },
+      { ...packet, direction: 'rx' },
+      { ...packet, direction: null },
+      { ...packet, direction: 'other' },
+    ] });
+    pending[2].resolve([]);
+    await settled();
+    const rows = h.elements.get('obsRecentPackets').innerHTML.match(/<tr [\s\S]+?<\/tr>/g);
+    assert.strictEqual(rows.length, 4);
+    assert.match(rows[0], />TX</);
+    assert.doesNotMatch(rows[0], /12\.0|-96/);
+    assert.match(rows[1], />RX</);
+    for (const row of rows.slice(2)) {
+      assert.match(row, /direction unknown/i);
+      assert.doesNotMatch(row, />[TR]X</);
+    }
+    for (const row of rows.slice(1)) assert.match(row, /<td>0\.0<\/td>\s*<td>-96<\/td>/);
+    assert.strictEqual(h.requests.length, 3);
+  });
+
   await test('#2320 each visit requests the displayed seven-day default', async () => {
     const h = harness();
     complete(h.visit('A'), 'A');
