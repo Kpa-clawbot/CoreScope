@@ -1315,13 +1315,19 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 	return nodes, total, counts, nil
 }
 
-// SearchNodes searches nodes by name or pubkey prefix.
-func (db *DB) SearchNodes(query string, limit int) ([]map[string]interface{}, error) {
+// SearchNodes searches nodes by name or pubkey prefix. With exact, only nodes
+// whose name equals query (ASCII case-insensitive) match, so a name shared by
+// many newer nodes with longer names is still found.
+func (db *DB) SearchNodes(query string, limit int, exact ...bool) ([]map[string]interface{}, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE name LIKE ? OR public_key LIKE ? ORDER BY last_seen DESC LIMIT ?", db.nodeSelectCols()),
-		"%"+query+"%", query+"%", limit)
+	where, args := "name LIKE ? OR public_key LIKE ?", []interface{}{"%" + query + "%", query + "%"}
+	if len(exact) > 0 && exact[0] {
+		where, args = "name = ? COLLATE NOCASE", []interface{}{query}
+	}
+	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE %s ORDER BY last_seen DESC LIMIT ?", db.nodeSelectCols(), where),
+		append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

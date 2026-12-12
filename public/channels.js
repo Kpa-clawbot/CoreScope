@@ -110,6 +110,7 @@
 
   let autoScroll = true;
   let nodeCache = {};
+  let nodeSameName = {}; // sender name -> how many nodes carry it (pickSenderNode)
   let selectedNode = null;
   let observerIataById = {};
   let observerIataByName = {};
@@ -197,6 +198,22 @@
     return true;
   }
 
+  // pickSenderNode: a channel message names its sender in the text only, and
+  // the firmware does not verify it, so the name links to a node only when
+  // exactly one node has that name (case-sensitive first, then ignoring
+  // case). Never a partial name, never the first search hit.
+  // Returns { node, same }: same is how many nodes share the name.
+  function pickSenderNode(nodes, name) {
+    var list = nodes || [];
+    var exact = list.filter(function (n) { return n && n.name === name; });
+    if (!exact.length) {
+      var lower = String(name).toLowerCase();
+      exact = list.filter(function (n) { return n && n.name && n.name.toLowerCase() === lower; });
+    }
+    return { node: exact.length === 1 ? exact[0] : null, same: exact.length };
+  }
+  window._channelsPickSenderNodeForTest = pickSenderNode;
+
   async function lookupNode(name) {
     var cached = nodeCache[name];
     if (cached !== undefined) {
@@ -204,15 +221,11 @@
       if (cached && !cached.fetchedAt) return cached; // legacy null entries
     }
     try {
-      const data = await api('/nodes/search?q=' + encodeURIComponent(name), { ttl: CLIENT_TTL.channelMessages });
-      // Try exact match first, then case-insensitive, then contains
-      const nodes = data.nodes || [];
-      const match = nodes.find(n => n.name === name)
-        || nodes.find(n => n.name && n.name.toLowerCase() === name.toLowerCase())
-        || nodes.find(n => n.name && n.name.toLowerCase().includes(name.toLowerCase()))
-        || nodes[0] || null;
-      nodeCache[name] = { data: match, fetchedAt: Date.now() };
-      return match;
+      const data = await api('/nodes/search?exact=1&q=' + encodeURIComponent(name), { ttl: CLIENT_TTL.channelMessages });
+      const pick = pickSenderNode(data.nodes, name);
+      nodeSameName[name] = pick.same;
+      nodeCache[name] = { data: pick.node, fetchedAt: Date.now() };
+      return pick.node;
     } catch { nodeCache[name] = null; return null; }
   }
 
@@ -293,7 +306,9 @@
           <button class="ch-node-close" data-action="ch-close-node" aria-label="Close"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
         </div>
         <div class="ch-node-panel-body">
-          <div class="ch-node-field" style="color:var(--text-muted)">No node record found — this sender has only been seen in channel messages, not via adverts.</div>
+          <div class="ch-node-field" style="color:var(--text-muted)">${nodeSameName[name] > 1
+            ? nodeSameName[name] + ' nodes are named this; a channel message does not say which one sent it.'
+            : 'No node record found — this sender has only been seen in channel messages, not via adverts.'}</div>
         </div>`;
       _focusTrapCleanup = trapFocus(panel);
       panel.querySelector('.ch-node-close')?.focus();
