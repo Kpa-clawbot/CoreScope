@@ -3200,8 +3200,18 @@
     return (key && window.HopResolver && HopResolver.nodeForKey) ? HopResolver.nodeForKey(key) : null;
   }
 
+  function malformedBadge(error) {
+    return `<span class="badge badge-danger" title="The payload could not be decoded: ${escapeHtml(error)}">Malformed</span>`;
+  }
+
   function getDetailPreview(decoded) {
     if (!decoded) return '';
+    // The decoder could not parse the payload (decoded.error, cmd/ingestor
+    // decoder.go: too short for its type). GRP_DATA keeps its own channel
+    // label below.
+    if (decoded.error && decoded.type !== 'GRP_DATA') {
+      return `${malformedBadge(decoded.error)} <span class="muted">${escapeHtml(decoded.type || '')}: ${escapeHtml(decoded.error)}</span>`;
+    }
     // Channel messages (GRP_TXT) — show channel name and message text
     if (decoded.type === 'CHAN' && decoded.text) {
       const ch = decoded.channel ? `<span class="chan-tag">${escapeHtml(decoded.channel)}</span> ` : '';
@@ -3633,9 +3643,12 @@
     }
 
     const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType, decoded);
-    const anomalyBanner = anomaly
+    const anomalyBanner = (anomaly
       ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(anomaly)}</div>`
-      : '';
+      : '')
+      + (decoded.error
+        ? `<div class="malformed-banner"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Malformed payload: ${escapeHtml(decoded.error)}. The decoder could not parse it, so the fields below are incomplete.</div>`
+        : '');
 
     // Hop count display: use pathHops length (= effective observation's path_json).
     // The raw_hex/path_json mismatch warning is logged above for diagnostics; the UI

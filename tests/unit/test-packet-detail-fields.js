@@ -321,6 +321,14 @@ test('BYOP: decoded strings are escaped', () => {
   assert.ok(!hops.includes('<s>AA</s>') && hops.includes('&lt;s&gt;AA'), hops);
   assert.ok(html.includes('&lt;img src=x'));
 });
+test('list preview marks a payload the decoder could not parse', () => {
+  const html = ctx._packetsTestAPI.getDetailPreview({ type: 'ANON_REQ', raw: 'cb48d7', error: 'too short' });
+  assert.ok(html.includes('badge-danger') && html.includes('Malformed') && html.includes('ANON_REQ: too short'), html);
+  const ok = ctx._packetsTestAPI.getDetailPreview({ type: 'ADVERT', name: 'n', pubKey: 'aa' });
+  assert.ok(!ok.includes('Malformed'), ok);
+  const gd = ctx._packetsTestAPI.getDetailPreview({ type: 'GRP_DATA', channelHash: 1, decryptionStatus: 'decrypted', dataType: 1, dataLen: 9, error: 'inner data_len exceeds buffer' });
+  assert.ok(gd.includes('(decrypted, malformed)') && !gd.includes('badge-danger'), gd);
+});
 test('BYOP: other packets keep the Path title', () => {
   const html = ctx._packetsTestAPI.renderDecodedPacket({
     header: { routeType: 1, payloadType: 5, payloadVersion: 0 }, path: { hops: ['AA'], hashSize: 1, hashCount: 1 }, payload: { type: 'GRP_TXT' },
@@ -388,6 +396,13 @@ const metaRoute = html => meta(html, 'Route Type');
     assert.strictEqual(f(60000), '1.0 min');
     assert.strictEqual(f(3600000), '1.0 h');
     assert.strictEqual(f(43200000), '12.0 h');
+  });
+  await atest('detail of a malformed payload shows the malformed banner', async () => {
+    const panel = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {} };
+    const d = { packet: { hash: 'mf', raw_hex: '1d00cb48d7', route_type: 1, payload_type: 7,
+      decoded_json: JSON.stringify({ type: 'ANON_REQ', raw: 'cb48d7', error: 'too short' }) }, observations: [] };
+    await ctx._packetsTestAPI.renderDetail(panel, d, 1);
+    assert.ok(panel.innerHTML.includes('malformed-banner') && panel.innerHTML.includes('Malformed payload: too short'), panel.innerHTML.slice(0, 400));
   });
   await atest('transport observation keeps the transport layout', async () => {
     const html = await detailHtml(11);
