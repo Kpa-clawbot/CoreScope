@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math"
@@ -510,7 +511,8 @@ type statusRecorder struct {
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
-	if !r.wroteHeader {
+	// 1xx responses are informational; the final status follows.
+	if !r.wroteHeader && code >= 200 {
 		r.status, r.wroteHeader = code, true
 	}
 	r.ResponseWriter.WriteHeader(code)
@@ -526,6 +528,13 @@ func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// ReadFrom keeps io.Copy on the underlying writer's ReadFrom (sendfile for
+// the backup downloads).
+func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	r.wroteHeader = true
+	return io.Copy(r.ResponseWriter, src)
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.
@@ -913,7 +922,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	perfRequests := s.perfStats.Requests
 	perfTotalMs := s.perfStats.TotalMs
-	perfSlowCount := len(s.perfStats.SlowQueries)
+	perfSlowCount := int(s.perfStats.SlowTotal)
 	s.perfStats.mu.Unlock()
 
 	writeJSON(w, HealthResponse{

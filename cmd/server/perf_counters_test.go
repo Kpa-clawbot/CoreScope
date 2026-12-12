@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,3 +99,67 @@ func TestIngestNewFromDBCountsInserts(t *testing.T) {
 		t.Errorf("packetStore.inserts = %d, want 1", got)
 	}
 }
+
+// readFromWriter records whether io.Copy reached its ReadFrom.
+type readFromWriter struct {
+	*httptest.ResponseRecorder
+	usedReadFrom bool
+}
+
+func (w *readFromWriter) ReadFrom(src io.Reader) (int64, error) {
+	w.usedReadFrom = true
+	return io.Copy(w.ResponseRecorder, src)
+}
+
+// io.Copy through the recorder still reaches the real writer's ReadFrom
+// (sendfile for backup downloads), and an informational 1xx header is not
+// taken as the final status.
+func TestStatusRecorderKeepsReadFromAndIgnores1xx(t *testing.T) {
+	inner := &readFromWriter{ResponseRecorder: httptest.NewRecorder()}
+	rec := &statusRecorder{ResponseWriter: inner, status: http.StatusOK}
+	// A reader without WriteTo, so io.Copy asks the destination (as for a file).
+	if _, err := io.Copy(rec, io.LimitReader(strings.NewReader("backup"), 6)); err != nil {
+		t.Fatal(err)
+	}
+	if !inner.usedReadFrom {
+		t.Error("io.Copy did not use the underlying writer's ReadFrom")
+	}
+
+	// httptest.ResponseRecorder does not model 1xx, so the 1xx check uses a
+	// writer that only records headers.
+	hw := &headerOnlyWriter{header: http.Header{}}
+	rec = &statusRecorder{ResponseWriter: hw, status: http.StatusOK}
+	rec.WriteHeader(http.StatusEarlyHints)
+	rec.WriteHeader(http.StatusNotFound)
+	if rec.status != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 (the 103 is informational)", rec.status)
+	}
+}
+
+// /api/health reports the real number of slow requests, not the kept list.
+func TestHealthSlowQueriesIsTheTotal(t *testing.T) {
+	srv := NewServer(nil, &Config{}, nil)
+	for i := 0; i < 50; i++ {
+		srv.perfStats.SlowQueries = append(srv.perfStats.SlowQueries, SlowQuery{Path: "/api/x", Ms: 150, Status: 200})
+	}
+	srv.perfStats.SlowTotal = 75
+	w := httptest.NewRecorder()
+	srv.handleHealth(w, httptest.NewRequest("GET", "/api/health", nil))
+	var resp struct {
+		Perf struct {
+			SlowQueries int `json:"slowQueries"`
+		} `json:"perf"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Perf.SlowQueries != 75 {
+		t.Errorf("health perf.slowQueries = %d, want 75", resp.Perf.SlowQueries)
+	}
+}
+
+type headerOnlyWriter struct{ header http.Header }
+
+func (w *headerOnlyWriter) Header() http.Header         { return w.header }
+func (w *headerOnlyWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (w *headerOnlyWriter) WriteHeader(int)             {}

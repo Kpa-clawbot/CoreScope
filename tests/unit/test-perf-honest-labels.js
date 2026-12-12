@@ -88,6 +88,14 @@ test('P50 and P95 columns say they cover the last 100 requests', async () => {
   }));
   assert.ok(html.includes('<th scope="col">P50 (last 100)</th>'), 'P50 header must name its window');
   assert.ok(html.includes('<th scope="col">P95 (last 100)</th>'), 'P95 header must name its window');
+  assert.ok(html.includes('Count, Avg, Max and Total: since the last reset'), 'the other columns must name their window');
+});
+
+test('Live Inserts says it counts since the server started', async () => {
+  const html = await renderPerf(basePerf({ packetStore: { inMemory: 1, trackedMB: 1, maxMB: 0, estimatedMB: 1, queries: 0,
+    inserts: 42, evicted: 0, indexes: { byHash: 1, byObserver: 1, byNode: 1 } } }));
+  assert.ok(html.includes('<div class="perf-num">42</div><div class="perf-label">Live Inserts (since start)</div>'),
+    'Live Inserts must say perf reset does not clear it');
 });
 
 test('the /api/perf/sqlite hit rate is labelled as the app result cache', async () => {

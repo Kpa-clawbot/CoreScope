@@ -533,9 +533,10 @@ func read(db *DB) {
 }
 
 // TestServerSourceRunsNoWALCheckpoint pins that cmd/server never sends PRAGMA
-// wal_checkpoint. A checkpoint writes the main database file, and the server's
-// handle is read-only (#1283): /api/perf ran a PASSIVE checkpoint on every call
-// and reported its result as "WAL Busy Pages". The ingestor owns checkpointing
+// wal_checkpoint. A checkpoint is a write attempt (it copies WAL frames into the
+// main database file and takes the checkpoint lock), and the server's handle is
+// read-only (#1283): /api/perf attempted a PASSIVE checkpoint on every call and
+// reported its result as "WAL Busy Pages". The ingestor owns checkpointing
 // (Store.Checkpoint, hourly). Only string literals are checked, so comments that
 // explain this stay allowed.
 func TestServerSourceRunsNoWALCheckpoint(t *testing.T) {
