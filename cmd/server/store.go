@@ -4311,17 +4311,32 @@ func nullIntPtr(ni sql.NullInt64) *int {
 	return nil
 }
 
-// obsSNR and obsRSSI read an observation's signal as measured
-// (lora.NormalizeSignal): rows written before the ingestor normalized it
-// still hold wrapped RSSI bytes and 0/0 pairs.
+// obsSNR and obsRSSI read an observation's signal as measured (internal/lora
+// signal.go): rows written before the ingestor normalized it still hold
+// wrapped RSSI bytes and 0/0 pairs.
 func obsSNR(snr, rssi sql.NullFloat64) *float64 {
-	s, _ := lora.NormalizeSignal(nullFloatPtr(snr), nullFloatPtr(rssi))
-	return s
+	if !snr.Valid || !lora.SNRMeasured(snr.Float64, rssi.Float64, rssi.Valid) {
+		return nil
+	}
+	v := snr.Float64
+	return &v
 }
 
-func obsRSSI(snr, rssi sql.NullFloat64) *float64 {
-	_, r := lora.NormalizeSignal(nullFloatPtr(snr), nullFloatPtr(rssi))
-	return r
+func obsRSSI(_, rssi sql.NullFloat64) *float64 {
+	if !rssi.Valid {
+		return nil
+	}
+	v, ok := lora.MeasuredRSSI(rssi.Float64)
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+// measuredSNRSQL is obsSNR for SQL aggregates over observations aliased p:
+// the SNR of a 0/0 pair is no reading.
+func measuredSNRSQL(p string) string {
+	return "CASE WHEN " + p + "snr = 0 AND " + p + "rssi = 0 THEN NULL ELSE " + p + "snr END"
 }
 
 func nullFloatPtr(nf sql.NullFloat64) *float64 {

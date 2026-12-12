@@ -2355,7 +2355,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	var obsSQL string
 	if db.isV3 {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				obs.id, obs.name, o.snr, o.path_json, o.timestamp` + scopeNameCol + `
+				obs.id, obs.name, o.snr, o.rssi, o.path_json, o.timestamp` + scopeNameCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -2363,7 +2363,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			ORDER BY o.id ASC`
 	} else {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				o.observer_id, o.observer_name, o.snr, o.path_json, o.timestamp` + scopeNameCol + `
+				o.observer_id, o.observer_name, o.snr, o.rssi, o.path_json, o.timestamp` + scopeNameCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.id IN (` + strings.Join(idPlaceholders, ",") + `)
@@ -2386,10 +2386,10 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	for rows.Next() {
 		var pktID, txID int
 		var pktHash, dj, fs, rawHexHead, obsID, obsName, pathJSON sql.NullString
-		var snr sql.NullFloat64
+		var snr, rssi sql.NullFloat64
 		var obsTs sql.NullInt64
 		var scopeName sql.NullString
-		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &pathJSON, &obsTs}
+		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &rssi, &pathJSON, &obsTs}
 		if db.hasScopeName {
 			scanArgs = append(scanArgs, &scopeName)
 		}
@@ -2443,7 +2443,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 				"repeats":          1,
 				"observers":        []string{},
 				"hops":             hops,
-				"snr":              nullFloat(snr),
+				"snr":              floatPtrOrNil(obsSNR(snr, rssi)),
 				"scope_name":       nullStr(scopeName),
 				"path_hash_size":   packetpath.HashSize(rawHexHead.String),
 			},

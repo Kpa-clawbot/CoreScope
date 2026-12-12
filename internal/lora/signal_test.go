@@ -27,6 +27,8 @@ func TestNormalizeSignal(t *testing.T) {
 		{"SNR 0 with a real RSSI is a measured 0 dB", f(0), f(-95), "0", "-95"},
 		{"no RSSI", f(3), nil, "3", "nil"},
 		{"nothing", nil, nil, "nil", "nil"},
+		{"above the byte range is left as reported", f(-3), f(200), "-3", "200"},
+		{"SNR 0 with no RSSI at all is kept", f(0), nil, "0", "nil"},
 	}
 	for _, c := range cases {
 		snr, rssi := NormalizeSignal(c.snr, c.rssi)
