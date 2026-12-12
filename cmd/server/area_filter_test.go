@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -482,4 +483,67 @@ func TestGetBulkHealth_AreaBypassesCap(t *testing.T) {
 	if len(result) != 510 {
 		t.Errorf("want 510 nodes from area BEL, got %d", len(result))
 	}
+}
+
+// An unknown area key filters nothing, so it is answered as the unfiltered
+// request: no full computation and no cache entry of its own per key.
+func TestUnknownAreaKeyIsTheUnfilteredRequest(t *testing.T) {
+	srv, router := setupTestServer(t)
+	cfg := &Config{Areas: map[string]AreaEntry{
+		"BEL": {Label: "Belgium", Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}},
+	}}
+	srv.store.config = cfg
+	srv.cfg.Areas = cfg.Areas
+
+	for key, want := range map[string]string{"": "", "BEL": "BEL", "nope": "", "bel": ""} {
+		r := httptest.NewRequest("GET", "/api/analytics/hash-sizes?area="+key, nil)
+		if got := srv.areaParam(r); got != want {
+			t.Errorf("areaParam(%q) = %q, want %q", key, got, want)
+		}
+	}
+
+	get := func(area string) string {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/hash-sizes?area="+area, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("area %q: status %d", area, w.Code)
+		}
+		return w.Body.String()
+	}
+	if get("nope") != get("") {
+		t.Error("an unknown area key must answer as the unfiltered request")
+	}
+	for _, path := range []string{"rf", "topology", "channels", "distance", "hash-collisions"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/"+path+"?area=nope", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s?area=nope: status %d, the cache check below would prove nothing", path, w.Code)
+		}
+	}
+	srv.store.cacheMu.Lock()
+	defer srv.store.cacheMu.Unlock()
+	for name, keys := range map[string][]string{
+		"hash sizes": cacheKeysOf(srv.store.hashCache), "rf": cacheKeysOf(srv.store.rfCache),
+		"topology": cacheKeysOf(srv.store.topoCache), "channels": cacheKeysOf(srv.store.chanCache),
+		"collisions": cacheKeysOf(srv.store.collisionCache),
+	} {
+		for _, k := range keys {
+			if strings.HasSuffix(k, "nope") {
+				t.Errorf("an unknown area key got a %s cache entry of its own: %q", name, k)
+			}
+		}
+	}
+	for k := range srv.store.distCache {
+		if strings.HasSuffix(k, "nope") {
+			t.Errorf("an unknown area key got a distance cache entry of its own: %q", k)
+		}
+	}
+}
+
+func cacheKeysOf(m map[string]*cachedResult) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
