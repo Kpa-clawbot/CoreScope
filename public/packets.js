@@ -3200,6 +3200,18 @@
     return (key && window.HopResolver && HopResolver.nodeForKey) ? HopResolver.nodeForKey(key) : null;
   }
 
+  // A GRP_DATA error is left out: the ingestor tries every channel key
+  // without the hash byte check the firmware does, so its inner-length
+  // errors are mostly a wrong key, not a malformed packet.
+  function isMalformedPayload(decoded) {
+    return !!(decoded && decoded.error && decoded.type !== 'GRP_DATA');
+  }
+
+  function malformedBanner(decoded) {
+    if (!isMalformedPayload(decoded)) return '';
+    return `<div class="malformed-banner"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Malformed payload: ${escapeHtml(decoded.error)}. The decoder could not parse it, so the fields below are incomplete.</div>`;
+  }
+
   function malformedBadge(error) {
     return `<span class="badge badge-danger" title="The payload could not be decoded: ${escapeHtml(error)}">Malformed</span>`;
   }
@@ -3208,8 +3220,8 @@
     if (!decoded) return '';
     // The decoder could not parse the payload (decoded.error, cmd/ingestor
     // decoder.go: too short for its type). GRP_DATA keeps its own channel
-    // label below.
-    if (decoded.error && decoded.type !== 'GRP_DATA') {
+    // label below (isMalformedPayload).
+    if (isMalformedPayload(decoded)) {
       return `${malformedBadge(decoded.error)} <span class="muted">${escapeHtml(decoded.type || '')}: ${escapeHtml(decoded.error)}</span>`;
     }
     // Channel messages (GRP_TXT) — show channel name and message text
@@ -3645,10 +3657,7 @@
     const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType, decoded);
     const anomalyBanner = (anomaly
       ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(anomaly)}</div>`
-      : '')
-      + (decoded.error
-        ? `<div class="malformed-banner"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Malformed payload: ${escapeHtml(decoded.error)}. The decoder could not parse it, so the fields below are incomplete.</div>`
-        : '');
+      : '') + malformedBanner(decoded);
 
     // Hop count display: use pathHops length (= effective observation's path_json).
     // The raw_hex/path_json mismatch warning is logged above for diagnostics; the UI
@@ -4248,6 +4257,7 @@
     if (d.anomaly) {
       html += '<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ' + escapeHtml(d.anomaly) + '</div>';
     }
+    html += malformedBanner(d.payload);
 
     // Header section
     html += '<div class="byop-section">'

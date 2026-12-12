@@ -403,6 +403,17 @@ const metaRoute = html => meta(html, 'Route Type');
       decoded_json: JSON.stringify({ type: 'ANON_REQ', raw: 'cb48d7', error: 'too short' }) }, observations: [] };
     await ctx._packetsTestAPI.renderDetail(panel, d, 1);
     assert.ok(panel.innerHTML.includes('malformed-banner') && panel.innerHTML.includes('Malformed payload: too short'), panel.innerHTML.slice(0, 400));
+    const gd = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {} };
+    await ctx._packetsTestAPI.renderDetail(gd, { packet: { hash: 'gd', raw_hex: '1900' + '01aabb' + '00'.repeat(16), route_type: 1, payload_type: 6,
+      decoded_json: JSON.stringify({ type: 'GRP_DATA', channelHash: 1, decryptionStatus: 'decrypted', dataType: 1, dataLen: 99, error: 'inner data_len exceeds buffer' }) }, observations: [] }, 1);
+    assert.ok(!gd.innerHTML.includes('malformed-banner'), 'GRP_DATA inner-length error is no malformed banner');
+  });
+  test('BYOP shows the malformed banner for a payload the decoder could not parse', () => {
+    const html = ctx._packetsTestAPI.renderDecodedPacket({
+      header: { routeType: 1, payloadType: 7, payloadVersion: 0 }, path: { hops: [] },
+      payload: { type: 'ANON_REQ', error: 'too short' },
+    }, '1d00cb48d7');
+    assert.ok(html.includes('malformed-banner') && html.includes('Malformed payload: too short'), html);
   });
   await atest('transport observation keeps the transport layout', async () => {
     const html = await detailHtml(11);
