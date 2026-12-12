@@ -462,16 +462,20 @@
   // ===================== OVERVIEW =====================
   function renderOverview(el, d) {
     const rf = d.rfData, topo = d.topoData, ch = d.chanData, hs = d.hashData;
+    // Only fall back to reports when the hash count is missing. Zero is valid.
+    const showReports = rf.totalTransmissions == null && rf.totalAllPackets != null;
+    const count = value => Number.isFinite(value) ? value.toLocaleString() : '—';
     el.innerHTML = `
+      <p class="text-muted mb-8">These counts come from observer reports, which can share a packet hash or have none. Repeater firmware counters can include traffic observers missed.</p>
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-value">${(rf.totalTransmissions || rf.totalAllPackets || rf.totalPackets).toLocaleString()}</div>
-          <div class="stat-label">Total Transmissions</div>
+          <div class="stat-value">${count(showReports ? rf.totalAllPackets : rf.totalTransmissions)}</div>
+          <div class="stat-label">${showReports ? 'Observer reports' : 'Distinct packet hashes'}</div>
           <div class="stat-spark">${sparkSvg(rf.packetsPerHour.map(h=>h.count), 'var(--accent)')}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">${rf.totalPackets.toLocaleString()}</div>
-          <div class="stat-label">Observations with Signal</div>
+          <div class="stat-value">${count(rf.totalPackets)}</div>
+          <div class="stat-label">Reports with SNR</div>
         </div>
         <div class="stat-card">
           <div class="stat-value">${topo.uniqueNodes}</div>
