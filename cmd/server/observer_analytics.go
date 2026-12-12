@@ -237,6 +237,7 @@ func buildRecentPackets(store *PacketStore, filtered []*StoreObs, limit int, txB
 		return []map[string]interface{}{}
 	}
 	out := make([]map[string]interface{}, 0, limit)
+	var misses []rpJob
 	for i, obs := range filtered {
 		if i >= limit {
 			break
@@ -244,8 +245,22 @@ func buildRecentPackets(store *PacketStore, filtered []*StoreObs, limit int, txB
 		if _, ok := obs.ParsedTime(); !ok {
 			continue
 		}
-		out = append(out, store.enrichObsWithTx(obs, txByID[obs.TransmissionID]))
+		row := enrichObsFields(obs, txByID[obs.TransmissionID])
+		out = append(out, row)
+		if store.db == nil || store.db.conn == nil {
+			continue
+		}
+		// Keep a fully cached response free of batch allocations.
+		if rp, ok := store.cachedObservationPath(obs.ID); !ok {
+			if misses == nil {
+				misses = make([]rpJob, 0, min(limit, len(filtered)))
+			}
+			misses = append(misses, obsRPJob(row, obs.ID))
+		} else if rp != nil {
+			row["resolved_path"] = rp
+		}
 	}
+	store.applyObservationPathMisses(misses)
 	return out
 }
 
