@@ -3225,6 +3225,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				"payload_type":      intPtrOrNil(tx.PayloadType),
 				"decoded_json":      strOrNil(tx.DecodedJSON),
 				"observer_id":       strOrNil(obs.ObserverID),
+				"observed_at":       strOrNil(obs.Timestamp), // this reception; channel message time
 				"observer_name":     strOrNil(obs.ObserverName),
 				"snr":               floatPtrOrNil(obs.SNR),
 				"rssi":              floatPtrOrNil(obs.RSSI),
@@ -3501,6 +3502,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			"payload_type":      intPtrOrNil(tx.PayloadType),
 			"decoded_json":      strOrNil(tx.DecodedJSON),
 			"observer_id":       strOrNil(obs.ObserverID),
+			"observed_at":       strOrNil(obs.Timestamp), // this reception; channel message time
 			"observer_name":     strOrNil(obs.ObserverName),
 			"snr":               floatPtrOrNil(obs.SNR),
 			"rssi":              floatPtrOrNil(obs.RSSI),
@@ -4201,6 +4203,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 		"hash":              strOrNil(tx.Hash),
 		"first_seen":        strOrNil(tx.FirstSeen),
 		"timestamp":         strOrNil(tx.FirstSeen),
+		"latest_seen":       strOrNil(tx.LatestSeen), // newest observation; not "latest", which packets.js sorts grouped rows by
 		"route_type":        intPtrOrNil(tx.RouteType),
 		"payload_type":      intPtrOrNil(tx.PayloadType),
 		"decoded_json":      strOrNil(tx.DecodedJSON),
@@ -4320,6 +4323,14 @@ func obsSNR(snr, rssi sql.NullFloat64) *float64 {
 	}
 	v := snr.Float64
 	return &v
+}
+
+// measuredSNR is obsSNR as a NullFloat64, for code that passes the scanned value on.
+func measuredSNR(snr, rssi sql.NullFloat64) sql.NullFloat64 {
+	if p := obsSNR(snr, rssi); p != nil {
+		return sql.NullFloat64{Float64: *p, Valid: true}
+	}
+	return sql.NullFloat64{}
 }
 
 func obsRSSI(_, rssi sql.NullFloat64) *float64 {
@@ -5633,9 +5644,9 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 	}
 
 	type msgEntry struct {
-		Data      map[string]interface{}
-		Repeats   int
-		Observers []string
+		Data    map[string]interface{}
+		Repeats int
+		Txs     []*StoreTx
 	}
 	msgMap := map[string]*msgEntry{}
 	var msgOrder []string
@@ -5697,25 +5708,8 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 
 		if existing, ok := msgMap[dedupeKey]; ok {
 			existing.Repeats++
+			existing.Txs = append(existing.Txs, tx)
 			existing.Data["repeats"] = existing.Repeats
-			// Add observer if new
-			obsName := tx.ObserverName
-			if obsName == "" {
-				obsName = tx.ObserverID
-			}
-			if obsName != "" {
-				found := false
-				for _, o := range existing.Observers {
-					if o == obsName {
-						found = true
-						break
-					}
-				}
-				if !found {
-					existing.Observers = append(existing.Observers, obsName)
-					existing.Data["observers"] = existing.Observers
-				}
-			}
 		} else {
 			displaySender := sender
 			displayText := text
@@ -5769,13 +5763,14 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 					"packetHash":       strOrNil(tx.Hash),
 					"repeats":          1,
 					"observers":        observers,
+					"observer":         strOrNil(obsName),
 					"hops":             hops,
 					"snr":              snrVal,
 					"scope_name":       strPtrOrNil(tx.ScopeName),
 					"path_hash_size":   packetpath.HashSize(tx.RawHex),
 				},
-				Repeats:   1,
-				Observers: observers,
+				Repeats: 1,
+				Txs:     []*StoreTx{tx},
 			}
 			msgMap[dedupeKey] = entry
 			msgOrder = append(msgOrder, dedupeKey)
@@ -5812,9 +5807,52 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 
 	messages := make([]map[string]interface{}, 0, end-start)
 	for i := start; i < end; i++ {
-		messages = append(messages, msgMap[msgOrder[i]].Data)
+		e := msgMap[msgOrder[i]]
+		// Every observer that heard the message, and the reception with the
+		// longest path for hops, snr and observer; both limited to the region
+		// when one is selected. Only for the returned page.
+		if names, best := channelMessageObservers(e.Txs, regionObs); len(names) > 0 {
+			e.Data["observers"] = names
+			name := best.ObserverName
+			if name == "" {
+				name = best.ObserverID
+			}
+			e.Data["observer"] = strOrNil(name)
+			e.Data["hops"] = pathLen(best.PathJSON)
+			e.Data["snr"] = floatPtrOrNil(best.SNR)
+		}
+		messages = append(messages, e.Data)
 	}
 	return messages, total
+}
+
+// channelMessageObservers lists the distinct observers of txs, in the order
+// the store holds the observations, and returns the observation with the
+// longest path (the first on a tie), both limited to regionObs when it is set.
+func channelMessageObservers(txs []*StoreTx, regionObs map[string]bool) ([]string, *StoreObs) {
+	var names []string
+	var best *StoreObs
+	seen := map[string]bool{}
+	for _, tx := range txs {
+		for _, obs := range tx.Observations {
+			if regionObs != nil && !regionObs[obs.ObserverID] {
+				continue
+			}
+			if best == nil || pathLen(obs.PathJSON) > pathLen(best.PathJSON) {
+				best = obs
+			}
+			name := obs.ObserverName
+			if name == "" {
+				name = obs.ObserverID
+			}
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names, best
 }
 
 // GetAnalyticsChannels returns full channel analytics computed from in-memory packets.
@@ -6010,7 +6048,12 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 			channelMap[chKey] = ch
 		}
 		ch.Messages++
-		ch.LastActivity = tx.FirstSeen
+		// byPayloadType is not in time order after a restart: background
+		// chunks of older days are appended after the hot window and live
+		// packets (loadChunk), so keep the newest, not the last iterated.
+		if tx.FirstSeen > ch.LastActivity {
+			ch.LastActivity = tx.FirstSeen
+		}
 		if !encrypted {
 			ch.Encrypted = false
 		}
