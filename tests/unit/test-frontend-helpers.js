@@ -6077,9 +6077,9 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const pathLenMatch = html.match(/Path Length/);
     assert.ok(pathLenMatch, 'TRANSPORT_FLOOD: should have Path Length row');
     // The field table renders offset in first <td>. Check transport codes come before path length
-    const nextHopIdx = html.indexOf('Scope Code');
+    const scopeIdx = html.indexOf('Scope Code');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(nextHopIdx < pathLenIdx,
+    assert.ok(scopeIdx < pathLenIdx,
       'TRANSPORT_FLOOD: transport codes should appear before Path Length in table order');
   });
 
@@ -6089,9 +6089,9 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const html = buildFieldTable(pkt, {}, [], {});
     assert.ok(html.includes('Scope Code'), 'TRANSPORT_DIRECT: should show Scope Code');
     assert.ok(html.includes('Code 2'), 'TRANSPORT_DIRECT: should show Code 2');
-    const nextHopIdx = html.indexOf('Scope Code');
+    const scopeIdx = html.indexOf('Scope Code');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(nextHopIdx < pathLenIdx,
+    assert.ok(scopeIdx < pathLenIdx,
       'TRANSPORT_DIRECT: transport codes should appear before Path Length');
   });
 
@@ -6101,12 +6101,12 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const html = buildFieldTable(pkt, {}, [], {});
     // Order: Header (0) → Scope Code (1) → Code 2 (3) → Path Length (5)
     const headerIdx = html.indexOf('Header Byte');
-    const nextHopIdx = html.indexOf('Scope Code');
-    const lastHopIdx = html.indexOf('Code 2');
+    const scopeIdx = html.indexOf('Scope Code');
+    const code2Idx = html.indexOf('Code 2');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(headerIdx < nextHopIdx, 'Header should come before Scope Code');
-    assert.ok(nextHopIdx < lastHopIdx, 'Scope Code should come before Code 2');
-    assert.ok(lastHopIdx < pathLenIdx, 'Code 2 should come before Path Length');
+    assert.ok(headerIdx < scopeIdx, 'Header should come before Scope Code');
+    assert.ok(scopeIdx < code2Idx, 'Scope Code should come before Code 2');
+    assert.ok(code2Idx < pathLenIdx, 'Code 2 should come before Path Length');
   });
 }
 

@@ -83,8 +83,8 @@ function loadPacketsSandbox() {
 }
 
 function row(html, label) {
-  const m = html.match(new RegExp('<td[^>]*>' + label.replace(/[()]/g, '\\$&') + '</td>\\s*<td[^>]*>([^<]*)</td>(?:\\s*<td[^>]*>([^<]*)</td>)?'));
-  return m ? { value: m[1], note: m[2] || '' } : null;
+  const m = html.match(new RegExp('<td class="mono">(\\d+)</td><td>' + label.replace(/[()]/g, '\\$&') + '</td><td[^>]*>([^<]*)</td><td[^>]*>([^<]*)</td>'));
+  return m ? { offset: Number(m[1]), value: m[2], note: m[3] } : null;
 }
 
 const ctx = loadPacketsSandbox();
@@ -98,26 +98,41 @@ test('ACK: checksum comes from extraHash', () => {
   assert.strictEqual(row(html, 'Checksum (4B)').value, '12345678', html);
 });
 test('extended ACK: attempt and random byte rows', () => {
-  const html = table({ raw_hex: '0d00' + '78563412' + '02' + 'ab', route_type: 1, payload_type: 3 },
-    { type: 'ACK', extraHash: '12345678', ackAttempt: 2, ackRand: 0xab });
-  assert.strictEqual(row(html, 'Attempt').value, '2', html);
-  assert.strictEqual(row(html, 'Random').value, '0xab', html);
+  const html = table({ raw_hex: '0d00' + '78563412' + '04' + 'ab', route_type: 1, payload_type: 3 },
+    { type: 'ACK', extraHash: '12345678', ackAttempt: 4, ackRand: 0xab });
+  const attempt = row(html, 'Attempt (ext)'), rnd = row(html, 'Random');
+  assert.ok(attempt && rnd, html);
+  assert.strictEqual(attempt.value, '4');
+  assert.strictEqual(attempt.offset, 6, 'byte 4 of the payload, after header and path length');
+  assert.strictEqual(rnd.value, '0xab');
+  assert.strictEqual(rnd.offset, 7);
+});
+test('5-byte ACK: attempt row, no random row', () => {
+  const html = table({ raw_hex: '0d00' + '78563412' + '04', route_type: 1, payload_type: 3 },
+    { type: 'ACK', extraHash: '12345678', ackAttempt: 4 });
+  assert.ok(row(html, 'Attempt (ext)'), html);
+  assert.strictEqual(row(html, 'Random'), null);
 });
 test('plain ACK: no attempt row', () => {
   const html = table({ raw_hex: '0d00' + '78563412', route_type: 1, payload_type: 3 },
     { type: 'ACK', extraHash: '12345678' });
-  assert.strictEqual(row(html, 'Attempt'), null);
+  assert.strictEqual(row(html, 'Attempt (ext)'), null);
 });
 test('PATH: encrypted data comes from pathData', () => {
   const html = table({ raw_hex: '2100' + 'aabbccdd' + '0102030405', route_type: 1, payload_type: 8 },
     { type: 'PATH', destHash: 'aa', srcHash: 'bb', mac: 'ccdd', pathData: '0102030405' });
   assert.strictEqual(row(html, 'Encrypted Data').value, '0102030405', html);
 });
-test('transport route, scope 0: labelled unscoped', () => {
+test('transport route, codes 0/0: labelled zero-hop share', () => {
   const html = table({ raw_hex: '14' + '0000' + '0000' + '00', route_type: 0, payload_type: 5 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, 'zero-hop share, not forwarded', html);
+});
+test('transport route, scope 0 with code 2 set: labelled unscoped', () => {
+  const html = table({ raw_hex: '14' + '0000' + '0100' + '00', route_type: 0, payload_type: 5 }, {});
   const r = row(html, 'Scope Code');
   assert.ok(r, html);
   assert.strictEqual(r.value, '0000');
+  assert.strictEqual(r.offset, 1);
   assert.strictEqual(r.note, 'unscoped');
   assert.strictEqual(row(html, 'Code 2').note, 'reserved');
 });
@@ -125,6 +140,11 @@ test('transport route, scope set: labelled region scope', () => {
   const html = table({ raw_hex: '14' + '3412' + '0000' + '00', route_type: 0, payload_type: 5 }, {});
   assert.strictEqual(row(html, 'Scope Code').note, 'region scope', html);
   assert.ok(!html.includes('Next Hop') && !html.includes('Last Hop'), 'old labels gone');
+});
+
+test('transport route, raw hex cut short: no scope label', () => {
+  const html = table({ raw_hex: '14', route_type: 0, payload_type: 5 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, '', html);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
