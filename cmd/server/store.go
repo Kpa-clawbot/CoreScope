@@ -8918,6 +8918,22 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		result = append(result, entry)
 	}
 
+	// An adopter can be missing from the nodes table: the ingestor moves a node
+	// to inactive_nodes after retention.nodeDays, while its adverts stay in the
+	// packet store for the longer packet window. It still advertised a
+	// multi-byte hash, so it is confirmed like any other adopter.
+	for pk, hs := range adopterHashSizes {
+		if _, ok := nodeByPK[pk]; ok || hs < 2 {
+			continue
+		}
+		result = append(result, MultiByteCapEntry{
+			PublicKey:   pk,
+			Status:      "confirmed",
+			Evidence:    "advert",
+			MaxHashSize: hs,
+		})
+	}
+
 	// Sort: confirmed first, then suspected, then unknown; within each group by name
 	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
 	sort.Slice(result, func(i, j int) bool {
