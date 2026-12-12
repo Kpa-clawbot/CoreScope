@@ -179,10 +179,12 @@ func TestBuildSnrDistribution(t *testing.T) {
 		buildObsForTest(1, now, f(-2.5), "[]"), // bucket -4, not -2 (truncation)
 		buildObsForTest(1, now, f(-4.0), "[]"), // bucket -4
 		buildObsForTest(1, now, f(0), "[]"),    // bucket 0
+		buildObsForTest(1, now, f(-2.0), "[]"), // bucket -2: the lower edge belongs to its bucket
+		buildObsForTest(1, now, f(2.0), "[]"),  // bucket 2
 		buildObsForTest(1, now, nil, "[]"),     // no SNR → skip
 	}
 	got := buildSnrDistribution(filtered)
-	want := []SnrDistributionEntry{{Range: "-4 to -2", Count: 2}, {Range: "-2 to 0", Count: 2}, {Range: "0 to 2", Count: 1}, {Range: "12 to 14", Count: 2}}
+	want := []SnrDistributionEntry{{Range: "-4 to -2", Count: 2}, {Range: "-2 to 0", Count: 3}, {Range: "0 to 2", Count: 1}, {Range: "2 to 4", Count: 1}, {Range: "12 to 14", Count: 2}}
 	if len(got) != len(want) {
 		t.Fatalf("snr entries = %+v, want %+v", got, want)
 	}
