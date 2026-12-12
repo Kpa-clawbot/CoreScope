@@ -320,7 +320,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${(obs.packet_count || 0).toLocaleString()}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Packets/Hour</div>
+          <div class="stat-label" title="Reports in the last hour: a packet heard over two paths counts twice, and the observer's own transmissions count too">Reports/Hour</div>
           <div class="stat-value">${(obs.packetsLastHour || 0).toLocaleString()}</div>
         </div>
         <div class="stat-card">
@@ -328,7 +328,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value" style="font-size:0.85em">${obs.first_seen ? new Date(obs.first_seen).toLocaleDateString() : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Last Status Update</div>
+          <div class="stat-label" title="Last message of any kind from this observer: a status message or a packet">Last Message</div>
           <div class="stat-value" style="font-size:0.85em">${obs.last_seen ? timeAgo(obs.last_seen) + '<br><span style="font-size:0.8em;color:var(--text-muted)">' + new Date(obs.last_seen).toLocaleString() + '</span>' : '—'}</div>
         </div>
         <div class="stat-card" data-testid="obs-stat-neighbors-report">
