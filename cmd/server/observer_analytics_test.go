@@ -308,6 +308,14 @@ func TestFillTimelineGaps(t *testing.T) {
 	if *got[1].Label != "11:00" {
 		t.Errorf("filled bucket label = %q, want 11:00", *got[1].Label)
 	}
+	// A bucket after now (a future-dated row) is kept, never filled up to.
+	future := buildTimelineBuckets(map[int64]int{
+		start.Unix():                           4,
+		start.Add(24 * 365 * time.Hour).Unix(): 1,
+	}, 1)
+	if got := fillTimelineGaps(future, 1, now); len(got) != 7 || got[6].Count != 1 {
+		t.Errorf("future bucket: %d buckets, want 7 (10:00 to 15:00, then the future one)", len(got))
+	}
 	if out := fillTimelineGaps(nil, 1, now); len(out) != 0 {
 		t.Errorf("empty series = %v, want empty", out)
 	}

@@ -87,7 +87,8 @@ func timelineBucket(start int64, count int, formatLabel func(time.Time) string) 
 // with data and the one holding now, so a silent stretch, also at the end,
 // shows as zero instead of the line joining over it. Nothing is added before
 // the first bucket: the store may not reach back to the start of the window,
-// and a zero there would claim a silence nobody saw.
+// and a zero there would claim a silence nobody saw. Buckets after now (a
+// future-dated row) are kept as they are, never filled up to.
 func fillTimelineGaps(series []TimeBucket, days int, now time.Time) []TimeBucket {
 	if len(series) == 0 {
 		return series
@@ -106,16 +107,18 @@ func fillTimelineGaps(series []TimeBucket, days int, now time.Time) []TimeBucket
 	}
 	first, _ := time.Parse(time.RFC3339, *series[0].Bucket)
 	last := now.UTC().Truncate(bucketDur)
-	if lastData, _ := time.Parse(time.RFC3339, *series[len(series)-1].Bucket); lastData.After(last) {
-		last = lastData
-	}
 	formatLabel := observerAnalyticsFormatLabel(days)
-	out := make([]TimeBucket, 0, int(last.Sub(first)/bucketDur)+1)
+	out := make([]TimeBucket, 0, len(series)+int(max(0, last.Sub(first)/bucketDur))+1)
 	for t := first; !t.After(last); t = t.Add(bucketDur) {
 		if b, ok := have[t.Unix()]; ok {
 			out = append(out, b)
 		} else {
 			out = append(out, timelineBucket(t.Unix(), 0, formatLabel))
+		}
+	}
+	for _, b := range series {
+		if t, _ := time.Parse(time.RFC3339, *b.Bucket); t.After(last) {
+			out = append(out, b)
 		}
 	}
 	return out

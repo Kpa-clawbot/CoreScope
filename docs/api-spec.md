@@ -1331,7 +1331,7 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "bucket": string, "count": number }  // unique nodes per time bucket, same buckets as timeline
+    { "label": string, "bucket": string, "count": number }  // unique nodes per time bucket, filled the same way from its own first bucket
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"

@@ -47,8 +47,20 @@ test('7 days: weekday and local hour; a repeat gets its date', () => {
   assert.deepStrictEqual(Array.from(L.labels([b('2026-03-04T08:00:00Z')], 7)), ['Wed 09:00']);
 });
 
-test('30 days: local date', () => {
+test('30 days: the UTC date of the UTC-day bucket, also west of UTC', () => {
   assert.deepStrictEqual(Array.from(L.labels([b('2026-03-04T00:00:00Z')], 30)), ['Mar 04']);
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    assert.deepStrictEqual(Array.from(L.labels([b('2026-03-04T00:00:00Z'), b('2026-03-05T00:00:00Z')], 30)), ['Mar 04', 'Mar 05']);
+    assert.deepStrictEqual(Array.from(L.labels([b('2026-03-04T20:00:00Z')], 1)), ['12:00'], 'hours stay local');
+  } finally { process.env.TZ = 'Europe/Brussels'; }
+});
+
+test('DST end: the doubled local hour is told apart in UTC', () => {
+  // Brussels 2026-10-25: 02:00 local occurs twice (00:00Z and 01:00Z).
+  const got = Array.from(L.labels([b('2026-10-24T23:00:00Z'), b('2026-10-25T00:00:00Z'), b('2026-10-25T01:00:00Z'), b('2026-10-25T02:00:00Z')], 1));
+  assert.strictEqual(new Set(got).size, got.length, 'labels unique: ' + got.join(' | '));
+  assert.deepStrictEqual(got, ['01:00', 'Oct 25 00:00 UTC', 'Oct 25 01:00 UTC', '03:00']);
 });
 
 test('without a bucket start: the server label', () => {
