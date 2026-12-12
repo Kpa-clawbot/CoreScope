@@ -1072,7 +1072,7 @@ func (s *Store) prepareStatements() error {
 			name = COALESCE(?, name),
 			iata = COALESCE(?, iata),
 			last_seen = MAX(MIN(COALESCE(last_seen, ''), ?), ?),
-			packet_count = packet_count + 1,
+			packet_count = packet_count + ?,
 			model = COALESCE(?, model),
 			firmware = COALESCE(?, firmware),
 			client_version = COALESCE(?, client_version),
@@ -1090,12 +1090,12 @@ func (s *Store) prepareStatements() error {
 
 	s.stmtUpsertObserver, err = s.db.Prepare(`
 		INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count, model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, can_relay, can_relay_seen)
-		VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1), CASE WHEN ? IS NULL THEN 0 ELSE 1 END)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1), CASE WHEN ? IS NULL THEN 0 ELSE 1 END)
 		ON CONFLICT(id) DO UPDATE SET
 			name = COALESCE(?, name),
 			iata = COALESCE(?, iata),
 			last_seen = MAX(MIN(COALESCE(last_seen, ''), ?), ?),
-			packet_count = packet_count + 1,
+			packet_count = packet_count + ?,
 			model = COALESCE(?, model),
 			firmware = COALESCE(?, firmware),
 			client_version = COALESCE(?, client_version),
@@ -1402,14 +1402,27 @@ func (s *Store) UpsertObserver(id, name, iata string, meta *ObserverMeta) error 
 // SQL uses MAX so last_seen never moves backwards — a retained or replayed
 // message whose rxTime pre-dates the existing last_seen is a no-op for that
 // field, preventing offline observers from flashing as Online on reconnect.
+//
+// It counts one packet: packet_count is "Total Packets" on the observer
+// page. A status message goes through UpsertObserverStatusAt instead.
 func (s *Store) UpsertObserverAt(id, name, iata string, meta *ObserverMeta, lastSeen string) error {
+	return s.upsertObserverAt(id, name, iata, meta, lastSeen, 1)
+}
+
+// UpsertObserverStatusAt is UpsertObserverAt for a live status message: a
+// sign of life that is not a packet, so packet_count is left alone.
+func (s *Store) UpsertObserverStatusAt(id, name, iata string, meta *ObserverMeta, lastSeen string) error {
+	return s.upsertObserverAt(id, name, iata, meta, lastSeen, 0)
+}
+
+func (s *Store) upsertObserverAt(id, name, iata string, meta *ObserverMeta, lastSeen string, packets int) error {
 	ingestNow := time.Now().UTC().Format(time.RFC3339)
 	if lastSeen == "" {
 		lastSeen = ingestNow
 	}
 	normalizedIATA := strings.TrimSpace(strings.ToUpper(iata))
 
-	u := observerUpsert{id: id, name: name, iata: normalizedIATA, lastSeen: lastSeen, ingestNow: ingestNow}
+	u := observerUpsert{id: id, name: name, iata: normalizedIATA, lastSeen: lastSeen, ingestNow: ingestNow, packets: packets}
 	u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay = observerMetaColumns(meta)
 
 	if err := s.upsertObserver(u); err != nil {
@@ -1427,6 +1440,7 @@ func (s *Store) UpsertObserverAt(id, name, iata string, meta *ObserverMeta, last
 // and its INSERT fallback.
 type observerUpsert struct {
 	id, name, iata, lastSeen, ingestNow string
+	packets                             int // added to packet_count
 
 	model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay interface{}
 }
@@ -1449,7 +1463,7 @@ func (s *Store) upsertObserver(u observerUpsert) error {
 // one.
 func (s *Store) updateObserver(u observerUpsert) (bool, error) {
 	res, err := s.stmtUpdateObserver.Exec(
-		u.name, u.iata, u.ingestNow, u.lastSeen, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
+		u.name, u.iata, u.ingestNow, u.lastSeen, u.packets, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
 		u.id,
 	)
 	if err != nil {
@@ -1462,8 +1476,8 @@ func (s *Store) updateObserver(u observerUpsert) (bool, error) {
 // insertObserver is the INSERT ... ON CONFLICT DO UPDATE fallback.
 func (s *Store) insertObserver(u observerUpsert) error {
 	_, err := s.stmtUpsertObserver.Exec(
-		u.id, u.name, u.iata, u.lastSeen, u.lastSeen, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
-		u.name, u.iata, u.ingestNow, u.lastSeen, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
+		u.id, u.name, u.iata, u.lastSeen, u.lastSeen, u.packets, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
+		u.name, u.iata, u.ingestNow, u.lastSeen, u.packets, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
 	)
 	return err
 }
