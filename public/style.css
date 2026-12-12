@@ -3134,6 +3134,10 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .tab-btn:hover { background: var(--hover-bg, rgba(0,0,0,.04)); }
 /* #1668 M2 — active tab was #fff on --accent (2.75:1 BLOCKER). */
 .tab-btn.active { background: var(--accent-strong); color: var(--text-on-accent); border-color: var(--accent-strong); }
+/* Section tabs of #/admin and #/account (page-tabs.js): links styled as .tab-btn, 48px touch targets. */
+.page-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.page-tabs .tab-btn { display: inline-flex; align-items: center; min-height: 48px; text-decoration: none; box-sizing: border-box; }
+@media (pointer: fine) { .page-tabs .tab-btn { min-height: 36px; } }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 240px)); gap: 12px; margin-bottom: 16px; }
 .stat-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; text-align: center; }
 .stat-value { font-size: 24px; font-weight: 700; color: var(--text); }

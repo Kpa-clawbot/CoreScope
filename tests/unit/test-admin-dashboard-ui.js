@@ -909,6 +909,7 @@ function loadShell(hash, opts) {
   ctx.window = ctx;
   vm.createContext(ctx);
   loadApiBase(ctx);
+  vm.runInContext(src('public/page-tabs.js'), ctx);
   vm.runInContext(src('public/admin.js'), ctx);
   return { t: ctx.CSAdmin._test, page: pages.admin, app: { innerHTML: '' }, loc, replaced, mods, els: dom.els,
     fire(detail) { me.current = detail; if (listeners['cs-auth-changed']) listeners['cs-auth-changed']({ detail }); } };
@@ -922,6 +923,20 @@ test('readTab defaults to overview; legacyRewrite maps #/admin/users only', () =
   assert.strictEqual(t.legacyRewrite('#/admin/users?status=pending&id=7'), '#/admin?tab=users&status=pending&id=7');
   assert.strictEqual(t.legacyRewrite('#/admin/users'), '#/admin?tab=users');
   assert.strictEqual(t.legacyRewrite('#/admin?tab=users'), null);
+});
+
+test('CSPageTabs: optional nav and link ids, escaped labels, one active link', () => {
+  const ctx = { escapeHtml: loadEscapeHtml() };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(src('public/page-tabs.js'), ctx);
+  const html = ctx.CSPageTabs.html([{ id: 'a', label: 'A & B' }, { id: 'b', label: 'B' }], 'b',
+    { base: '#/x', label: 'X sections', id: 'xTabs', idPrefix: 'xTab' });
+  assert(html.indexOf('<nav class="page-tabs" id="xTabs" aria-label="X sections">') === 0, html);
+  assert(html.indexOf('<a id="xTab-a" data-tab="a" class="tab-btn" href="#/x?tab=a">A &amp; B</a>') !== -1, html);
+  assert(html.indexOf('<a id="xTab-b" data-tab="b" class="tab-btn active" href="#/x?tab=b" aria-current="page">B</a>') !== -1, html);
+  const plain = ctx.CSPageTabs.html([{ id: 'a', label: 'A' }], 'a', { base: '#/x', label: 'X', className: 'x-tabs' });
+  assert(plain.indexOf('<nav class="page-tabs x-tabs" aria-label="X"><a data-tab="a" class="tab-btn active"') === 0, plain);
 });
 
 test('tab links: one active link with aria-current', () => {
