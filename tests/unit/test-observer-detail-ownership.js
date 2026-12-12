@@ -213,6 +213,20 @@ async function test(name, fn) {
     }
   }
 
+  await test('direction totals leave the retained duration to the selected range label', async () => {
+    const h = harness();
+    complete(h.visit('A'), 'A');
+    await settled();
+    const [info, data, clock] = h.days(30);
+    assert.strictEqual(data.url, '/observers/A/analytics?days=30');
+    info.resolve(identity('A'));
+    data.resolve({ timeline: [{ label: 'retained', count: 4 }], reportsByDirection: { rx: 1, tx: 2, unknown: 1 } });
+    clock.resolve([]);
+    await settled();
+    assert.match(h.elements.get('obsAnalytics').innerHTML,
+      />Retained reports in the selected window · Received \(RX\) 1 · Transmitted \(TX\) 2 · Unknown 1</);
+  });
+
   await test('direction totals include zeroes and omit unavailable counts', async () => {
     const h = harness();
     for (const reportsByDirection of [{ rx: '0', tx: 2, unknown: 1 }, undefined, { rx: 5, tx: 1 }, { rx: null, tx: 0, unknown: 0 }]) {

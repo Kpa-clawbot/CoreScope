@@ -3074,6 +3074,7 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	var obsSnapshot []*StoreObs
 	var txByID map[int]*StoreTx
 	var pm *prefixMap
+	var directions ObserverDirectionCounts
 	if s.store.db != nil { // the node list comes from the database
 		_, pm = s.store.getCachedNodesAndPM()
 	}
@@ -3107,6 +3108,14 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		}
 		if t.Equal(since) || t.After(since) {
 			filtered = append(filtered, obs)
+			switch {
+			case obs.isOwnTransmission():
+				directions.TX++
+			case obs.Direction == "rx":
+				directions.RX++
+			default:
+				directions.Unknown++
+			}
 		}
 	}
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
@@ -3117,6 +3126,8 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
 		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
+
+		ReportsByDirection: directions,
 	}
 	now := time.Now()
 	resp.Timeline = fillTimelineGaps(resp.Timeline, days, now)

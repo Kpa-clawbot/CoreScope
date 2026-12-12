@@ -1326,6 +1326,13 @@ The packet timeline, packet type counts and recent packets include the observer'
 TX and RX reports. The unique-node timeline and SNR distribution exclude reports
 marked `tx`. Reports without a recorded direction remain eligible for both charts.
 
+`reportsByDirection` counts every retained report in the selected window for
+this observer. Distinct paths for the same transmission count separately.
+The three integer counts sum to the packet timeline total, even when
+`recentPackets` shows only the latest 20 reports. `rx` counts received reports,
+`tx` counts transmitted reports and `unknown` counts missing or unrecognized
+directions. All three fields are present, with zero for any empty category.
+
 ### Query Parameters
 
 | Param  | Type   | Default | Description              |
@@ -1339,6 +1346,7 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
   "timeline": [
     { "label": string, "bucket": string, "count": number }  // bucketed by hours/days; label in UTC, bucket = start (RFC3339 UTC); zero buckets fill from the first one with data up to now
   ],
+  "reportsByDirection": { "rx": 22, "tx": 1, "unknown": 2 },
   "packetTypes": {
     "4": number,                             // keyed by payload_type number
     "5": number
