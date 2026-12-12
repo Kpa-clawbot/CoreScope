@@ -4617,24 +4617,29 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
       assert.ok(value('Last Relayed').includes((34255).toLocaleString() + ' relays/hr, ' + (1234567).toLocaleString() + ' relays/24h'));
     }
   });
-  test('count formatting retains zero, small counts and existing packet fallbacks', () => {
+  test('count formatting retains zero and small counts', () => {
     for (const raw of [0, '0', -0, '-0']) {
       const { value } = renderPreview({ relay_count_1h: raw, relay_count_24h: 7 });
       assert.ok(value('Last Relayed').includes('0 relays/hr, 7 relays/24h'));
       assert.ok(!value('Last Relayed').includes('-0 relays/hr'), 'negative zero must retain its previous zero display');
     }
-    for (const [node, stats, want] of [
-      [{}, {}, '0'],
-      [{ advert_count: 7 }, {}, '7'],
-      [{ advert_count: 9 }, { totalTransmissions: 0, totalPackets: 7 }, '7'],
-      [{ advert_count: 9 }, { totalTransmissions: 0, totalPackets: 0 }, '9'],
-      [{ advert_count: 9 }, { totalTransmissions: '0', totalPackets: 7 }, '0'],
-    ]) {
-      const { value, html } = renderPreview(node, undefined, undefined, { stats });
-      assert.ok(html.includes('</button></dt><dd>' + want + '</dd>'), 'existing Total Packets fallback must remain ' + want);
-      assert.strictEqual(value('Packets Today \\(UTC\\)'), '0');
-    }
   });
+  for (const [scenario, node, stats, want] of [
+    ['keeps both health counts at zero despite historical adverts', { advert_count: 9 }, { totalTransmissions: 0, totalPackets: 0 }, '0'],
+    ['defaults to zero without any count', {}, {}, '0'],
+    ['uses adverts without health counts', { advert_count: 7 }, {}, '7'],
+    ['uses legacy packets without transmissions', { advert_count: 9 }, { totalPackets: '7' }, '7'],
+    ['keeps zero legacy packets', { advert_count: 9 }, { totalPackets: 0 }, '0'],
+    ['accepts legacy packets for null transmissions', { advert_count: 9 }, { totalTransmissions: null, totalPackets: 7 }, '7'],
+    ['prefers zero transmissions to legacy packets', { advert_count: 9 }, { totalTransmissions: 0, totalPackets: 7 }, '0'],
+    ['treats a string zero like a numeric zero', { advert_count: 9 }, { totalTransmissions: '0', totalPackets: 7 }, '0'],
+  ]) {
+    test('#2688 preview Total Packets ' + scenario, () => {
+      const { value } = renderPreview(node, undefined, undefined, { stats });
+      assert.strictEqual(value('<button[^>]*>Total Packets[\\s\\S]*?</button>'), want);
+      assert.strictEqual(value('Packets Today \\(UTC\\)'), '0');
+    });
+  }
   test('invalid and unsafe relay counts remain missing rather than becoming rounded counts', () => {
     for (const raw of [undefined, null, '', ' ', 'bad', Infinity, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, true, {}]) {
       const { value } = renderPreview({ relay_count_1h: raw, relay_count_24h: 0 });
