@@ -231,7 +231,7 @@ if (typeof window !== 'undefined') {
         ['Observer', 'Received', 'Shared', '% of reference', '% of peer', 'SNR Δ', 'SNR pairs'].map(function (label) {
           return '<th scope="col">' + label + '</th>';
         }).join('') + '</tr></thead><tbody></tbody></table>' +
-        '<small>SNR Δ is peer minus reference in dB. Each shared transmission with SNR at both receivers counts once. Each receiver\'s SNR is of the last hop it heard, usually a different repeater for each, so SNR Δ compares the two receive sites, not one link.</small></div>';
+        '<small>SNR Δ is peer minus reference in dB. Each shared transmission with SNR at both receivers counts once. Each receiver\'s SNR is of the node it heard the packet from (the last hop), averaged over its receptions; the two receivers can hear different last hops, so SNR Δ compares the two receive sites, not one link.</small></div>';
       return;
     }
 
