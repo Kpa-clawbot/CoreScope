@@ -438,7 +438,7 @@
     const threshMs = isInfra ? HEALTH_THRESHOLDS.infraSilentMs : HEALTH_THRESHOLDS.nodeSilentMs;
     const threshold = threshMs >= 3600000 ? Math.round(threshMs / 3600000) + 'h' : Math.round(threshMs / 60000) + 'm';
     if (status === 'active') {
-      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters typically advertise every 12-24h.' : '');
+      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters flood-advertise every 47h by default (3-168h).' : '');
     }
     if (role === 'companion') {
       return 'Stale \u2014 not heard for over ' + threshold + '. Companions only advertise when the user initiates \u2014 this may be normal.';
@@ -483,7 +483,7 @@
       const ageStr = ageDays >= 1 ? ageDays + 'd' : ageHours + 'h';
       const isInfra = role === 'repeater' || role === 'room';
       const reason = isInfra
-        ? 'repeaters typically advertise every 12-24h'
+        ? 'repeaters flood-advertise every 47h by default (3-168h)'
         : 'companions only advertise when user initiates, this may be normal';
       explanation = 'Not heard for ' + ageStr + ' — ' + reason;
     }
@@ -498,12 +498,11 @@
     if (n.hash_size) {
       html += ` <span class="badge pubkey-prefix-badge">${n.public_key.slice(0, n.hash_size * 2).toUpperCase()}</span>`;
     }
-    // #1279 P2 #4: multibyte capability badge — surfaced from the observable
-    // multibyte hash_size (firmware Feat1/Feat2 carry the wire capability bits
-    // per AdvertDataHelpers.h:14-16, but Feat1/Feat2 aren't persisted per-node
-    // in CoreScope today; hash_size is the observed effective capability).
+    // #1279 P2 #4: multibyte badge from the observed hash_size, the path hash
+    // size in the node's adverts. The advert flags carry no capability bit:
+    // ADV_FEAT1/ADV_FEAT2 are marked FUTURE (AdvertDataHelpers.h).
     if (n.hash_size && Number(n.hash_size) >= 2) {
-      html += ` <span class="badge multibyte-badge" title="Node advertises multibyte hash path (firmware Feat1/Feat2)">Multibyte: ${Number(n.hash_size)}-byte</span>`;
+      html += ` <span class="badge multibyte-badge" title="Node sends multibyte path hashes (path byte of its adverts)">Multibyte: ${Number(n.hash_size)}-byte</span>`;
     }
     if (n.hash_size_inconsistent) {
       html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;

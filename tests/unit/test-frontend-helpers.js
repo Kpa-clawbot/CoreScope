@@ -500,7 +500,7 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     assert.strictEqual(silent.status, 'stale');
     assert.ok(silent.statusLabel.includes('Stale'));
     assert.strictEqual(silent.lastHeardMs, Date.parse(old));
-    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters typically advertise every 12-24h');
+    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters flood-advertise every 47h by default (3-168h)');
     const never = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
     assert.strictEqual(never.status, 'stale');
     assert.strictEqual(never.lastHeardMs, 0);
