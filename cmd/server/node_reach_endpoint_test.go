@@ -150,6 +150,24 @@ func TestNodeReach_WindowTruncation(t *testing.T) {
 	}
 }
 
+func TestNodeReach_DiscardedRowCountsTowardLimit(t *testing.T) {
+	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
+	reachScanRowLimit = 1
+	db, _ := newReachIntegrationDB(t, `[]`)
+	defer db.conn.Close()
+	mustExecDB(t, db, `INSERT INTO observations (id, path_json) VALUES (2, '["01FA"]')`)
+
+	srv := &Server{db: db}
+	rows, truncated, err := srv.readReachRows(t.Context(), `SELECT 'obs1', '', 1, 5, path_json, snr, rssi
+		FROM observations ORDER BY id LIMIT ?`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated || len(rows) != 0 {
+		t.Errorf("truncated=%t, rows=%d, want true and 0", truncated, len(rows))
+	}
+}
+
 func TestNodeReach_ExcludesTXObservations(t *testing.T) {
 	db, n := newReachIntegrationDB(t, `["AABB","01FA"]`)
 	defer db.conn.Close()
@@ -176,7 +194,7 @@ func TestNodeReach_ExcludesTXObservations(t *testing.T) {
 			if mode == "hop_index" {
 				indexReachObservations(t, db)
 				// A broken indexed query would otherwise fall back to path_json.
-				rows, err := srv.scanReachRowsIndexed(t.Context(), map[string]bool{"01FA": true}, time.Now().Add(-24*time.Hour).Unix())
+				rows, _, err := srv.scanReachRowsIndexed(t.Context(), map[string]bool{"01FA": true}, time.Now().Add(-24*time.Hour).Unix())
 				if err != nil || len(rows) != 3 {
 					t.Errorf("indexed scan returned %d rows, err=%v; want 3 eligible rows", len(rows), err)
 				}
