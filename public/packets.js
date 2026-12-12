@@ -752,7 +752,6 @@
   // observer-filter dropdown when observers resolve after the filter UI is
   // already built (decouples observer fetch from row render).
   let _rebuildObserverMenu = null;
-  let regionMap = {};
   function typeName(t) { return window.PayloadLabels.api.displayName(t); }
   const isMobile = window.innerWidth <= 1024;
   const PACKET_LIMIT = isMobile ? 1000 : 50000;
@@ -1486,7 +1485,6 @@
     directPacketHash = null;
     groupByHash = true;
     filters = {};
-    regionMap = {};
   }
 
   async function loadObservers() {
@@ -4291,13 +4289,6 @@
   function kv(key, val) {
     return '<div class="byop-row"><span class="byop-key">' + key + '</span><span class="byop-val">' + val + '</span></div>';
   }
-
-  // Load regions from config API
-  (async () => {
-    try {
-      regionMap = await api('/config/regions', { ttl: 3600 });
-    } catch {}
-  })();
 
   // Observation sort modes
   const SORT_OBSERVER = 'observer';
