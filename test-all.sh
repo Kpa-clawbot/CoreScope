@@ -218,6 +218,8 @@ node tests/unit/test-observer-naive-clock-1478.js
 node tests/unit/test-observer-detail-ownership.js
 node tests/unit/test-observer-search-filter.js
 node tests/unit/test-observers-headings.js
+node tests/unit/test-observer-bucket-labels.js
+node tests/unit/test-observer-list-labels.js
 node tests/unit/test-packet-filter-time.js
 node tests/unit/test-packet-filter-ux.js
 node tests/unit/test-packet-filter.js

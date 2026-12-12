@@ -1337,14 +1337,14 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
 ```jsonc
 {
   "timeline": [
-    { "label": string, "count": number }    // bucketed by hours/days
+    { "label": string, "bucket": string, "count": number }  // bucketed by hours/days; label in UTC, bucket = start (RFC3339 UTC); zero buckets fill from the first one with data up to now
   ],
   "packetTypes": {
     "4": number,                             // keyed by payload_type number
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "count": number }    // unique nodes per time bucket
+    { "label": string, "bucket": string, "count": number }  // nodes heard directly per time bucket, by the Heard By rule: the last relay of a flood path when its hop is at least 2 bytes and names one node, or the sender of an advert with no hops; never the observer itself. Filled the same way from its own first bucket
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"
