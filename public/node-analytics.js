@@ -295,9 +295,9 @@
             <div class="analytics-stat-desc">Fixed observers that heard this node directly</div>
           </div>
           <div class="analytics-stat-card">
-            <div class="analytics-stat-label">Relay %</div>
-            <div class="analytics-stat-value">${s.relayPct}%</div>
-            <div class="analytics-stat-desc">Packets forwarded through repeaters vs direct</div>
+            <div class="analytics-stat-label">Forwarded</div>
+            <div class="analytics-stat-value">${Number(s.forwardedCertain) || 0}</div>
+            <div class="analytics-stat-desc">Packets this node certainly relayed (its hop prefix is unique)${s.forwardedPerDay != null ? ', ' + rateText(s.forwardedPerDay) + ' per day' : ''}</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Longest Silence</div>
@@ -343,18 +343,6 @@
             <div class="analytics-chart-desc">Hour-by-hour activity grid — darker = more packets in that slot</div>
             <div id="heatmapGrid" class="analytics-heatmap"></div>
           </div>
-          ${data.peerInteractions.length ? `<div class="analytics-chart-card full">
-            <h4>Peer Interactions</h4>
-            <div class="analytics-chart-desc">Nodes this device has exchanged messages with</div>
-            <div class="analytics-table-scroll"><table class="analytics-peer-table">
-              <thead><tr><th scope="col">Peer</th><th scope="col">Messages</th><th scope="col">Last Contact</th></tr></thead>
-              <tbody>${data.peerInteractions.map(p => `<tr>
-                <td><a href="#/nodes/${encodeURIComponent(p.peer_key)}" style="color:var(--link-color)">${escapeHtml(p.peer_name)}</a></td>
-                <td>${p.messageCount}</td>
-                <td>${renderTimestampHtml(p.lastContact)}</td>
-              </tr>`).join('')}</tbody>
-            </table></div>
-          </div>` : ''}
         </div>
       </div>`;
 

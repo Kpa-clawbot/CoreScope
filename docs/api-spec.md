@@ -824,6 +824,11 @@ Per-node analytics over a time range.
                                       // counts once; 0 when there is none
     "snrStdDev":          number,     // spread of those medians
     "relayPct":           number,     // % of packets with >1 hop
+    "forwardedCertain":   number,     // packets this node certainly relayed:
+                                      // its hop prefix in an observed path is
+                                      // one no other node has
+    "forwardedPerDay":    number | null, // forwardedCertain per day; null like
+                                      // avgPacketsPerDay
     "totalPackets":       number,
     "uniqueObservers":    number,     // fixed observers in heardBy
     "uniquePeers":        number,
@@ -848,8 +853,12 @@ A reception counts when its heard key is this node's full key, its 8-byte
 discover prefix, or a 2- or 3-byte prefix that no other known node and no
 retired repeater shares. These receptions do not enter `computedStats`.
 
-`hopDistribution`, `peerInteractions` and `computedStats.relayPct` are
-deprecated: the analytics page will stop showing them.
+`hopDistribution`, `peerInteractions`, `computedStats.relayPct` and
+`computedStats.uniquePeers` are deprecated and no longer shown by the
+analytics page. `peerInteractions` is always empty: it reads sender and
+recipient keys no decoder writes, and a message names its peer only by a
+1-byte hash. `relayPct` is the share of linked packets with more than one
+hop, which says nothing about this node; `forwardedCertain` replaces it.
 
 ### Response `404`
 
