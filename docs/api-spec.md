@@ -1845,7 +1845,7 @@ Each candidate is checked as two legs, A to relay and relay to B. Common rules a
 | `hr`    | number | `planner.newAntennaM` (10)    | Height of a new relay at an open site, metres. Same limits as `ha` |
 | `range` | number | `planner.defaultRangeKm` (30) | Largest distance in km from the relay to each end. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` (the client config's `rangesKm`) |
 
-The A to B distance is limited to `planner.maxLegKm` (100 km by default). The existing-relay height comes from `planner.existingAntennaM` and is echoed in `params.he`. It is not a query parameter.
+The A to B distance is limited to `planner.maxLegKm` (100 km by default). The existing-relay height for nodes without a registered antenna height comes from `planner.existingAntennaM` and is echoed in `params.he`. It is not a query parameter.
 
 ### Response `200`
 
@@ -1921,7 +1921,7 @@ Abbreviated: the `elev_m` arrays in `direct`, `leg_a` and `leg_b` are truncated 
 | `name` | Node name. Present only for `existing`, when the node has one |
 | `lat`, `lon` | Site position |
 | `elev_m` | Terrain height at the site, metres |
-| `antenna_m` | Mast height used at the site: `he` for existing, `hr` for open |
+| `antenna_m` | Mast height used at the site: for existing, the node's registered antenna height, else `he`; `hr` for open |
 | `leg_a`, `leg_b` | Link objects for A to site and site to B. Each carries its own `elev_m` profile |
 | `bottleneck_pct` | The weaker of `leg_a.clearance_pct` and `leg_b.clearance_pct` |
 
@@ -1973,7 +1973,7 @@ Theoretical reach of one candidate repeater site, for the planner's Coverage tab
 |---------|--------|---------------------------------|-------------|
 | `site`  | string | -                               | **Required.** The site as `lat,lon`. Must be within 50 km of a known node |
 | `h`     | number | `planner.newAntennaM` (10)      | Antenna height at the site, metres. Rounded to 1 m and clamped to 1 to 100 |
-| `rx`    | number | `planner.existingAntennaM` (5)  | Antenna height of the other repeater, for the Repeaters class and the links. Same limits as `h` |
+| `rx`    | number | `planner.existingAntennaM` (5)  | Antenna height of the other repeater, for the Repeaters class, and for the links to repeaters without a registered antenna height. Same limits as `h` |
 | `range` | number | `planner.defaultRangeKm` (30)   | Radius in km of the grid and of the link list. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` |
 
 ### Response `200`
@@ -2018,7 +2018,7 @@ Abbreviated: `cells` is truncated for readability.
 | `bbox` | `[s, w, n, e]` of the grid in degrees: the site ± `range_km` |
 | `rows`, `cols` | Grid size. Cell (r, c) is centred in the r-th of `rows` equal latitude bands from the north and the c-th of `cols` equal longitude bands from the west |
 | `cell_km` | Nominal cell size: 0.2 km, or `range_km / 150` above 30 km |
-| `cells` | Base64 of `rows × cols` bytes, row 0 north, row-major. Low nibble: Users class 1 to 5 from the handheld reach curve `P(d) = 1 / (1 + exp((ln d - ln d50) / slope))` (1: P below 0.10, 2: below 0.25, 3: below 0.50, 4: below 0.75, 5: 0.75 or more), two classes lower (at least 1) where a 1.5 m receiver is in deep terrain shadow. High nibble: Repeaters class for a receiver at `rx`, from the first-Fresnel clearance of the site-to-cell path: 1 blocked (below -20%), 2 slightly blocked (-20% to 0%), 3 line of sight (0% or more). These bounds differ from the link `verdict` on purpose: checked against one repeater's heard links, every link heard within 16 km had a clearance between 2% and 54%. A nibble of 0 means no data: outside `range_km`, or no terrain at the cell, the site or the path between |
+| `cells` | Base64 of `rows × cols` bytes, row 0 north, row-major. Low nibble: Users class 1 to 5 from the handheld reach curve `P(d) = 1 / (1 + exp((ln d - ln d50) / slope))` (1: P below 0.10, 2: below 0.25, 3: below 0.50, 4: below 0.75, 5: 0.75 or more), two classes lower (at least 1) where a 1.5 m receiver is in deep terrain shadow. High nibble: Repeaters class for a receiver at `rx`, from the first-Fresnel clearance of the site-to-cell path: 1 blocked (below -20%), 2 slightly blocked (-20% to 0%), 3 line of sight (0% or more). These bounds differ from the link `verdict` on purpose. A nibble of 0 means no data: outside `range_km`, or no terrain at the cell, the site or the path between |
 | `links` | Known repeaters within `range_km` (rooms and stale repeaters excluded, as in `/api/planner/relay`, and repeaters within 100 m of the site, which are the site itself), nearest first. Each carries `pubkey`, `name`, `lat`, `lon` and a `link` object (see [`/api/planner/relay`](#get-apiplannerrelay)) for the site at `h` to the repeater at its registered antenna height, else `rx`. The `link` has no `elev_m` profile. Always an array |
 | `warnings` | Human-readable notes, for example missing terrain tiles. Always an array |
 | `truncated` | `true` when the grid holds more repeaters and rooms than the planner reads for one job (300) and the farthest one kept is still within `range_km`, so a repeater in range may be missing from `links`. `false` when the cut only dropped nodes beyond `range_km` (the corners of the square grid) |
@@ -2070,7 +2070,7 @@ Each pick is the candidate that gives the best gain under this order, comparing 
 
 The area must hold at least one repeater or room within 10 km of the box. Nodes are read from up to `planner.nodeMarginKm` (30 km by default) outside the box, at most 300 of them.
 
-With user management on, the repeater details registered on a repeater's page apply to the coverage, relay and viewshed endpoints: a repeater with a registered antenna height is checked at that height (rounded, 1 to 100 m) instead of `he` (`rx` for the viewshed links, `planner.existingAntennaM` for relay options), and a repeater whose status is `decommissioned` is left out. Without user management every existing repeater uses the assumed height.
+With user management on, the repeater details registered on a repeater's page apply to the coverage, relay and viewshed endpoints: a repeater with a registered antenna height above 0 m is checked at that height (rounded to whole metres, 1 to 100 m) instead of `he` (`rx` for the viewshed links, `planner.existingAntennaM` for relay options); a registered 0 m counts as not set. A repeater whose status is `decommissioned` is left out, does not count as a repeater near the area for `no_nodes_in_area`, and is counted in `decommissioned_excluded`. Without user management every existing repeater uses the assumed height.
 
 ### Response `200`
 
@@ -2090,8 +2090,8 @@ With user management on, the repeater details registered on a repeater's page ap
   },
   "source": "SRTM (AWS Open Data)",
   "status": "improved",
-  "baseline": {"repeaters": 9, "components": 3, "largest_component": 5, "isolated": 1, "cut_vertices": 2, "stale_excluded": 0},
-  "final": {"repeaters": 9, "components": 1, "largest_component": 9, "isolated": 0, "cut_vertices": 0, "stale_excluded": 0},
+  "baseline": {"repeaters": 9, "components": 3, "largest_component": 5, "isolated": 1, "cut_vertices": 2, "stale_excluded": 0, "decommissioned_excluded": 0},
+  "final": {"repeaters": 9, "components": 1, "largest_component": 9, "isolated": 0, "cut_vertices": 0, "stale_excluded": 0, "decommissioned_excluded": 0},
   "nodes": [
     {"pubkey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "name": "Example Hilltop", "role": "repeater", "lat": 30.12, "lon": -97.74, "stale": false, "in_area": true, "component": 0}
   ],
@@ -2107,7 +2107,7 @@ With user management on, the repeater details registered on a repeater's page ap
       "antenna_m": 10,
       "reason": "joins",
       "gain": {"components_joined": 2, "cut_vertices_removed": 0, "repeaters_reached": 1},
-      "after": {"repeaters": 9, "components": 2, "largest_component": 6, "isolated": 0, "cut_vertices": 2, "stale_excluded": 0},
+      "after": {"repeaters": 9, "components": 2, "largest_component": 6, "isolated": 0, "cut_vertices": 2, "stale_excluded": 0, "decommissioned_excluded": 0},
       "links": [
         {"node": 4, "distance_km": 9.7, "clearance_pct": 64.2, "class": "solid"},
         {"node": -1, "peer_step": 0, "distance_km": 6.1, "clearance_pct": 71.0, "class": "solid"}
@@ -2117,6 +2117,8 @@ With user management on, the repeater details registered on a repeater's page ap
   ],
   "warnings": [],
   "truncated": false,
+  "nodes_truncated": false,
+  "edges_truncated": false,
   "computed_at": "2026-11-11T12:00:00Z"
 }
 ```
@@ -2148,6 +2150,7 @@ With user management on, the repeater details registered on a repeater's page ap
 | `isolated` | Repeaters with no backbone link: no observed link and, with `baseline` `predicted`, no solid predicted one. A marginal or never-measured link does not count, so it does not mean out of reach. The page labels it "No observed link" or "No observed or predicted solid link" |
 | `cut_vertices` | Single points of failure |
 | `stale_excluded` | Stale repeaters left out of the plan |
+| `decommissioned_excluded` | In-area repeaters and rooms whose registered status is `decommissioned`, left out of the plan |
 
 **Edge class** (`edges[].class`):
 

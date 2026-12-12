@@ -159,10 +159,15 @@ test('summaryRows: four rows, stale only when > 0', () => {
   assert.strictEqual(rows[0].before, 4); assert.strictEqual(rows[0].after, 1);
   const r2 = I.summaryRows(Object.assign({}, b, { stale_excluded: 5 }), Object.assign({}, f, { stale_excluded: 5 }));
   assert.strictEqual(r2.length, 5); assert.strictEqual(r2[4].label, 'Stale excluded');
+  const r3 = I.summaryRows(Object.assign({}, b, { decommissioned_excluded: 2 }), Object.assign({}, f, { decommissioned_excluded: 2 }));
+  assert.strictEqual(r3.length, 5); assert.strictEqual(r3[4].label, 'Decommissioned excluded');
+  assert.strictEqual(r3[4].before, 2); assert.strictEqual(r3[4].after, 2);
 });
 
 test('truncationNotesHtml: one note per cap hit', () => {
   assert.strictEqual(I.truncationNotesHtml({ truncated: false }), '');
+  const legacy = I.truncationNotesHtml({ truncated: true });
+  assert(/nearest 300/.test(legacy) && !/2000/.test(legacy), 'a server without the named flags gets the node note');
   const nodes = I.truncationNotesHtml({ truncated: true, nodes_truncated: true, edges_truncated: false });
   assert(/nearest 300/.test(nodes) && /left out are not counted/.test(nodes) && !/2000/.test(nodes), nodes);
   const edges = I.truncationNotesHtml({ truncated: true, nodes_truncated: false, edges_truncated: true });

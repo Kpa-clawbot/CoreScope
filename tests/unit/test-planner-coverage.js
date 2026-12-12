@@ -287,6 +287,7 @@ test('repeaters legend has no blocked swatch', () => {
   assert(html.indexOf('sw-rep-2') >= 0 && /Slightly blocked/.test(html), html);
   assert(/not a measurement/.test(html) && /predicted blocked/.test(html), 'says the classes are a terrain prediction');
   assert(!/Checked against real links/.test(html), 'does not claim the prediction was checked against real links');
+  assert(/can be predicted blocked/.test(html) && !/often/.test(html), 'no frequency claim');
 });
 
 test('linkClass follows the grid classes from clearance_pct', () => {

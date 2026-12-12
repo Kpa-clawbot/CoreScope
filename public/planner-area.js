@@ -16,7 +16,8 @@
   var COMP_CLASSES = 8;
   var DISCLAIMER = 'Suggestions from a terrain model (SRTM ~90 m) and greedy search — not optimal and not a survey. ' +
     'Predicted links are a terrain prediction at the antenna heights used, not a measurement; observed links are heard on air. ' +
-    'Existing repeaters use their registered antenna height where one is set, else the Existing antenna height.';
+    'Existing repeaters use their registered antenna height above ground where one is set (rounded to whole metres, 1 to 100 m), ' +
+    'else the Existing antenna height. Repeaters registered as decommissioned are left out.';
   // Same bounds as the server (planner_api.go plannerMinAntennaM / plannerMaxAntennaM).
   var HEIGHT_MIN = 1, HEIGHT_MAX = 100;
 
@@ -163,6 +164,9 @@
     if ((b.stale_excluded || 0) > 0 || (f.stale_excluded || 0) > 0) {
       rows.push({ label: 'Stale excluded', before: b.stale_excluded || 0, after: f.stale_excluded || 0 });
     }
+    if ((b.decommissioned_excluded || 0) > 0 || (f.decommissioned_excluded || 0) > 0) {
+      rows.push({ label: 'Decommissioned excluded', before: b.decommissioned_excluded || 0, after: f.decommissioned_excluded || 0 });
+    }
     return rows;
   }
 
@@ -170,7 +174,9 @@
   // edges_truncated).
   function truncationNotesHtml(data) {
     var out = '';
-    if (data && data.nodes_truncated) {
+    // A server without the named flags only had truncated, set by the node cap.
+    var legacy = data && data.truncated && data.nodes_truncated === undefined && data.edges_truncated === undefined;
+    if (data && (data.nodes_truncated || legacy)) {
       out += '<p class="mc-pa-note">Area has more repeaters than the planner considers; the nearest 300 were used. ' +
         'Links to the ones left out are not counted, so a repeater near the edge can show no link here that it does have.</p>';
     }

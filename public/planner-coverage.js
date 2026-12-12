@@ -25,7 +25,7 @@
   var NEAR_PCT = -20;
   var REP_CLASSES = ['', 'Blocked by terrain', 'Slightly blocked (up to 20% of the Fresnel zone)', 'Line of sight'];   // codes 0..3
   var REP_NOTE = 'A terrain prediction at the antenna heights set here, not a measurement. ' +
-    'Links heard on air are often predicted blocked, and predicted line of sight does not promise a link.';
+    'Links heard on air can be predicted blocked, and predicted line of sight does not promise a link.';
   var USER_CLASSES = ['≥ 75%', '50–75%', '25–50%', '10–25%'];   // codes 5..2
   var HEIGHT_NOTE = 'Height mainly changes reach to other repeaters; user reach is measured and barely depends on height.';
   var OUTDATED_NOTE = 'Outdated, press Compute coverage.';
