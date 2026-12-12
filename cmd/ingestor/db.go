@@ -968,6 +968,29 @@ func applySchema(db *sql.DB) error {
 		log.Println("[migration] code1/code2 columns added")
 	}
 
+	// Migration: nodes that came back from inactive_nodes before the upsert
+	// kept their history restarted first_seen and advert_count. The archived
+	// row ended before the node's current row began, so its first_seen is
+	// the real one and its adverts come on top.
+	row = db.QueryRow("SELECT 1 FROM _migrations WHERE name = 'node_restore_archived_history_v1'")
+	if row.Scan(&migDone) != nil {
+		res, err := db.Exec(`
+			UPDATE nodes SET
+				first_seen = (SELECT i.first_seen FROM inactive_nodes i WHERE i.public_key = nodes.public_key),
+				advert_count = COALESCE(advert_count, 0) +
+					COALESCE((SELECT i.advert_count FROM inactive_nodes i WHERE i.public_key = nodes.public_key), 0)
+			WHERE EXISTS (
+				SELECT 1 FROM inactive_nodes i WHERE i.public_key = nodes.public_key
+					AND i.first_seen < nodes.first_seen AND i.last_seen <= nodes.first_seen
+			)`)
+		if err != nil {
+			return fmt.Errorf("node_restore_archived_history_v1 migration: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		db.Exec(`INSERT INTO _migrations (name) VALUES ('node_restore_archived_history_v1')`)
+		log.Printf("[migration] restored first_seen and advert_count of %d returned node(s)", n)
+	}
+
 	return nil
 }
 
@@ -1041,11 +1064,16 @@ func (s *Store) prepareStatements() error {
 		return err
 	}
 
+	// A node returning from inactive_nodes keeps its first_seen and
+	// advert_count: the archived row is its earlier life.
 	s.stmtUpsertNode, err = s.db.Prepare(`
-		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, foreign_advert)
-		VALUES (?, ?, ?, ?, ?, ?, ?, EXISTS (
-			SELECT 1 FROM inactive_nodes WHERE public_key = ?1 AND foreign_advert = 1
-		))
+		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, foreign_advert, advert_count)
+		VALUES (?, ?, ?, ?, ?, ?,
+			MIN(?, COALESCE((SELECT first_seen FROM inactive_nodes WHERE public_key = ?1), ?7)),
+			EXISTS (
+				SELECT 1 FROM inactive_nodes WHERE public_key = ?1 AND foreign_advert = 1
+			),
+			COALESCE((SELECT advert_count FROM inactive_nodes WHERE public_key = ?1), 0))
 		ON CONFLICT(public_key) DO UPDATE SET
 			name = COALESCE(?, name),
 			role = COALESCE(?, role),
