@@ -1104,8 +1104,6 @@
     };
   };
 
-  // The API accumulates route evidence across observations of the same advert.
-  // A canonical frame or selected observation cannot prove an exclusive kind.
   // A reception of a recent advert that measured the node itself: a parsed
   // empty path (a hop means the observer heard a relay; a missing path is
   // unknown), not the node's own logged transmission, not the node observing
@@ -1131,6 +1129,8 @@
     return null;
   };
 
+  // The API accumulates route evidence across observations of the same advert.
+  // A canonical frame or selected observation cannot prove an exclusive kind.
   window.classifyRecentAdvert = function (advert) {
     var kind = advert && advert.advert_kind;
     if (kind === 'flood' || kind === 'mixed') return kind;
