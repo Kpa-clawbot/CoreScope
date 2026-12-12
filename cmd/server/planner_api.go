@@ -228,7 +228,8 @@ func plannerRegisteredFrom(rows []users.RepeaterInfo) map[string]plannerRegister
 	out := make(map[string]plannerRegistered)
 	for i := range rows {
 		var r plannerRegistered
-		if h := rows[i].HeightM; h != nil && !math.IsNaN(*h) {
+		// 0 m is not a height the planner can use: treat it as not set.
+		if h := rows[i].HeightM; h != nil && *h > 0 && !math.IsInf(*h, 1) {
 			r.AntennaM = plannerHeight(*h)
 		}
 		r.Decommissioned = rows[i].Status == users.RepeaterStatusDecommissioned
@@ -602,7 +603,7 @@ func (p *plannerService) handleRelay(w http.ResponseWriter, r *http.Request) {
 		key:      key,
 		view:     view,
 		compute: func(ctx context.Context, v terrainView, progress func(float64)) (any, error) {
-			nodes, _ := p.snapshotNodes(view, 0, p.now())
+			nodes, _, _ := p.snapshotNodes(view, 0, p.now())
 			res, err := p.relay(ctx, v, nodes, params, progress)
 			if err != nil {
 				return nil, err
@@ -702,7 +703,7 @@ func (p *plannerService) handleViewshed(w http.ResponseWriter, r *http.Request) 
 			if err != nil {
 				return nil, err
 			}
-			nodes, truncated := p.snapshotNodes(view, 0, p.now())
+			nodes, truncated, _ := p.snapshotNodes(view, 0, p.now())
 			res := PlannerViewshedResponse{
 				Source:    p.source,
 				Params:    params,
@@ -864,14 +865,15 @@ func (p *plannerService) handleCoverage(w http.ResponseWriter, r *http.Request) 
 		view:     view,
 		compute: func(ctx context.Context, v terrainView, progress func(float64)) (any, error) {
 			now := p.now()
-			nodes, truncated := p.snapshotNodes(area, margin, now)
+			nodes, truncated, decommissioned := p.snapshotNodes(area, margin, now)
 			pubkeys := make([]string, len(nodes))
 			for i := range nodes {
 				pubkeys[i] = nodes[i].PubKey
 			}
 			observed := observedPlannerEdges(nodes, p.data.edges(pubkeys), now, plannerObservedMinScore)
 			res, err := p.coverage(ctx, v, planInputs{
-				Area: area, Nodes: nodes, Observed: observed, Truncated: truncated, Params: params,
+				Area: area, Nodes: nodes, Observed: observed, Truncated: truncated,
+				Decommissioned: decommissioned, Params: params,
 			}, progress)
 			if err != nil {
 				return nil, err
@@ -886,7 +888,6 @@ func (p *plannerService) handleCoverage(w http.ResponseWriter, r *http.Request) 
 			if res.ComputedAt.IsZero() {
 				res.ComputedAt = now.UTC()
 			}
-			res.NodesTruncated = res.NodesTruncated || truncated
 			res.Truncated = res.Truncated || truncated
 			res.Nodes = plannerNonNil(res.Nodes)
 			res.Edges = plannerNonNil(res.Edges)
@@ -903,7 +904,7 @@ func (p *plannerService) handleCoverage(w http.ResponseWriter, r *http.Request) 
 // snapshotNodes selects a job's repeaters/rooms from one read of the node
 // cache. Only candidates' pubkeys go to LastHeardMap, keeping its store
 // read lock short.
-func (p *plannerService) snapshotNodes(area geoBBox, marginKm float64, now time.Time) ([]plannerNode, bool) {
+func (p *plannerService) snapshotNodes(area geoBBox, marginKm float64, now time.Time) ([]plannerNode, bool, int) {
 	all := p.data.nodes()
 	outer := plannerExpandBBox(area, marginKm)
 	var pubkeys []string
@@ -1228,7 +1229,9 @@ func (p *plannerService) knownSet() *plannerKnown {
 	if k := p.known.Load(); fresh(k) {
 		return k
 	}
-	k = buildPlannerKnown(p.data.nodes(), p.data.filter(), gen, now)
+	f := p.data.filter()
+	f.Registered = p.data.registered()
+	k = buildPlannerKnown(p.data.nodes(), f, gen, now)
 	p.known.Store(k)
 	return k
 }
@@ -1244,7 +1247,10 @@ func buildPlannerKnown(nodes []nodeInfo, f plannerNodeFilter, gen string, now ti
 			continue
 		}
 		k.byLat = append(k.byLat, geoPoint{Lat: n.Lat, Lon: n.Lon})
-		if (n.Role == "repeater" || n.Role == "room") && n.PublicKey != "" {
+		// A decommissioned repeater does not make an area plannable (scan)
+		// and leaves the fingerprint, so cached plans that held it lapse.
+		if (n.Role == "repeater" || n.Role == "room") && n.PublicKey != "" &&
+			!f.Registered[strings.ToLower(n.PublicKey)].Decommissioned {
 			k.infra = append(k.infra, plannerKnownInfra{
 				key: strings.ToLower(n.PublicKey), lat: n.Lat, lon: n.Lon,
 				qlat: plannerMilli(n.Lat), qlon: plannerMilli(n.Lon),

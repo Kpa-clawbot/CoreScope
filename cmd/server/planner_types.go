@@ -303,6 +303,9 @@ type PlannerSummary struct {
 	Isolated      int `json:"isolated"`
 	CutVertices   int `json:"cut_vertices"`
 	StaleExcluded int `json:"stale_excluded"`
+	// DecommissionedExcluded: in-area repeaters/rooms whose registered
+	// status is decommissioned, left out of the plan.
+	DecommissionedExcluded int `json:"decommissioned_excluded"`
 }
 
 // PlannerNodeOut — only fields /api/nodes already exposes, so the planner

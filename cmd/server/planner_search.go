@@ -28,7 +28,9 @@ type planInputs struct {
 	Nodes     []plannerNode
 	Observed  []plannerEdge
 	Truncated bool
-	Params    PlannerPlanParams
+	// Decommissioned: in-area repeaters/rooms left out for that status.
+	Decommissioned int
+	Params         PlannerPlanParams
 }
 
 const (
@@ -605,12 +607,13 @@ func (s *coverageSearch) pick(k, step int, gain planGain, after backboneStats) e
 
 func (s *coverageSearch) summary(st backboneStats) PlannerSummary {
 	return PlannerSummary{
-		Repeaters:        s.repeaters,
-		Components:       st.Components,
-		LargestComponent: st.Largest,
-		Isolated:         st.Isolated,
-		CutVertices:      st.CutVertices,
-		StaleExcluded:    s.staleExcluded,
+		Repeaters:              s.repeaters,
+		Components:             st.Components,
+		LargestComponent:       st.Largest,
+		Isolated:               st.Isolated,
+		CutVertices:            st.CutVertices,
+		StaleExcluded:          s.staleExcluded,
+		DecommissionedExcluded: s.in.Decommissioned,
 	}
 }
 

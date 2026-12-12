@@ -68,9 +68,10 @@ const plannerKmPerDeg = earthRadiusKm * math.Pi / 180
 // max(LastSeen, lastHeard[pk]) vs SilentAfter(role). A nil Visible hides
 // nothing; a nil SilentAfter marks nothing stale. A pubkey listed twice
 // (case-insensitively) is kept once, so pubkeys identify nodes downstream.
-// Output: in-area first, then by pubkey.
+// Output: in-area first, then by pubkey. decommissioned counts the in-area
+// repeaters/rooms left out for that status.
 func selectPlannerNodes(all []nodeInfo, lastHeard map[string]time.Time, area geoBBox, marginKm float64,
-	f plannerNodeFilter, now time.Time) (nodes []plannerNode, truncated bool) {
+	f plannerNodeFilter, now time.Time) (nodes []plannerNode, truncated bool, decommissioned int) {
 	outer := plannerExpandBBox(area, marginKm)
 	type candidate struct {
 		node   plannerNode
@@ -102,6 +103,9 @@ func selectPlannerNodes(all []nodeInfo, lastHeard map[string]time.Time, area geo
 		seen[key] = struct{}{}
 		reg := f.Registered[key]
 		if reg.Decommissioned {
+			if plannerBBoxContains(area, ni.Lat, ni.Lon) {
+				decommissioned++
+			}
 			continue
 		}
 		cands = append(cands, candidate{node: plannerNode{
@@ -145,7 +149,7 @@ func selectPlannerNodes(all []nodeInfo, lastHeard map[string]time.Time, area geo
 		}
 		return strings.Compare(a.PubKey, b.PubKey)
 	})
-	return nodes, truncated
+	return nodes, truncated, decommissioned
 }
 
 func plannerFiniteCoord(lat, lon float64) bool {
