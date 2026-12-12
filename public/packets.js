@@ -4135,8 +4135,8 @@
   }
   // GRP_TXT, its decrypted form CHAN, and GRP_DATA share one envelope
   // (firmware docs/payloads.md): channel hash (1), MAC (2), ciphertext. The
-  // bytes come from the shown packet, the decoder's fields are the fallback
-  // (it drops mac and encryptedData once it decrypts); what was decrypted
+  // decoder's fields come first, the shown bytes are the fallback (the
+  // ingestor drops mac and encryptedData once it decrypts); what was decrypted
   // follows without an offset.
   function channelEnvelopeRows(off, buf, decoded) {
     const fromBuf = (a, b) => buf.slice(a * 2, b * 2).toUpperCase();
@@ -4144,10 +4144,10 @@
     const status = decoded.decryptionStatus === 'no_key' ? 'no key'
       : decoded.decryptionStatus === 'decryption_failed' ? 'decryption failed'
       : decoded.decryptionStatus === 'decrypted' ? 'decrypted' : '';
-    const hashNote = [decoded.channel ? escapeHtml(decoded.channel) : '', status].filter(Boolean).join(', ');
+    const hashNote = [decoded.channel ? escapeHtml(decoded.channel) : '', status, decoded.error ? escapeHtml(decoded.error) : ''].filter(Boolean).join(', ');
     let rows = fieldRow(off, 'Channel Hash', '0x' + escapeHtml(hashHex), hashNote);
-    rows += fieldRow(off + 1, 'MAC (2B)', fromBuf(off + 1, off + 3) || escapeHtml((decoded.mac || '').toUpperCase()), '');
-    rows += fieldRow(off + 3, 'Encrypted Data', truncate(fromBuf(off + 3, buf.length / 2) || (decoded.encryptedData || '').toUpperCase(), 30), '');
+    rows += fieldRow(off + 1, 'MAC (2B)', escapeHtml((decoded.mac || '').toUpperCase()) || fromBuf(off + 1, off + 3), '');
+    rows += fieldRow(off + 3, 'Encrypted Data', truncate((decoded.encryptedData || '').toUpperCase() || fromBuf(off + 3, buf.length / 2), 30), '');
     if (decoded.type === 'CHAN') {
       rows += fieldRow('', 'Sender', escapeHtml(decoded.sender || '—'), 'decrypted');
       if (decoded.sender_timestamp) rows += fieldRow('', 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), 'decrypted');

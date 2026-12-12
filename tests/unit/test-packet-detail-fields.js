@@ -256,6 +256,17 @@ test('channel hash prefers the decoder over misaligned bytes', () => {
     { type: 'CHAN', channel: '#test', channelHashHex: '11', decryptionStatus: 'decrypted', sender: 'A' }, ['33', 'DE'], []);
   assert.strictEqual(row(html, 'Channel Hash').value, '0x11', html);
 });
+test('undecrypted GRP_TXT: MAC and ciphertext from the decode when the bytes are misaligned', () => {
+  const html = ctx._packetsTestAPI.buildFieldTable({ raw_hex: '15' + '00' + '11' + '2233' + 'deadbeef', route_type: 1, payload_type: 5 },
+    { type: 'GRP_TXT', channelHashHex: '11', decryptionStatus: 'no_key', mac: '2233', encryptedData: 'deadbeef' }, ['33', 'DE'], []);
+  assert.strictEqual(row(html, 'MAC (2B)').value, '2233', html);
+  assert.strictEqual(row(html, 'Encrypted Data').value, 'DEADBEEF');
+});
+test('decrypted GRP_DATA with a decoder error: the error is in the note', () => {
+  const html = table({ raw_hex: '19' + '00' + 'ab' + '9779' + '465ce352', route_type: 1, payload_type: 6 },
+    { type: 'GRP_DATA', channel: '#data', channelHashHex: 'AB', decryptionStatus: 'decrypted', error: 'inner too short' });
+  assert.strictEqual(row(html, 'Channel Hash').note, '#data, decrypted, inner too short', html);
+});
 test('MULTIPART with an inner ACK: remaining, checksum and extended bytes', () => {
   // 0x29 = MULTIPART, FLOOD; byte0 0x23 = 2 more parts, inner ACK (3).
   const html = table({ raw_hex: '29' + '00' + '23' + '78563412' + '04' + 'ab', route_type: 1, payload_type: 10 },
