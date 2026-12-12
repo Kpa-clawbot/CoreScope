@@ -8288,7 +8288,7 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 	// Inconsistent nodes
 	var inconsistentNodes []collisionNode
 	for _, cn := range allCNodes {
-		if cn.HashSizeInconsistent && (cn.Role == "repeater" || cn.Role == "room_server") {
+		if cn.HashSizeInconsistent && (cn.Role == "repeater" || cn.Role == "room") {
 			inconsistentNodes = append(inconsistentNodes, cn)
 		}
 	}
@@ -8958,6 +8958,22 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		result = append(result, entry)
 	}
 
+	// An adopter can be missing from the nodes table: the ingestor moves a node
+	// to inactive_nodes after retention.nodeDays, while its adverts stay in the
+	// packet store for the longer packet window. It still advertised a
+	// multi-byte hash, so it is confirmed like any other adopter.
+	for pk, hs := range adopterHashSizes {
+		if _, ok := nodeByPK[pk]; ok {
+			continue
+		}
+		result = append(result, MultiByteCapEntry{
+			PublicKey:   pk,
+			Status:      "confirmed",
+			Evidence:    "advert",
+			MaxHashSize: hs,
+		})
+	}
+
 	// Sort: confirmed first, then suspected, then unknown; within each group by name
 	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
 	sort.Slice(result, func(i, j int) bool {
@@ -8965,7 +8981,12 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		if oi != oj {
 			return oi < oj
 		}
-		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+		ni, nj := strings.ToLower(result[i].Name), strings.ToLower(result[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		// Adopters without a nodes row have no name: keep their order fixed.
+		return result[i].PublicKey < result[j].PublicKey
 	})
 
 	return result
