@@ -400,6 +400,9 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     /function renderHashInconsistencyWarning/,
     'window.__nodesExport.renderHashInconsistencyWarning = renderHashInconsistencyWarning; function renderHashInconsistencyWarning'
   ).replace(
+    /function advertHashSizeBadge/,
+    'window.__nodesExport.advertHashSizeBadge = advertHashSizeBadge; function advertHashSizeBadge'
+  ).replace(
     /function dupNameBadge/,
     'window.__nodesExport.dupNameBadge = dupNameBadge; function dupNameBadge'
   );
@@ -619,6 +622,24 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
       const html = dupNameBadge('Alpha', 'key1', m);
       assert.ok(html.includes('(3)'));
     });
+  }
+
+  // --- advertHashSizeBadge: the path byte follows the transport codes ---
+  if (ex.advertHashSizeBadge) {
+    const badge = ex.advertHashSizeBadge;
+    test('advertHashSizeBadge reads the path byte of a flood advert', () => {
+      assert.ok(badge('11' + '42' + 'aaaabbbb' + '00').includes('>2B<'));
+    });
+    test('advertHashSizeBadge skips the transport codes on a transport route', () => {
+      // Header 0x10 = ADVERT on TRANSPORT_FLOOD; codes c0ff 0000 (byte 1 = 0xC0
+      // would read as 4-byte hashes); path byte 0x81 = one 3-byte hop.
+      assert.ok(badge('10' + 'c0ff0000' + '81' + 'aabbcc' + '00').includes('>3B<'));
+    });
+    test('advertHashSizeBadge is empty without raw_hex', () => {
+      assert.strictEqual(badge(null), '');
+    });
+  } else {
+    test('advertHashSizeBadge is exported', () => { assert.fail('not exported'); });
   }
 
   // --- renderHashInconsistencyWarning tests (fixes #190) ---
