@@ -2398,7 +2398,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	}
 	// measure records one observation: its observer joins observers, and it
 	// becomes the shown reception when its path is the longest so far.
-	measure := func(m *msg, obsID, obsName, pathJSON sql.NullString, snr sql.NullFloat64, iata string) {
+	measure := func(m *msg, obsID, obsName, pathJSON sql.NullString, snr, rssi sql.NullFloat64, iata string) {
 		if len(inRegion) > 0 && !inRegion[strings.ToUpper(strings.TrimSpace(iata))] {
 			return
 		}
@@ -2430,7 +2430,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		if hops > m.BestHops {
 			m.BestHops = hops
 			m.Data["hops"] = hops
-			m.Data["snr"] = nullFloat(snr)
+			m.Data["snr"] = nullFloat(measuredSNR(snr, rssi))
 			m.Data["observer"] = strOrNil(name)
 		}
 	}
@@ -2455,7 +2455,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 			if obsTs.Valid && obsTs.Int64 > existing.LatestEpoch {
 				existing.LatestEpoch = obsTs.Int64
 			}
-			measure(existing, obsID, obsName, pathJSON, snr, obsIATA)
+			measure(existing, obsID, obsName, pathJSON, snr, rssi, obsIATA)
 			continue
 		}
 		var decoded map[string]interface{}
@@ -2501,7 +2501,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		if obsTs.Valid {
 			m.LatestEpoch = obsTs.Int64
 		}
-		measure(m, obsID, obsName, pathJSON, measuredSNR(snr, rssi), obsIATA)
+		measure(m, obsID, obsName, pathJSON, snr, rssi, obsIATA)
 		msgMap[txID] = m
 	}
 
