@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func TestObserverAnalyticsReceptionCharts(t *testing.T) {
 		(3, '02', 'legacy', ?3, 5, '{}')`, mixed.Format(time.RFC3339), sent.Format(time.RFC3339), old.Format(time.RFC3339))
 	mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, snr, path_json, timestamp) VALUES
 		(1, 1, 'tx',  8,    '["ba","bb"]', ?1),
-		(1, 1, 'rx', -6,    '["aa"]', ?1 + 60),
+		(1, 1, 'rx', -6,    '[]', ?1 + 60),
 		(2, 1, 'tx', 14,    '["cc"]', ?2),
 		(2, 2, 'rx', 18,    '["cd"]', ?2),
 		(3, 1, NULL,  0,    '["dd"]', ?3),
@@ -41,8 +42,10 @@ func TestObserverAnalyticsReceptionCharts(t *testing.T) {
 		}
 		return out
 	}
-	if nodes := counts(got.NodesTimeline); !slices.Equal(nodes, []int{3, 2}) {
-		t.Errorf("nodesTimeline counts = %v, want [3 2] (legacy hops, then mixed RX hop and source)", nodes)
+	// Directly heard, certain only: the legacy hops are 1-byte prefixes of
+	// no known node; the mixed advert reached this observer with no hops.
+	if nodes := counts(got.NodesTimeline); !slices.Equal(nodes, []int{0, 1}) {
+		t.Errorf("nodesTimeline counts = %v, want [0 1] (no certain legacy hop, then the zero-hop advert sender)", nodes)
 	}
 	if want := []SnrDistributionEntry{{Range: "-6 to -4", Count: 1}, {Range: "0 to 2", Count: 1}}; !slices.Equal(got.SnrDistribution, want) {
 		t.Errorf("snrDistribution = %v, want %v", got.SnrDistribution, want)
@@ -247,27 +250,45 @@ func TestBuildRecentPacketsSkipsUnparseableTimestamp(t *testing.T) {
 	}
 }
 
-// TestBuildNodesTimelineDistinct asserts that nodes-timeline counts distinct
-// nodes per bucket (path hops + decoded pubKey/srcHash/destHash).
+// TestBuildNodesTimelineDistinct asserts that the nodes timeline counts the
+// nodes the observer heard directly, by certain identity: the last relay of a
+// flood path when its prefix is unique at the path's hash size, and the
+// sender of an advert with no hops. Shared prefixes, earlier hops, direct
+// routes and 1-byte sender hashes do not count.
 func TestBuildNodesTimelineDistinct(t *testing.T) {
-	store := newStoreForAnalyticsTest()
-	pt := 4
-	// tx=1 has decoded_json with a pubKey
-	store.byTxID[1] = &StoreTx{
-		ID:          1,
-		PayloadType: &pt,
-		DecodedJSON: `{"pubKey":"aaaa"}`,
+	advert, txt := payloadTypeAdvert, 2
+	sender := "5c5c" + strings.Repeat("4", 60)
+	txByID := map[int]*StoreTx{
+		1: {ID: 1, PayloadType: &txt, DecodedJSON: `{"srcHash":"5c","destHash":"40"}`},
+		2: {ID: 2, PayloadType: &advert, DecodedJSON: `{"pubKey":"` + sender + `"}`},
+		3: {ID: 3, PayloadType: &advert, DecodedJSON: `{"pubKey":"` + chA + `","signatureValid":false}`},
 	}
 	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
+	obs := func(id, tx int, path string) *StoreObs {
+		o := buildObsForTest(tx, base.Add(time.Duration(id)*time.Minute), nil, path)
+		o.ID = id
+		return o
+	}
 	filtered := []*StoreObs{
-		buildObsForTest(1, base, nil, `["bb","cc"]`),                // bucket A: nodes {aaaa, bb, cc}
-		buildObsForTest(1, base.Add(10*time.Minute), nil, `["bb"]`), // same bucket: dedup
+		obs(1, 1, `["40"]`),      // chC: unique first byte
+		obs(2, 1, `["67"]`),      // chA or chB: shared, not counted
+		obs(3, 1, `["67f4"]`),    // chB: unique at 2 bytes
+		obs(4, 1, `["40","67"]`), // last hop shared; 40 is not the direct one
+		obs(5, 2, `[]`),          // advert with no hops: its sender
+		obs(6, 1, `[]`),          // zero-hop text: sender is a 1-byte hash only
+		obs(7, 1, `["40"]`),      // direct route (no relay width): not counted
+		obs(8, 3, `[]`),          // advert with a failed signature
+		obs(9, 1, `["40"]`),      // chC again: distinct per bucket
 	}
-	got := buildNodesTimeline(filtered, 1, store.byTxID)
-	if len(got) != 1 {
-		t.Fatalf("nodes timeline entries = %d, want 1 (got %+v)", len(got), got)
+	relayHex := map[int]uint8{1: 2, 2: 2, 3: 4, 4: 2, 9: 2}
+	got := buildNodesTimeline(filtered, 1, txByID, relayHex, chPM())
+	if len(got) != 1 || got[0].Count != 3 {
+		t.Fatalf("nodes timeline = %+v, want one bucket with 3 (chC, chB, advert sender)", got)
 	}
-	if got[0].Count != 3 {
-		t.Errorf("nodes timeline count = %d, want 3 (distinct: aaaa, bb, cc)", got[0].Count)
+	if n := directlyHeardNode(filtered[2], 4, txByID[1], chPM()); n != chB {
+		t.Errorf("2-byte hop 67f4 = %q, want chB", n)
+	}
+	if n := directlyHeardNode(filtered[4], 0, txByID[2], chPM()); n != sender {
+		t.Errorf("zero-hop advert = %q, want its sender", n)
 	}
 }

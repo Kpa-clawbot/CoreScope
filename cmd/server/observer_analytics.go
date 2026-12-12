@@ -26,10 +26,10 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -109,9 +109,53 @@ func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[string]
 	return out
 }
 
-// buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate.
-// Nodes = path-json hops ∪ decoded_json pubKey/srcHash/destHash.
-func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx) []TimeBucket {
+// directlyHeardNode returns the node whose transmission the observer received,
+// when its identity is certain, else "". In a flood path every relay appends
+// its own hash (Mesh::routeRecvPacket), so the last hop is the node the
+// observer heard; it counts only when its prefix at the path's hash size
+// belongs to that one node (uniqueHopPrefix, the #2260 rule). relayHex is
+// that size, 0 when the path is no relay evidence (direct route, TRACE,
+// mismatched frame). An advert with no hops was heard from its sender, whose
+// full key it carries; other zero-hop packets name their sender by a 1-byte
+// hash only and do not count.
+func directlyHeardNode(obs *StoreObs, relayHex uint8, tx *StoreTx, pm *prefixMap) string {
+	if tx == nil || tx.noEvidence() {
+		return ""
+	}
+	last := ""
+	for pos := 0; ; {
+		hop, next, ok := nextPathHop(obs.PathJSON, pos)
+		if !ok {
+			break
+		}
+		last, pos = hop, next
+	}
+	if last == "" {
+		if tx.PayloadType == nil || *tx.PayloadType != payloadTypeAdvert {
+			return ""
+		}
+		pk, _ := tx.ParsedDecoded()["pubKey"].(string)
+		return strings.ToLower(pk)
+	}
+	if relayHex == 0 || pm == nil {
+		return ""
+	}
+	c := pm.relayCandidates(last)
+	if len(c) != 1 {
+		return ""
+	}
+	pk := strings.ToLower(c[0].PublicKey)
+	if !uniqueHopPrefix(pk, int(relayHex), pm) {
+		return ""
+	}
+	return pk
+}
+
+// buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate:
+// the nodes this observer heard directly, by certain identity
+// (directlyHeardNode). relayHex holds each observation's relay hop width by
+// observation ID, read under the store lock.
+func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx, relayHex map[int]uint8, pm *prefixMap) []TimeBucket {
 	bucketDur := observerAnalyticsBucketDur(days)
 	nodeBucketSets := map[int64]map[string]struct{}{}
 	for _, obs := range filtered {
@@ -126,22 +170,8 @@ func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx)
 		if nodeBucketSets[bucketStart] == nil {
 			nodeBucketSets[bucketStart] = map[string]struct{}{}
 		}
-		// Legacy handler read decoded_json via enrichObs (which pulls it off
-		// tx.DecodedJSON). Read tx directly for parity + savings.
-		if tx := txByID[obs.TransmissionID]; tx != nil && tx.DecodedJSON != "" {
-			var decoded map[string]interface{}
-			if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) == nil {
-				for _, k := range []string{"pubKey", "srcHash", "destHash"} {
-					if v, ok := decoded[k].(string); ok && v != "" {
-						nodeBucketSets[bucketStart][v] = struct{}{}
-					}
-				}
-			}
-		}
-		for _, hop := range parsePathJSON(obs.PathJSON) {
-			if hop != "" {
-				nodeBucketSets[bucketStart][hop] = struct{}{}
-			}
+		if pk := directlyHeardNode(obs, relayHex[obs.ID], txByID[obs.TransmissionID], pm); pk != "" {
+			nodeBucketSets[bucketStart][pk] = struct{}{}
 		}
 	}
 	nodeCounts := make(map[int64]int, len(nodeBucketSets))

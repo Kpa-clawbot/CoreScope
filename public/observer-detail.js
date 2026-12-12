@@ -386,7 +386,8 @@ window.ObserverDetailNaiveBanner = {
           <div style="max-width:280px;aspect-ratio:1;margin:0 auto"><canvas id="obsTypeChart" role="img" aria-label="Packet types chart"></canvas></div>
         </div>
         <div class="chart-card" style="padding:12px">
-          <h3 style="margin:0 0 8px;font-size:0.95em">Unique Nodes Heard</h3>
+          <h3 style="margin:0 0 4px;font-size:0.95em">Unique Nodes Heard</h3>
+          <div class="text-muted" style="font-size:12px;margin-bottom:8px">Heard directly: the last relay, or an advert's sender with no hops. Only nodes whose prefix is unique.</div>
           <canvas id="obsNodesChart" role="img" aria-label="Unique nodes heard chart"></canvas>
         </div>
         <div class="chart-card" style="padding:12px">

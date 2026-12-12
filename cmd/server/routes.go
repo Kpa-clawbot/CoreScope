@@ -3026,6 +3026,11 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	var obsSnapshot []*StoreObs
 	var txByID map[int]*StoreTx
+	relayHex := map[int]uint8{}
+	var pm *prefixMap
+	if s.store.db != nil { // the node list comes from the database
+		_, pm = s.store.getCachedNodesAndPM()
+	}
 	func() {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
@@ -3046,6 +3051,9 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 			if _, ok := txByID[obs.TransmissionID]; !ok {
 				txByID[obs.TransmissionID] = txAnalyticsFields(s.store.byTxID[obs.TransmissionID])
 			}
+			if obs.relayHopHexLen != 0 { // written under the write lock
+				relayHex[obs.ID] = obs.relayHopHexLen
+			}
 		}
 	}()
 	filtered := make([]*StoreObs, 0, len(obsSnapshot))
@@ -3063,7 +3071,7 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
-		NodesTimeline:   buildNodesTimeline(filtered, days, txByID),
+		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, relayHex, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
 		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
 	})
