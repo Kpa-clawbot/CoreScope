@@ -81,7 +81,17 @@ const mockDocument = {
       mockDocument._listeners[ev] = mockDocument._listeners[ev].filter(f => f !== fn);
     }
   },
-  querySelectorAll() { return []; }
+  querySelectorAll() { return []; },
+  // Top nav stub: null = no nav on the page. Tests that need one set
+  // mockDocument._nav to { bottom, height } and reset it after.
+  _nav: null,
+  querySelector(sel) {
+    if (sel === '.top-nav' && mockDocument._nav) {
+      const n = mockDocument._nav;
+      return { getBoundingClientRect() { return { top: n.bottom - n.height, bottom: n.bottom, height: n.height }; } };
+    }
+    return null;
+  }
 };
 const mockLocalStorage = {
   _data: {},
@@ -453,6 +463,100 @@ test('disable mid-drag resets state', () => {
   assert.strictEqual(dm.state, 'IDLE');
   assert.ok(!panel.classList.contains('is-dragging'));
   assert.strictEqual(dm.enabled, false);
+});
+
+// ── #2582: panels must never be parked under the top nav ──────────────────────
+// The nav (z 1100) paints over every panel; a panel whose top edge sits
+// above the nav's bottom hides its .panel-header, which is the only drag
+// handle, so the user can never move it back.
+
+function dragTo(dm, panel, left, top) {
+  panel._header._fire('pointerdown', {
+    button: 0, clientX: 500, clientY: 500,
+    preventDefault() {},
+    target: { closest() { return null; } }
+  });
+  panel._header._fire('pointermove', { clientX: 510, clientY: 510 });
+  panel.style.left = left + 'px';
+  panel.style.top = top + 'px';
+  panel._header._fire('pointerup', { pointerId: 1 });
+}
+
+test('drop near the top edge stops at the nav bottom, not under it', () => {
+  mockDocument._nav = { bottom: 52, height: 52 };
+  try {
+    ctx.window.innerWidth = 1920;
+    ctx.window.innerHeight = 1080;
+    const dm = new DragManager();
+    const panel = makePanel('nav1');
+    dm.register(panel);
+    dragTo(dm, panel, 400, 10);
+    assert.strictEqual(panel.style.top, '52px');
+  } finally { mockDocument._nav = null; }
+});
+
+test('drop with a hidden nav (fullscreen) still snaps to the top margin', () => {
+  mockDocument._nav = { bottom: 0, height: 0 };
+  try {
+    ctx.window.innerWidth = 1920;
+    ctx.window.innerHeight = 1080;
+    const dm = new DragManager();
+    const panel = makePanel('nav2');
+    dm.register(panel);
+    dragTo(dm, panel, 400, 10);
+    assert.strictEqual(panel.style.top, '12px');
+  } finally { mockDocument._nav = null; }
+});
+
+test('drop on a short viewport: bottom snap cannot push the header under the nav', () => {
+  mockDocument._nav = { bottom: 52, height: 52 };
+  try {
+    ctx.window.innerWidth = 1400;
+    ctx.window.innerHeight = 220; // panel is 200 tall; bottom snap wants y = 8
+    const dm = new DragManager();
+    const panel = makePanel('nav3');
+    dm.register(panel);
+    dragTo(dm, panel, 400, 100);
+    assert.strictEqual(panel.style.top, '52px');
+  } finally { mockDocument._nav = null; }
+});
+
+test('restorePositions keeps a saved position below the nav on a shorter viewport', () => {
+  mockDocument._nav = { bottom: 52, height: 52 };
+  try {
+    ctx.window.innerWidth = 1400;
+    ctx.window.innerHeight = 600;
+    const dm = new DragManager();
+    const panel = makePanel('nav4');
+    dm.register(panel);
+    // Saved at y = 60px on a 1200px-tall window -> 30px on a 600px one.
+    mockLocalStorage.setItem('panel-drag-nav4', JSON.stringify({ xPct: 0.5, yPct: 0.05 }));
+    dm.restorePositions();
+    assert.strictEqual(panel.style.top, '52px');
+  } finally { mockDocument._nav = null; }
+});
+
+test('handleResize moves a panel out from under the nav', () => {
+  mockDocument._nav = { bottom: 52, height: 52 };
+  const origQSA = mockDocument.querySelectorAll;
+  try {
+    ctx.window.innerWidth = 1400;
+    ctx.window.innerHeight = 600;
+    const dm = new DragManager();
+    const panel = makePanel('nav5');
+    dm.register(panel);
+    panel.dataset.dragged = 'true';
+    panel.style.left = '400px';
+    panel.style.top = '20px';
+    mockDocument.querySelectorAll = function (sel) {
+      return sel === '.live-overlay[data-dragged="true"]' ? [panel] : [];
+    };
+    dm.handleResize();
+    assert.strictEqual(panel.style.top, '52px');
+  } finally {
+    mockDocument._nav = null;
+    mockDocument.querySelectorAll = origQSA;
+  }
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
