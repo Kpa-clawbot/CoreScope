@@ -354,6 +354,50 @@ test('a decrypt cache that already carries scope_name is still served by the del
   assert.deepStrictEqual(Array.from(state.messages, (m) => m.text), ['cached 0', 'cached 1', 'cached 2']);
 });
 
+test('a current decrypt cache takes each message\'s newest reception without decrypting again', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  // Bob's message was heard again after the cache was written.
+  fx.packets[1].latest_seen = '2026-09-04T08:00:00.000Z';
+  const { ctx } = makeChannelsSandbox(packetsApi(fx.packets));
+  ctx.ChannelDecrypt.setCache('#secret', fx.packets.map((p, i) => ({
+    sender: 'Old', text: 'cached ' + i, timestamp: p.first_seen, packetHash: p.hash, packetId: p.id,
+    hops: 0, snr: null, observers: [], scope_name: null, path_hash_size: 0, first_seen: p.first_seen, repeats: 1,
+  })), fx.lastTs, fx.packets.length);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+    userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
+  });
+  const msgs = ctx.window._channelsGetStateForTest().messages;
+  assert.deepStrictEqual(Array.from(msgs, (m) => m.text + ' ' + m.timestamp),
+    ['cached 0 2026-09-01T10:00:00Z', 'cached 2 2026-09-01T10:02:00Z', 'cached 1 2026-09-04T08:00:00.000Z']);
+  const stored = ctx.ChannelDecrypt.getCache('#secret');
+  assert.deepStrictEqual(Array.from(stored.messages, (m) => m.text), ['cached 0', 'cached 2', 'cached 1']);
+  // The delta fetch still starts after the newest first heard, not after Bob's re-hearing.
+  assert.strictEqual(stored.lastTimestamp, fx.lastTs);
+});
+
+test('the delta fetch after a re-heard message still starts after the newest first heard', async () => {
+  const fx = encryptedChannelPackets('#secret');
+  const cachedRows = fx.packets.slice();
+  // Since the cache: e0 left the fetch window, e1 was heard again, e3 is new.
+  const e3 = { id: 13, hash: 'e3', first_seen: '2026-09-01T10:03:00Z', scope_name: null,
+    decoded_json: encryptedGrpTxt('#secret', 'Dan', 'secret new').decodedJson };
+  const now = [Object.assign({}, fx.packets[1], { latest_seen: '2026-09-04T08:00:00.000Z' }), fx.packets[2], e3];
+  const { ctx } = makeChannelsSandbox(packetsApi(now));
+  ctx.ChannelDecrypt.setCache('#secret', cachedRows.map((p, i) => ({
+    sender: 'Old', text: 'cached ' + i, timestamp: p.first_seen, packetHash: p.hash, packetId: p.id,
+    hops: 0, snr: null, observers: [], scope_name: null, path_hash_size: 0, first_seen: p.first_seen, repeats: 1,
+  })), fx.lastTs, cachedRows.length);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('user:#secret', {
+    userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
+  });
+  const msgs = ctx.window._channelsGetStateForTest().messages;
+  assert.deepStrictEqual(Array.from(msgs, (m) => m.text),
+    ['cached 0', 'cached 2', 'secret new', 'cached 1']);
+  assert.strictEqual(ctx.ChannelDecrypt.getCache('#secret').lastTimestamp, '2026-09-01T10:03:00Z');
+});
+
 console.log('\n=== channel message hash size ===');
 
 // Matches the hash-size span and captures its label ("1-byte", "2-bytes", ...).
@@ -491,6 +535,8 @@ test('message time: latest reception, first heard in the tooltip', () => {
   assert.strictEqual(html({ timestamp: '2026-09-01T10:00:00Z', first_seen: '2026-09-01T10:00:00Z' }, 'L'), 'L');
   assert.strictEqual(html({ timestamp: '2026-09-01T10:00:00Z' }, 'L'), 'L');
   assert.strictEqual(html({ timestamp: '2026-09-01T12:00:00Z', first_seen: 'nope' }, 'L'), 'L');
+  // The server sends one instant as ...44Z (first_seen) and ...44.000Z (observed_at).
+  assert.strictEqual(html({ timestamp: '2026-09-01T10:00:44.000Z', first_seen: '2026-09-01T10:00:44Z' }, 'L'), 'L');
   const t = html({ timestamp: '2026-09-01T12:00:00Z', first_seen: '2026-09-01T10:00:00Z' }, 'L');
   assert.ok(/^<span title="Last heard; first heard [^"]+">L<\/span>$/.test(t), t);
 });
@@ -519,23 +565,57 @@ test('WebSocket message takes its time from the reception, and a later reception
   msgs = ctx.window._channelsGetStateForTest().messages;
   assert.deepStrictEqual(Array.from(msgs, (m) => m.sender + ' ' + m.timestamp),
     ['Bo 2026-09-01T10:01:00Z', 'Al 2026-09-01T10:05:00Z']);
+  // An older reception arriving late does not move the time back.
+  ctx.window._channelsProcessWSBatchForTest([pkt('a1', 'Al: one', '2026-09-01T10:02:00Z')], null);
+  msgs = ctx.window._channelsGetStateForTest().messages;
+  assert.deepStrictEqual(Array.from(msgs, (m) => m.sender + ' ' + m.timestamp),
+    ['Bo 2026-09-01T10:01:00Z', 'Al 2026-09-01T10:05:00Z']);
+  // A newer reception that is still older than the last message lands in its
+  // place, not at the end.
+  ctx.window._channelsProcessWSBatchForTest([pkt('c3', 'Cy: three', '2026-09-01T10:06:00Z')], null);
+  ctx.window._channelsProcessWSBatchForTest([pkt('b2', 'Bo: two', '2026-09-01T10:05:30.000Z')], null);
+  msgs = ctx.window._channelsGetStateForTest().messages;
+  assert.deepStrictEqual(Array.from(msgs, (m) => m.sender),
+    ['Al', 'Bo', 'Cy']);
+});
+
+test('REST message heard again later renders the first heard tooltip on its time', async () => {
+  const { ctx, dom } = makeChannelsSandbox(listApi((path) => {
+    if (path.indexOf('/channels/general/messages') === 0) {
+      return Promise.resolve({ messages: [
+        { sender: 'Al', text: 'once', timestamp: '2026-09-01T10:00:00Z', first_seen: '2026-09-01T10:00:00Z', packetHash: 'h1' },
+        { sender: 'Bo', text: 'again', timestamp: '2026-09-01T12:00:00Z', first_seen: '2026-09-01T10:01:00Z', packetHash: 'h2' },
+      ] });
+    }
+    return Promise.resolve({});
+  }));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await ctx.window._channelsSelectChannelForTest('general');
+  const chunks = messageChunks(dom.chMessages.innerHTML);
+  assert.strictEqual(chunks.length, 2);
+  assert.ok(!/first heard/.test(chunks[0]), chunks[0]);
+  assert.ok(/<span title="Last heard; first heard [^"]+">/.test(chunks[1]), chunks[1]);
 });
 
 test('client-side decrypted message takes its time from the /api/packets row latest', async () => {
   const fx = encryptedChannelPackets('#secret');
-  fx.packets.forEach((p, i) => { p.latest = `2026-09-03T10:0${i}:00Z`; });
+  fx.packets.forEach((p, i) => { p.latest_seen = `2026-09-03T10:0${i}:00.000Z`; });
+  // A plaintext CHAN row (already decrypted by the server) takes the same time.
+  const plain = { id: 20, hash: 'p0', first_seen: '2026-09-01T10:03:00Z', latest_seen: '2026-09-03T10:09:00.000Z',
+    decoded_json: JSON.stringify({ type: 'CHAN', channel: '#secret', sender: 'Dan', text: 'Dan: plain' }) };
+  fx.packets.push(plain);
   const { ctx } = makeChannelsSandbox(packetsApi(fx.packets));
   for (let i = 0; i < 10; i++) await Promise.resolve();
   await ctx.window._channelsSelectChannelForTest('user:#secret', {
     userKey: fx.keyHex, channelHashByte: fx.channelHash, channelName: '#secret',
   });
   const msgs = ctx.window._channelsGetStateForTest().messages;
-  assert.deepStrictEqual(Array.from(msgs, (m) => m.timestamp + ' ' + m.first_seen), fx.packets.map((p) => p.latest + ' ' + p.first_seen));
+  assert.deepStrictEqual(Array.from(msgs, (m) => m.timestamp + ' ' + m.first_seen), fx.packets.map((p) => p.latest_seen + ' ' + p.first_seen));
 });
 
 test('a decrypt cache written before messages carried first_seen is decrypted again', async () => {
   const fx = encryptedChannelPackets('#secret');
-  fx.packets.forEach((p) => { p.latest = '2026-09-05T00:00:00Z'; });
+  fx.packets.forEach((p) => { p.latest_seen = '2026-09-05T00:00:00Z'; });
   const { ctx } = makeChannelsSandbox(packetsApi(fx.packets));
   ctx.ChannelDecrypt.setCache('#secret', fx.packets.map((p, i) => ({
     sender: 'Old', text: 'cached ' + i, timestamp: p.first_seen, packetHash: p.hash, packetId: p.id,

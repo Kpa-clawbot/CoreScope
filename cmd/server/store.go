@@ -4202,7 +4202,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 		"hash":              strOrNil(tx.Hash),
 		"first_seen":        strOrNil(tx.FirstSeen),
 		"timestamp":         strOrNil(tx.FirstSeen),
-		"latest":            strOrNil(tx.LatestSeen), // newest observation
+		"latest_seen":       strOrNil(tx.LatestSeen), // newest observation; not "latest", which packets.js sorts grouped rows by
 		"route_type":        intPtrOrNil(tx.RouteType),
 		"payload_type":      intPtrOrNil(tx.PayloadType),
 		"decoded_json":      strOrNil(tx.DecodedJSON),
