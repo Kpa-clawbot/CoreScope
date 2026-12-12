@@ -120,6 +120,12 @@
   color: var(--text-muted);
   margin-top: 4px;
 }
+.home-stats-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: .85rem;
+  line-height: 1.5;
+}
 
 /* Health Card */
 .home-health {
