@@ -2733,7 +2733,9 @@ not being the same as "declared nothing"), which apply here identically.
       "declaredAt":       string (ISO),// age of the DECLARED answer, not bounded by window
       "truncated":        boolean,     // declared list may have had entries silently dropped
 
-      "notObserved":            [string],            // declared regions with zero matched-forwarding observed this window
+      "notObserved":            [string],            // declared regions not seen forwarded although the window holds evidence; see note below
+      "noEvidence":             [string],            // declared regions this window can say nothing about; see note below
+      "attributedPackets":      number,              // packets credited to this repeater this window (named + unscoped + unmatched)
       "undeclaredObserved":     [
         { "scope": string, "packets": number, "firstSeen": string (ISO), "lastSeen": string (ISO) }
       ],
@@ -2765,6 +2767,16 @@ or, for an unknown `mode`:
   repeater that was never successfully asked is absent, not shown as a row that declares
   nothing — those are different facts (see `GET /api/nodes/:pubkey/scopes`'s "never asked"
   note).
+- A declared region the repeater was not seen forwarding by name (and that verification
+  did not establish) lands in exactly one of two lists:
+  - `notObserved`: the window holds evidence about the region (some repeater was seen
+    carrying it, by name or by verification, as heard by the selected observers) **and**
+    about this repeater (`attributedPackets > 0`). That is a finding.
+  - `noEvidence`: one of the two is missing, so the absence says nothing. Either nobody
+    was seen carrying the region in the window, or this repeater was credited with no
+    packet at all (quiet, or only on 1-byte path hashes, which are never attributed).
+  A row with `attributedPackets: 0` has no evidence either way; a client must not show
+  it as agreeing or as missing anything.
 - `window` bounds `notObserved` / `undeclaredObserved` / `observedUnscopedPackets` only —
   `declaredAt` is always the latest declared reading regardless of age, exactly like
   `declared.observedAt` on the per-node endpoint. **A "declared but not observed" result
@@ -2906,7 +2918,8 @@ separately where it exists. Cached per window with the same TTLs as the declared
       "declaredWildcard": boolean,
       "configState":      string | undefined, // as in the declared view; only when asked
       "declaredAt":       string | undefined, // only when asked
-      "notObserved":      [string] | null,    // declared regions not seen carried; null when not asked
+      "notObserved":      [string] | null,    // declared regions not seen carried although somebody carried them; null when not asked
+      "noEvidence":       [string] | null,    // declared regions nobody was seen carrying this window; null when not asked
       "carriesScope":     boolean | undefined // only with scope
     }
   ]

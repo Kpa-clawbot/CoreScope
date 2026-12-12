@@ -77,6 +77,11 @@
    should not shout in colour. */
 .sa-chip-unobserved { background: var(--section-bg, var(--card-bg)); color: var(--text-muted); border: 1px solid var(--border); }
 
+/* No evidence either way: nobody carried the region in this window, or the
+   repeater was credited with no packet. Neither observed nor a finding, so no
+   fill and a dotted border, set apart from the solid-bordered unobserved chip. */
+.sa-chip-noevidence { background: transparent; color: var(--text-muted); border: 1px dotted var(--border); }
+
 /* Provenance note under the intro. Same muted treatment as .sa-intro; it is
    context, not a finding, and must not compete with the table. */
 .sa-sources { color: var(--text-muted); font-size: 12px; margin: 0 0 10px; line-height: 1.5; }

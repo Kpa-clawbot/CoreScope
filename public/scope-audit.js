@@ -63,8 +63,14 @@
     if (rgn) q += '&scope=' + encodeURIComponent(rgn);
     return q;
   }
-  function buildHash(w, m, rgn) {
-    return '#/scope-audit?window=' + encodeURIComponent(w) + modeQuery(m, rgn);
+  // q (the free-text search) and obsRegion (the observer region filter, which
+  // RegionFilter reads back from ?region= on load) are kept in the hash too,
+  // so a filtered table can be shared as well.
+  function buildHash(w, m, rgn, q, obsRegion) {
+    q = String(q || '').trim();
+    return '#/scope-audit?window=' + encodeURIComponent(w) + modeQuery(m, rgn) +
+      (q ? '&q=' + encodeURIComponent(q) : '') +
+      (obsRegion ? '&region=' + encodeURIComponent(obsRegion) : '');
   }
   // obsRegion is the shared region filter's selection ("SFO,SJC"): count only
   // forwarding heard by observers there, as region= means on every page.
@@ -88,7 +94,8 @@
       : (w === '24h' ? 'a moderate signal — worth checking, but a quiet region can still look this way for a day'
         : 'weak evidence — an hour with no traffic proves very little; treat this as a hint to re-check on 24h or 7d');
     return '<div class="sa-window-note">Rows below are ranked by declared regions with <strong>zero observed forwarding in the last ' +
-      escapeHtml(w) + '</strong>. At this window, that absence is ' + strength + '.</div>';
+      escapeHtml(w) + '</strong>. At this window, that absence is ' + strength + '. ' +
+      'A region nobody was seen carrying in this window, and every region of a repeater credited with no packet at all, is shown as <em>no evidence</em>: neither observed nor missing.</div>';
   }
 
   function pageHtml() {
@@ -112,7 +119,7 @@
       '</div>' +
       '<div class="sa-intro" id="saIntro">' + introHtml(mode) + '</div>' +
       sourcesLineHtml() +
-      '<div class="sa-search-bar"><input type="text" class="nodes-search sa-search" id="saSearch" placeholder="Search by repeater, pubkey, or region…" aria-label="Search scope audit rows"></div>' +
+      '<div class="sa-search-bar"><input type="text" class="nodes-search sa-search" id="saSearch" placeholder="Search by repeater, pubkey, or region…" aria-label="Search scope audit rows" value="' + escapeHtml(searchQuery) + '"></div>' +
       '<div id="saBody"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading scope audit…</div></div>' +
       '</div>';
   }
@@ -157,10 +164,22 @@
   function mergedScopeChips(row) {
     var missing = Object.create(null);
     row.notObserved.forEach(function (n) { missing[n] = true; });
+    // noEvidence: the window says nothing about this region on this row
+    // (nobody carried it, or the repeater was credited with no packet). Not
+    // observed, and not a finding either. Absent on an older server.
+    var unknown = Object.create(null);
+    (row.noEvidence || []).forEach(function (n) { unknown[n] = true; });
     var evidence = row.regionEvidence || {};
     var chips = row.declaredRegions.map(function (n) {
-      var observed = !missing[n];
       var hits = evidence[n] || 0;
+      if (unknown[n] && !missing[n]) {
+        var why = hits === 1
+          ? n + ': declared, and exactly one forwarded packet derives to it. That is one match in 65536 by chance alone, so it is not treated as evidence. '
+          : n + ': declared. ';
+        return '<span class="sa-chip sa-chip-noevidence" title="' + escapeHtml(why +
+          'No evidence either way in this window: nobody was seen carrying this region, or this repeater was credited with no packet at all.') + '">' + escapeHtml(n) + '</span>';
+      }
+      var observed = !missing[n];
       // A green chip with evidence was established by verifying the repeater's
       // own declaration against its own unnameable traffic, not by matching a
       // configured region key. Same colour — it is observed either way — with a
@@ -327,13 +346,22 @@
     return row.notObserved.length * 100 + (row.wildcardContradiction ? 10 : 0) + row.undeclaredObserved.length;
   }
 
-  function rowHtml(row) {
+  // statusHtml is the Status column. A verdict needs evidence: a row credited
+  // with no packet in the window (attributedPackets 0) neither agrees nor
+  // misses anything, so it gets a neutral badge instead of "agrees".
+  function statusHtml(row) {
     var issues = [];
     if (row.notObserved.length) issues.push('<span class="ns-decl ns-decl-quiet" title="Declared flood-allowed but not observed forwarding it this window.">' + row.notObserved.length + ' not observed</span>');
     if (row.wildcardContradiction) issues.push('<span class="ns-decl ns-decl-warn" title="Observed forwarding plain (unscoped) floods, but the declared list omits the &#39;*&#39; wildcard that would allow that.">wildcard contradiction</span>');
     if (row.undeclaredObserved.length) issues.push('<span class="ns-decl ns-decl-unknown" title="Observed forwarding scopes absent from the declared list.">' + row.undeclaredObserved.length + ' undeclared</span>');
-    var issuesHtml = issues.length ? issues.join(' ') : '<span class="ns-decl ns-decl-yes" title="Every declared region was observed forwarding, and nothing undeclared was observed.">agrees</span>';
+    if (issues.length) return issues.join(' ');
+    if (row.attributedPackets === 0) {
+      return '<span class="ns-decl ns-decl-unknown" title="No packet in this window could be credited to this repeater, so nothing can be said about its declared regions either way.">no evidence</span>';
+    }
+    return '<span class="ns-decl ns-decl-yes" title="Every declared region with evidence in this window was observed forwarding, and nothing undeclared was observed.">agrees</span>';
+  }
 
+  function rowHtml(row) {
     // declaredAtMs is the underlying declaredAt timestamp in epoch ms, fed to
     // the Declared age <td> as data-value (mirroring observers.js's
     // _lastSeenMs) so TableSort's numeric comparator sorts on the real
@@ -344,7 +372,7 @@
 
     return '<tr data-pubkey="' + escapeHtml(row.publicKey) + '">' +
       '<td class="sa-name" data-value="' + escapeHtml(nameSortValue) + '">' + nameHtml(row) + (row.role != null && row.role !== '' ? '<span class="text-muted sa-role"> ' + escapeHtml(row.role) + '</span>' : '') + '</td>' +
-      '<td data-value="' + statusScore(row) + '">' + issuesHtml + '</td>' +
+      '<td data-value="' + statusScore(row) + '">' + statusHtml(row) + '</td>' +
       '<td data-value="' + escapeHtml(CONFIG_STATES[row.configState].label) + '">' + configStateHtml(row) + '</td>' +
       '<td data-value="' + row.notObserved.length + '">' + mergedScopeChips(row) + (row.declaredWildcard ? ' <span class="sa-chip sa-chip-wildcard" title="Declares the \'*\' wildcard — allows plain unscoped floods.">*</span>' : '') + ambiguousCaveat(row) + unmatchedCaveat(row) + '</td>' +
       '<td data-value="' + (isNaN(declaredAtMs) ? '' : declaredAtMs) + '">' + ageHtml(row) + (row.truncated ? ' <span class="ns-truncated" title="Declared list was truncated by the repeater — a missing region here is not necessarily a real absence.">truncated</span>' : '') + '</td>' +
@@ -377,8 +405,9 @@
     if (!row.asked) {
       return '<span class="sa-not-asked" title="No declared-regions answer has been collected from this repeater, so its configuration is unknown.">not asked</span>';
     }
-    var chips = mergedScopeChips({ declaredRegions: row.declaredRegions || [], notObserved: row.notObserved || [], regionEvidence: {} });
-    return chips + (row.declaredWildcard ? ' <span class="sa-chip sa-chip-wildcard" title="Declares the \'*\' wildcard — allows plain unscoped floods.">*</span>' : '');
+    var chips = mergedScopeChips({ declaredRegions: row.declaredRegions || [], notObserved: row.notObserved || [], noEvidence: row.noEvidence || [], regionEvidence: {} });
+    return chips + (row.declaredWildcard ? ' <span class="sa-chip sa-chip-wildcard" title="Declares the \'*\' wildcard — allows plain unscoped floods.">*</span>' : '') +
+      (row.declaredAt ? ' <span class="text-muted">' + ageHtml(row) + '</span>' : '');
   }
 
   function carriesHtml(row, rgn) {
@@ -443,7 +472,8 @@
     searchIndex = buildTransportSearchIndex(rows);
     el.innerHTML = transportSummaryHtml(d) +
       '<div class="sa-window-note"><strong>Transported</strong> means seen carrying traffic for that region in the last ' + escapeHtml(d.window) +
-      ', not how the repeater is configured. A repeater whose region sees no traffic in this window looks the same as one that does not carry it, so use a long window for rollout decisions.</div>' +
+      ', not how the repeater is configured. A repeater whose region sees no traffic in this window looks the same as one that does not carry it, so use a long window for rollout decisions. ' +
+      'Repeaters that only appear as 1-byte path hashes are never listed: a 1-byte hash matches too many repeaters to credit any one of them.</div>' +
       '<div class="sa-table-wrap"><table class="ns-table sa-table" id="saTable"><thead><tr>' +
       '<th data-sort-key="name">Repeater</th>' +
       (d.scope ? '<th data-sort-key="carries" data-type="numeric">Carries ' + escapeHtml(d.scope) + '</th>' : '') +
@@ -536,7 +566,7 @@
       '<th data-sort-key="name">Repeater</th>' +
       '<th data-sort-key="status" data-type="numeric">Status</th>' +
       '<th data-sort-key="config">Config</th>' +
-      '<th data-sort-key="notObserved" data-type="numeric" title="Declared regions, coloured by whether forwarding was observed in this window. Green = observed, red = declared but not observed.">Scopes</th>' +
+      '<th data-sort-key="notObserved" data-type="numeric" title="Declared regions, coloured by whether forwarding was observed in this window. Green = observed, grey = declared but not observed, dotted = no evidence either way.">Scopes</th>' +
       '<th data-sort-key="declaredAt" data-type="numeric">Declared age</th>' +
       '</tr></thead><tbody>' +
       d.repeaters.map(rowHtml).join('') +
@@ -596,7 +626,8 @@
   }
 
   function syncHash() {
-    try { history.replaceState(null, '', buildHash(win, mode, region)); } catch (e) {}
+    var obsRegion = (typeof RegionFilter !== 'undefined') ? RegionFilter.getRegionParam() : '';
+    try { history.replaceState(null, '', buildHash(win, mode, region, searchQuery, obsRegion)); } catch (e) {}
   }
 
   function init(container) {
@@ -612,6 +643,7 @@
         mode = 'transport';
         region = normRegion(p.get('scope'));
       }
+      searchQuery = p?.get('q') || '';
     } catch (e) {}
     container.innerHTML = pageHtml();
     var bar = document.getElementById('saWindow');
@@ -637,6 +669,7 @@
     if (search) search.addEventListener('input', debounce(function (e) {
       searchQuery = e.target.value;
       applyFilter();
+      syncHash();
     }, 250));
     var rf = document.getElementById('saObsRegionFilter');
     if (rf && typeof RegionFilter !== 'undefined') {
@@ -662,7 +695,7 @@
     // builder (#1356/#1933).
     window.__meshcoreScopeAuditInternals = { mergedScopeChips: mergedScopeChips, emptyStateHtml: emptyStateHtml, sourcesLineHtml: sourcesLineHtml, unmatchedCaveat: unmatchedCaveat,
       buildHash: buildHash, apiPath: apiPath, introHtml: introHtml, normRegion: normRegion, declaredCellHtml: declaredCellHtml, transportScopeChips: transportScopeChips,
-      transportRowHtml: transportRowHtml, transportSummaryHtml: transportSummaryHtml, transportRegions: transportRegions };
+      transportRowHtml: transportRowHtml, transportSummaryHtml: transportSummaryHtml, transportRegions: transportRegions, statusHtml: statusHtml };
   }
 
   registerPage('scope-audit', { init: init, destroy: destroy });
