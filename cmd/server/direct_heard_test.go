@@ -389,6 +389,20 @@ func TestBuildDirectHeardIndex_ObserverNotHeardByItself(t *testing.T) {
 	}
 }
 
+// The repeater's own observer is not counted as a relay-only observer of it
+// either, now that it is out of its own Heard By.
+func TestRelayOnlyObserverCount_SkipsTheNodeItself(t *testing.T) {
+	seen := map[string]struct{}{
+		"BB11220000000000000000000000000000000000000000000000000000000003": {},
+		"cc00000000000000000000000000000000000000000000000000000000000004": {},
+		"dd00000000000000000000000000000000000000000000000000000000000005": {},
+	}
+	direct := map[string]*directHeardAgg{"cc00000000000000000000000000000000000000000000000000000000000004": {Count: 1}}
+	if got := relayOnlyObserverCount(seen, direct, dhUnique); got != 1 {
+		t.Fatalf("relay-only observers = %d, want 1 (the node itself and the direct one left out)", got)
+	}
+}
+
 // BenchmarkBuildDirectHeardIndex_MixedHops runs the compute pass over 50,000
 // transmissions with 10 observations each: mixed 1-, 2- and 3-byte last
 // hops, 5% zero-hop adverts.

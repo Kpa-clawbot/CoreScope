@@ -8,14 +8,17 @@
 //
 // The rule is packetpath.HeardKey, shared with the ingestor's client
 // receptions: the last hop of a flood route, or the advertiser of a zero-hop
-// ADVERT (flood, or direct via Mesh::sendZeroHop). It refuses three things,
+// ADVERT (flood, or direct via Mesh::sendZeroHop). It refuses four things,
 // each because it can name the wrong node:
 //
 //   - a 1-byte last hop: a node CoreScope does not know can share that byte,
 //     so even a prefix with one known candidate is not proof;
 //   - TRACE: its path bytes carry per-hop SNR, not node hashes;
 //   - a zero-hop ADVERT whose signature failed to verify: the pubkey in it
-//     is not proven to belong to the transmitter.
+//     is not proven to belong to the transmitter;
+//   - the observer itself: a repeater that observes reports its own
+//     retransmissions (logTx, after Mesh::routeRecvPacket appended its
+//     hash), and without a "tx" direction they look like receptions.
 //
 // Direct routes with a path never attribute: a forwarder calls
 // removeSelfFromPath (Mesh.cpp:89,103) before retransmitting, so the path
@@ -317,9 +320,13 @@ func (s *PacketStore) canRelaySets() (nonRelay, seen map[string]struct{}) {
 // relayOnlyObserverCount counts observers that saw traffic involving the node
 // without hearing it on air. seenObservers is the set the health builders
 // already collect from each transmission's representative observation.
-func relayOnlyObserverCount(seenObservers map[string]struct{}, direct map[string]*directHeardAgg) int {
+func relayOnlyObserverCount(seenObservers map[string]struct{}, direct map[string]*directHeardAgg, nodePubkey string) int {
 	n := 0
 	for id := range seenObservers {
+		// The node's own observer reports are no relay reception of it.
+		if strings.EqualFold(id, nodePubkey) {
+			continue
+		}
 		if _, isDirect := direct[id]; !isDirect {
 			n++
 		}
