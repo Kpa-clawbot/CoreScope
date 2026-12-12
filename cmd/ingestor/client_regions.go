@@ -27,7 +27,7 @@ var targetPubkeyRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // (ACL-bound by the broker) and is never taken from the payload. `target` is
 // the repeater that was asked; it arrives as payload data and is validated
 // as a full 64-hex pubkey (targetPubkeyRe) before being trusted. An empty
-// `regions` list is a valid, deliberate answer ("nothing flood-allowed") and
+// `regions` list is a valid answer (shown as "Empty answer") and
 // is stored; a missing or malformed `regions` field is not an answer at all
 // and the whole message is dropped rather than half-stored as an empty list.
 // GPS is optional here, unlike client coverage: a declared-regions answer is

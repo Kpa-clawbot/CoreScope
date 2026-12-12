@@ -117,7 +117,7 @@
   // into 'all'. 'no-flood' was renamed 'empty', and a stale value would hide
   // every repeater behind a button that is not drawn.
   function normalizeScopeSelection(selection) {
-    return SCOPE_STATE_KEYS[selection] ? selection : 'all';
+    return Object.prototype.hasOwnProperty.call(SCOPE_STATE_KEYS, selection) ? selection : 'all';
   }
   filters.scopeState = normalizeScopeSelection(filters.scopeState);
 

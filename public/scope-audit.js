@@ -257,7 +257,7 @@
     },
     'empty': {
       label: 'Empty answer', cls: 'ns-decl-unknown', summary: 'answered with an empty list',
-      title: 'Answered the declared-regions request with an empty list: neither named regions nor \'*\'. Firmware sends that only when every region and the wildcard deny flooding, but empty answers have come back from repeaters seen forwarding plenty of floods, so this shows what was received, not how the repeater is configured. Its unscoped and undeclared traffic below says which.'
+      title: 'Answered the declared-regions request with an empty list: neither named regions nor \'*\'. Firmware sends that only when every region and the wildcard deny flooding, but empty answers have come back from repeaters seen forwarding plenty of floods, so this shows what was received, not how the repeater is configured. The Status column on its row shows whether the traffic disagrees.'
     }
   };
   var CONFIG_STATE_ORDER = ['no-scopes', 'no-unscoped', 'full', 'empty'];
@@ -703,7 +703,8 @@
     // builder (#1356/#1933).
     window.__meshcoreScopeAuditInternals = { mergedScopeChips: mergedScopeChips, emptyStateHtml: emptyStateHtml, sourcesLineHtml: sourcesLineHtml, unmatchedCaveat: unmatchedCaveat,
       buildHash: buildHash, apiPath: apiPath, introHtml: introHtml, normRegion: normRegion, declaredCellHtml: declaredCellHtml, transportScopeChips: transportScopeChips,
-      transportRowHtml: transportRowHtml, transportSummaryHtml: transportSummaryHtml, transportRegions: transportRegions, statusHtml: statusHtml };
+      transportRowHtml: transportRowHtml, transportSummaryHtml: transportSummaryHtml, transportRegions: transportRegions, statusHtml: statusHtml,
+      configStateHtml: configStateHtml, configStateSummaryHtml: configStateSummaryHtml };
   }
 
   registerPage('scope-audit', { init: init, destroy: destroy });

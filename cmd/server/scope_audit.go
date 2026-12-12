@@ -806,9 +806,8 @@ const (
 	ScopeConfigNoUnscoped = "no-unscoped" // named regions, no '*'
 	// ScopeConfigEmpty is an answered-but-empty list: neither named regions
 	// nor '*'. Firmware sends that only when the wildcard and every region
-	// deny flooding, but on one live instance 4 of 5 such answers came from a
-	// single report about repeaters seen forwarding hundreds of unscoped and
-	// scoped floods. So it is its own state, named for what was received, and
+	// deny flooding, but such answers have been observed to disagree with the
+	// repeater's own traffic, so the state names what was received and is
 	// never read as "nothing is flood-allowed".
 	ScopeConfigEmpty = "empty"
 )

@@ -5041,9 +5041,9 @@ body[data-cb-preset="achromat"] {
      ramp. Four of them derive from the --mc-mb-* values above and would come
      out at 70/50/35%, but the two literals (empty, none) do not derive and
      landed at L 0.385 and L 0.361 next to full's 0.451: 1.15:1 and 1.06:1,
-     which on a monochrome preset is one colour. Ordered by how closed the
-     state is, so the ramp itself carries meaning: observed lightest, empty
-     darkest, no-data between observed and full.
+     which on a monochrome preset is one colour. Observed is lightest
+     and no-data sits between observed and full; empty takes the darkest
+     remaining slot.
 
      This does not make the six distinguishable. Six levels cannot be spread
      across a greyscale at 3:1 steps — the worst pair here is observed vs
