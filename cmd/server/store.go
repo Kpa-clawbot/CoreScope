@@ -9036,7 +9036,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 
 		directByObs := directHeard[strings.ToLower(n.pk)]
 		observerRows := buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
-		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs)
+		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs, n.pk)
 
 		// Direct receptions only, see direct_heard.go.
 		avgSnr := directAvgSNR(directByObs)
@@ -9184,7 +9184,7 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 
 		directByObs := directHeard[strings.ToLower(pubkey)]
 		observerRows = buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
-		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs)
+		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs, pubkey)
 
 		// Direct receptions only, see direct_heard.go.
 		avgSnr = directAvgSNR(directByObs)
