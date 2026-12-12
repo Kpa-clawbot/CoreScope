@@ -238,25 +238,36 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   }
 
   function startRefresh() {
-    // offWS cannot cancel a batch already queued by debouncedOnWS.
+    let stopVisible = document.hidden ? null : refreshWhileVisible(false);
+    function pause() {
+      ++_loadObserversReqId;
+      if (stopVisible) stopVisible();
+      stopVisible = null;
+    }
+    function visibilityChanged() {
+      if (document.hidden) pause();
+      else if (!stopVisible) stopVisible = refreshWhileVisible(true);
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    return function () {
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      pause();
+    };
+  }
+
+  function refreshWhileVisible(bust) {
+    // A queued timer or WS batch can still run after the tab becomes visible again.
     let active = true;
     function refresh() {
       if (active && !document.hidden) loadObservers();
     }
-    function visibilityChanged() {
-      if (document.hidden) ++_loadObserversReqId;
-      else refresh();
-    }
-    document.addEventListener('visibilitychange', visibilityChanged);
     const timer = setInterval(refresh, 30000);
     const wsHandler = debouncedOnWS(function (msgs) {
       if (msgs.some(function (m) { return m.type === 'packet'; })) refresh();
     });
-    refresh();
+    loadObservers({ bust });
     return function () {
       active = false;
-      ++_loadObserversReqId;
-      document.removeEventListener('visibilitychange', visibilityChanged);
       clearInterval(timer);
       offWS(wsHandler);
     };
