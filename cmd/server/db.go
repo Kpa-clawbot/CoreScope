@@ -1563,7 +1563,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
 	rows, err := db.conn.Query(`SELECT id, name, iata, last_seen, first_seen, packet_count,
-		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
+		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
 		` + canRelayClause + `, ` + canRelaySeenClause + `
 		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
@@ -1681,7 +1681,7 @@ func (db *DB) GetObserverByID(id string) (*Observer, error) {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
 	err := db.conn.QueryRow(`SELECT id, name, iata, last_seen, first_seen, packet_count,
-		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
+		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
 		`+canRelayClause+`, `+canRelaySeenClause+`
 		FROM observers WHERE id = ?`, id).
@@ -2954,7 +2954,10 @@ func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sa
 		bucket = 24 * time.Hour
 	}
 
-	query := `SELECT timestamp, noise_floor, tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv
+	// noise_floor 0 is the firmware's value before its first calibration
+	// (RadioLibWrappers.cpp sets _noise_floor = 0 on begin and reset), not a
+	// reading, so every read here turns it into no value.
+	query := `SELECT timestamp, NULLIF(noise_floor, 0), tx_air_secs, rx_air_secs, recv_errors, battery_mv, packets_sent, packets_recv
 		FROM observer_metrics WHERE observer_id = ?`
 	args := []interface{}{observerID}
 	if since != "" {
@@ -3147,7 +3150,9 @@ func aggregateMetrics(raw []rawMetricsSample, bucket time.Duration) ([]MetricsSa
 			buckets = append(buckets, &metricsBucket{sample: MetricsSample{Timestamp: label}})
 		}
 		b := buckets[len(buckets)-1]
-		b.sample.NoiseFloor = cur.NoiseFloor
+		if cur.NoiseFloor != nil {
+			b.sample.NoiseFloor = cur.NoiseFloor
+		}
 		b.sample.BatteryMv = cur.BatteryMv
 		if i == 0 {
 			continue
@@ -3224,15 +3229,15 @@ type MetricsSummaryRow struct {
 func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
 	query := `
 		WITH ranked AS (
-			SELECT observer_id, noise_floor, battery_mv,
+			SELECT observer_id, NULLIF(noise_floor, 0) AS noise_floor, battery_mv,
 				ROW_NUMBER() OVER (PARTITION BY observer_id ORDER BY timestamp DESC) as rn
 			FROM observer_metrics
 			WHERE timestamp >= ?
 		)
 		SELECT m.observer_id, o.name, COALESCE(o.iata, '') as iata,
 			r.noise_floor as current_nf,
-			AVG(m.noise_floor) as avg_nf,
-			MAX(m.noise_floor) as max_nf,
+			AVG(NULLIF(m.noise_floor, 0)) as avg_nf,
+			MAX(NULLIF(m.noise_floor, 0)) as max_nf,
 			r.battery_mv as current_batt,
 			COUNT(*) as sample_count
 		FROM observer_metrics m
@@ -3262,7 +3267,7 @@ func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRo
 
 	// Fetch sparkline data (noise_floor series) for all observers in one query
 	if len(result) > 0 {
-		sparkQuery := `SELECT observer_id, noise_floor FROM observer_metrics
+		sparkQuery := `SELECT observer_id, NULLIF(noise_floor, 0) FROM observer_metrics
 			WHERE timestamp >= ? ORDER BY observer_id, timestamp ASC`
 		sparkRows, err := db.conn.Query(sparkQuery, since)
 		if err != nil {

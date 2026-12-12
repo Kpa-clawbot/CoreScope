@@ -452,6 +452,21 @@ func TestExtractObserverMeta(t *testing.T) {
 	}
 }
 
+// 0 is the firmware's noise floor before its first calibration, not a reading.
+func TestExtractObserverMetaNoiseFloorZero(t *testing.T) {
+	meta := extractObserverMeta(map[string]interface{}{"noise_floor": 0.0, "battery_mv": 3700.0})
+	if meta == nil {
+		t.Fatal("expected non-nil meta")
+	}
+	if meta.NoiseFloor != nil {
+		t.Errorf("NoiseFloor = %v, want nil for 0", *meta.NoiseFloor)
+	}
+	meta = extractObserverMeta(map[string]interface{}{"noise_floor": -110.0})
+	if meta == nil || meta.NoiseFloor == nil || *meta.NoiseFloor != -110 {
+		t.Errorf("NoiseFloor for -110 = %v, want -110", meta)
+	}
+}
+
 func TestSchemaNoiseFloorIsReal(t *testing.T) {
 	s, err := OpenStore(tempDBPath(t))
 	if err != nil {
