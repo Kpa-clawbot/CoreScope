@@ -308,8 +308,8 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${Number.isFinite(Number(obs.battery_mv)) && Number(obs.battery_mv) ? Number(obs.battery_mv) + ' mV' : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Uptime</div>
-          <div class="stat-value">${formatDuration(Number.isFinite(Number(obs.uptime_secs)) ? Number(obs.uptime_secs) : 0)}</div>
+          <div class="stat-label" title="Device uptime from its last status message">Uptime</div>
+          <div class="stat-value">${obs.uptime_secs != null && Number.isFinite(Number(obs.uptime_secs)) ? formatDuration(Number(obs.uptime_secs)) : '—'}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">Noise Floor</div>
