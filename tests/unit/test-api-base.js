@@ -321,7 +321,7 @@ test('JSON 503 warm-up still retries and balances its notice on success or exhau
         assert.strictEqual(err.code, undefined);
         return true;
       });
-      assert.strictEqual(calls, 7, 'one initial request plus six retries');
+      assert.strictEqual(calls, 301, 'one initial request plus 10 minutes of 2 s waits');
     }
     assert.deepStrictEqual(warmups, [true, false]);
     assert.deepStrictEqual(notices, []);
