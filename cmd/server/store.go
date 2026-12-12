@@ -3224,6 +3224,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				"payload_type":      intPtrOrNil(tx.PayloadType),
 				"decoded_json":      strOrNil(tx.DecodedJSON),
 				"observer_id":       strOrNil(obs.ObserverID),
+				"observed_at":       strOrNil(obs.Timestamp), // this reception; channel message time
 				"observer_name":     strOrNil(obs.ObserverName),
 				"snr":               floatPtrOrNil(obs.SNR),
 				"rssi":              floatPtrOrNil(obs.RSSI),
@@ -3500,6 +3501,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			"payload_type":      intPtrOrNil(tx.PayloadType),
 			"decoded_json":      strOrNil(tx.DecodedJSON),
 			"observer_id":       strOrNil(obs.ObserverID),
+			"observed_at":       strOrNil(obs.Timestamp), // this reception; channel message time
 			"observer_name":     strOrNil(obs.ObserverName),
 			"snr":               floatPtrOrNil(obs.SNR),
 			"rssi":              floatPtrOrNil(obs.RSSI),
@@ -4200,6 +4202,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 		"hash":              strOrNil(tx.Hash),
 		"first_seen":        strOrNil(tx.FirstSeen),
 		"timestamp":         strOrNil(tx.FirstSeen),
+		"latest_seen":       strOrNil(tx.LatestSeen), // newest observation; not "latest", which packets.js sorts grouped rows by
 		"route_type":        intPtrOrNil(tx.RouteType),
 		"payload_type":      intPtrOrNil(tx.PayloadType),
 		"decoded_json":      strOrNil(tx.DecodedJSON),
