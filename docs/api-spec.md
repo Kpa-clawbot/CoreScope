@@ -464,6 +464,7 @@ Quick node search for autocomplete/typeahead.
 | Param | Type   | Required | Description                          |
 |-------|--------|----------|--------------------------------------|
 | `q`   | string | yes      | Search term (name substring or pubkey prefix) |
+| `exact` | string | no     | `1`: only nodes whose name equals `q` (ASCII case-insensitive), newest first, at most 10 |
 
 ### Response `200`
 

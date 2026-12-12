@@ -1789,7 +1789,7 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, NodeSearchResponse{Nodes: []map[string]interface{}{}})
 		return
 	}
-	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10)
+	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10, r.URL.Query().Get("exact") == "1")
 	if err != nil {
 		writeInternalError(w, r, err)
 		return

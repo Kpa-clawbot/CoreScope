@@ -403,12 +403,39 @@ func TestSearchNodes(t *testing.T) {
 	defer db.Close()
 	seedTestData(t, db)
 
-	nodes, err := db.SearchNodes("Test", 10)
+	nodes, err := db.SearchNodes("Test", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(nodes) != 3 {
 		t.Errorf("expected 3 nodes matching 'Test', got %d", len(nodes))
+	}
+}
+
+// With exact, a name matches only itself (ignoring ASCII case), even when more
+// than the limit of newer nodes contain it.
+func TestSearchNodesExactName(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, last_seen) VALUES ('bob1', 'Bob', '2026-01-01T00:00:00Z'), ('bob2', 'BOB', '2026-01-02T00:00:00Z')`)
+	for i := 0; i < 12; i++ {
+		mustExecDB(t, db, `INSERT INTO nodes (public_key, name, last_seen) VALUES ('bobby`+strconv.Itoa(i)+`', 'Bobby `+strconv.Itoa(i)+`', '2026-02-01T00:00:00Z')`)
+	}
+	loose, err := db.SearchNodes("Bob", 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range loose {
+		if n["public_key"] == "bob1" {
+			t.Fatalf("fixture: loose search should be filled by newer Bobby nodes, got bob1 in %v", loose)
+		}
+	}
+	exact, err := db.SearchNodes("Bob", 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exact) != 2 || exact[0]["public_key"] != "bob2" || exact[1]["public_key"] != "bob1" {
+		t.Fatalf("exact search = %v, want bob2 then bob1 (equal names only, newest first)", exact)
 	}
 }
 

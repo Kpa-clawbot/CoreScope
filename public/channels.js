@@ -204,17 +204,23 @@
       if (cached && !cached.fetchedAt) return cached; // legacy null entries
     }
     try {
-      const data = await api('/nodes/search?q=' + encodeURIComponent(name), { ttl: CLIENT_TTL.channelMessages });
-      // Try exact match first, then case-insensitive, then contains
-      const nodes = data.nodes || [];
-      const match = nodes.find(n => n.name === name)
-        || nodes.find(n => n.name && n.name.toLowerCase() === name.toLowerCase())
-        || nodes.find(n => n.name && n.name.toLowerCase().includes(name.toLowerCase()))
-        || nodes[0] || null;
-      nodeCache[name] = { data: match, fetchedAt: Date.now() };
-      return match;
+      // A sender is unverified text: link only a node that alone has the name.
+      const data = await api(nodeByNamePath(name), { ttl: CLIENT_TTL.channelMessages });
+      const pick = pickNodeByName(data.nodes, name);
+      nodeCache[name] = { data: pick.node, same: pick.same, fetchedAt: Date.now() };
+      return pick.node;
     } catch { nodeCache[name] = null; return null; }
   }
+
+  // How many nodes share a sender's name. At most 10: the result limit of
+  // /api/nodes/search (handleNodeSearch in routes.go), so 10 reads "10 or more".
+  function sameName(name) {
+    var c = nodeCache[name];
+    return (c && c.same) || 0;
+  }
+
+  window._channelsLookupNodeForTest = lookupNode;
+  window._channelsSameNameForTest = sameName;
 
   async function showNodeTooltip(e, name) {
     const node = await lookupNode(name);
@@ -293,7 +299,9 @@
           <button class="ch-node-close" data-action="ch-close-node" aria-label="Close"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
         </div>
         <div class="ch-node-panel-body">
-          <div class="ch-node-field" style="color:var(--text-muted)">No node record found — this sender has only been seen in channel messages, not via adverts.</div>
+          <div class="ch-node-field" style="color:var(--text-muted)">${sameName(name) > 1
+            ? (sameName(name) >= 10 ? '10 or more' : sameName(name)) + ' nodes are named this; a channel message does not say which one sent it.'
+            : 'No node record found — this sender has only been seen in channel messages, not via adverts.'}</div>
         </div>`;
       _focusTrapCleanup = trapFocus(panel);
       panel.querySelector('.ch-node-close')?.focus();
