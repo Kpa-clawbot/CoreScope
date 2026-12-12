@@ -5981,8 +5981,9 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 			channelMap[chKey] = ch
 		}
 		ch.Messages++
-		// byPayloadType is not in time order after a restart (cold load and
-		// live ingest interleave), so keep the newest, not the last iterated.
+		// byPayloadType is not in time order after a restart: background
+		// chunks of older days are appended after the hot window and live
+		// packets (loadChunk), so keep the newest, not the last iterated.
 		if tx.FirstSeen > ch.LastActivity {
 			ch.LastActivity = tx.FirstSeen
 		}
