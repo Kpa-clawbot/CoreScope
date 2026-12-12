@@ -3014,7 +3014,7 @@
     var isDate = (col === 'time');
 
     // One key per row, not two accessor calls per comparison: pathHashSize
-    // and JSON.parse made HB and Path about 3x slower on 50,000 rows.
+    // per comparison made HB about 3x slower on 50,000 rows.
     var keys = new Map();
     for (var i = 0; i < packets.length; i++) keys.set(packets[i], accessor(packets[i]));
 
