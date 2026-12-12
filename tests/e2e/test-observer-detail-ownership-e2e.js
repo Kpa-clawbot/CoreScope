@@ -385,6 +385,8 @@ test('charts-fit-and-resize', async h => {
   await h.open('A');
   await h.release('A', 7);
   await h.current('A', 7);
+  assert.strictEqual(await h.page.locator('#obsSnrChart').getAttribute('aria-describedby'), 'obsSnrSummary');
+  assert.strictEqual(await h.page.locator('#obsSnrSummary').innerText(), '7 SNR readings');
   const originalViewport = h.page.viewportSize();
   await trackChartLayout(h.page);
   async function checkLayout(width, columns) {
@@ -439,19 +441,21 @@ test('empty-charts-and-long-metadata-fit', async h => {
   const height = h.page.viewportSize().height;
   const overflow = [];
   const variants = [
-    { days: 7, name: 'empty-snr', charts: 3, data: {
+    { days: 7, name: 'empty-snr', charts: 3, summary: 'No SNR readings for the reports in this period.', data: {
       timeline: [{ label: 'One packet', count: 1 }], packetTypes: { 5: 1 },
       nodesTimeline: [{ label: 'One node', count: 1 }], snrDistribution: [], recentPackets: [],
     } },
-    { days: 3, name: 'empty-datasets', charts: 1, data: {
+    { days: 3, name: 'empty-datasets', charts: 1, summary: 'No reports in this period.', data: {
       timeline: [], packetTypes: {}, nodesTimeline: [], snrDistribution: [], recentPackets: [],
     } },
-    { days: 1, name: 'missing-datasets', charts: 0, data: { recentPackets: [] } },
+    { days: 1, name: 'missing-datasets', charts: 0, summary: 'SNR readings unavailable.', data: { recentPackets: [] } },
   ];
   for (const variant of variants) {
     if (variant.days !== 7) await h.page.selectOption('#obsDaysSelect', String(variant.days));
     await h.release('A', variant.days, 200, variant.data);
     assert.strictEqual((await h.snapshot()).charts.length, variant.charts, variant.name);
+    assert.strictEqual(await h.page.locator('#obsSnrChart').getAttribute('aria-hidden'), 'true', variant.name);
+    assert.strictEqual(await h.page.locator('#obsSnrSummary').innerText(), variant.summary, variant.name);
     for (const width of [320, 375, 390, 1400, 320]) {
       await h.page.setViewportSize({ width, height });
       await h.page.waitForFunction(() => window.__observerChartLayout().charts.every(chart =>

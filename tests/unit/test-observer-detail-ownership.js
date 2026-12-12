@@ -105,6 +105,18 @@ async function test(name, fn) {
 }
 
 (async () => {
+  await test('SNR sample count uses all histogram bands, including zero dB (#2619)', async () => {
+    const h = harness();
+    const pending = h.visit('A');
+    pending[0].resolve(identity('A'));
+    pending[1].resolve({ ...analytics('A'), timeline: [{ count: 8 }],
+      snrDistribution: [{ range: '-2 to 0', count: 2 }, { range: '0 to 2', count: 1 }] });
+    pending[2].resolve([]);
+    await settled();
+    assert.match(h.snapshot().html, /3 SNR readings/);
+    assert.strictEqual(h.snapshot().charts.length, 4);
+  });
+
   for (const order of [[0, 1, 2], [0, 2, 1], [1, 2, 0], [2, 1, 0], [1, 0, 2], [2, 0, 1]]) {
     await test('progressive detail handles completion order ' + order.join(','), async () => {
       const h = harness();
