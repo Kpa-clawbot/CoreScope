@@ -804,7 +804,13 @@ const (
 	ScopeConfigFull       = "full"        // named regions AND '*'
 	ScopeConfigNoScopes   = "no-scopes"   // '*' only, no named regions
 	ScopeConfigNoUnscoped = "no-unscoped" // named regions, no '*'
-	ScopeConfigNoFlood    = "no-flood"    // neither named regions nor '*'
+	// ScopeConfigEmpty is an answered-but-empty list: neither named regions
+	// nor '*'. Firmware sends that only when the wildcard and every region
+	// deny flooding, but on one live instance 4 of 5 such answers came from a
+	// single report about repeaters seen forwarding hundreds of unscoped and
+	// scoped floods. So it is its own state, named for what was received, and
+	// never read as "nothing is flood-allowed".
+	ScopeConfigEmpty = "empty"
 )
 
 // scopeAuditConfigState classifies a repeater's declared-regions answer into
@@ -819,13 +825,14 @@ const (
 // repeater with regions defined but every one of them marked deny-flood
 // exports exactly the same list as one with no region tree at all, and the
 // two are indistinguishable from this data alone. That caveat lands on
-// ScopeConfigNoScopes and ScopeConfigNoFlood, both of which read "zero named
+// ScopeConfigNoScopes and ScopeConfigEmpty, both of which read "zero named
 // regions in the export". It does NOT land on the wildcard half of the
 // classification: '*' absent from the export is exact, not an inference —
 // it means the wildcard denies flooding, i.e. plain unscoped floods are not
 // forwarded, full stop. That exactness is why ScopeConfigNoUnscoped needs no
-// caveat, and why ScopeConfigNoFlood's "no unscoped forwarding" half is
-// exact even though its "no named regions" half is not.
+// caveat. ScopeConfigEmpty is the exception: an empty answer carries neither
+// half reliably (see its comment), so it classifies the answer, not the
+// repeater.
 func scopeAuditConfigState(namedRegions []string, wildcard bool) string {
 	switch {
 	case len(namedRegions) > 0 && wildcard:
@@ -835,7 +842,7 @@ func scopeAuditConfigState(namedRegions []string, wildcard bool) string {
 	case len(namedRegions) > 0 && !wildcard:
 		return ScopeConfigNoUnscoped
 	default:
-		return ScopeConfigNoFlood
+		return ScopeConfigEmpty
 	}
 }
 
@@ -859,10 +866,10 @@ type ScopeAuditRow struct {
 	DeclaredRegions  []string `json:"declaredRegions"`  // '*' excluded — see DeclaredWildcard
 	DeclaredWildcard bool     `json:"declaredWildcard"` // '*' present in the raw declared list
 	// ConfigState is scopeAuditConfigState(DeclaredRegions, DeclaredWildcard)
-	// — one of ScopeConfigFull/NoScopes/NoUnscoped/NoFlood, the config-state
+	// — one of ScopeConfigFull/NoScopes/NoUnscoped/Empty, the config-state
 	// reading of those same two fields so a caller does not have to
 	// re-derive it from them. See scopeAuditConfigState's doc comment for
-	// the caveat on the "no named regions" half of NoScopes/NoFlood.
+	// the caveat on the "no named regions" half of NoScopes and on Empty.
 	ConfigState string `json:"configState"`
 	DeclaredAt  string `json:"declaredAt"` // ISO — age of the declared answer, not the window
 	Truncated   bool   `json:"truncated"`  // declared list may have had entries silently dropped

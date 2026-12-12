@@ -18,15 +18,15 @@ func TestNodeScopeConfigState(t *testing.T) {
 		{"named regions and wildcard", "be,*", true, nil, ScopeConfigFull},
 		{"wildcard only", "*", true, nil, ScopeConfigNoScopes},
 		{"named regions only", "be", true, nil, ScopeConfigNoUnscoped},
-		{"answered with an empty list", "", true, nil, ScopeConfigNoFlood},
+		{"answered with an empty list", "", true, nil, ScopeConfigEmpty},
 		{"never asked, but observed carrying a scope", "", false, []string{"#be"}, ScopeConfigObserved},
 		{"never asked, nothing scoped observed", "", false, nil, ScopeConfigNone},
 		// The declared answer is the repeater's own word about its config and
 		// outranks what we happened to see it carry: a node that answered with
-		// an empty list stays no-flood even though traffic says otherwise.
+		// an empty list stays empty even though traffic says otherwise.
 		// That contradiction is the audit's finding to report, not a reason to
 		// re-label the node here.
-		{"empty answer outranks observed traffic", "", true, []string{"#be"}, ScopeConfigNoFlood},
+		{"empty answer outranks observed traffic", "", true, []string{"#be"}, ScopeConfigEmpty},
 	}
 
 	for _, tt := range tests {

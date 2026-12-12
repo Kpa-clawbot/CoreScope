@@ -4932,7 +4932,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
  *
  * --mc-scope-observed means "carries scoped traffic, but never told us its
  * config", a weaker claim than 'full', so it reads as a lighter version of the
- * same colour rather than a different one. --mc-scope-no-flood does NOT derive:
+ * same colour rather than a different one. --mc-scope-empty does NOT derive:
  * every role colour is operator-customisable and the default --mc-role-room is
  * #009E73, a green, which put the rarest state in the same hue as 'full' on a
  * live instance. --mc-scope-none is a fixed neutral: absence of information is
@@ -4943,7 +4943,7 @@ body {
   --mc-scope-observed:    color-mix(in srgb, var(--mc-mb-confirmed) 55%, #ffffff);
   --mc-scope-no-unscoped: var(--mc-mb-suspected);
   --mc-scope-no-scopes:   var(--mc-mb-unknown);
-  --mc-scope-no-flood:    #B197FC;
+  --mc-scope-empty:       #B197FC;
   --mc-scope-none:        #9aa3ad;
 }
 
@@ -5039,10 +5039,10 @@ body[data-cb-preset="achromat"] {
   --mc-mb-unknown:     #595959;
   /* #2001 — the six scope states, spread across this preset's own luminance
      ramp. Four of them derive from the --mc-mb-* values above and would come
-     out at 70/50/35%, but the two literals (no-flood, none) do not derive and
+     out at 70/50/35%, but the two literals (empty, none) do not derive and
      landed at L 0.385 and L 0.361 next to full's 0.451: 1.15:1 and 1.06:1,
      which on a monochrome preset is one colour. Ordered by how closed the
-     state is, so the ramp itself carries meaning: observed lightest, no-flood
+     state is, so the ramp itself carries meaning: observed lightest, empty
      darkest, no-data between observed and full.
 
      This does not make the six distinguishable. Six levels cannot be spread
@@ -5055,7 +5055,7 @@ body[data-cb-preset="achromat"] {
   --mc-scope-full:        #b3b3b3;
   --mc-scope-no-unscoped: #808080;
   --mc-scope-no-scopes:   #595959;
-  --mc-scope-no-flood:    #333333;
+  --mc-scope-empty:       #333333;
   --mc-scope-none:        #cfcfcf;
 }
 
@@ -5145,7 +5145,7 @@ body[data-cb-preset="achromat"] {
 .mc-mb-label.scope-observed    { border-left-color: var(--mc-scope-observed);    }
 .mc-mb-label.scope-no-unscoped { border-left-color: var(--mc-scope-no-unscoped); }
 .mc-mb-label.scope-no-scopes   { border-left-color: var(--mc-scope-no-scopes);   }
-.mc-mb-label.scope-no-flood    { border-left-color: var(--mc-scope-no-flood);    }
+.mc-mb-label.scope-empty       { border-left-color: var(--mc-scope-empty);       }
 .mc-mb-label.scope-none        { border-left-color: var(--mc-scope-none);        }
 /* #2001 — swatch inside a filter button: small enough to sit on the text
  * baseline without stretching the button, round so it does not read as a

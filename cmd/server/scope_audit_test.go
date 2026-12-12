@@ -682,7 +682,7 @@ func TestScopeAuditConfigStateClassification(t *testing.T) {
 		{"named and wildcard", []string{"be"}, true, ScopeConfigFull},
 		{"wildcard only", nil, true, ScopeConfigNoScopes},
 		{"named only", []string{"be"}, false, ScopeConfigNoUnscoped},
-		{"neither", nil, false, ScopeConfigNoFlood},
+		{"neither", nil, false, ScopeConfigEmpty},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -711,12 +711,12 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 	fullPk := strings.Repeat("11", 32)
 	noScopesPk := strings.Repeat("22", 32)
 	noUnscopedPk := strings.Repeat("33", 32)
-	noFloodPk := strings.Repeat("44", 32)
+	emptyPk := strings.Repeat("44", 32)
 
 	insertDeclared(t, srv, fullPk, now, "*,be", 0)
 	insertDeclared(t, srv, noScopesPk, now, "*", 0)
 	insertDeclared(t, srv, noUnscopedPk, now, "be", 0)
-	insertDeclared(t, srv, noFloodPk, now, "", 0)
+	insertDeclared(t, srv, emptyPk, now, "", 0)
 
 	got := getScopeAudit(t, router, "")
 	if len(got.Repeaters) != 4 {
@@ -727,7 +727,7 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 		fullPk:       ScopeConfigFull,
 		noScopesPk:   ScopeConfigNoScopes,
 		noUnscopedPk: ScopeConfigNoUnscoped,
-		noFloodPk:    ScopeConfigNoFlood,
+		emptyPk:      ScopeConfigEmpty,
 	}
 	for pk, wantState := range want {
 		row := findScopeAuditRow(t, got.Repeaters, pk)
@@ -736,11 +736,17 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 		}
 	}
 
+	// The wire value is what the map and the audit page key on: an empty
+	// answer is "empty", never "no-flood", which read it as a configuration.
+	if row := findScopeAuditRow(t, got.Repeaters, emptyPk); row.ConfigState != "empty" {
+		t.Errorf("empty answer: configState = %q on the wire, want \"empty\"", row.ConfigState)
+	}
+
 	counts := map[string]int{}
 	for _, row := range got.Repeaters {
 		counts[row.ConfigState]++
 	}
-	for _, state := range []string{ScopeConfigFull, ScopeConfigNoScopes, ScopeConfigNoUnscoped, ScopeConfigNoFlood} {
+	for _, state := range []string{ScopeConfigFull, ScopeConfigNoScopes, ScopeConfigNoUnscoped, ScopeConfigEmpty} {
 		if counts[state] != 1 {
 			t.Errorf("count of state %q across repeaters = %d, want 1 (summary tally must match the seeded rows)", state, counts[state])
 		}
