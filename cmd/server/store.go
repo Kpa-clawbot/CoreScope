@@ -8248,7 +8248,7 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 	// Inconsistent nodes
 	var inconsistentNodes []collisionNode
 	for _, cn := range allCNodes {
-		if cn.HashSizeInconsistent && (cn.Role == "repeater" || cn.Role == "room_server") {
+		if cn.HashSizeInconsistent && (cn.Role == "repeater" || cn.Role == "room") {
 			inconsistentNodes = append(inconsistentNodes, cn)
 		}
 	}
