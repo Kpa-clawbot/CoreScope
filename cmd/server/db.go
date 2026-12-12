@@ -1898,6 +1898,16 @@ func (db *DB) setEncChannelsCache(key string, res []map[string]interface{}) {
 	db.encChannelsCache[key] = channelsCacheEntry{res: res, exp: time.Now().Add(channelsCacheTTL)}
 }
 
+// Unary + keeps SQLite from probing the dedup index for every observer in the
+// region. Scan this transmission's receptions and stop at the first match.
+func channelRegionMatchV3(txAlias, placeholders string) string {
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM observations o
+		WHERE o.transmission_id = %s.id
+		AND +o.observer_idx IN (SELECT idx FROM observers WHERE UPPER(TRIM(iata)) IN (%s))
+	)`, txAlias, placeholders)
+}
+
 // GetChannels returns channel list from GRP_TXT packets.
 // Queries transmissions directly (not a VIEW) to avoid observation-level
 // duplicates that could cause stale lastMessage when an older message has
@@ -1941,23 +1951,20 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 			args = append(append(make([]interface{}, 0, len(regionCodes)*2), args...), args...)
 			if db.isV3 {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(DISTINCT t.id) AS msg_count,
+						COUNT(*) AS msg_count,
 						MAX(t.first_seen) AS last_activity,
 						(SELECT t2.decoded_json FROM transmissions t2
-						 JOIN observations o2 ON o2.transmission_id = t2.id
-						 LEFT JOIN observers obs2 ON obs2.idx = o2.observer_idx
 						 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
-						 AND obs2.idx IS NOT NULL AND UPPER(TRIM(obs2.iata)) IN (%s)
+						 AND %s
 						 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
 					FROM transmissions t
-					JOIN observations o ON o.transmission_id = t.id
-					LEFT JOIN observers obs ON obs.idx = o.observer_idx
 					WHERE t.payload_type = 5
 					AND t.channel_hash IS NOT NULL
 					AND t.channel_hash NOT LIKE 'enc_%%'
-					AND obs.idx IS NOT NULL AND UPPER(TRIM(obs.iata)) IN (%s)
+					AND %s
 					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, regionPlaceholder, regionPlaceholder)
+					ORDER BY last_activity DESC`,
+					channelRegionMatchV3("t2", regionPlaceholder), channelRegionMatchV3("t", regionPlaceholder))
 			} else {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
 						COUNT(DISTINCT t.id) AS msg_count,
@@ -2089,16 +2096,14 @@ func (db *DB) GetEncryptedChannels(region ...string) ([]map[string]interface{}, 
 			regionPlaceholder := strings.Join(placeholders, ",")
 			if db.isV3 {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(DISTINCT t.id) AS msg_count,
+						COUNT(*) AS msg_count,
 						MAX(t.first_seen) AS last_activity
 					FROM transmissions t
-					JOIN observations o ON o.transmission_id = t.id
-					LEFT JOIN observers obs ON obs.idx = o.observer_idx
 					WHERE t.payload_type = 5
 					AND t.channel_hash LIKE 'enc_%%'
-					AND obs.idx IS NOT NULL AND UPPER(TRIM(obs.iata)) IN (%s)
+					AND %s
 					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, regionPlaceholder)
+					ORDER BY last_activity DESC`, channelRegionMatchV3("t", regionPlaceholder))
 			} else {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
 						COUNT(DISTINCT t.id) AS msg_count,
