@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 func TestObserverAnalyticsReceptionCharts(t *testing.T) {
@@ -17,17 +19,18 @@ func TestObserverAnalyticsReceptionCharts(t *testing.T) {
 	legacy := mixed.Add(-21 * time.Hour)
 	old := mixed.Add(-25 * time.Hour)
 	mustExec(t, db, `INSERT INTO observers (idx, id) VALUES (1, 'observer'), (2, 'other')`)
-	mustExec(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type, decoded_json) VALUES
-		(1, '00', 'mixed', ?1, 4, '{"pubKey":"a1"}'),
-		(2, '01', 'sent', ?2, 2, '{"srcHash":"c1"}'),
-		(3, '02', 'legacy', ?3, 5, '{}')`, mixed.Format(time.RFC3339), sent.Format(time.RFC3339), old.Format(time.RFC3339))
+	mustExec(t, db, `INSERT INTO nodes (public_key, name, role) VALUES (?1, 'relay', 'repeater')`, chC)
+	mustExec(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type, route_type, decoded_json) VALUES
+		(1, '00', 'mixed', ?1, 4, 1, '{"pubKey":"a1"}'),
+		(2, '01', 'sent', ?2, 2, 1, '{"srcHash":"c1"}'),
+		(3, '02', 'legacy', ?3, 5, 1, '{}')`, mixed.Format(time.RFC3339), sent.Format(time.RFC3339), old.Format(time.RFC3339))
 	mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, snr, path_json, timestamp) VALUES
 		(1, 1, 'tx',  8,    '["ba","bb"]', ?1),
 		(1, 1, 'rx', -6,    '[]', ?1 + 60),
 		(2, 1, 'tx', 14,    '["cc"]', ?2),
 		(2, 2, 'rx', 18,    '["cd"]', ?2),
 		(3, 1, NULL,  0,    '["dd"]', ?3),
-		(3, 1, '',    NULL, '["dd","ee","ff"]', ?3 + 60),
+		(3, 1, '',    NULL, '["dd","ee","40aa"]', ?3 + 60),
 		(3, 1, 'rx', 20,    '["ab"]', ?4)`, mixed.Unix(), sent.Unix(), legacy.Unix(), old.Unix())
 
 	srv := NewServer(db, &Config{}, NewHub())
@@ -42,10 +45,10 @@ func TestObserverAnalyticsReceptionCharts(t *testing.T) {
 		}
 		return out
 	}
-	// Directly heard, certain only: the legacy hops are 1-byte prefixes of
-	// no known node; the mixed advert reached this observer with no hops.
-	if nodes := counts(got.NodesTimeline); !slices.Equal(nodes, []int{0, 1}) {
-		t.Errorf("nodesTimeline counts = %v, want [0 1] (no certain legacy hop, then the zero-hop advert sender)", nodes)
+	// Directly heard (Heard By rule): the legacy flood path ends in the
+	// relay's 2-byte hop, the mixed advert reached this observer with no hops.
+	if nodes := counts(got.NodesTimeline); !slices.Equal(nodes, []int{1, 1}) {
+		t.Errorf("nodesTimeline counts = %v, want [1 1] (the legacy last relay, then the zero-hop advert sender)", nodes)
 	}
 	if want := []SnrDistributionEntry{{Range: "-6 to -4", Count: 1}, {Range: "0 to 2", Count: 1}}; !slices.Equal(got.SnrDistribution, want) {
 		t.Errorf("snrDistribution = %v, want %v", got.SnrDistribution, want)
@@ -251,44 +254,44 @@ func TestBuildRecentPacketsSkipsUnparseableTimestamp(t *testing.T) {
 }
 
 // TestBuildNodesTimelineDistinct asserts that the nodes timeline counts the
-// nodes the observer heard directly, by certain identity: the last relay of a
-// flood path when its prefix is unique at the path's hash size, and the
-// sender of an advert with no hops. Shared prefixes, earlier hops, direct
-// routes and 1-byte sender hashes do not count.
+// nodes the observer heard directly, by the Heard By rule (directHeardNode):
+// the last hop of a flood path when it is at least 2 bytes and names one
+// node, and the sender of an advert with no hops. 1-byte hops, earlier hops,
+// direct routes, 1-byte sender hashes and the observer itself do not count.
 func TestBuildNodesTimelineDistinct(t *testing.T) {
 	advert, txt := payloadTypeAdvert, 2
+	flood, direct := packetpath.RouteFlood, packetpath.RouteDirect
 	sender := "5c5c" + strings.Repeat("4", 60)
 	txByID := map[int]*StoreTx{
-		1: {ID: 1, PayloadType: &txt, DecodedJSON: `{"srcHash":"5c","destHash":"40"}`},
-		2: {ID: 2, PayloadType: &advert, DecodedJSON: `{"pubKey":"` + sender + `"}`},
-		3: {ID: 3, PayloadType: &advert, DecodedJSON: `{"pubKey":"` + chA + `","signatureValid":false}`},
+		1: {ID: 1, PayloadType: &txt, RouteType: &flood, DecodedJSON: `{"srcHash":"5c","destHash":"40"}`},
+		2: {ID: 2, PayloadType: &advert, RouteType: &flood, DecodedJSON: `{"pubKey":"` + sender + `"}`},
+		3: {ID: 3, PayloadType: &advert, RouteType: &direct, DecodedJSON: `{"pubKey":"` + chA + `","signatureValid":false}`},
+		4: {ID: 4, PayloadType: &txt, RouteType: &direct},
+		5: {ID: 5, PayloadType: &advert, RouteType: &direct, DecodedJSON: `{"pubKey":"` + chB + `"}`},
 	}
 	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
-	obs := func(id, tx int, path string) *StoreObs {
+	obs := func(id, tx int, observer, path string) *StoreObs {
 		o := buildObsForTest(tx, base.Add(time.Duration(id)*time.Minute), nil, path)
-		o.ID = id
+		o.ID, o.ObserverID = id, observer
 		return o
 	}
 	filtered := []*StoreObs{
-		obs(1, 1, `["40"]`),      // chC: unique first byte
-		obs(2, 1, `["67"]`),      // chA or chB: shared, not counted
-		obs(3, 1, `["67f4"]`),    // chB: unique at 2 bytes
-		obs(4, 1, `["40","67"]`), // last hop shared; 40 is not the direct one
-		obs(5, 2, `[]`),          // advert with no hops: its sender
-		obs(6, 1, `[]`),          // zero-hop text: sender is a 1-byte hash only
-		obs(7, 1, `["40"]`),      // direct route (no relay width): not counted
-		obs(8, 3, `[]`),          // advert with a failed signature
-		obs(9, 1, `["40"]`),      // chC again: distinct per bucket
+		obs(1, 1, "obs", `["40aa"]`),      // chC
+		obs(2, 1, "obs", `["67"]`),        // 1-byte hop: not counted
+		obs(3, 1, "obs", `["67f4"]`),      // chB
+		obs(4, 1, "obs", `["40aa","67"]`), // last hop 1 byte; 40aa is not the direct one
+		obs(5, 2, "obs", `[]`),            // advert with no hops: its sender
+		obs(6, 1, "obs", `[]`),            // zero-hop text: sender is a 1-byte hash only
+		obs(7, 4, "obs", `["40aa"]`),      // direct route: the path lists hops still to come
+		obs(8, 3, "obs", `[]`),            // advert with a failed signature
+		obs(9, 5, "obs", `[]`),            // chB again, as a zero-hop advert: same node
+		obs(10, 1, chC, `["40aa"]`),       // observer chC hearing its own retransmission
 	}
-	relayHex := map[int]uint8{1: 2, 2: 2, 3: 4, 4: 2, 9: 2}
-	got := buildNodesTimeline(filtered, 1, txByID, relayHex, chPM())
+	got := buildNodesTimeline(filtered, 1, txByID, chPM())
 	if len(got) != 1 || got[0].Count != 3 {
 		t.Fatalf("nodes timeline = %+v, want one bucket with 3 (chC, chB, advert sender)", got)
 	}
-	if n := directlyHeardNode(filtered[2], 4, txByID[1], chPM()); n != chB {
-		t.Errorf("2-byte hop 67f4 = %q, want chB", n)
-	}
-	if n := directlyHeardNode(filtered[4], 0, txByID[2], chPM()); n != sender {
-		t.Errorf("zero-hop advert = %q, want its sender", n)
+	if got := buildNodesTimeline(filtered[9:], 1, txByID, chPM()); len(got) != 1 || got[0].Count != 0 {
+		t.Errorf("observer hearing itself = %+v, want 0", got)
 	}
 }

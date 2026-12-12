@@ -109,53 +109,12 @@ func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[string]
 	return out
 }
 
-// directlyHeardNode returns the node whose transmission the observer received,
-// when its identity is certain, else "". In a flood path every relay appends
-// its own hash (Mesh::routeRecvPacket), so the last hop is the node the
-// observer heard; it counts only when its prefix at the path's hash size
-// belongs to that one node (uniqueHopPrefix, the #2260 rule). relayHex is
-// that size, 0 when the path is no relay evidence (direct route, TRACE,
-// mismatched frame). An advert with no hops was heard from its sender, whose
-// full key it carries; other zero-hop packets name their sender by a 1-byte
-// hash only and do not count.
-func directlyHeardNode(obs *StoreObs, relayHex uint8, tx *StoreTx, pm *prefixMap) string {
-	if tx == nil || tx.noEvidence() {
-		return ""
-	}
-	last := ""
-	for pos := 0; ; {
-		hop, next, ok := nextPathHop(obs.PathJSON, pos)
-		if !ok {
-			break
-		}
-		last, pos = hop, next
-	}
-	if last == "" {
-		if tx.PayloadType == nil || *tx.PayloadType != payloadTypeAdvert {
-			return ""
-		}
-		pk, _ := tx.ParsedDecoded()["pubKey"].(string)
-		return strings.ToLower(pk)
-	}
-	if relayHex == 0 || pm == nil {
-		return ""
-	}
-	c := pm.relayCandidates(last)
-	if len(c) != 1 {
-		return ""
-	}
-	pk := strings.ToLower(c[0].PublicKey)
-	if !uniqueHopPrefix(pk, int(relayHex), pm) {
-		return ""
-	}
-	return pk
-}
-
 // buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate:
-// the nodes this observer heard directly, by certain identity
-// (directlyHeardNode). relayHex holds each observation's relay hop width by
-// observation ID, read under the store lock.
-func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx, relayHex map[int]uint8, pm *prefixMap) []TimeBucket {
+// the nodes this observer heard directly, by the rule of the node page's
+// Heard By card (directHeardNode): the last hop of a flood path when it is at
+// least 2 bytes and names one node, or the sender of an advert with no hops.
+// The observer itself does not count (its own retransmissions, #2639).
+func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx, pm *prefixMap) []TimeBucket {
 	bucketDur := observerAnalyticsBucketDur(days)
 	nodeBucketSets := map[int64]map[string]struct{}{}
 	for _, obs := range filtered {
@@ -170,7 +129,7 @@ func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx,
 		if nodeBucketSets[bucketStart] == nil {
 			nodeBucketSets[bucketStart] = map[string]struct{}{}
 		}
-		if pk := directlyHeardNode(obs, relayHex[obs.ID], txByID[obs.TransmissionID], pm); pk != "" {
+		if pk := directHeardNode(txByID[obs.TransmissionID], obs, pm); pk != "" && !strings.EqualFold(pk, obs.ObserverID) {
 			nodeBucketSets[bucketStart][pk] = struct{}{}
 		}
 	}
