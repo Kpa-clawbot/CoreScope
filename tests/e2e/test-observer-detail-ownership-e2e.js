@@ -447,8 +447,11 @@ test('recent-packet-direction', async h => {
   assert.deepStrictEqual((await tx.allTextContents()).slice(3), ['—', '—', '1']);
   assert.deepStrictEqual((await rx.allTextContents()).slice(3), ['0.0', '-97', '1']);
   assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 1);
-  await rows.nth(1).press('Enter');
-  await h.page.waitForURL('**/#/packets/abcd1234');
+  await Promise.all([
+    h.page.waitForRequest(r => new URL(r.url()).pathname === '/api/packets/abcd1234'),
+    rows.nth(1).press('Enter'),
+  ]);
+  assert.strictEqual(new URL(h.page.url()).hash.split('?')[0], '#/packets/abcd1234');
 });
 
 test('empty-charts-and-long-metadata-fit', async h => {
