@@ -100,5 +100,28 @@ test('HB sorts by path hash size', () => { assert.strictEqual(order('hb', 'desc'
 test('Rpt sorts by observation count', () => { assert.strictEqual(order('rpt', 'desc'), 'cab'); });
 test('Region sorts by the observer IATA shown', () => { assert.strictEqual(order('region', 'asc'), 'abc'); });
 
+test('HB: TRACE and a row without raw_hex sort as 0, like their dash', () => {
+  T._setPackets([
+    { hash: 't', payload_type: 9, raw_hex: '26' + '41' + 'aaaabbbb' + '01', timestamp: '2026-12-12T10:00:00Z' },
+    { hash: 'n', payload_type: 5, raw_hex: null, timestamp: '2026-12-12T10:00:01Z' },
+    { hash: 'x', payload_type: 5, raw_hex: '15' + '01' + 'aa' + '01', timestamp: '2026-12-12T10:00:02Z' },
+  ]);
+  T._sortBy('hb', 'desc');
+  assert.strictEqual(T._getPackets()[0].hash, 'x');
+  T._sortBy('size', 'desc');
+  assert.strictEqual(T._getPackets()[2].hash, 'n');
+});
+test('Rpt: a flat row and a single observation sort as their blank cell', () => {
+  T._setPackets([
+    { hash: 'f', _isObservation: true, observation_count: 9, timestamp: '2026-12-12T10:00:00Z' },
+    { hash: 's', observation_count: 1, timestamp: '2026-12-12T10:00:01Z' },
+    { hash: 'w', count: 1, timestamp: '2026-12-12T10:00:02Z' },
+    { hash: 'g', observation_count: 2, timestamp: '2026-12-12T09:00:00Z' },
+  ]);
+  T._sortBy('rpt', 'desc');
+  // g first; the three blanks tie and fall to the time tiebreak.
+  assert.strictEqual(T._getPackets()[0].hash, 'g');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

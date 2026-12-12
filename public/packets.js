@@ -1502,7 +1502,11 @@
       // Rows drawn before observers arrived show raw observer ids (a 64-char
       // pubkey under Full Names). Redraw them with names and re-measure:
       // grow() alone would leave the Observer column at the id's width.
-      if (_colFit) renderTableRows().then(() => { if (_colFit) _colFit.refit(); });
+      // A Region or Observer sort that ran before observers arrived sorted on
+      // empty names; sort again now they are known.
+      const sortNeedsObservers = _packetSortColumn === 'region' || _packetSortColumn === 'observer';
+      if (sortNeedsObservers) sortPacketsArray();
+      if (_colFit || sortNeedsObservers) renderTableRows().then(() => { if (_colFit) _colFit.refit(); });
     } catch {}
   }
 
@@ -2991,7 +2995,12 @@
       // Each accessor reads what its column shows (buildGroupRowHtml, buildFlatRowHtml).
       case 'size': accessor = function(p) { return p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0; }; break;
       case 'hb': accessor = function(p) { return p.payload_type === 9 ? 0 : (pathHashSize(p.raw_hex) || 0); }; break;
-      case 'rpt': accessor = function(p) { return p.observation_count || 0; }; break;
+      // The cell shows the count only above 1, and nothing on a flat row.
+      case 'rpt': accessor = function(p) {
+        if (p._isObservation) return 0;
+        var n = p.observation_count || p.count || 0;
+        return n > 1 ? n : 0;
+      }; break;
       case 'scope': accessor = function(p) { return p.scope_name || ''; }; break;
       case 'region': accessor = function(p) { return (p.observer_id && observerMap.get(p.observer_id)?.iata) || ''; }; break;
       case 'path': accessor = function(p) {
@@ -3004,6 +3013,11 @@
     var isNumeric = (col === 'size' || col === 'hb' || col === 'rpt');
     var isDate = (col === 'time');
 
+    // One key per row, not two accessor calls per comparison: pathHashSize
+    // and JSON.parse made HB and Path about 3x slower on 50,000 rows.
+    var keys = new Map();
+    for (var i = 0; i < packets.length; i++) keys.set(packets[i], accessor(packets[i]));
+
     packets.sort(function(a, b) {
       // Most packets carry no scope (FLOOD and DIRECT cannot), so an ascending
       // sort would bury every scoped row under a wall of dashes. Pin the empties
@@ -3012,7 +3026,7 @@
         var aHasScope = a.scope_name ? 1 : 0, bHasScope = b.scope_name ? 1 : 0;
         if (aHasScope !== bHasScope) return bHasScope - aHasScope;
       }
-      var va = accessor(a), vb = accessor(b);
+      var va = keys.get(a), vb = keys.get(b);
       var result;
       if (isDate) {
         result = TableSort.comparators.date(va, vb);
