@@ -2457,6 +2457,12 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		} else if obsID.Valid {
 			m.Data["observers"] = []string{obsID.String}
 		}
+		// The observer whose path (hops) and SNR this entry shows.
+		if o, _ := m.Data["observers"].([]string); len(o) == 1 {
+			m.Data["observer"] = o[0]
+		} else {
+			m.Data["observer"] = nil
+		}
 		msgMap[txID] = m
 	}
 

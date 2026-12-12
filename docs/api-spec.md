@@ -1413,9 +1413,10 @@ Messages for a specific channel.
       "packetId":         number,
       "packetHash":       string,
       "repeats":          number,           // dedup count
-      "observers":        [string],         // observer names
-      "hops":             number,
-      "snr":              number | null,
+      "observers":        [string],         // every observer that heard it (in the region, if one is set)
+      "observer":         string | null,    // the reception that hops and snr are from
+      "hops":             number,           // path length at `observer`
+      "snr":              number | null,    // SNR at `observer`
       "scope_name":       string | null     // region scope, see below
     }
   ],

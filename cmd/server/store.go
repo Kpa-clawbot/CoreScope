@@ -5607,6 +5607,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		Data      map[string]interface{}
 		Repeats   int
 		Observers []string
+		Txs       []*StoreTx
 	}
 	msgMap := map[string]*msgEntry{}
 	var msgOrder []string
@@ -5668,6 +5669,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 
 		if existing, ok := msgMap[dedupeKey]; ok {
 			existing.Repeats++
+			existing.Txs = append(existing.Txs, tx)
 			existing.Data["repeats"] = existing.Repeats
 			// Add observer if new
 			obsName := tx.ObserverName
@@ -5740,6 +5742,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 					"packetHash":       strOrNil(tx.Hash),
 					"repeats":          1,
 					"observers":        observers,
+					"observer":         strOrNil(obsName),
 					"hops":             hops,
 					"snr":              snrVal,
 					"scope_name":       strPtrOrNil(tx.ScopeName),
@@ -5747,6 +5750,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 				},
 				Repeats:   1,
 				Observers: observers,
+				Txs:       []*StoreTx{tx},
 			}
 			msgMap[dedupeKey] = entry
 			msgOrder = append(msgOrder, dedupeKey)
@@ -5783,9 +5787,40 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 
 	messages := make([]map[string]interface{}, 0, end-start)
 	for i := start; i < end; i++ {
-		messages = append(messages, msgMap[msgOrder[i]].Data)
+		e := msgMap[msgOrder[i]]
+		// Every observer that heard the message (in the region, if one is
+		// selected), not only the one whose path and SNR are shown. Only for
+		// the returned page.
+		if names := channelMessageObservers(e.Txs, regionObs); len(names) > 0 {
+			e.Data["observers"] = names
+		}
+		messages = append(messages, e.Data)
 	}
 	return messages, total
+}
+
+// channelMessageObservers lists the distinct observers of txs, in the order
+// the store holds the observations, limited to regionObs when it is set.
+func channelMessageObservers(txs []*StoreTx, regionObs map[string]bool) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, tx := range txs {
+		for _, obs := range tx.Observations {
+			if regionObs != nil && !regionObs[obs.ObserverID] {
+				continue
+			}
+			name := obs.ObserverName
+			if name == "" {
+				name = obs.ObserverID
+			}
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // GetAnalyticsChannels returns full channel analytics computed from in-memory packets.
