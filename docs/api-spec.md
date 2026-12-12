@@ -2596,7 +2596,7 @@ Returns a JSON array (not wrapped in an object):
     "nodeRole":       string | null,
     "skewMs":         number | null,          // current estimated clock offset (ms)
     "driftPerDaySec": number | null,          // drift rate (seconds/day)
-    "severity":       string,                 // "good" | "warning" | "critical"
+    "severity":       string,                 // "ok" | "warning" | "critical" (1 h - 30 d) | "absurd" (30 d - 365 d) | "no_clock" (over 365 d) | "bimodal_clock"
     "samples":        null                    // always null in fleet response (too large)
   }
 ]
