@@ -30,6 +30,8 @@
 #                request to take it from, so without one og:url is left out
 #                and the preview image is the project's copy on GitHub.
 #   OUT          output directory. Default dist/web.
+#   PRECOMPRESS  true adds Brotli and gzip copies for Caddy after packaging.
+#                The web image enables this. Only this option requires Node.js.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -149,4 +151,8 @@ while IFS= read -r f; do
   esac
 done <<< "$actual"
 
-echo "build: $OUT ($count files) channel=$CHANNEL commit=$COMMIT apiBase=${API_BASE:-same-origin} auth=$AUTH siteUrl=${CORESCOPE_URL:-unset}"
+if [ "${PRECOMPRESS:-false}" = true ]; then
+  node scripts/static/precompress.js "$OUT"
+fi
+
+echo "build: $OUT ($count original files) channel=$CHANNEL commit=$COMMIT apiBase=${API_BASE:-same-origin} auth=$AUTH siteUrl=${CORESCOPE_URL:-unset}"

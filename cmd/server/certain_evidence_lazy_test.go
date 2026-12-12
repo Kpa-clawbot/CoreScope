@@ -21,23 +21,18 @@ func TestCertainGroupRelayLeavesDecodedCacheCold(t *testing.T) {
 					tx.PayloadType = nil
 				}
 				if indexFirst {
-					s.indexColdLoadRelayHops(tx, []string{chC}, pm, obs)
+					s.indexResolvedPathHops(tx, []string{chC}, map[string]bool{}, pm, obs)
 					if s.certainHeard[chC] != tx.FirstSeen {
 						t.Fatal("genuine unique flood relay was not recorded")
 					}
-					if tx.parsedDecoded != nil {
-						t.Errorf("cold indexing retained %d unrelated decoded fields", len(tx.parsedDecoded))
+					if tx.decodedCache.Load() != nil {
+						t.Error("cold indexing populated an unrelated decoded cache")
 					}
 				}
 				if !certainFor(tx, chC, pm) {
 					t.Fatal("genuine unique flood relay is not certain")
 				}
-				if tx.parsedDecoded != nil {
-					t.Errorf("packet certainty retained %d unrelated decoded fields", len(tx.parsedDecoded))
-				}
-				unparsed := false
-				tx.decodedOnce.Do(func() { unparsed = true })
-				if !unparsed {
+				if tx.decodedCache.Load() != nil {
 					t.Error("certainty consumed the lazy decoder without needing the payload")
 				}
 			})
@@ -67,7 +62,7 @@ func TestCertainSignaturePolicyWithoutPayloadMetadata(t *testing.T) {
 				pm := chPM()
 				obs := chObservation(tx, chC)
 				s.indexByNode(tx)
-				s.indexColdLoadRelayHops(tx, []string{chC}, pm, obs)
+				s.indexResolvedPathHops(tx, []string{chC}, map[string]bool{}, pm, obs)
 				for _, pk := range []string{chA, chC} {
 					if got := certainFor(tx, pk, pm); got == c.failed {
 						t.Errorf("certain=%v with failed=%v", got, c.failed)

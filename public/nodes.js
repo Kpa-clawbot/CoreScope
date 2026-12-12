@@ -80,7 +80,7 @@
     });
   }
   let lastHeard = localStorage.getItem('meshcore-nodes-last-heard') || '';
-  let statusFilter = localStorage.getItem('meshcore-nodes-status-filter') || 'all';
+  let statusFilter = window.savedStatusFilter('meshcore-nodes-status-filter');
   // #1845: "silent longer than N", the inverse of the Last Heard filter. Empty
   // means off. Ages come from getEffectiveHeardMs, whose last_heard includes
   // certain relays (#2260), so a repeater that forwards traffic is never
@@ -341,6 +341,13 @@
       : `<dt${tip}>${label}</dt><dd ${attributes}>${value}</dd>`;
   }
 
+  function renderNodeTemperature(n, table) {
+    const celsius = n.temperature_c;
+    return Number.isFinite(celsius)
+      ? renderNodeMetric('Last reported temperature', celsius.toLocaleString() + ' °C', table)
+      : '';
+  }
+
   function nodeMetricNumber(raw) {
     if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null;
     const value = Number(raw);
@@ -359,15 +366,15 @@
     const hasCertainRelay = Number.isFinite(certainMs);
     const certainAge = Date.now() - certainMs;
     let value = hasRelay
-      ? renderNodeTimestampHtml(n.last_relayed) + ' <span style="color:var(--text-muted);font-size:11px">attributed relay observation</span>'
-      : '<span style="color:var(--text-muted)">' + (hasCertainRelay ? 'no attributed non-advert relay' : 'never observed as relay hop') + '</span>';
+      ? renderNodeTimestampHtml(n.last_relayed)
+      : '<span style="color:var(--text-muted)">' + (hasCertainRelay ? 'no non-advert relay' : 'never observed as relay hop') + '</span>';
     if (hasCertainRelay && certainAge >= 0 && certainAge < HEALTH_THRESHOLDS.relayActiveMs) {
       value += ' <span data-certain-relay-active style="color:var(--status-green-text);font-size:11px">actively relaying</span>';
     }
     if (n.relay_count_1h != null || n.relay_count_24h != null) {
       value += ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${formatNodeCount(n.relay_count_1h)} relays/hr, ${formatNodeCount(n.relay_count_24h)} relays/24h)</span>`;
     }
-    return renderNodeMetric('Last Relayed', value, table, "Last time this node was attributed as a relay hop in a non-advert packet observed by the network. This includes 1-byte hops shared with other repeaters, so it does not decide Active/Stale: 'Last Heard' counts only packets that can be this node alone. The green actively relaying mark requires recent certain relay evidence, including forwarding another node's advert. No mark does not imply idle or offline.");
+    return renderNodeMetric('Last Relayed', value, table, "Last time this node relayed a packet other than an advert, and how many it relayed. Only flood packets whose path can only mean this node count: a hop that fits more than one node, or is shorter than the server's minimum, counts for none. So the numbers are a lower bound, and zero does not prove it is idle. The green mark also counts forwarded adverts.");
   }
 
   function renderNodePathLength(stats, table) {
@@ -390,16 +397,10 @@
     const s = nodeMetricNumber(raw);
     if (s === null || s > 1) return '';
     const pct = (s * 100).toFixed(1);
-    let label, color;
-    if (s >= 0.8) { label = 'Critical'; color = 'var(--status-green)'; }
-    else if (s >= 0.6) { label = 'Valuable'; color = 'var(--status-green)'; }
-    else if (s >= 0.3) { label = 'Moderate'; color = 'var(--status-yellow)'; }
-    else if (s >= 0.1) { label = 'Marginal'; color = 'var(--status-orange)'; }
-    else { label = 'Redundant'; color = 'var(--status-red)'; }
     const barWidth = Math.max(2, Math.round(s * 100));
-    const tooltip = "Fraction of all non-advert mesh traffic in the analyzer's memory that transited through this repeater as a relay hop. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score).";
+    const tooltip = "Share of the non-advert mesh traffic (flood packets) in the analyzer's memory that certainly went through this repeater. A hop that fits more than one node counts for none of them, so this is a lower bound. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score).";
     const attributes = (table ? 'id="row-usefulness-score" ' : '') + `data-usefulness-score="${s.toFixed(4)}" data-traffic-share-score="${s.toFixed(4)}"`;
-    const value = `<span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:${color}"></span></span><span style="color:${color};font-weight:600">${pct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${label}</span>`;
+    const value = `<span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:var(--accent)"></span></span><span style="font-weight:600">${pct}%</span>`;
     return renderNodeMetric('Traffic share <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span>', value, table, tooltip, attributes);
   }
 
@@ -439,9 +440,6 @@
     if (status === 'active') {
       return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters typically advertise every 12-24h.' : '');
     }
-    if (status === 'uncertain') {
-      return 'Uncertain \u2014 nothing that can only be this ' + role + ' for over ' + threshold + '. Its hop prefix, shared with other repeaters, still appears in paths: that may be this node or another one.';
-    }
     if (role === 'companion') {
       return 'Stale \u2014 not heard for over ' + threshold + '. Companions only advertise when the user initiates \u2014 this may be normal.';
     }
@@ -473,18 +471,12 @@
     const status = getNodeStatus(n);
     const statusTooltip = getStatusTooltip(role, status);
     const statusLabel = status === 'active' ? '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> Active'
-      : status === 'uncertain' ? '<span style="color:var(--text-muted)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle"/></svg></span> Uncertain'
       : '<span style="color:var(--text-muted)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> Stale';
     const statusAge = lastHeardMs ? (Date.now() - lastHeardMs) : Infinity;
 
     let explanation = '';
     if (status === 'active') {
-      // #2260: no "Last relayed" here. last_relayed also counts 1-byte prefix
-      // matches of other repeaters; the certain relays are in last heard.
       explanation = 'Last heard ' + (lastHeardTime ? renderNodeTimestampHtml(lastHeardTime) : 'unknown');
-    } else if (status === 'uncertain') {
-      explanation = 'Last certainly heard ' + (lastHeardTime ? renderNodeTimestampHtml(lastHeardTime) : 'never') +
-        ' \u2014 its shared hop prefix was last in a path ' + renderNodeTimestampHtml(n.last_relayed) + ', possibly another node';
     } else {
       const ageDays = Math.floor(statusAge / 86400000);
       const ageHours = Math.floor(statusAge / 3600000);
@@ -550,7 +542,7 @@
     // confidence computation (they're excluded from trusted evidence). This
     // also excludes bucket 0: its legacy/unknown hash length cannot prove it
     // meets a strict threshold, so refreshed observations replace its weight.
-    var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 1;
+    var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 2;
     var modeWeight = { 0: 0.5, 1: 0.125, 2: 0.875, 3: 1.0 };
     if (_tt >= 2) {
       for (var _m = 0; _m < _tt; _m++) modeWeight[_m] = 0;
@@ -1043,10 +1035,11 @@
           ${'configured_scope' in n && n.configured_scope !== null ? `<tr id="row-configured-scope"><td title="Region scopes this node has CONFIGURED, confirmed via an observer /neighbors report (status=responded) — concrete evidence, distinct from observed default scope and transported scopes (#1865).${n.configured_scope_at ? ' Last confirmed ' + escapeHtml(String(n.configured_scope_at)) + '.' : ''}">Configured scope <span style="color:var(--status-green-text)" role="img" aria-label="confirmed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg></span></td><td>${n.configured_scope === '' ? '<span style="color:var(--text-muted)">none configured</span>' : `<code style="color:var(--link-color)">${escapeHtml(n.configured_scope)}</code>`}</td></tr>` : ''}
           <tr><td>First Seen</td><td>${renderNodeTimestampHtml(n.first_seen)}</td></tr>
           <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(stats.totalTransmissions || stats.totalPackets || n.advert_count || 0)}${stats.totalObservations && stats.totalObservations !== (stats.totalTransmissions || stats.totalPackets) ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(stats.totalObservations) + '×)</span>' : ''}</td></tr>
-          <tr><td>Packets Today</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
+          <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
           ${renderHashPrefix(n, true)}
+          ${renderNodeTemperature(n, true)}
           ${rfOn() ? `<tr><td title="LoRa radio settings this node last advertised to the MeshCore map">LoRa</td><td data-testid="node-detail-lora">${RfParams.detailHtml(rfFor(n), _rfParams.presets, Date.now(), rfDev(n))}</td></tr>` : ''}
         </table>
 
@@ -1136,6 +1129,8 @@
       if (hasLoc) {
         try {
           detailMap = L.map('nodeFullMap', { zoomControl: true, attributionControl: false }).setView([n.lat, n.lon], 13);
+          // The tile credit, before the tiles so the control sees them (#2441).
+          if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap);
           _applyTilesToNodeMap(detailMap);
           L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
           resizeDetailMapAfterLayout();
@@ -1234,7 +1229,7 @@
                 } else {
                   neighbor = e.nodeAName || (e.nodeA || '').substring(0, 8);
                 }
-                var status = e.ambiguous ? (e.unresolved ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unresolved' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Ambiguous') : (e.resolved ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Auto-resolved' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Resolved');
+                var status = e.ambiguous ? (e.unresolved ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unresolved' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Ambiguous') : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Resolved';
                 html += '<tr><td>' + escapeHtml(neighbor) + '</td><td>' + (e.score || 0).toFixed(3) + '</td><td>' + e.weight + '</td><td>' + (e.lastSeen || '').substring(0, 10) + '</td><td>' + (e.observers || []).length + '</td><td>' + status + '</td></tr>';
               });
               html += '</tbody></table>';
@@ -1248,13 +1243,8 @@
               data.resolutions.forEach(function (r) {
                 html += '<div style="border:1px solid var(--border);border-radius:4px;padding:8px;margin-bottom:6px;font-size:12px">';
                 html += '<b>Prefix: ' + escapeHtml(r.prefix) + '</b> → ';
-                if (r.method === 'auto-resolved') {
-                  html += '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> ' + escapeHtml(r.chosenName || r.chosen || '?') + '</span>';
-                  html += ' (Jaccard=' + r.chosenJaccard.toFixed(2) + ', ratio=' + ((isFinite(r.ratio) && r.ratio < 100) ? r.ratio.toFixed(1) + '×' : '∞') + ')';
-                } else {
-                  html += '<span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Ambiguous</span>';
-                  if (r.ratio) html += ' (ratio=' + r.ratio.toFixed(1) + '×, threshold=' + r.thresholdApplied + '×)';
-                }
+                html += '<span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Ambiguous</span>';
+                if (r.ratio) html += ' (ratio=' + r.ratio.toFixed(1) + '×, threshold=' + r.thresholdApplied + '×)';
                 // Show disambiguation tier used (M4 resolveWithContext)
                 if (r.tier) {
                   var tierLabels = {
@@ -1271,8 +1261,7 @@
                 if (r.candidates && r.candidates.length) {
                   html += '<div style="margin-top:4px"><table class="mini-table" style="width:100%;font-size:11px"><thead><tr><th>Candidate</th><th>Jaccard</th><th>Count</th></tr></thead><tbody>';
                   r.candidates.forEach(function (c) {
-                    var highlight = r.chosen && c.pubkey === r.chosen ? ' style="background:var(--status-green-bg,rgba(34,197,94,0.1))"' : '';
-                    html += '<tr' + highlight + '><td>' + escapeHtml(c.name || c.pubkey.substring(0, 8)) + '</td><td>' + c.jaccard.toFixed(3) + '</td><td>' + c.score + '</td></tr>';
+                    html += '<tr><td>' + escapeHtml(c.name || c.pubkey.substring(0, 8)) + '</td><td>' + c.jaccard.toFixed(3) + '</td><td>' + c.score + '</td></tr>';
                   });
                   html += '</tbody></table></div>';
                 }
@@ -1319,8 +1308,7 @@
             const chain = p.hops.map(h => {
               const isThis = h.pubkey && h.pubkey.toLowerCase() === currentPubkey;
               if (window.HopDisplay) {
-                const entry = { name: h.name, pubkey: h.pubkey, ambiguous: h.ambiguous, conflicts: h.conflicts, totalGlobal: h.totalGlobal, totalRegional: h.totalRegional, globalFallback: h.globalFallback, unreliable: h.unreliable };
-                const html = HopDisplay.renderHop(h.prefix, entry);
+                const html = HopDisplay.renderHop(h.prefix, { name: h.name, pubkey: h.pubkey });
                 return isThis ? html.replace('class="hop ', 'class="hop-current hop ') : html;
               }
               const name = escapeHtml(h.name || h.prefix);
@@ -1619,11 +1607,8 @@
           // blacklisted / hidden / out-of-geofilter rows after the SQL LIMIT,
           // so one filtered node in page 1 used to strand the whole rest of
           // the list — including nodes that are actively relaying right now.
-          // Empty page ends it unconditionally (nothing here, nothing behind
-          // it); otherwise has_more decides, falling back to empty-page on a
-          // server that predates the flag.
-          if (data.nodes.length === 0) break;
-          if (typeof data.has_more === 'boolean' && !data.has_more) break;
+          // An empty page is no end either: an area filter can drop every row.
+          if (typeof data.has_more === 'boolean' ? !data.has_more : data.nodes.length === 0) break;
           offset += PAGE_SIZE;
         }
         // TODO(m2): per-page cache invalidation — currently each page uses
@@ -1653,7 +1638,7 @@
         });
       }
       // Status filter (active/stale)
-      if (statusFilter === 'active' || statusFilter === 'stale' || statusFilter === 'uncertain') {
+      if (statusFilter !== 'all') {
         filtered = filtered.filter(n => getNodeStatus(n) === statusFilter); // #1598
       }
       // #1845: counts are taken BEFORE the silence filter is applied, so the
@@ -1755,7 +1740,6 @@
           <div class="filter-group" id="nodeStatusFilter">
             <button class="btn ${statusFilter==='all'?'active':''}" data-status="all">All</button>
             <button class="btn ${statusFilter==='active'?'active':''}" data-status="active">Active</button>
-            <button class="btn ${statusFilter==='uncertain'?'active':''}" data-status="uncertain" title="No packet that can only be this repeater within its window; only its shared hop prefix still appears in paths (#2260)">Uncertain</button>
             <button class="btn ${statusFilter==='stale'?'active':''}" data-status="stale">Stale</button>
           </div>
           <select id="nodeLastHeard" aria-label="Filter by last heard time">
@@ -2077,6 +2061,7 @@
             renderTrafficShare(n) +
             '<dt>Adverts</dt><dd>' + (n.advert_count != null ? formatNodeCount(n.advert_count) : '—') + '</dd>' +
             renderHashPrefix(n) +
+            renderNodeTemperature(n) +
           '</dl>' +
           '<p class="node-quick-actions" style="margin:14px 0 6px"><a class="btn-primary node-detail-btn" href="#/nodes/' + encodeURIComponent(pubkey) + '">Open full detail →</a></p>' +
           renderNodeQuickActions(n);
@@ -2161,10 +2146,11 @@
             ${renderTrafficShare(n)}
             <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp')}</dt><dd>${formatNodeCount(totalPackets)}</dd>
-            <dt>Packets Today</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
+            <dt>Packets Today (UTC)</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
             ${renderNodePathLength(stats)}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
             ${renderHashPrefix(n)}
+            ${renderNodeTemperature(n)}
             ${rfOn() ? `<dt title="LoRa radio settings this node last advertised to the MeshCore map">LoRa</dt><dd data-testid="node-detail-lora">${RfParams.detailHtml(rfFor(n), _rfParams.presets, Date.now(), rfDev(n))}</dd>` : ''}
           </dl>
         </div>
@@ -2236,6 +2222,9 @@
     if (hasLoc) {
       try {
         detailMap = L.map('nodeMap', { zoomControl: false, attributionControl: false }).setView([n.lat, n.lon], 13);
+        // Compact: the side pane's map is small (#2441). Bottom left: the
+        // QR overlay sits in the bottom right.
+        if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap, { compact: true, position: 'bottomleft' });
         _applyTilesToNodeMap(detailMap);
         L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
         resizeDetailMapAfterLayout();

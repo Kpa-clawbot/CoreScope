@@ -27,7 +27,7 @@ import (
 //   - An empty flood path means the originator was heard directly. Only
 //     ADVERTs carry the originator's pubkey in the clear.
 //   - An ambiguous hop prefix credits nobody. Same gate as
-//     resolvePathForObsColdLoad: under-attribute rather than guess.
+//     resolvePathForObs: under-attribute rather than guess.
 //
 // Fixture pubkeys are lowercase hex placeholders only (AGENTS.md PII rule).
 
@@ -407,7 +407,7 @@ func TestDirectHeardNode_ZeroHopNonAdvertLeavesDecodedCacheCold(t *testing.T) {
 	if got := directHeardNode(tx, obs, pm); got != "" {
 		t.Fatalf("directHeardNode = %q, want \"\"", got)
 	}
-	if tx.parsedDecoded != nil {
+	if tx.decodedCache.Load() != nil {
 		t.Fatalf("decoded JSON was parsed for a zero-hop non-advert")
 	}
 }

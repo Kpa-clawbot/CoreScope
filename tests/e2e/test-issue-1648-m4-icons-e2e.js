@@ -161,10 +161,8 @@ async function main() {
   if (analytics.pageSprites < 10) fail(`(d) /analytics: only ${analytics.pageSprites} sprite refs`);
   else pass(`(d) /analytics: ${analytics.pageSprites} sprite refs on page`);
 
-  // Distance tab. The distance index is built lazily (#1011): the API answers
-  // 202 "building" until the first request's build finishes. Wait for it here
-  // rather than relying on an earlier suite to have requested it, then expect
-  // a map-jump button whenever the data has a hop with both endpoints.
+  // Distance tab. The API answers 503 until the startup load is done: wait for
+  // it, then expect a map-jump button whenever the data has a hop.
   let distData = null;
   for (let i = 0; i < 60 && !distData; i++) {
     const res = await fetch(`${BASE}/api/analytics/distance`);

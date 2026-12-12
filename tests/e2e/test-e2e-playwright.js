@@ -1075,8 +1075,13 @@ async function run() {
         const zero = chartPage.locator('.dumbbell-row').filter({ hasText: 'Direct adverts (empty path)' });
         assert((await zero.textContent()).includes('air 0.0%'), 'zero-relay advert row must remain visible');
         assert((await zero.getAttribute('title')).includes('Count: 1 (20.00%)'), 'tooltip retains count');
-        const layout = await chartPage.locator('.dumbbell-chart').evaluate(chart => {
+        // A theme refresh can replace the chart. Find and measure it in the same browser task.
+        const measurement = await chartPage.waitForFunction(expectedRows => {
+          const chart = document.querySelector('#analyticsContent .dumbbell-chart');
+          if (!chart) return false;
+          const rows = [...chart.querySelectorAll('.dumbbell-row')];
           const box = chart.getBoundingClientRect();
+          if (rows.length !== expectedRows || !box.width || !box.height) return false;
           const axisLabels = [...chart.querySelectorAll('.dumbbell-axis span')];
           const expectedAxis = ['0%', '50%', '100%'];
           return {
@@ -1087,14 +1092,15 @@ async function run() {
             }),
             overflow: chart.scrollWidth > chart.clientWidth + 1,
             outside: box.left < -1 || box.right > window.innerWidth + 1,
-            rowsFit: [...chart.querySelectorAll('.dumbbell-row')].every(row => {
+            rowsFit: rows.every(row => {
               const label = row.querySelector('.dumbbell-label').getBoundingClientRect();
               const track = row.querySelector('.dumbbell-track').getBoundingClientRect();
               const values = row.querySelector('.dumbbell-values').getBoundingClientRect();
               return label.right <= track.left && track.width >= 20 && track.right <= values.left && values.right <= box.right + 1;
             }),
           };
-        });
+        }, labels.length, { timeout: 5000 });
+        const layout = await measurement.jsonValue();
         assert(!layout.overflow && !layout.outside && layout.rowsFit && layout.axisFits, `relay chart layout at ${width}px: ${JSON.stringify(layout)}`);
       }
     } finally { await chartPage.close(); }

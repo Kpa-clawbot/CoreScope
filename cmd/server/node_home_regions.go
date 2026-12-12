@@ -105,10 +105,10 @@ func (s *PacketStore) StartNodeHomeRegionsRecomputer(interval time.Duration) fun
 }
 
 // recomputeNodeHomeRegionSets rebuilds and installs the snapshot. A panic in
-// compute is swallowed so the goroutine never dies; the previous snapshot
+// compute is recovered and logged so the goroutine never dies; the previous snapshot
 // stays valid.
 func (s *PacketStore) recomputeNodeHomeRegionSets() {
-	defer func() { _ = recover() }()
+	defer logRecoveredPanic("[node-home-regions]")
 	// The observers table is read before s.mu, as for computeNodeHomeRegions (#2146).
 	obsIATA := s.observerIATAs()
 	var counts, hops map[string]map[string]int

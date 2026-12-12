@@ -447,7 +447,7 @@ A bad value returns `400`. `503` when the degree snapshot is unavailable.
 ```
 
 **Rank rules:**
-- `neighbors` is the all-time count of distinct `neighbor_edges` rows touching the node. It is a historical neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
+- `neighbors` is the count of distinct `neighbor_edges` rows touching the node. The ingestor deletes an edge that was not seen for `neighborEdgesMaxAgeDays` (default 5). It is a neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
 - Population: nodes that have a row in the node cache and at least one edge and are visible by the same rule `/api/nodes` uses (blacklist, hidden name prefixes, geo_filter). A pubkey with no nodes row is never ranked (its name cannot be checked against the hidden prefixes). Only edges whose both ends are valid 64-hex pubkeys count toward `neighbors`; rows with an empty or short key are ignored. Hidden nodes are neither listed nor counted in `ranked`.
 - Order: neighbours descending, then pubkey ascending. Ties share a rank (competition ranking: 1, 1, 3).
 - `q` and `role` narrow the list but never renumber it: each entry keeps its rank in the whole population.
@@ -875,15 +875,13 @@ the observer.
 - Every observation of every flood packet in the window is read, not only the
   packet's longest path, so a relay on a shorter branch of the flood counts too.
 - A packet is attributed when the node's path prefix sits at exactly one index
-  across its observations, and either no other relay-capable node shares that
-  prefix, or the hop resolves to the node under the ingestor's strict rule
-  (every earlier hop identified without a tiebreak, and exactly one candidate
-  is a `neighbor_edges` neighbor of the previous hop, or of the originator for
-  an advert) in at least one observation and to another node in none. The
-  server's resolved-path pick (affinity, GPS distance, advert count) is not
-  used, so the result is the same before and after a restart. Everything else
-  with the node's prefix is counted in `ambiguous` and left out; in practice
-  that is most packets with a colliding 1-byte path hash.
+  across its observations and certainly names the node: at least
+  `pathTrust.minHashBytesForMapping` bytes, no other known relay with the same
+  prefix, and none that was retired in the last 14 days. Everything else with the
+  node's prefix is counted in `ambiguous` and left out; in practice that is most
+  packets with a colliding 1-byte path hash.
+- A TRACE, a frame that could not be decoded and an advert with a bad signature are
+  skipped.
 - Size: for a busy repeater on a 1,669-node mesh over 7 days (2026-09-13)
   the response held 23,068 entries, 2.3 MB of JSON, 375 KB gzipped. `hash`
   and `timestamp` are 61% of the raw and 91% of the gzipped bytes; they stay
@@ -930,13 +928,23 @@ Per-node RF reach report (two-way link quality). Computes **directional** link c
 path adjacency (a flood path is recorded origin→observer, so in `[A,B]` B received
 A directly). A link is **bidirectional** when both directions have observations;
 the **bottleneck** (weaker direction) rates two-way stability. Read-only; bounded
-to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
-(1-byte prefixes collide and are excluded).
+to a recent window. A path prefix counts when it certainly names one relay: at least
+`pathTrust.minHashBytesForMapping` bytes, no other known relay with the same prefix, and
+none that was retired in the last 14 days. Prefixes shared by multiple candidates
+do not identify an individual relay. A neighbour over 100 km away counts only when a
+path with 3-byte prefixes shows it or one of the two heard an advert of the other directly; `far_links_left_out` counts the others.
 
 The windowed links, relay counts and direct-observer signal averages exclude
 observations whose direction is `tx` before the scan cap. Other observers can
 still contribute reception evidence for the same transmission. Legacy reports
 with missing or empty direction remain eligible.
+
+The link and direct-observer lists omit blacklisted node or observer keys and
+neighbours whose name in the report matches a hidden prefix. Their counts
+reflect the listed neighbours. Relay observations still count each eligible
+reception with the target in the recorded path. The Reach page shows the
+greatest known distance between reported positions among the links displayed
+for the selected directions and window.
 
 ### Query Parameters
 
@@ -953,7 +961,7 @@ with missing or empty direction remain eligible.
   "window": { "days": number, "since": string (ISO) },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
-    "neighbor_degree":    number,        // all-time, from neighbor_edges
+    "neighbor_degree":    number,        // from neighbor_edges, whatever the window
     "degree_rank":        number,        // 1-based rank among visible nodes with edges (0 = not ranked); ties share a rank
     "nodes_with_edges":   number,        // size of that visible population
     "relay_observations": number,        // windowed obs with this node anywhere in path
@@ -971,21 +979,26 @@ with missing or empty direction remain eligible.
       "we_hear": number, "they_hear": number,
       "bottleneck": number, "bidir": boolean,
       "distance_km": number | null }
-  ]
+  ],
+  "far_links_left_out": number
 }
 ```
 
 `reliable_tokens: []` means the node has no unique 1–3 byte prefix and cannot be
 reliably identified in paths; `links`/`direct_observers` will be empty.
 
+`we_hear` and `they_hear` count attributed hop occurrences in each direction.
+If a directed hop repeats in one path, that reception can contribute to the
+same link more than once. It counts once toward `relay_observations`.
+
 ### Caching & limits
 
 - **Response cache:** computed responses are cached for **5 minutes** per
   `pubkey|days`. Polling faster than that returns an identical body — clients
   should not expect sub-5-minute freshness.
-- **Scan cap:** the windowed path scan is hard-capped at **200,000** rows. A node
-  with more matching observations in the window is truncated (counts become a
-  representative sample rather than exhaustive).
+- **Scan cap:** the windowed path scan examines at most **200,000** matching
+  observations. Above that limit the counts describe the rows examined. The
+  scan has no guaranteed sampling order.
 
 ### Response `400`
 
@@ -2398,13 +2411,17 @@ Channel analytics.
 
 ## GET /api/analytics/distance
 
-Hop distance analytics.
+Hop distance analytics: the links between consecutive nodes in flood paths of
+which every hop names one known relay, where both ends have a position. The
+sender of an advert is the first node of its path. A link over 100 km counts
+only when a packet with 3-byte prefixes in the same selection took it. Answers
+`503` with `Retry-After` while the server loads its packets after a start.
 
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | —       | Comma-separated IATA codes          |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
 | `area`   | string | —       | Area key — restricts distance calculations to paths where the transmitter GPS falls in the area |
 
 ### Response `200`
@@ -2414,6 +2431,7 @@ Hop distance analytics.
   "summary": {
     "totalHops":  number,
     "totalPaths": number,
+    "uncertainPaths": number,  // left out: an uncertain hop, a node twice, or an unproven link over 100 km
     "avgDist":    number,      // km, 2 decimal places
     "maxDist":    number       // km
   },
@@ -2425,8 +2443,8 @@ Hop distance analytics.
       "toPk":     string,
       "dist":     number,      // km
       "type":     string,      // "R↔R" | "C↔R" | "C↔C"
-      "obsCount": number,      // observations of this node pair
-      "hash":     string,
+      "obsCount": number,      // packets that took this link, either way
+      "hash":     string,      // one of them
       "timestamp": string (ISO)
     }
   ],
@@ -2452,7 +2470,7 @@ Hop distance analytics.
     "C↔R": { "count": number, "avg": number, "median": number, "min": number, "max": number },
     "C↔C": { "count": number, "avg": number, "median": number, "min": number, "max": number }
   },
-  "distHistogram": Histogram | [],   // empty array if no data
+  "distHistogram": Histogram,        // empty bins if no data
   "distOverTime": [
     { "hour": string, "avg": number, "count": number }
   ]
@@ -2586,7 +2604,13 @@ Subpath frequency analysis.
 | `minLen` | number | `2`     | Minimum subpath length (≥2)            |
 | `maxLen` | number | `8`     | Maximum subpath length                 |
 | `limit`  | number | `100`   | Max results                            |
-| `region` | string | —       | Comma-separated IATA codes             |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
+| `window` | string | —       | `1h`, `24h`, `3d`, `7d` or `30d`; or `from` / `to` (RFC 3339) |
+
+Counts flood paths of which every hop names one known relay. A path with an
+uncertain hop is left out as a whole and counted in `uncertainPaths`. So is a path that
+passes a node twice or passes the sender of its own advert: one of its hops must
+be another node.
 
 ### Response `200`
 
@@ -2595,13 +2619,14 @@ Subpath frequency analysis.
   "subpaths": [
     {
       "path":    string,        // "Node A → Node B → Node C"
-      "rawHops": [string],      // ["aa", "bb", "cc"]
+      "rawHops": [string],      // ["aa", "bb", "cc"], the longest prefix seen of each node
       "count":   number,
       "hops":    number,        // length of subpath
       "pct":     number         // percentage of totalPaths (0–100)
     }
   ],
-  "totalPaths": number
+  "totalPaths": number,         // counted paths with 2+ hops
+  "uncertainPaths": number      // paths with 2+ hops left out
 }
 ```
 
@@ -2609,13 +2634,16 @@ Subpath frequency analysis.
 
 ## GET /api/analytics/subpath-detail
 
-Detailed stats for a specific subpath.
+Detailed stats for a specific subpath, over the paths `/api/analytics/subpaths`
+counts for the same `region` and `window`: those that pass the same nodes in
+that order, whatever hash size they were sent with.
 
 ### Query Parameters
 
 | Param  | Type   | Required | Description                         |
 |--------|--------|----------|-------------------------------------|
 | `hops` | string | yes      | Comma-separated raw hex hop prefixes |
+| `region`, `window`, `from`, `to` | string | no | As for `/api/analytics/subpaths` |
 
 ### Response `200`
 
@@ -2956,16 +2984,17 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ## GET /api/resolve-hops
 
-Resolve path hop hex prefixes to node names with regional disambiguation.
+The nodes behind path hop hex prefixes. A hop has a name only when its node is
+certain: one relay has the prefix, no relay retired in the last 14 days shares
+it, and the prefix has at least `pathTrust.minHashBytesForMapping` bytes. Each
+prefix is looked up on its own: that a path visits a node once is not used. Nodes
+that are blacklisted or have a hidden name are left out.
 
 ### Query Parameters
 
-| Param       | Type   | Required | Description                              |
-|-------------|--------|----------|------------------------------------------|
-| `hops`      | string | yes      | Comma-separated hex hop prefixes         |
-| `observer`  | string | no       | Observer ID for regional context         |
-| `originLat` | number | no       | Origin latitude for distance-based disambiguation |
-| `originLon` | number | no       | Origin longitude                         |
+| Param  | Type   | Required | Description                      |
+|--------|--------|----------|----------------------------------|
+| `hops` | string | yes      | Comma-separated hex hop prefixes |
 
 ### Response `200`
 
@@ -2973,35 +3002,15 @@ Resolve path hop hex prefixes to node names with regional disambiguation.
 {
   "resolved": {
     "<hop>": {
-      "name":         string | null,
-      "pubkey":       string | null,
-      "ambiguous":    boolean | undefined,   // true if multiple candidates
-      "unreliable":   boolean | undefined,   // true if failed sanity check
-      "candidates":   [Candidate],
-      "conflicts":    [Candidate],
-      "globalFallback": boolean | undefined,
-      "filterMethod": string | undefined,    // "geo" | "observer"
-      "hopBytes":     number | undefined,    // for ambiguous entries
-      "totalGlobal":  number | undefined,
-      "totalRegional": number | undefined,
-      "filterMethods": [string] | undefined
+      "name":       string | null,        // null unless certain
+      "pubkey":     string | undefined,   // absent unless certain
+      "ambiguous":  boolean | undefined,  // true when known relays have the prefix but none is certain
+      "confidence": string,               // "unique_prefix" | "ambiguous" | "no_match"
+      "candidates": [                     // the known relays with this prefix
+        { "name": string, "pubkey": string, "lat": number | null, "lon": number | null }
+      ]
     }
-  },
-  "region": string | null
-}
-```
-
-**Candidate shape:**
-
-```jsonc
-{
-  "name":         string,
-  "pubkey":       string,
-  "lat":          number | null,
-  "lon":          number | null,
-  "regional":     boolean,
-  "filterMethod": string,
-  "distKm":       number | null
+  }
 }
 ```
 
@@ -3186,6 +3195,7 @@ Client-side configuration values.
   "cacheInvalidateMs":  number | null,
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
+  "packetRetentionHours": number,        // packetStore.retentionHours: how far back packet statistics can go at most; omitted when the server keeps everything
   "clientRfSamples":    boolean,         // opt-in flag; gates /api/rf-noise
   "los":                object,          // omitted unless los.enabled is true: frequencyMhz, antennaHeightM, kFactor, maxPoints, maxLegKm. frequencyMhz 910.525 is the US default; use 869.618 for EU/UK meshes (set los.frequencyMhz to your mesh's frequency). The planner reads frequencyMhz and kFactor from the los block even when los.enabled is false.
   "planner":            object,          // omitted unless planner.enabled is true: defaultRangeKm, rangesKm (only those up to maxLegKm), newAntennaM, existingAntennaM, frequencyMhz, kFactor, maxPoints, maxLegKm, maxAreaKm, nodeMarginKm, maxSites, minClearance
@@ -3525,6 +3535,10 @@ When `?area=` is active, **only ADVERT packets** (and nodes derived from them) a
 ### GPS staleness
 
 Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (typically 12–24 hours for repeaters). The area node set is cached for 30 seconds server-side.
+
+An area without nodes gives an empty result; only counts that always cover the whole mesh stay (`uniqueNodes` of `/api/analytics/topology`, `multiByteCapability` of `/api/analytics/hash-sizes`, `counts` of `/api/nodes`). An area key that is not in the config is ignored: the result is not filtered.
+
+`GET /api/nodes` filters each page after the row limit, so a page can be empty while later pages hold nodes of the area. Page until `has_more` is false.
 
 ### Endpoints supporting `?area=`
 

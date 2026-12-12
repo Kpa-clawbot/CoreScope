@@ -287,6 +287,7 @@
 
     // Time-window picker (#842) — refresh analytics on change.
     const tw = document.getElementById('analyticsTimeWindow');
+    if (tw && window.limitWindowsToRetention) window.limitWindowsToRetention(tw, v => ({ '1h': 1, '24h': 24, '7d': 168, '30d': 720 })[v]);
     if (tw) {
       tw.addEventListener('change', function () { _updateAnalyticsUrl(); reloadForFilters(); });
     }
@@ -474,7 +475,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-value">${topo.uniqueNodes}</div>
-          <div class="stat-label">Unique Nodes</div>
+          <div class="stat-label">Nodes, 7 days</div>
+          <div class="stat-detail">whole network</div>
         </div>
         <div class="stat-card">
           <div class="stat-value">${sf(rf.snr.avg, 1)} dB</div>
@@ -525,7 +527,7 @@
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Relay Airtime Share</h3>
-          <p class="text-muted" style="margin-top:-4px;font-size:12px">Score = LoRa Time-on-Air × distinct repeaters that forwarded the packet (issue #1768). Counts relay re-transmissions; originator TX excluded. Not comparable across meshes — see preset caption below.</p>
+          <p class="text-muted" style="margin-top:-4px;font-size:12px">Score = LoRa Time-on-Air × distinct repeaters that forwarded the packet (issue #1768), counted by path prefix, so repeaters sharing one count once. Counts relay re-transmissions; originator TX excluded. Not comparable across meshes — see preset caption below.</p>
           ${renderRelayAirtimeDumbbell(d.airtimeData)}
         </div>
       </div>
@@ -799,7 +801,7 @@
 
   function renderSNRByType(snrByType) {
     if (!snrByType.length) return '<div class="text-muted">No data</div>';
-    let html = '<table class="analytics-table"><thead><tr><th scope="col">Type</th><th scope="col">Packets</th><th scope="col">Avg SNR</th><th scope="col">Min</th><th scope="col">Max</th><th scope="col">Distribution</th></tr></thead><tbody>';
+    let html = '<table class="analytics-table"><thead><tr><th scope="col">Type</th><th scope="col">Receptions</th><th scope="col">Avg SNR</th><th scope="col">Min</th><th scope="col">Max</th><th scope="col">Distribution</th></tr></thead><tbody>';
     snrByType.forEach(t => {
       const barPct = Math.max(((t.avg - (-12)) / 27) * 100, 2);
       const color = t.avg > 6 ? statusGreen() : t.avg > 0 ? statusYellow() : statusRed();
@@ -860,7 +862,7 @@
             <span>Avg: <strong>${sf(topo.avgHops, 1)} hops</strong></span>
             <span>Median: <strong>${topo.medianHops}</strong></span>
             <span>Max: <strong>${topo.maxHops}</strong></span>
-            <span>1-hop direct: <strong>${topo.hopDistribution[0]?.count || 0}</strong></span>
+            <span>1 hop: <strong>${topo.hopDistribution.find(h => h.hops === 1)?.count || 0}</strong></span>
           </div>
         </div>
         <div class="analytics-card flex-1">
@@ -1286,21 +1288,53 @@
     return out;
   }
 
+  // The Public channel's key is fixed. Keep it equal to builtinChannelKeys()
+  // in cmd/ingestor/main.go.
+  var PUBLIC_CHANNEL_KEY = '8b3387e9c5cdea6ac9e5edbaa115cd72';
+
   // Build the (hash byte → key name) map from ChannelDecrypt's stored keys.
   // Async because computeChannelHash uses subtle.digest. Returns {} if the
   // module or its keys are unavailable (graceful fallback).
-  async function buildHashKeyMap() {
-    if (typeof ChannelDecrypt === 'undefined' || !ChannelDecrypt.getStoredKeys) return {};
-    var keys = ChannelDecrypt.getStoredKeys();
-    var map = {};
+  //
+  // A stored key the server already decrypts with is left out: undecrypted
+  // packets on its byte are ones that key did not open, so it must not name
+  // their bucket. Compared by key, not by name, because a key added as hex
+  // or by QR is stored as "psk:<hex8>". Server keys are only derived for the
+  // bytes a stored key lands on, and compared per byte.
+  //
+  // The client can only know the server's key for Public and for #hashtag
+  // names (the key derives from the name). A channel an operator configured
+  // in channelKeys under a private name is not covered: a local copy of that
+  // key still names the undecrypted bucket.
+  async function buildHashKeyMap(channels, cd) {
+    if (!cd || !cd.getStoredKeys) return {};
+    var keys = cd.getStoredKeys();
+    var local = []; // { name, hex, hb }
+    var bytes = {};
     var names = Object.keys(keys || {});
     for (var ni = 0; ni < names.length; ni++) {
-      var name = names[ni];
       try {
-        var bytes = ChannelDecrypt.hexToBytes(keys[name]);
-        var hb = await ChannelDecrypt.computeChannelHash(bytes);
-        if (typeof hb === 'number') map[hb] = name;
+        var hb = await cd.computeChannelHash(cd.hexToBytes(keys[names[ni]]));
+        if (typeof hb !== 'number') continue;
+        local.push({ name: names[ni], hex: String(keys[names[ni]]).toLowerCase(), hb: hb });
+        bytes[hb] = true;
       } catch (e) { /* skip bad key */ }
+    }
+    var serverKeys = {};
+    for (var ci = 0; ci < (channels || []).length; ci++) {
+      var c = channels[ci];
+      var n = String(c.name || '');
+      var cb = parseInt(c.hash, 10);
+      if (c.encrypted || !bytes[cb]) continue;
+      try {
+        // Older packets carry "public": the ingestor normalises the casing since.
+        if (n.toLowerCase() === 'public') serverKeys[cb + '|' + PUBLIC_CHANNEL_KEY] = true;
+        else if (n.charAt(0) === '#') serverKeys[cb + '|' + cd.bytesToHex(await cd.deriveKey(n))] = true;
+      } catch (e) { /* no key for this name */ }
+    }
+    var map = {};
+    for (var li = 0; li < local.length; li++) {
+      if (!serverKeys[local[li].hb + '|' + local[li].hex]) map[local[li].hb] = local[li].name;
     }
     return map;
   }
@@ -1401,7 +1435,8 @@
     }
     applyDecorate({});
     ranOnce = true;
-    buildHashKeyMap().then(applyDecorate).catch(function () { /* graceful */ });
+    buildHashKeyMap(rawChannels, typeof ChannelDecrypt !== 'undefined' ? ChannelDecrypt : null)
+      .then(applyDecorate).catch(function () { /* graceful */ });
 
     var timelineHtml = renderChannelTimeline(ch.channelTimeline);
     var topSendersHtml = renderTopSenders(ch.topSenders);
@@ -2251,7 +2286,7 @@
     </div>`;
   }
   function subpathFilters() {
-    return { hideShort: !!window.MC_getHide1ByteHops?.(), trust: window.MC_getPathTrustThreshold?.() ?? 1 };
+    return { hideShort: !!window.MC_getHide1ByteHops?.() };
   }
 
   async function refreshSubpaths() {
@@ -2262,8 +2297,8 @@
     }
     const refresh = document.getElementById('subpathDetail')?.refreshRoute;
     const filters = subpathFilters();
-    // Rows use CSS theme colours. Only a change to the hop filters changes the list.
-    if (filters.hideShort === list.routeFilters.hideShort && filters.trust === list.routeFilters.trust) {
+    // Rows use CSS theme colours. Only a change to the hop filter changes the list.
+    if (filters.hideShort === list.routeFilters.hideShort) {
       if (refresh) refresh();
       return;
     }
@@ -2273,7 +2308,7 @@
     await rendered;
     if (!hops || !refresh || gen !== _subpathGen) return;
     const row = document.querySelector('#subpathList tr[data-hops="' + CSS.escape(hops) + '"]');
-    if (row && row.style.display !== 'none') {
+    if (row) {
       row.classList.add('subpath-selected');
       refresh();
     }
@@ -2289,7 +2324,8 @@
       const twEl = document.getElementById('analyticsTimeWindow');
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
-      const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + rq + tws, { ttl: CLIENT_TTL.analyticsRF });
+      const scope = rq + tws;
+      const bulk = await api('/analytics/subpaths-bulk?groups=2-2:50,3-3:30,4-4:20,5-8:15' + scope, { ttl: CLIENT_TTL.analyticsRF });
       if (gen !== _subpathGen) return;
       const [d2, d3, d4, d5] = bulk.results;
       const filters = subpathFilters();
@@ -2300,39 +2336,16 @@
         // whose underlying rawHops contain any 1-byte hex token. We filter
         // INPUT (not just CSS-hide) so the displayed % and ordering reflect
         // the surviving population.
-        const _hide1 = filters.hideShort;
-        // #1784 — path trust threshold: filter patterns whose hops are below
-        // the configured minimum hash bytes for mapping. Operators set this
-        // via pathTrust.minHashBytesForMapping in config.json (default 2).
-        const _trustTT = filters.trust;
-        const _hop1 = function (h) { return String(h || '').length === 2; };
-        const _meetsTrust = function (h) {
-          if (_trustTT <= 1) return true;
-          return window.MC_meetsPathTrust ? window.MC_meetsPathTrust(h) : true;
-        };
-        const subpaths = (_hide1 || _trustTT >= 2)
-          ? data.subpaths.filter(function (s) {
-              var rh = s.rawHops || [];
-              for (var k = 0; k < rh.length; k++) {
-                if (_hide1 && _hop1(rh[k])) return false;
-                if (_trustTT >= 2 && !_meetsTrust(rh[k])) return false;
-              }
-              return true;
-            })
+        const subpaths = filters.hideShort
+          ? data.subpaths.filter(s => !(s.rawHops || []).some(h => String(h || '').length === 2))
           : data.subpaths;
         if (!subpaths.length) {
-          var _reason = [];
-          if (_hide1) _reason.push('1-byte hide toggle');
-          if (_trustTT >= 2) _reason.push(_trustTT + '-byte trust threshold');
-          return `<h4>${title}</h4><div class="text-muted">No data (all matching routes filtered: ${_reason.join(' + ')} — adjust in customizer or config.json)</div>`;
+          return `<h4>${title}</h4><div class="text-muted">No data (all matching routes filtered: 1-byte hide toggle, adjust in customizer)</div>`;
         }
         const maxCount = subpaths[0]?.count || 1;
-        var _filterNote = '';
-        if (_hide1 && _trustTT >= 2) _filterNote = ` · showing ${subpaths.length} of ${data.subpaths.length} (1-byte hide + ${_trustTT}-byte trust)`;
-        else if (_hide1) _filterNote = ` · showing ${subpaths.length} of ${data.subpaths.length} (1-byte filtered)`;
-        else if (_trustTT >= 2) _filterNote = ` · showing ${subpaths.length} of ${data.subpaths.length} (${_trustTT}-byte trust threshold applied)`;
+        const _filterNote = filters.hideShort ? ` · showing ${subpaths.length} of ${data.subpaths.length} (1-byte filtered)` : '';
         return `<h4>${title}</h4>
-          <p class="text-muted" style="margin:4px 0 8px">From ${data.totalPaths.toLocaleString()} paths with 2+ hops${_filterNote}</p>
+          <p class="text-muted" style="margin:4px 0 8px">From ${data.totalPaths.toLocaleString()} paths with 2+ hops, all certain${_filterNote}</p>
           <table class="analytics-table"><thead><tr>
             <th scope="col">#</th><th scope="col">Route</th><th scope="col">Occurrences</th><th scope="col">% of paths</th><th scope="col">Frequency</th>
           </tr></thead><tbody>
@@ -2340,28 +2353,27 @@
             const barW = Math.max(2, Math.round(s.count / maxCount * 100));
             const hops = s.path.split(' → ');
             const rawHops = s.rawHops || [];
-            const hasSelfLoop = hops.some((h, j) => j > 0 && h === hops[j - 1]);
             const routeDisplay = hops.map(h => esc(h)).join(' → ');
             const prefixDisplay = rawHops.join(' → ');
-            return `<tr data-hops="${esc(rawHops.join(','))}" ${hasSelfLoop ? 'class="subpath-selfloop"' : ''} style="cursor:pointer">
+            return `<tr data-hops="${esc(rawHops.join(','))}" style="cursor:pointer">
               <td>${i + 1}</td>
-              <td>${routeDisplay}${hasSelfLoop ? ' <span title="Contains self-loop — likely 1-byte prefix collision" style="cursor:help"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrow-clockwise"/></svg></span>' : ''}<br><span class="hop-prefix mono">${esc(prefixDisplay)}</span></td>
+              <td>${routeDisplay}<br><span class="hop-prefix mono">${esc(prefixDisplay)}</span></td>
               <td>${s.count.toLocaleString()}</td>
               <td>${s.pct}%</td>
-              <td><div style="background:${hasSelfLoop ? 'var(--status-yellow)' : 'var(--accent)'};height:14px;border-radius:3px;width:${barW}%;opacity:0.7"></div></td>
+              <td><div style="background:var(--accent);height:14px;border-radius:3px;width:${barW}%;opacity:0.7"></div></td>
             </tr>`;
           }).join('')}
           </tbody></table>`;
       }
 
+      const uncertain = d2.uncertainPaths || 0;
+      const certaintyNote = `A route counts only from flood packets whose whole path is certain: every hop prefix fits one known relay. ${uncertain.toLocaleString()} paths with an uncertain hop are left out.`;
       el.innerHTML = `
         <div class="subpath-layout">
           <div class="subpath-list" id="subpathList">
             <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg> Route Pattern Analysis</h3>
             <p>Click a route to see details. Most common subpaths — reveals backbone routes, bottlenecks, and preferred relay chains.</p>
-            <label style="display:inline-flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;font-size:0.9em">
-              <input type="checkbox" id="hideCollisions" aria-label="Hide likely prefix collisions" ${localStorage.getItem('subpath-hide-collisions') === '1' ? 'checked' : ''}> Hide likely prefix collisions (self-loops)
-            </label>
+            <p class="text-muted" style="font-size:0.9em">${certaintyNote}</p>
             <div class="subpath-jump-nav">
               <span>Jump to:</span>
               <a href="#sp-pairs">Pairs</a>
@@ -2387,7 +2399,7 @@
         if (!tr) return;
         list.querySelectorAll('tr.subpath-selected').forEach(r => r.classList.remove('subpath-selected'));
         tr.classList.add('subpath-selected');
-        loadSubpathDetail(tr.dataset.hops);
+        loadSubpathDetail(tr.dataset.hops, scope);
       });
 
       // Jump nav — scroll within list panel
@@ -2398,31 +2410,22 @@
           if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
       });
-
-      // Collision toggle
-      const toggle = document.getElementById('hideCollisions');
-      function applyCollisionFilter() {
-        const hide = toggle.checked;
-        localStorage.setItem('subpath-hide-collisions', hide ? '1' : '0');
-        el.querySelectorAll('tr.subpath-selfloop').forEach(r => r.style.display = hide ? 'none' : '');
-      }
-      toggle.addEventListener('change', applyCollisionFilter);
-      applyCollisionFilter();
     } catch (e) {
       if (gen !== _subpathGen) return;
       el.innerHTML = `<div id="subpathListError" class="text-muted">Error loading subpath data: ${e.message}</div>`;
     }
   }
 
-  async function loadSubpathDetail(hopsStr, previousRequest) {
+  // scope is the list's region and window, so the detail counts the same paths.
+  async function loadSubpathDetail(hopsStr, scope, previousRequest) {
     const gen = ++_subpathGen;
     const panel = document.getElementById('subpathDetail');
     removeSubpathMap(); // its container goes with the panel's content
     panel.classList.remove('collapsed');
     panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
     try {
-      const request = previousRequest || api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr), { ttl: CLIENT_TTL.analyticsRF });
-      panel.refreshRoute = () => loadSubpathDetail(hopsStr, request);
+      const request = previousRequest || api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr) + (scope || ''), { ttl: CLIENT_TTL.analyticsRF });
+      panel.refreshRoute = () => loadSubpathDetail(hopsStr, scope, request);
       const data = await request;
       if (gen !== _subpathGen) return;
       renderSubpathDetail(panel, data);
@@ -2430,6 +2433,16 @@
       if (gen !== _subpathGen) return;
       panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
     }
+  }
+
+  // The observer signal line of a route's detail: SNR to 0.1 dB, RSSI to
+  // whole dBm, as elsewhere; no RSSI samples shows a dash. samples counts
+  // the SNR readings only (the server has no RSSI count), so it sits with SNR.
+  function subpathSignalHtml(signal) {
+    const s = signal || {};
+    if (s.avgSnr == null) return '<div class="text-muted">No signal data</div>';
+    const rssi = s.avgRssi != null ? Number(s.avgRssi).toFixed(0) + ' dBm' : '—';
+    return `<div>Avg SNR: <strong>${Number(s.avgSnr).toFixed(1)} dB</strong> (${s.samples} samples) · Avg RSSI: <strong>${rssi}</strong></div>`;
   }
 
   function renderSubpathDetail(panel, data) {
@@ -2474,9 +2487,7 @@
         <div class="subpath-section">
           <h5><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Observer Receive Signal</h5>
           <p class="text-muted" style="font-size:0.8em;margin:0 0 4px">Last hop → observer only, not between nodes in the route</p>
-          ${data.signal.avgSnr != null
-            ? `<div>Avg SNR: <strong>${data.signal.avgSnr} dB</strong> · Avg RSSI: <strong>${data.signal.avgRssi} dBm</strong> · ${data.signal.samples} samples</div>`
-            : '<div class="text-muted">No signal data</div>'}
+          ${subpathSignalHtml(data.signal)}
         </div>
 
         <div class="subpath-section">
@@ -2512,6 +2523,8 @@
     if (hasMap && typeof L !== 'undefined') {
       const map = L.map('subpathMap', { zoomControl: false, attributionControl: false });
       _subpathMap = map;
+      // The tile credit, compact on this small map, before the tiles (#2441).
+      if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(map, { compact: true });
       // The shared helper (nodes.js) builds the pick for the current theme,
       // with the provider's own maxZoom (OpenTopoMap 17, USGS 16) and filter,
       // and keeps following it: a pick here or in another tab, a theme flip.
@@ -2540,6 +2553,11 @@
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + AreaFilter.areaQueryString();
+      const selected = new URLSearchParams(rq);
+      const mapQuery = new URLSearchParams({ foreign: 'true', lastHeard: 'all' });
+      if (selected.has('region')) mapQuery.set('iata', selected.get('region'));
+      if (selected.has('area')) mapQuery.set('area', selected.get('area'));
+      else if (!selected.has('region')) mapQuery.set('area', '__all__');
       const [nodesResp, bulkHealth] = await Promise.all([
         fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF })
@@ -2563,7 +2581,9 @@
       const roleCounts = Object.fromEntries(Object.keys(ROLE_COLORS).map(role => [role, 0]));
       const now = Date.now();
       let active = 0, degraded = 0, silent = 0;
+      let foreignNodes = 0;
       nodes.forEach(function(n) {
+        if (n.foreign === true) foreignNodes++;
         const role = Object.prototype.hasOwnProperty.call(roleCounts, n.role) ? n.role : 'unknown';
         roleCounts[role]++;
         const s = getHealthStatus(n.role, n.last_heard || n.last_seen, now);
@@ -2602,6 +2622,11 @@
               <div style="font-size:28px;font-weight:700">${totalNodes}</div>
               <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted)">Total Nodes</div>
             </div>
+            <div class="analytics-stat-card" style="flex:1;min-width:120px;padding:16px;border-radius:8px">
+              <div style="font-size:28px;font-weight:700">${foreignNodes}</div>
+              <div class="stat-label">Nodes with a past foreign advert</div>
+              <div class="stat-detail"><a class="analytics-link" href="#/map?${esc(mapQuery.toString())}">Map flagged nodes with a location</a></div>
+            </div>
           </div>
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Role Breakdown</h3>
@@ -2632,7 +2657,7 @@
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Most Active Nodes</h3>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Total Packets</th><th scope="col">Packets Today</th><th scope="col">Analytics</th></tr></thead>
+            <thead><tr><th scope="col">#</th><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Total Packets</th><th scope="col">Packets Today (UTC)</th><th scope="col">Analytics</th></tr></thead>
             <tbody>
               ${byPackets.slice(0, 15).map((n, i) => `<tr>
                 <td>${i + 1}</td>
@@ -2678,7 +2703,7 @@
 
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clock"/></svg> Recently Active</h3>
           <table class="analytics-table" style="margin-bottom:24px">
-            <thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Last Heard</th><th scope="col">Packets Today</th><th scope="col">Analytics</th></tr></thead>
+            <thead><tr><th scope="col">Node</th><th scope="col">Role</th><th scope="col">Last Heard</th><th scope="col">Packets Today (UTC)</th><th scope="col">Analytics</th></tr></thead>
             <tbody>
               ${byRecent.slice(0, 15).map(n => `<tr>
                 <td>${nodeLink(n)}${claimedBadge(n)}</td>
@@ -3150,6 +3175,13 @@
     }
   }
 
+  // The line has no axes: what it spans, in words.
+  function distOverTimeNote(hours) {
+    const avgs = hours.map(h => h.avg);
+    const utc = h => h.hour.slice(0, 13).replace('T', ' ') + ':00';
+    return `Hourly average, between ${formatDistance(Math.min(...avgs))} and ${formatDistance(Math.max(...avgs))}, from ${utc(hours[0])} to ${utc(hours[hours.length - 1])} UTC.`;
+  }
+
   async function renderDistanceTab(el) {
     // A new render supersedes any retry still pending from an earlier one,
     // so the two can never both write into the tab.
@@ -3184,7 +3216,8 @@
         <div class="stat-card"><div class="stat-value">${s.totalPaths.toLocaleString()}</div><div class="stat-label">Paths Analyzed</div></div>
         <div class="stat-card"><div class="stat-value">${formatDistance(s.avgDist)}</div><div class="stat-label">Avg Hop Distance</div></div>
         <div class="stat-card"><div class="stat-value">${formatDistance(s.maxDist)}</div><div class="stat-label">Max Hop Distance</div></div>
-      </div>`;
+      </div>
+      <p class="text-muted" style="font-size:0.9em">Links between nodes that passed a flood packet on to each other, with a known position on both ends. ${(s.uncertainPaths || 0).toLocaleString()} paths are left out: a hop fits more than one relay or none, a node appears twice, or a link over ${formatDistance(100)} is seen with 1- or 2-byte prefixes only.</p>`;
 
       // Category stats
       const cats = data.catStats;
@@ -3197,19 +3230,20 @@
       html += `</tbody></table></div>`;
 
       // Histogram
-      if (data.distHistogram && data.distHistogram.bins) {
+      if (data.distHistogram && data.distHistogram.bins && data.distHistogram.bins.length) {
         const buckets = data.distHistogram.bins.map(b => b.count);
-        const labels = data.distHistogram.bins.map(b => b.x.toFixed(1));
-        html += `<div class="analytics-section"><h3>Hop Distance Distribution</h3>${barChart(buckets, labels, statusGreen())}</div>`;
+        const perUnit = distUnitLabel === 'mi' ? 1.60934 : 1;
+        const labels = data.distHistogram.bins.map(b => (b.x / perUnit).toFixed(1));
+        html += `<div class="analytics-section"><h3>Hop Distance Distribution (${distUnitLabel})</h3>${barChart(buckets, labels, statusGreen())}</div>`;
       }
 
       // Distance over time
       if (data.distOverTime && data.distOverTime.length > 1) {
-        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}</div>`;
+        html += `<div class="analytics-section"><h3>Average Distance Over Time</h3>${sparkSvg(data.distOverTime.map(d => d.avg), 'var(--accent)', 800, 120)}<p class="text-muted" style="font-size:0.9em">${distOverTimeNote(data.distOverTime)}</p></div>`;
       }
 
       // Top hops leaderboard
-      html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Top 20 Longest Hops</h3><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Distance (${distUnitLabel})</th><th scope="col">Type</th><th scope="col">Obs</th><th scope="col">Packet</th><th scope="col" class="col-action"></th></tr></thead><tbody>`;
+      html += `<div class="analytics-section"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trophy"/></svg> Top 20 Longest Hops</h3><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Distance (${distUnitLabel})</th><th scope="col">Type</th><th scope="col">Packets</th><th scope="col">Packet</th><th scope="col" class="col-action"></th></tr></thead><tbody>`;
       const top20 = data.topHops.slice(0, 20);
       top20.forEach((h, i) => {
         const fromLink = h.fromPk ? `<a href="#/nodes/${encodeURIComponent(h.fromPk)}" class="analytics-link">${esc(h.fromName)}</a>` : esc(h.fromName || '?');
@@ -3217,7 +3251,7 @@
         const obs = h.obsCount != null ? h.obsCount : 1;
         const pktLink = h.hash ? `<a href="#/packet/${encodeURIComponent(h.hash)}" class="analytics-link mono" style="font-size:0.85em">${esc(h.hash.slice(0, 12))}…</a>` : '—';
         const mapBtn = h.fromPk && h.toPk ? `<button class="btn-icon dist-map-hop" data-from="${esc(h.fromPk)}" data-to="${esc(h.toPk)}" title="View on map" aria-label="View on map"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg></button>` : '';
-        const tsTitle = h.timestamp ? `Best observation: ${h.timestamp}` : '';
+        const tsTitle = h.timestamp ? `Packet first seen: ${h.timestamp}` : '';
         html += `<tr title="${esc(tsTitle)}"><td>${i+1}</td><td>${fromLink}</td><td>${toLink}</td><td><strong>${formatDistance(h.dist)}</strong></td><td>${esc(h.type)}</td><td>${obs}</td><td>${pktLink}</td><td class="col-action">${mapBtn}</td></tr>`;
       });
       html += `</tbody></table></div>`;
@@ -3266,8 +3300,11 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
   // Expose for testing
   if (typeof window !== 'undefined') {
     window._distanceIsBuilding = _distanceIsBuilding;
+    window._distOverTimeNote = distOverTimeNote;
   window._distanceRetryDelayMs = _distanceRetryDelayMs;
   window._analyticsDecorateChannels = decorateAnalyticsChannels;
+  window._analyticsSubpathSignalHtml = subpathSignalHtml;
+  window._analyticsBuildHashKeyMap = buildHashKeyMap;
     window._analyticsSortChannels = sortChannels;
     window._analyticsLoadChannelSort = loadChannelSort;
     window._analyticsSaveChannelSort = saveChannelSort;
