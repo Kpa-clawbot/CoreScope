@@ -671,7 +671,8 @@
     // #1851: a cache written before messages carried scope_name (or
     // path_hash_size) would keep those messages without it on the delta path,
     // so decrypt them again.
-    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m); });
+    // A cache from before messages carried first_seen holds first-heard times.
+    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m) || !('first_seen' in m); });
     var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields;
 
     // M5: Delta fetch — only decrypt packets newer than lastTs
@@ -751,7 +752,8 @@
         }
         decrypted.push({
           sender: sender, text: text,
-          timestamp: c.packet.first_seen || c.packet.timestamp,
+          timestamp: c.packet.latest || c.packet.first_seen || c.packet.timestamp,
+          first_seen: c.packet.first_seen || null,
           sender_timestamp: d.sender_timestamp || null,
           packetHash: c.packet.hash, packetId: c.packet.id,
           hops: d.path_len || 0, snr: c.packet.snr || null,
@@ -769,7 +771,8 @@
         macFailCount = 0;
         decrypted.push({
           sender: result.sender, text: result.message,
-          timestamp: c.packet.first_seen || c.packet.timestamp,
+          timestamp: c.packet.latest || c.packet.first_seen || c.packet.timestamp,
+          first_seen: c.packet.first_seen || null,
           sender_timestamp: result.timestamp || null,
           packetHash: c.packet.hash, packetId: c.packet.id,
           hops: 0, snr: c.packet.snr || null,
@@ -788,6 +791,16 @@
 
     return { messages: decrypted, wrongKey: false };
   }
+
+  // The time shown is the latest reception (#1366); when the message was first
+  // heard earlier, say so in a tooltip.
+  function messageTimeHtml(msg, label) {
+    if (!msg.first_seen || !msg.timestamp || msg.first_seen === msg.timestamp) return label;
+    var d = new Date(msg.first_seen);
+    if (isNaN(d.getTime())) return label;
+    return '<span title="Last heard; first heard ' + escapeHtml(d.toLocaleString()) + '">' + label + '</span>';
+  }
+  window._channelsMessageTimeHtmlForTest = messageTimeHtml;
 
   /** Merge cached and new messages, deduplicate by packetHash, sort chronologically. */
   function deduplicateAndMerge(cached, newMsgs) {
@@ -1515,7 +1528,10 @@
         }
         if (!sender) sender = 'Unknown';
 
-        var ts = new Date().toISOString();
+        // This reception's time, as REST shows the latest reception (#1366);
+        // the browser clock only when the server sent none.
+        var ts = m.data?.packet?.observed_at || m.data?.observed_at || new Date().toISOString();
+        var firstSeen = m.data?.packet?.first_seen || m.data?.first_seen || null;
         var pktHash = m.data?.hash || m.data?.packet?.hash || null;
         var pktId = m.data?.id || null;
         var snr = m.data?.snr ?? m.data?.packet?.snr ?? payload.SNR ?? null;
@@ -1554,6 +1570,12 @@
           var existing = pktHash ? messages.find(function (msg) { return msg.packetHash === pktHash; }) : null;
           if (existing) {
             existing.repeats = (existing.repeats || 1) + 1;
+            // A newer reception makes it the latest message, as on REST.
+            if (ts > (existing.timestamp || '')) {
+              existing.timestamp = ts;
+              var at = messages.indexOf(existing);
+              if (at !== -1 && at !== messages.length - 1) { messages.splice(at, 1); messages.push(existing); }
+            }
             if (observer && existing.observers && existing.observers.indexOf(observer) === -1) {
               existing.observers.push(observer);
             }
@@ -1567,6 +1589,7 @@
               sender: sender,
               text: displayText,
               timestamp: ts,
+              first_seen: firstSeen,
               sender_timestamp: payload.sender_timestamp || null,
               packetId: pktId,
               packetHash: pktHash,
@@ -2374,7 +2397,7 @@
       const date = tsDate ? tsDate.toLocaleDateString() : '';
 
       const meta = [];
-      meta.push(date + ' ' + time);
+      meta.push(messageTimeHtml(msg, date + ' ' + time));
       if (msg.repeats > 1) meta.push(`${msg.repeats}× heard`);
       if (msg.observers?.length > 1) meta.push(`${msg.observers.length} observers`);
       if (msg.hops > 0) meta.push(`${msg.hops} hops`);
