@@ -706,8 +706,9 @@
     // #1851: a cache written before messages carried scope_name (or
     // path_hash_size) would keep those messages without it on the delta path,
     // so decrypt them again.
-    // A cache from before messages carried observer has hops 0 and no observer.
-    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m) || !('observer' in m); });
+    // A cache from before messages carried first_seen holds first-heard times;
+    // one from before they carried observer has hops 0 and no observer.
+    var cacheLacksFields = cachedMsgs.some(function (m) { return !('scope_name' in m) || !('path_hash_size' in m) || !('first_seen' in m) || !('observer' in m); });
     // A cache cut to its newest messages (ChannelDecrypt.setCache) cannot
     // serve the delta path: the older messages are not in it.
     var needFullDecrypt = (totalCandidates !== cachedCount) || opts.forceFullDecrypt || cacheLacksFields || !!(cached && cached.truncated);
@@ -716,14 +717,16 @@
     if (!needFullDecrypt && cachedMsgs.length > 0 && lastTs) {
       // Filter candidates to only those newer than cached lastTimestamp
       var newCandidates = candidates.filter(function (c) {
-        var ts = c.packet.first_seen || c.packet.timestamp || '';
-        return ts > lastTs;
+        return msgTimeMs(c.packet.first_seen || c.packet.timestamp) > msgTimeMs(lastTs);
       });
 
+      var refreshed = refreshCachedTimes(cachedMsgs, candidates);
       if (newCandidates.length === 0) {
-        // Nothing new — return cache as-is
-        return { messages: cachedMsgs, fromCache: true };
+        // Nothing new: the cache, with each message's newest reception.
+        if (refreshed) ChannelDecrypt.setCache(cacheKey, refreshed, lastFirstSeen(refreshed, lastTs), totalCandidates);
+        return { messages: refreshed || cachedMsgs, fromCache: true };
       }
+      if (refreshed) cachedMsgs = refreshed;
 
       // Decrypt only new candidates
       // The cached messages already prove the key; new packets that all
@@ -732,7 +735,7 @@
 
       // Merge: cached + new, deduplicate by packetHash, sort chronologically
       var merged = deduplicateAndMerge(cachedMsgs, newDecrypted.messages);
-      var newLastTs = merged.length ? merged[merged.length - 1].timestamp : lastTs;
+      var newLastTs = lastFirstSeen(merged, lastTs);
       ChannelDecrypt.setCache(cacheKey, merged, newLastTs, totalCandidates);
       return { messages: merged, deltaCount: newDecrypted.messages.length };
     }
@@ -749,14 +752,10 @@
 
     var decrypted = result.messages;
     // Sort chronologically (oldest first)
-    decrypted.sort(function (a, b) {
-      var ta = a.timestamp || '';
-      var tb = b.timestamp || '';
-      return ta.localeCompare(tb);
-    });
+    decrypted.sort(function (a, b) { return msgTimeMs(a.timestamp) - msgTimeMs(b.timestamp); });
 
     // M5: Cache results
-    var newLastTimestamp = decrypted.length ? decrypted[decrypted.length - 1].timestamp : '';
+    var newLastTimestamp = lastFirstSeen(decrypted, '');
     ChannelDecrypt.setCache(cacheKey, decrypted, newLastTimestamp, totalCandidates);
 
     return { messages: decrypted };
@@ -788,7 +787,8 @@
         }
         decrypted.push({
           sender: sender, text: text,
-          timestamp: c.packet.first_seen || c.packet.timestamp,
+          timestamp: c.packet.latest_seen || c.packet.first_seen || c.packet.timestamp,
+          first_seen: c.packet.first_seen || null,
           sender_timestamp: d.sender_timestamp || null,
           packetHash: c.packet.hash, packetId: c.packet.id,
           hops: pathHops(c.packet.path_json), snr: c.packet.snr ?? null,
@@ -807,7 +807,8 @@
         macOkCount++;
         decrypted.push({
           sender: result.sender, text: result.message,
-          timestamp: c.packet.first_seen || c.packet.timestamp,
+          timestamp: c.packet.latest_seen || c.packet.first_seen || c.packet.timestamp,
+          first_seen: c.packet.first_seen || null,
           sender_timestamp: result.timestamp || null,
           packetHash: c.packet.hash, packetId: c.packet.id,
           hops: pathHops(c.packet.path_json), snr: c.packet.snr ?? null,
@@ -826,6 +827,65 @@
     // messages of it too.
     return { messages: decrypted, wrongKey: macCheckCount >= 10 && macOkCount === 0 && decrypted.length === 0 };
   }
+
+  // The time shown is the latest reception (#1366); when the message was first
+  // heard earlier, say so in a tooltip.
+  function messageTimeHtml(msg, label) {
+    var first = msgTimeMs(msg.first_seen);
+    // Compare as times: the same instant can arrive as ...44Z and ...44.000Z.
+    if (!first || !msg.timestamp || first === msgTimeMs(msg.timestamp)) return label;
+    var d = new Date(first);
+    return '<span title="Last heard; first heard ' + escapeHtml(d.toLocaleString()) + '">' + label + '</span>';
+  }
+  window._channelsMessageTimeHtmlForTest = messageTimeHtml;
+
+  // Milliseconds of an ISO time, 0 when missing or unparsable.
+  function msgTimeMs(s) {
+    var t = s ? Date.parse(s) : NaN;
+    return isNaN(t) ? 0 : t;
+  }
+
+  // Move msg (already in list) to the position its timestamp sorts to.
+  function placeByTime(list, msg) {
+    var at = list.indexOf(msg);
+    if (at !== -1) list.splice(at, 1);
+    var t = msgTimeMs(msg.timestamp);
+    var i = list.length;
+    while (i > 0 && msgTimeMs(list[i - 1].timestamp) > t) i--;
+    list.splice(i, 0, msg);
+  }
+
+  // Cached decrypted messages keep the time they were cached with; take each
+  // one's newest reception from this fetch (no decrypt needed). Returns the
+  // re-sorted list, or null when nothing moved.
+  function refreshCachedTimes(cached, candidates) {
+    var latest = new Map();
+    for (var i = 0; i < candidates.length; i++) {
+      var p = candidates[i].packet;
+      if (p && p.hash && p.latest_seen) latest.set(p.hash, p.latest_seen);
+    }
+    var changed = false;
+    var out = cached.map(function (m) {
+      var l = m.packetHash ? latest.get(m.packetHash) : null;
+      if (l && msgTimeMs(l) > msgTimeMs(m.timestamp)) { changed = true; return Object.assign({}, m, { timestamp: l }); }
+      return m;
+    });
+    if (!changed) return null;
+    out.sort(function (a, b) { return msgTimeMs(a.timestamp) - msgTimeMs(b.timestamp); });
+    return out;
+  }
+
+  // The delta fetch asks for packets first heard after this; a re-heard old
+  // message's latest time must not move it forward.
+  function lastFirstSeen(msgs, fallback) {
+    var best = fallback || '';
+    for (var i = 0; i < msgs.length; i++) {
+      var f = msgs[i].first_seen || msgs[i].timestamp || '';
+      if (msgTimeMs(f) > msgTimeMs(best)) best = f;
+    }
+    return best;
+  }
+  window._channelsRefreshCachedTimesForTest = refreshCachedTimes;
 
   // Hops in a stored path_json ("[\"aa\",\"bb\"]"); 0 when missing or unparsable.
   function pathHops(pathJson) {
@@ -862,11 +922,7 @@
       var key2 = newMsgs[j].packetHash || ('new:' + j);
       if (!seen[key2]) { seen[key2] = true; merged.push(newMsgs[j]); }
     }
-    merged.sort(function (a, b) {
-      var ta = a.timestamp || '';
-      var tb = b.timestamp || '';
-      return ta.localeCompare(tb);
-    });
+    merged.sort(function (a, b) { return msgTimeMs(a.timestamp) - msgTimeMs(b.timestamp); });
     return merged;
   }
 
@@ -1574,7 +1630,10 @@
         }
         if (!sender) sender = 'Unknown';
 
-        var ts = new Date().toISOString();
+        // This reception's time, as REST shows the latest reception (#1366);
+        // the browser clock only when the server sent none.
+        var ts = m.data?.packet?.observed_at || m.data?.observed_at || new Date().toISOString();
+        var firstSeen = m.data?.packet?.first_seen || m.data?.first_seen || null;
         var pktHash = m.data?.hash || m.data?.packet?.hash || null;
         var pktId = m.data?.id || null;
         var snr = m.data?.snr ?? m.data?.packet?.snr ?? payload.SNR ?? null;
@@ -1613,6 +1672,12 @@
           var existing = pktHash ? messages.find(function (msg) { return msg.packetHash === pktHash; }) : null;
           if (existing) {
             existing.repeats = (existing.repeats || 1) + 1;
+            // A newer reception moves the message to its place by latest
+            // reception, as a REST reload would order it.
+            if (msgTimeMs(ts) > msgTimeMs(existing.timestamp)) {
+              existing.timestamp = ts;
+              placeByTime(messages, existing);
+            }
             if (observer && existing.observers && existing.observers.indexOf(observer) === -1) {
               existing.observers.push(observer);
             }
@@ -1626,6 +1691,7 @@
               sender: sender,
               text: displayText,
               timestamp: ts,
+              first_seen: firstSeen,
               sender_timestamp: payload.sender_timestamp || null,
               packetId: pktId,
               packetHash: pktHash,
@@ -2434,7 +2500,7 @@
       const date = tsDate ? tsDate.toLocaleDateString() : '';
 
       const meta = [];
-      meta.push(date + ' ' + time);
+      meta.push(messageTimeHtml(msg, date + ' ' + time));
       if (msg.repeats > 1) meta.push(`${msg.repeats}× heard`);
       if (msg.observers?.length > 1) meta.push(`<span title="${escapeHtml(msg.observers.join(', '))}">${msg.observers.length} observers</span>`);
       meta.push.apply(meta, measuredAtHtml(msg));

@@ -2599,7 +2599,7 @@ Returns a JSON array (not wrapped in an object):
     "nodeRole":       string | null,
     "skewMs":         number | null,          // current estimated clock offset (ms)
     "driftPerDaySec": number | null,          // drift rate (seconds/day)
-    "severity":       string,                 // "good" | "warning" | "critical"
+    "severity":       string,                 // "ok" | "warning" | "critical" (1 h - 30 d) | "absurd" (30 d - 365 d) | "no_clock" (over 365 d) | "bimodal_clock"
     "samples":        null                    // always null in fleet response (too large)
   }
 ]
@@ -3362,6 +3362,7 @@ Broadcast on every new packet ingestion.
     "hash":              string | null,
     "observer":          string | null,    // observer_id
     "observer_name":     string | null,
+    "observed_at":       string (ISO) | null, // time of this reception (also in data.packet); compare as a time
     "path_json":         string | null,    // JSON-stringified hops array
     "packet":            Packet | undefined, // full packet object (when available)
     "observation_count": number | undefined
@@ -3424,6 +3425,7 @@ A transmission/packet as stored in memory and returned by most endpoints:
   "hash":              string,              // content hash (dedup key)
   "first_seen":        string (ISO),        // when first observed
   "timestamp":         string (ISO),        // display timestamp (= first_seen)
+  "latest_seen":       string (ISO) | undefined, // newest observation (in-memory store rows); compare as a time, the format can differ from first_seen
   "route_type":        number,              // 0=TRANSPORT_FLOOD, 1=FLOOD, 2=DIRECT, 3=TRANSPORT_DIRECT
   "payload_type":      number,              // 0=REQ, 1=RESPONSE, 2=TXT_MSG, 3=ACK, 4=ADVERT, 5=GRP_TXT, 7=ANON_REQ, 8=PATH, 9=TRACE, 11=CONTROL
   "payload_version":   number | null,

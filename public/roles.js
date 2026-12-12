@@ -1049,6 +1049,21 @@
   window.SKEW_SEVERITY_LABELS = SKEW_SEVERITY_LABELS;
   window.SKEW_SEVERITY_ORDER = SKEW_SEVERITY_ORDER;
 
+  // Rank for a worst-first sort; no_clock is rank 0, so not `|| 9`.
+  window.skewSeverityRank = function (severity) {
+    return Object.prototype.hasOwnProperty.call(SKEW_SEVERITY_ORDER, severity) ? SKEW_SEVERITY_ORDER[severity] : 9;
+  };
+
+  /** Nodes per severity, every severity present (0 when none). */
+  window.countSkewSeverities = function (nodes) {
+    var counts = {};
+    Object.keys(SKEW_SEVERITY_ORDER).forEach(function (k) { counts[k] = 0; });
+    (nodes || []).forEach(function (n) {
+      if (Object.prototype.hasOwnProperty.call(counts, n.severity)) counts[n.severity]++;
+    });
+    return counts;
+  };
+
   /** Format skew seconds into human-readable string like "+2m 34s" or "-15h 22m" */
   window.formatSkew = function(sec) {
     if (sec == null) return '—';
