@@ -2231,9 +2231,9 @@ console.log('\n=== Relay airtime advert labels ===');
   ctx.esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const source = fs.readFileSync(REPO_ROOT + '/public/analytics.js', 'utf8');
   vm.runInContext(source.replace("  registerPage('analytics',", `
-    window.testRenderers = { renderRelayAirtimeDumbbell, renderOverview, renderRF };
+    window.testRenderers = { renderRelayAirtimeDumbbell, renderOverview, renderRF, histogram };
     registerPage('analytics',`), ctx);
-  const { renderRelayAirtimeDumbbell: render, renderOverview, renderRF } = ctx.window.testRenderers;
+  const { renderRelayAirtimeDumbbell: render, renderOverview, renderRF, histogram } = ctx.window.testRenderers;
   const rows = [
     { payload_type: 'ADVERT', type: 4, advert_kind: 'flood', count: 1, count_pct: 20, score: 100, airtime_pct: 33.333 },
     { payload_type: 'ADVERT', type: 4, advert_kind: 'zero_hop', count: 1, count_pct: 20, score: 0, airtime_pct: 0 },
@@ -2270,6 +2270,13 @@ console.log('\n=== Relay airtime advert labels ===');
   });
 
   console.log('\n=== analytics.js: missing signal readings (#2693) ===');
+  for (const values of [[0], [0, 0], [-90, -90]]) {
+    test(`Legacy RF histogram counts [${values}] in the first bucket`, () => {
+      const { buckets } = histogram(values, 20, 'currentColor');
+      assert.strictEqual(buckets[0], values.length);
+      assert.strictEqual(buckets.reduce((sum, count) => sum + count, 0), values.length);
+    });
+  }
   // Both summaries are zero-filled. Only the samples distinguish measured zero from no reading.
   const stats = { min: 0, max: 0, avg: 0, median: 0, stddev: 0 };
   const empty = { bins: [], min: 0, max: 0 };
