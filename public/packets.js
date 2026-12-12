@@ -4002,16 +4002,20 @@
           rows += fieldRow(fOff, 'Node Name', decoded.pubKey ? `<a href="#/nodes/${encodeURIComponent(decoded.pubKey)}" class="hop-link hop-named" data-hop-link="true">${escapeHtml(decoded.name || '')}</a>` : escapeHtml(decoded.name || ''), '');
         }
       }
-    } else if (decoded.type === 'GRP_TXT') {
-      const hashHex = decoded.channelHashHex || (decoded.channelHash != null ? decoded.channelHash.toString(16).padStart(2, '0').toUpperCase() : '??');
-      const statusLabel = decoded.decryptionStatus === 'no_key' ? '(no key)' : decoded.decryptionStatus === 'decryption_failed' ? '(decryption failed)' : '';
-      rows += fieldRow(off, 'Channel Hash', `0x${hashHex} ${statusLabel}`, '');
-      rows += fieldRow(off + 1, 'MAC (2B)', decoded.mac || '', '');
-      rows += fieldRow(off + 3, 'Encrypted Data', truncate(decoded.encryptedData || '', 30), '');
-    } else if (decoded.type === 'CHAN') {
-      rows += fieldRow(off, 'Channel', escapeHtml(decoded.channel || `0x${(decoded.channelHash || 0).toString(16)}`), '');
-      rows += fieldRow(off + 1, 'Sender', escapeHtml(decoded.sender || '—'), '');
-      if (decoded.sender_timestamp) rows += fieldRow(off + 2, 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), '');
+    } else if (decoded.type === 'GRP_TXT' || decoded.type === 'CHAN' || decoded.type === 'GRP_DATA') {
+      rows += channelEnvelopeRows(off, buf, decoded);
+    } else if (decoded.type === 'MULTIPART') {
+      // Firmware Mesh.cpp: byte 0 = (parts remaining << 4) | inner payload type.
+      const remaining = decoded.remaining != null ? Number(decoded.remaining) : null;
+      rows += fieldRow(off, 'Remaining / Type', '0x' + (buf.slice(off * 2, off * 2 + 2) || '??'),
+        (remaining != null ? remaining + ' more part' + (remaining !== 1 ? 's' : '') + ', ' : '') + escapeHtml(decoded.innerTypeName || ''));
+      if (decoded.innerAckCrc) {
+        rows += fieldRow(off + 1, 'ACK Checksum (4B)', decoded.innerAckCrc, 'uint32 little-endian');
+        if (decoded.innerAckAttempt != null) rows += fieldRow(off + 5, 'Attempt (ext)', String(Number(decoded.innerAckAttempt)), 'extended ACK, 0 for attempts 0-3');
+        if (decoded.innerAckRand != null) rows += fieldRow(off + 6, 'Random', '0x' + Number(decoded.innerAckRand).toString(16).padStart(2, '0'), 'extended ACK');
+      } else if (decoded.innerPayload) {
+        rows += fieldRow(off + 1, 'Inner Payload', truncate(decoded.innerPayload, 30), escapeHtml(decoded.innerTypeName || ''));
+      }
     } else if (decoded.type === 'ACK') {
       rows += fieldRow(off, 'Checksum (4B)', decoded.extraHash || '', 'uint32 little-endian');
       // Firmware BaseChatMesh.cpp: the sender writes its attempt number only
@@ -4129,6 +4133,32 @@
   function sectionRow(label, cls) {
     return `<tr class="section-row${cls ? ' ' + cls : ''}"><td colspan="4">${label}</td></tr>`;
   }
+  // GRP_TXT, its decrypted form CHAN, and GRP_DATA share one envelope
+  // (firmware docs/payloads.md): channel hash (1), MAC (2), ciphertext. The
+  // decoder's fields come first, the shown bytes are the fallback (the
+  // ingestor drops mac and encryptedData once it decrypts); what was decrypted
+  // follows without an offset.
+  function channelEnvelopeRows(off, buf, decoded) {
+    const fromBuf = (a, b) => buf.slice(a * 2, b * 2).toUpperCase();
+    const hashHex = decoded.channelHashHex || fromBuf(off, off + 1) || '??';
+    const status = decoded.decryptionStatus === 'no_key' ? 'no key'
+      : decoded.decryptionStatus === 'decryption_failed' ? 'decryption failed'
+      : decoded.decryptionStatus === 'decrypted' ? 'decrypted' : '';
+    const hashNote = [decoded.channel ? escapeHtml(decoded.channel) : '', status, decoded.error ? escapeHtml(decoded.error) : ''].filter(Boolean).join(', ');
+    let rows = fieldRow(off, 'Channel Hash', '0x' + escapeHtml(hashHex), hashNote);
+    rows += fieldRow(off + 1, 'MAC (2B)', escapeHtml((decoded.mac || '').toUpperCase()) || fromBuf(off + 1, off + 3), '');
+    rows += fieldRow(off + 3, 'Encrypted Data', truncate((decoded.encryptedData || '').toUpperCase() || fromBuf(off + 3, buf.length / 2), 30), '');
+    if (decoded.type === 'CHAN') {
+      rows += fieldRow('', 'Sender', escapeHtml(decoded.sender || '—'), 'decrypted');
+      if (decoded.sender_timestamp) rows += fieldRow('', 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), 'decrypted');
+    } else if (decoded.type === 'GRP_DATA' && decoded.decryptionStatus === 'decrypted') {
+      if (decoded.dataType != null) rows += fieldRow('', 'Data Type', '0x' + Number(decoded.dataType).toString(16).padStart(4, '0').toUpperCase(), 'decrypted');
+      if (decoded.dataLen != null) rows += fieldRow('', 'Data Length', String(Number(decoded.dataLen)), 'decrypted');
+      if (decoded.decryptedBlob) rows += fieldRow('', 'Data', escapeHtml(truncate(decoded.decryptedBlob, 30)), 'decrypted');
+    }
+    return rows;
+  }
+
   function fieldRow(offset, name, value, desc) {
     return `<tr><td class="mono">${offset}</td><td>${name}</td><td class="mono">${value}</td><td class="text-muted">${desc || ''}</td></tr>`;
   }

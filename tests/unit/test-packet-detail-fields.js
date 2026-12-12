@@ -213,6 +213,75 @@ test('TRACE without a payload route: no route section from the header bytes', ()
   assert.ok(!html.includes('Route ('), html);
 });
 
+console.log('\n=== packet detail: channel, group data and multipart rows ===');
+
+test('decrypted channel message: real byte rows, decrypted fields without offsets', () => {
+  // Header 0x15 = GRP_TXT, FLOOD; 0 hops; channel hash 0x11, MAC 2233.
+  const html = table({ raw_hex: '15' + '00' + '11' + '2233' + 'deadbeefcafe', route_type: 1, payload_type: 5 },
+    { type: 'CHAN', channel: '#test', channelHash: 0x11, channelHashHex: '11', decryptionStatus: 'decrypted', sender: 'Alice', text: 'Alice: hi', sender_timestamp: 1765500000 });
+  assert.deepStrictEqual([row(html, 'Channel Hash'), row(html, 'MAC (2B)'), row(html, 'Encrypted Data')].map(r => r && [r.offset, r.value]),
+    [[2, '0x11'], [3, '2233'], [5, 'DEADBEEFCAFE']], html);
+  assert.strictEqual(row(html, 'Channel Hash').note, '#test, decrypted');
+  assert.ok(/<td class="mono"><\/td><td>Sender<\/td><td class="mono">Alice<\/td>/.test(html), 'Sender has no offset');
+  assert.ok(!/<td class="mono">3<\/td><td>Sender/.test(html), 'no pseudo offset for the sender');
+});
+test('GRP_DATA: channel hash, MAC and ciphertext rows', () => {
+  const html = table({ raw_hex: '19' + '00' + 'ab' + '9779' + '465ce352', route_type: 1, payload_type: 6 },
+    { type: 'GRP_DATA', channelHashHex: 'AB', mac: '9779', encryptedData: '465ce352' });
+  assert.strictEqual(row(html, 'Channel Hash').value, '0xAB', html);
+  assert.strictEqual(row(html, 'MAC (2B)').offset, 3);
+  assert.strictEqual(row(html, 'Encrypted Data').value, '465CE352');
+  assert.ok(!html.includes('<td>Raw</td>'));
+});
+test('decrypted GRP_DATA: bytes from the packet, decrypted fields without offsets', () => {
+  // The ingestor drops mac and encryptedData once it decrypts.
+  const html = table({ raw_hex: '19' + '00' + 'ab' + '9779' + '465ce352', route_type: 1, payload_type: 6 },
+    { type: 'GRP_DATA', channel: '#data', channelHashHex: 'AB', decryptionStatus: 'decrypted', dataType: 0x0102, dataLen: 3, decryptedBlob: 'aabbcc' });
+  assert.strictEqual(row(html, 'MAC (2B)').value, '9779', html);
+  assert.strictEqual(row(html, 'Encrypted Data').value, '465CE352');
+  assert.strictEqual(row(html, 'Channel Hash').note, '#data, decrypted');
+  assert.ok(/<td class="mono"><\/td><td>Data Type<\/td><td class="mono">0x0102<\/td>/.test(html), 'data type, no offset');
+  assert.ok(/<td>Data Length<\/td><td class="mono">3<\/td>/.test(html));
+});
+test('GRP_TXT without a key: status in the hash note', () => {
+  const html = table({ raw_hex: '15' + '00' + '11' + '2233' + 'deadbeef', route_type: 1, payload_type: 5 },
+    { type: 'GRP_TXT', channelHashHex: '11', decryptionStatus: 'no_key', mac: '2233', encryptedData: 'deadbeef' });
+  assert.strictEqual(row(html, 'Channel Hash').note, 'no key', html);
+  assert.strictEqual(row(html, 'Encrypted Data').offset, 5);
+});
+test('channel hash prefers the decoder over misaligned bytes', () => {
+  // path_json says 2 hops on bytes that have none: the offset is off, the
+  // hash still comes from the decode.
+  const html = ctx._packetsTestAPI.buildFieldTable({ raw_hex: '15' + '00' + '11' + '2233' + 'deadbeef', route_type: 1, payload_type: 5 },
+    { type: 'CHAN', channel: '#test', channelHashHex: '11', decryptionStatus: 'decrypted', sender: 'A' }, ['33', 'DE'], []);
+  assert.strictEqual(row(html, 'Channel Hash').value, '0x11', html);
+});
+test('undecrypted GRP_TXT: MAC and ciphertext from the decode when the bytes are misaligned', () => {
+  const html = ctx._packetsTestAPI.buildFieldTable({ raw_hex: '15' + '00' + '11' + '2233' + 'deadbeef', route_type: 1, payload_type: 5 },
+    { type: 'GRP_TXT', channelHashHex: '11', decryptionStatus: 'no_key', mac: '2233', encryptedData: 'deadbeef' }, ['33', 'DE'], []);
+  assert.strictEqual(row(html, 'MAC (2B)').value, '2233', html);
+  assert.strictEqual(row(html, 'Encrypted Data').value, 'DEADBEEF');
+});
+test('decrypted GRP_DATA with a decoder error: the error is in the note', () => {
+  const html = table({ raw_hex: '19' + '00' + 'ab' + '9779' + '465ce352', route_type: 1, payload_type: 6 },
+    { type: 'GRP_DATA', channel: '#data', channelHashHex: 'AB', decryptionStatus: 'decrypted', error: 'inner too short' });
+  assert.strictEqual(row(html, 'Channel Hash').note, '#data, decrypted, inner too short', html);
+});
+test('MULTIPART with an inner ACK: remaining, checksum and extended bytes', () => {
+  // 0x29 = MULTIPART, FLOOD; byte0 0x23 = 2 more parts, inner ACK (3).
+  const html = table({ raw_hex: '29' + '00' + '23' + '78563412' + '04' + 'ab', route_type: 1, payload_type: 10 },
+    { type: 'MULTIPART', remaining: 2, innerType: 3, innerTypeName: 'ACK', innerAckCrc: '12345678', innerAckAttempt: 4, innerAckRand: 0xab });
+  assert.strictEqual(row(html, 'Remaining / Type').note, '2 more parts, ACK', html);
+  assert.deepStrictEqual([row(html, 'ACK Checksum (4B)'), row(html, 'Attempt (ext)'), row(html, 'Random')].map(r => r && [r.offset, r.value]),
+    [[3, '12345678'], [7, '4'], [8, '0xab']]);
+});
+test('MULTIPART with another inner type: inner payload row', () => {
+  const html = table({ raw_hex: '29' + '00' + '1b' + '873ebe5f', route_type: 1, payload_type: 10 },
+    { type: 'MULTIPART', remaining: 1, innerType: 11, innerTypeName: 'CONTROL', innerPayload: '873ebe5f' });
+  assert.strictEqual(row(html, 'Remaining / Type').note, '1 more part, CONTROL', html);
+  assert.strictEqual(row(html, 'Inner Payload').offset, 3);
+});
+
 console.log('\n=== packet detail: the observation\'s own route type ===');
 
 // The transmission row says TRANSPORT_FLOOD (header 0x14: payload 5, route 0,
