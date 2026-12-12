@@ -108,6 +108,30 @@ func TestObserverMetricsHourlyErrorRate(t *testing.T) {
 	}
 }
 
+// At 1h an interval longer than two buckets carries no rate; a shorter
+// outage without a reboot is a rate over the time it covers.
+func TestObserverMetricsHourlyGaps(t *testing.T) {
+	db := setupTestDB(t)
+	// 50-minute outage, no reboot: 30 s TX over 3000 s = 1%.
+	insertMetric(t, db, "obs_g", "2026-04-05T10:00:00Z", 100, 100, 0, 0)
+	insertMetric(t, db, "obs_g", "2026-04-05T10:50:00Z", 130, 160, 0, 0)
+	// 2 h 10 min outage, counters still rising: no rate for that bucket.
+	insertMetric(t, db, "obs_g", "2026-04-05T13:00:00Z", 900, 900, 0, 0)
+	m, reboots, err := db.GetObserverMetrics("obs_g", "", "", "1h", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reboots) != 0 || len(m) != 2 {
+		t.Fatalf("got %d points, reboots %v; want 2 points, no reboots", len(m), reboots)
+	}
+	if m[0].TxAirtimePct == nil || *m[0].TxAirtimePct != 1 || m[0].RxAirtimePct == nil || *m[0].RxAirtimePct != 2 {
+		t.Errorf("10:00 tx/rx = %v/%v, want 1/2", pctOrNil(m[0].TxAirtimePct), pctOrNil(m[0].RxAirtimePct))
+	}
+	if m[1].TxAirtimePct != nil || m[1].RxAirtimePct != nil {
+		t.Errorf("13:00 after a 2h10m gap: tx/rx = %v/%v, want nil", pctOrNil(m[1].TxAirtimePct), pctOrNil(m[1].RxAirtimePct))
+	}
+}
+
 // 30 days of 5-minute samples at 1h resolution: the largest RF Health range.
 func BenchmarkObserverMetricsHourly30d(b *testing.B) {
 	db := setupTestDB(b)

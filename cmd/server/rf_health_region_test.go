@@ -12,11 +12,15 @@ import (
 func TestMetricsSummaryMultiRegion(t *testing.T) {
 	srv, router := setupTestServer(t)
 	now := time.Now().UTC()
-	srv.db.conn.Exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count)
-		VALUES ('obs3', 'Observer Three', 'LAX', ?, '2026-01-01T00:00:00Z', 1)`, now.Format(time.RFC3339))
+	if _, err := srv.db.conn.Exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count)
+		VALUES ('obs3', 'Observer Three', 'LAX', ?, '2026-01-01T00:00:00Z', 1)`, now.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
 	for _, obs := range []string{"obs1", "obs2", "obs3"} {
-		srv.db.conn.Exec(`INSERT INTO observer_metrics (observer_id, timestamp, noise_floor) VALUES (?, ?, ?)`,
-			obs, now.Add(-time.Hour).Format(time.RFC3339), -110.0)
+		if _, err := srv.db.conn.Exec(`INSERT INTO observer_metrics (observer_id, timestamp, noise_floor) VALUES (?, ?, ?)`,
+			obs, now.Add(-time.Hour).Format(time.RFC3339), -110.0); err != nil {
+			t.Fatal(err)
+		}
 	}
 	get := func(region string) []string {
 		w := httptest.NewRecorder()

@@ -2991,8 +2991,11 @@ func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sa
 	return aggregateMetrics(raw, bucket)
 }
 
-// countersDecreased reports a reboot: a cumulative counter went down. Only a
-// restart resets them, so this holds across a gap in the samples too.
+// countersDecreased reports a counter reset: a cumulative counter went down.
+// That is a restart, a `clear stats` (CommonCLI.cpp, which zeroes the packet
+// and error counters without a restart) or a wrapped airtime counter. Either
+// way the sample is a new baseline with no rate across it, and it is listed
+// as a reboot. It holds across a gap in the samples too.
 func countersDecreased(prev, cur rawMetricsSample) bool {
 	down := func(p, c *int) bool { return p != nil && c != nil && *c < *p }
 	return down(prev.TxAirSecs, cur.TxAirSecs) || down(prev.RxAirSecs, cur.RxAirSecs) ||
@@ -3008,6 +3011,12 @@ func intervalSecs(prev, cur rawMetricsSample, gapThreshold float64) (float64, bo
 	if err1 != nil || err2 != nil {
 		return 0, false
 	}
+	return spanSecs(prevT, curT, gapThreshold)
+}
+
+// spanSecs is curT-prevT in seconds, ok=false when not increasing or longer
+// than gapThreshold.
+func spanSecs(prevT, curT time.Time, gapThreshold float64) (float64, bool) {
 	secs := curT.Sub(prevT).Seconds()
 	if secs <= 0 || secs > gapThreshold {
 		return 0, false
@@ -3123,10 +3132,14 @@ func aggregateMetrics(raw []rawMetricsSample, bucket time.Duration) ([]MetricsSa
 	gapThreshold := 2 * bucket.Seconds()
 	var buckets []*metricsBucket
 	var reboots []string
+	var prevT time.Time // parsed time of raw[i-1], zero when unparseable
 
 	for i, cur := range raw {
 		curT, err := time.Parse(time.RFC3339, cur.Timestamp)
+		lastT := prevT
+		prevT = curT
 		if err != nil {
+			prevT = time.Time{}
 			continue
 		}
 		label := curT.UTC().Truncate(bucket).Format(time.RFC3339)
@@ -3145,7 +3158,10 @@ func aggregateMetrics(raw []rawMetricsSample, bucket time.Duration) ([]MetricsSa
 			reboots = append(reboots, cur.Timestamp)
 			continue
 		}
-		secs, ok := intervalSecs(prev, cur, gapThreshold)
+		if lastT.IsZero() {
+			continue
+		}
+		secs, ok := spanSecs(lastT, curT, gapThreshold)
 		if !ok {
 			continue
 		}
