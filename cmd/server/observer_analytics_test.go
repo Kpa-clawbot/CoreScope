@@ -260,7 +260,7 @@ func TestBuildRecentPacketsSkipsUnparseableTimestamp(t *testing.T) {
 // direct routes, 1-byte sender hashes and the observer itself do not count.
 func TestBuildNodesTimelineDistinct(t *testing.T) {
 	advert, txt := payloadTypeAdvert, 2
-	flood, direct := packetpath.RouteFlood, packetpath.RouteDirect
+	flood, direct, transport := packetpath.RouteFlood, packetpath.RouteDirect, packetpath.RouteTransportFlood
 	sender := "5c5c" + strings.Repeat("4", 60)
 	txByID := map[int]*StoreTx{
 		1: {ID: 1, PayloadType: &txt, RouteType: &flood, DecodedJSON: `{"srcHash":"5c","destHash":"40"}`},
@@ -268,6 +268,7 @@ func TestBuildNodesTimelineDistinct(t *testing.T) {
 		3: {ID: 3, PayloadType: &advert, RouteType: &direct, DecodedJSON: `{"pubKey":"` + chA + `","signatureValid":false}`},
 		4: {ID: 4, PayloadType: &txt, RouteType: &direct},
 		5: {ID: 5, PayloadType: &advert, RouteType: &direct, DecodedJSON: `{"pubKey":"` + chB + `"}`},
+		6: {ID: 6, PayloadType: &txt, RouteType: &transport},
 	}
 	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
 	obs := func(id, tx int, observer, path string) *StoreObs {
@@ -285,13 +286,14 @@ func TestBuildNodesTimelineDistinct(t *testing.T) {
 		obs(7, 4, "obs", `["40aa"]`),      // direct route: the path lists hops still to come
 		obs(8, 3, "obs", `[]`),            // advert with a failed signature
 		obs(9, 5, "obs", `[]`),            // chB again, as a zero-hop advert: same node
+		obs(11, 6, "obs", `["40aa"]`),     // transport flood: chC again
 		obs(10, 1, chC, `["40aa"]`),       // observer chC hearing its own retransmission
 	}
 	got := buildNodesTimeline(filtered, 1, txByID, chPM())
 	if len(got) != 1 || got[0].Count != 3 {
 		t.Fatalf("nodes timeline = %+v, want one bucket with 3 (chC, chB, advert sender)", got)
 	}
-	if got := buildNodesTimeline(filtered[9:], 1, txByID, chPM()); len(got) != 1 || got[0].Count != 0 {
+	if got := buildNodesTimeline(filtered[10:], 1, txByID, chPM()); len(got) != 1 || got[0].Count != 0 {
 		t.Errorf("observer hearing itself = %+v, want 0", got)
 	}
 }
