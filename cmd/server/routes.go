@@ -1789,7 +1789,7 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, NodeSearchResponse{Nodes: []map[string]interface{}{}})
 		return
 	}
-	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10)
+	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10, r.URL.Query().Get("exact") == "1")
 	if err != nil {
 		writeInternalError(w, r, err)
 		return
@@ -3026,6 +3026,10 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	var obsSnapshot []*StoreObs
 	var txByID map[int]*StoreTx
+	var pm *prefixMap
+	if s.store.db != nil { // the node list comes from the database
+		_, pm = s.store.getCachedNodesAndPM()
+	}
 	func() {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
@@ -3060,13 +3064,17 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	}
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
 
-	writeJSON(w, ObserverAnalyticsResponse{
+	resp := ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
-		NodesTimeline:   buildNodesTimeline(filtered, days, txByID),
+		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
 		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
-	})
+	}
+	now := time.Now()
+	resp.Timeline = fillTimelineGaps(resp.Timeline, days, now)
+	resp.NodesTimeline = fillTimelineGaps(resp.NodesTimeline, days, now)
+	writeJSON(w, resp)
 }
 
 func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {

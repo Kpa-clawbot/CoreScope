@@ -396,6 +396,7 @@ window.ChannelDecrypt = (function () {
         messages: toStore,
         lastTimestamp: lastTimestamp,
         count: totalCount || toStore.length,
+        truncated: toStore.length < messages.length,
         ts: Date.now()
       };
       localStorage.setItem(CACHE_KEY, JSON.stringify(cache));

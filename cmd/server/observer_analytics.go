@@ -26,10 +26,11 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -61,7 +62,8 @@ func observerAnalyticsFormatLabel(days int) func(time.Time) string {
 
 // buildTimelineBuckets is the shared kernel used by both buildTimeline and
 // buildNodesTimeline. Sorts the count map by bucket-key and returns
-// TimeBucket entries with labels formatted per days.
+// TimeBucket entries with labels formatted per days (UTC) and the bucket
+// start (RFC3339 UTC), from which the page writes local-time labels.
 func buildTimelineBuckets(counts map[int64]int, days int) []TimeBucket {
 	formatLabel := observerAnalyticsFormatLabel(days)
 	keys := make([]int64, 0, len(counts))
@@ -71,8 +73,54 @@ func buildTimelineBuckets(counts map[int64]int, days int) []TimeBucket {
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 	out := make([]TimeBucket, 0, len(keys))
 	for _, k := range keys {
-		lbl := formatLabel(time.Unix(k, 0))
-		out = append(out, TimeBucket{Label: &lbl, Count: counts[k]})
+		out = append(out, timelineBucket(k, counts[k], formatLabel))
+	}
+	return out
+}
+
+func timelineBucket(start int64, count int, formatLabel func(time.Time) string) TimeBucket {
+	t := time.Unix(start, 0).UTC()
+	lbl, at := formatLabel(t), t.Format(time.RFC3339)
+	return TimeBucket{Label: &lbl, Count: count, Bucket: &at}
+}
+
+// fillTimelineGaps adds a zero bucket for every bucket between the first one
+// with data and the one holding now, so a silent stretch, also at the end,
+// shows as zero instead of the line joining over it. Nothing is added before
+// the first bucket: the store may not reach back to the start of the window,
+// and a zero there would claim a silence nobody saw. Buckets after now (a
+// future-dated row) are kept as they are, never filled up to.
+func fillTimelineGaps(series []TimeBucket, days int, now time.Time) []TimeBucket {
+	if len(series) == 0 {
+		return series
+	}
+	bucketDur := observerAnalyticsBucketDur(days)
+	have := make(map[int64]TimeBucket, len(series))
+	for _, b := range series {
+		if b.Bucket == nil {
+			return series
+		}
+		t, err := time.Parse(time.RFC3339, *b.Bucket)
+		if err != nil {
+			return series
+		}
+		have[t.Unix()] = b
+	}
+	first, _ := time.Parse(time.RFC3339, *series[0].Bucket)
+	last := now.UTC().Truncate(bucketDur)
+	formatLabel := observerAnalyticsFormatLabel(days)
+	out := make([]TimeBucket, 0, len(series)+int(max(0, last.Sub(first)/bucketDur))+1)
+	for t := first; !t.After(last); t = t.Add(bucketDur) {
+		if b, ok := have[t.Unix()]; ok {
+			out = append(out, b)
+		} else {
+			out = append(out, timelineBucket(t.Unix(), 0, formatLabel))
+		}
+	}
+	for _, b := range series {
+		if t, _ := time.Parse(time.RFC3339, *b.Bucket); t.After(last) {
+			out = append(out, b)
+		}
 	}
 	return out
 }
@@ -109,9 +157,12 @@ func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[string]
 	return out
 }
 
-// buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate.
-// Nodes = path-json hops ∪ decoded_json pubKey/srcHash/destHash.
-func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx) []TimeBucket {
+// buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate:
+// the nodes this observer heard directly, by the rule of the node page's
+// Heard By card (directHeardNode): the last hop of a flood path when it is at
+// least 2 bytes and names one node, or the sender of an advert with no hops.
+// The observer itself does not count (its own retransmissions, #2639).
+func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx, pm *prefixMap) []TimeBucket {
 	bucketDur := observerAnalyticsBucketDur(days)
 	nodeBucketSets := map[int64]map[string]struct{}{}
 	for _, obs := range filtered {
@@ -126,22 +177,8 @@ func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx)
 		if nodeBucketSets[bucketStart] == nil {
 			nodeBucketSets[bucketStart] = map[string]struct{}{}
 		}
-		// Legacy handler read decoded_json via enrichObs (which pulls it off
-		// tx.DecodedJSON). Read tx directly for parity + savings.
-		if tx := txByID[obs.TransmissionID]; tx != nil && tx.DecodedJSON != "" {
-			var decoded map[string]interface{}
-			if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) == nil {
-				for _, k := range []string{"pubKey", "srcHash", "destHash"} {
-					if v, ok := decoded[k].(string); ok && v != "" {
-						nodeBucketSets[bucketStart][v] = struct{}{}
-					}
-				}
-			}
-		}
-		for _, hop := range parsePathJSON(obs.PathJSON) {
-			if hop != "" {
-				nodeBucketSets[bucketStart][hop] = struct{}{}
-			}
+		if pk := directHeardNode(txByID[obs.TransmissionID], obs, pm); pk != "" && !strings.EqualFold(pk, obs.ObserverID) {
+			nodeBucketSets[bucketStart][pk] = struct{}{}
 		}
 	}
 	nodeCounts := make(map[int64]int, len(nodeBucketSets))
@@ -158,10 +195,9 @@ func buildSnrDistribution(filtered []*StoreObs) []SnrDistributionEntry {
 		if obs.SNR == nil || obs.isOwnTransmission() {
 			continue
 		}
-		bucket := int(*obs.SNR) / 2 * 2
-		if *obs.SNR < 0 && int(*obs.SNR) != bucket {
-			bucket -= 2
-		}
+		// Floor of the value, not of its truncation: -0.5 is in -2 to 0,
+		// -2.5 in -4 to -2.
+		bucket := int(math.Floor(*obs.SNR/2)) * 2
 		if snrBuckets[bucket] == nil {
 			snrBuckets[bucket] = &SnrDistributionEntry{Range: fmt.Sprintf("%d to %d", bucket, bucket+2)}
 		}

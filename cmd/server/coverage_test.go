@@ -1895,6 +1895,27 @@ func TestHandleNodeSearch(t *testing.T) {
 		}
 	})
 
+	// exact=1: "Test" is part of three seeded names but the name of none.
+	t.Run("exact", func(t *testing.T) {
+		for q, want := range map[string]int{"Test": 3, "testrepeater": 1} {
+			for _, exact := range []string{"", "1"} {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes/search?exact="+exact+"&q="+q, nil))
+				var body NodeSearchResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				n := want
+				if exact == "1" && q == "Test" {
+					n = 0
+				}
+				if len(body.Nodes) != n {
+					t.Errorf("q=%s exact=%q: %d nodes, want %d", q, exact, len(body.Nodes), n)
+				}
+			}
+		}
+	})
+
 	t.Run("empty query", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/nodes/search?q=", nil)
 		w := httptest.NewRecorder()
@@ -4164,7 +4185,7 @@ func TestDBSearchNodes(t *testing.T) {
 	defer db.Close()
 	seedTestData(t, db)
 
-	nodes, err := db.SearchNodes("Test", 10)
+	nodes, err := db.SearchNodes("Test", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
