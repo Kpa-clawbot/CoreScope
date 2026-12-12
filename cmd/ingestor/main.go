@@ -1056,9 +1056,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 		// observer.last_seen is "when did the analyzer last hear from this
 		// observer" — fundamentally an ingest-time question. Passing "" makes
-		// UpsertObserverAt use time.Now(), independent of the envelope timestamp
+		// UpsertObserverStatusAt use time.Now(), independent of the envelope timestamp
 		// (which can be stale/skewed even when well-formed). See #1465.
-		if err := store.UpsertObserverAt(observerID, name, iata, meta, ""); err != nil {
+		if err := store.UpsertObserverStatusAt(observerID, name, iata, meta, ""); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
 		}
 		if err := store.RecordObserverRadios(observerID, extractRadioReports(msg), time.Now()); err != nil {
