@@ -156,6 +156,39 @@ test('transport route, raw hex cut short: no scope label', () => {
   assert.strictEqual(row(html, 'Scope Code').note, '', html);
 });
 
+console.log('\n=== packet detail: TRACE layout ===');
+
+// Firmware Mesh.cpp: a TRACE's header path is one SNR byte (int8, quarter dB)
+// per hop that forwarded it; the route's hashes follow tag, auth code and flags
+// in the payload. Header 0x26 = TRACE, DIRECT; 2 of 4 hops done, SNR +10, -4.
+const TRACE_PKT = { raw_hex: '26' + '02' + '28f0' + '78563412' + '00000000' + '00' + 'aabbccdd', route_type: 2, payload_type: 9 };
+const TRACE_DEC = { type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabbccdd', snrValues: [10, -4] };
+function traceTable() {
+  return ctx._packetsTestAPI.buildFieldTable(TRACE_PKT, TRACE_DEC, ['AA', 'BB', 'CC', 'DD'], []);
+}
+test('TRACE: path length counts SNR bytes', () => {
+  assert.strictEqual(row(traceTable(), 'Path Length').note, '2 SNR bytes, one per hop completed');
+});
+test('TRACE: SNR rows at the header path bytes', () => {
+  const html = traceTable();
+  assert.deepStrictEqual([row(html, 'SNR (hop 0)'), row(html, 'SNR (hop 1)')].map(r => r && [r.offset, r.value]),
+    [[2, '+10.00 dB'], [3, '-4.00 dB']], html);
+  assert.ok(html.includes('SNR Path (2 hops completed)'));
+});
+test('TRACE: payload offsets start after the SNR bytes', () => {
+  const html = traceTable();
+  assert.strictEqual(row(html, 'Trace Tag (4B)').offset, 4, html);
+  assert.strictEqual(row(html, 'Flags').offset, 12);
+});
+test('TRACE: route hops in the payload, 2 of 4 completed', () => {
+  const html = traceTable();
+  assert.ok(html.includes('Route (2 of 4 hops completed)'), html);
+  const hops = [...html.matchAll(/<td class="mono">(\d+)<\/td><td>Hop (\d)[^]*?<td class="mono">([0-9A-F]+)<\/td><td[^>]*>([^<]*)<\/td>/g)]
+    .map(m => [Number(m[1]), m[3], m[4]]);
+  assert.deepStrictEqual(hops, [[13, 'AA', 'forwarded'], [14, 'BB', 'forwarded'], [15, 'CC', 'not reached'], [16, 'DD', 'not reached']]);
+  assert.ok(!html.includes('Path (4 hops)'), 'route hashes are not header path');
+});
+
 console.log('\n=== packet detail: the observation\'s own route type ===');
 
 // The transmission row says TRANSPORT_FLOOD (header 0x14: payload 5, route 0,

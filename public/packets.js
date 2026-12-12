@@ -3939,7 +3939,12 @@
     // At 0 hops the size bits mean something only on a flood (sendFlood sets
     // them before the first hop); pathHashSize holds that rule for every page.
     const encodedHashSize = pathHashSize(buf);
-    const pathLenDesc = hashCountVal !== 0
+    // TRACE (firmware Mesh.cpp): the header path holds one SNR byte per hop
+    // that forwarded it; the route's hashes sit in the payload.
+    const isTrace = decoded.type === 'TRACE';
+    const pathLenDesc = isTrace
+      ? (isNaN(pathByte0) ? '' : `${hashCountVal} SNR byte${hashCountVal !== 1 ? 's' : ''}, one per hop completed`)
+      : hashCountVal !== 0
       ? `hash_size=${hashSizeVal} byte${hashSizeVal !== 1 ? 's' : ''}, hash_count=${hashCountVal}`
       : (encodedHashSize
         ? `hash_size=${encodedHashSize} byte${encodedHashSize !== 1 ? 's' : ''}, hash_count=0`
@@ -3950,7 +3955,18 @@
     // Path — render hops from path_json (what this observation reported).
     // Byte offsets advance by hashSize * pathHops.length to match.
     const hashSize = isNaN(pathByte0) ? 1 : ((pathByte0 >> 6) + 1);
-    if (pathHops.length > 0) {
+    if (isTrace) {
+      const snrCount = isNaN(pathByte0) ? 0 : hashCountVal;
+      if (snrCount > 0) {
+        rows += sectionRow('SNR Path (' + snrCount + ' hop' + (snrCount !== 1 ? 's' : '') + ' completed)', 'section-path');
+        for (let i = 0; i < snrCount; i++) {
+          const b = parseInt(buf.slice((off + i) * 2, (off + i) * 2 + 2), 16);
+          const snr = isNaN(b) ? null : ((b << 24) >> 24) / 4; // int8, quarter dB
+          rows += fieldRow(off + i, 'SNR (hop ' + i + ')', snr == null ? '—' : (snr >= 0 ? '+' : '') + snr.toFixed(2) + ' dB', '');
+        }
+        off += snrCount;
+      }
+    } else if (pathHops.length > 0) {
       rows += sectionRow('Path (' + pathHops.length + ' hops)', 'section-path');
       for (let i = 0; i < pathHops.length; i++) {
         const hopOff = off + i * hashSize;
@@ -3960,16 +3976,6 @@
         rows += fieldRow(hopOff, label, hex, '');
       }
       off += hashSize * pathHops.length;
-    }
-
-    // TRACE SNR values (from header path bytes, decoded by backend)
-    if (decoded.type === 'TRACE' && decoded.snrValues && decoded.snrValues.length > 0) {
-      rows += sectionRow('SNR Path (' + decoded.snrValues.length + ' hops completed)', 'section-path');
-      for (let i = 0; i < decoded.snrValues.length; i++) {
-        const snr = decoded.snrValues[i];
-        const snrStr = (snr >= 0 ? '+' : '') + snr.toFixed(2) + ' dB';
-        rows += fieldRow('', 'SNR (hop ' + i + ')', snrStr, '');
-      }
     }
 
     // Payload
@@ -4015,8 +4021,20 @@
       rows += fieldRow(off, 'Trace Tag (4B)', decoded.tag ? '0x' + decoded.tag.toString(16).toUpperCase().padStart(8, '0') : '—', '');
       rows += fieldRow(off + 4, 'Auth Code (4B)', decoded.authCode ? '0x' + decoded.authCode.toString(16).toUpperCase().padStart(8, '0') : '—', '');
       rows += fieldRow(off + 8, 'Flags', decoded.traceFlags != null ? '0x' + decoded.traceFlags.toString(16).padStart(2, '0') : '—', decoded.traceFlags != null ? 'hash_size=' + (1 << (decoded.traceFlags & 0x03)) + ' byte(s)' : '');
-      if (decoded.pathData) {
-        rows += fieldRow(off + 9, 'Route Hops', decoded.pathData.toUpperCase(), pathHops.length + ' hop(s)');
+      // Route hashes, (1 << flags bits 0-1) bytes each; the first SNR-count
+      // of them have forwarded it.
+      const traceSz = decoded.traceFlags != null ? 1 << (decoded.traceFlags & 0x03) : 1;
+      const completed = isNaN(pathByte0) ? 0 : hashCountVal;
+      if (pathHops.length > 0) {
+        rows += sectionRow('Route (' + Math.min(completed, pathHops.length) + ' of ' + pathHops.length + ' hops completed)', 'section-path');
+        for (let i = 0; i < pathHops.length; i++) {
+          const hex = String(pathHops[i] || '').toUpperCase();
+          const hopHtml = HopDisplay.renderHop(hex, hopEntries && hopEntries[i]);
+          const label = `Hop ${i} — <span class="detail-hop-name" data-hop-idx="${i}">${hopHtml}</span>`;
+          rows += fieldRow(off + 9 + i * traceSz, label, hex, i < completed ? 'forwarded' : 'not reached');
+        }
+      } else if (decoded.pathData) {
+        rows += fieldRow(off + 9, 'Route Hops', decoded.pathData.toUpperCase(), '');
       }
     } else if (decoded.type === 'ANON_REQ') {
       // #1864: ANON_REQ layout differs from REQ — the source is a FULL 32-byte
