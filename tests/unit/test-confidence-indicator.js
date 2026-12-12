@@ -1,5 +1,5 @@
 // Issue #1638: getConfidenceIndicator should weight per-hash-mode counts so
-// that 6-byte sightings (effectively unambiguous) rank higher than 1-byte
+// that 3-byte sightings (effectively unambiguous) rank higher than 1-byte
 // sightings (which collide ~8-way across a typical mesh).
 //
 // Strategy: load public/nodes.js inside a minimal browser-shaped sandbox,
@@ -50,7 +50,7 @@ const rank = { 'LOW': 0, 'MEDIUM': 1, 'HIGH': 2, 'AMBIGUOUS': -1 };
 
 console.log('=== getConfidenceIndicator: per-hash-mode weighting (#1638) ===');
 
-test('mostly 6-byte sightings rank HIGHER than mostly 1-byte at equal count', () => {
+test('mostly 3-byte sightings rank HIGHER than mostly 1-byte at equal count', () => {
   // 5 sightings, all at 1-byte prefixes: low ambiguity-resistance.
   const noisy = {
     ambiguous: false,
@@ -102,7 +102,10 @@ test('neighborModeText: uses the server keys 1, 2, 3 and 0', () => {
   vm.createContext(box);
   vm.runInContext(src.slice(start, i) + '\nthis.f = neighborModeText;', box);
   assert.strictEqual(box.f({ 1: 4, 3: 2 }), ' (1-byte: 4, 3-byte: 2)');
-  assert.strictEqual(box.f({ 0: 5, 2: 1 }), ' (2-byte: 1, size not kept: 5)');
+  assert.strictEqual(box.f({ 0: 5, 2: 1 }), ' (2-byte: 1, no hash size: 5)');
+  assert.strictEqual(box.f({ 0: 3, 1: 4, 3: 2 }), ' (1-byte: 4, 3-byte: 2, no hash size: 3)');
+  assert.ok(/scoreTitle = 'Observations: ' \+ nb\.count \+ neighborModeText\(nb\.counts_by_mode\)/.test(src),
+    'renderNeighborRows uses neighborModeText');
   assert.strictEqual(box.f(null), '');
   assert.strictEqual(box.f({}), '');
 });

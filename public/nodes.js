@@ -585,15 +585,16 @@
   }
 
   // Observations per hop hash size, as the server keys counts_by_mode: 1, 2
-  // or 3 bytes, and 0 for edges restored from the snapshot, which keeps only
-  // the total.
+  // or 3 bytes, and 0 for no hash size (a zero-hop reception, which names
+  // both ends in full, or an edge restored from the snapshot, which keeps
+  // only the total).
   function neighborModeText(countsByMode) {
     var parts = [];
     if (!countsByMode) return '';
     [1, 2, 3].forEach(function(m) {
       if (countsByMode[m]) parts.push(m + '-byte: ' + countsByMode[m]);
     });
-    if (countsByMode[0]) parts.push('size not kept: ' + countsByMode[0]);
+    if (countsByMode[0]) parts.push('no hash size: ' + countsByMode[0]);
     return parts.length ? ' (' + parts.join(', ') + ')' : '';
   }
 
