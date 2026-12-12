@@ -5005,7 +5005,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
         filtered = filtered.slice().sort(function(a, b) {
           var v;
           if (sortKey === 'severity') {
-            v = (SKEW_SEVERITY_ORDER[a.severity] || 9) - (SKEW_SEVERITY_ORDER[b.severity] || 9);
+            v = window.skewSeverityRank(a.severity) - window.skewSeverityRank(b.severity);
           } else if (sortKey === 'skew') {
             v = Math.abs(window.currentSkewValue(b) || 0) - Math.abs(window.currentSkewValue(a) || 0);
           } else if (sortKey === 'name') {
@@ -5017,12 +5017,11 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
         });
 
         // Summary
-        var counts = { ok: 0, warning: 0, critical: 0, absurd: 0 };
-        data.forEach(function(n) { if (counts[n.severity] !== undefined) counts[n.severity]++; });
+        var counts = window.countSkewSeverities(data);
 
         // Filter buttons (also serve as summary — no separate stats pills needed)
-        var filterColors = { ok: 'var(--status-green)', warning: 'var(--status-yellow)', critical: 'var(--status-orange)', absurd: 'var(--status-purple)', no_clock: 'var(--text-muted)' };
-        var filters = ['all', 'ok', 'warning', 'critical', 'absurd', 'no_clock'];
+        var filterColors = SKEW_SEVERITY_COLORS;
+        var filters = ['all', 'ok', 'warning', 'critical', 'absurd', 'bimodal_clock', 'no_clock'];
         var filterHtml = '<div style="margin-bottom:10px">' + filters.map(function(f) {
           var dot = f !== 'all' ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + filterColors[f] + ';margin-right:4px;vertical-align:middle"></span>' : '';
           return '<button class="clock-filter-btn' + (activeFilter === f ? ' active' : '') + '" data-filter="' + f + '">' +
