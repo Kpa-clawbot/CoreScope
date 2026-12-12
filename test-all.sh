@@ -19,6 +19,7 @@ node tests/unit/test-a11y-axe-routes-coverage.js
 node tests/unit/test-admin-dashboard-ui.js
 node tests/unit/test-aging.js
 node tests/unit/test-analytics-channels-integration.js
+node tests/unit/test-subpath-signal-rounding.js
 node tests/unit/test-anl1-tooltip-render.js
 node tests/unit/test-anonymous-mode.js
 node tests/unit/test-api-base.js

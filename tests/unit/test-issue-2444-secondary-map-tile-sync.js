@@ -57,6 +57,7 @@ const HOME = [
   extract('home.js', /function removeMiniMap\s*\(\)\s*\{/),
 ].join('\n');
 const ANALYTICS = [
+  must('analytics.js', /function subpathSignalHtml\s*\(signal\)\s*\{/),
   must('analytics.js', /function renderSubpathDetail\s*\(panel, data\)\s*\{/),
   must('analytics.js', /async function loadSubpathDetail\s*\([^)]*\)\s*\{/),
   must('analytics.js', /function destroy\s*\(\)\s*\{/),

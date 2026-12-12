@@ -86,6 +86,7 @@ const DESC = { url: 'https://sat.example/{z}/{x}/{y}', maxZoom: 19, invertFilter
 (async () => {
   console.log('── analytics subpath map ──');
   const subSrc = extract('analytics.js', /function removeSubpathMap\s*\(\)\s*\{/) + '\n' +
+    extract('analytics.js', /function subpathSignalHtml\s*\(signal\)\s*\{/) + '\n' +
     extract('analytics.js', /function renderSubpathDetail\s*\(panel, data\)\s*\{/);
   const data = {
     nodes: [{ name: 'a', lat: 1, lon: 2 }, { name: 'b', lat: 3, lon: 4 }],
