@@ -2499,35 +2499,60 @@ async function run() {
     assert(true, 'Toggle did not crash');
   });
 
-  await test('Node detail: affinity debug section expandable', async () => {
-    await page.goto(BASE + '/#/nodes');
-    await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
-    // Enable debug mode
-    await page.evaluate(() => localStorage.setItem('meshcore-affinity-debug', 'true'));
-    // Click first node to go to detail
-    const nodeLink = await page.$('a[href*="/nodes/"]');
-    if (nodeLink) {
-      await nodeLink.click();
-      await page.waitForTimeout(1000);
-      const debugPanel = await page.$('#node-affinity-debug');
-      if (debugPanel) {
-        const display = await debugPanel.evaluate(el => el.style.display);
-        // Panel should be visible when debug is enabled
-        const header = await debugPanel.$('h4');
-        if (header) {
-          // Click to expand
-          await header.click();
-          await page.waitForTimeout(300);
-          const body = await debugPanel.$('.affinity-debug-body');
-          if (body) {
-            const bodyDisplay = await body.evaluate(el => el.style.display);
-            assert(bodyDisplay !== 'none', 'Debug body should be expanded after click');
-          }
-        }
-      }
+  await test('Node detail: affinity debug loads on demand and stays with its node (#2682)', async () => {
+    const view = await browser.newPage();
+    try {
+      const { nodes } = await (await view.request.get(BASE + '/api/nodes?limit=2')).json();
+      const [a, b] = nodes.map(n => n.public_key);
+      assert(a && b && a !== b, 'fixture needs two different nodes');
+      await view.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await view.waitForFunction(() => window._customizerV2?.initDone);
+      await view.evaluate(() => {
+        localStorage.setItem('meshcore-affinity-debug', 'true');
+        const fetch = CSApi.fetch;
+        window.affinityRequests = [];
+        CSApi.fetch = (path, opts) => {
+          if (!path.startsWith('/api/debug/affinity?')) return fetch(path, opts);
+          const key = new URL(path, location.href).searchParams.get('node');
+          return new Promise(resolve => window.affinityRequests.push({ key, resolve }));
+        };
+      });
+      const toggle = view.getByRole('button', { name: 'Affinity Debug' });
+      const content = view.locator('#affinityDebugContent');
+      const requested = () => view.evaluate(() => window.affinityRequests.map(r => r.key));
+      const reply = (index, status) => view.evaluate(([i, code]) => {
+        window.affinityRequests[i].resolve({ ok: code === 200, status: code,
+          json: () => ({ edges: [], stats: { totalEdges: i } }) });
+      }, [index, status]);
+      await view.evaluate(pk => { location.hash = '#/nodes/' + pk; }, a);
+      await view.locator('#node-affinity-debug').waitFor();
+      assert((await requested()).length === 0, 'Collapsed affinity panel must make no request');
+      await toggle.press('Enter');
+      await content.waitFor();
+      await toggle.click();
+      await content.waitFor({ state: 'hidden' });
+      await toggle.click();
+      assert((await requested()).join() === a, 'Reopening must reuse the pending request');
+
+      const old = await content.elementHandle();
+      await view.evaluate(pk => { location.hash = '#/nodes/' + pk; }, b);
+      await view.waitForFunction(el => !el.isConnected, old);
+      await toggle.click();
+      assert((await requested()).join() === [a, b].join(), 'New node needs its own request');
+      await reply(1, 503);
+      await content.getByText(/Failed to load debug data/).waitFor();
+      await toggle.click();
+      await toggle.press('Space');
+      await reply(2, 200);
+      await content.getByText(/Total edges: 2/).waitFor();
+      await reply(0, 200);
+      await toggle.click();
+      await toggle.click();
+      assert((await content.innerText()).includes('Total edges: 2'), 'Old response overwrote new node');
+      assert((await requested()).join() === [a, b, b].join(), 'Only retry a failed request');
+    } finally {
+      await view.close();
     }
-    await page.evaluate(() => localStorage.removeItem('meshcore-affinity-debug'));
-    assert(true, 'Debug panel expansion works');
   });
 
   // ─── End affinity debug tests ─────────────────────────────────────────────
