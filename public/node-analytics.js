@@ -297,7 +297,7 @@
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Forwarded</div>
             <div class="analytics-stat-value">${s.forwardedCertain != null ? Number(s.forwardedCertain) : '—'}</div>
-            <div class="analytics-stat-desc">Packets this node certainly relayed (its hop prefix is unique)${s.forwardedPerDay != null ? ', ' + rateText(s.forwardedPerDay) + ' per day' : ''}</div>
+            <div class="analytics-stat-desc">Packets an observer saw this node relay (its hop prefix is unique), a lower bound${s.forwardedPerDay != null ? ', ' + rateText(s.forwardedPerDay) + ' per day' : ''}</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Longest Silence</div>

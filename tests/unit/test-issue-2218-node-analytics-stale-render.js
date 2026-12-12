@@ -292,7 +292,7 @@ function loadRouter() {
     const html = t.app.innerHTML;
     const card = html.match(/<div class="analytics-stat-label">Forwarded<\/div>\s*<div class="analytics-stat-value">([^<]*)<\/div>\s*<div class="analytics-stat-desc">([^<]*)<\/div>/);
     assert(!!card && card[1] === value, name + ': Forwarded shows the certain count');
-    assert(!!card && card[2] === 'Packets this node certainly relayed (its hop prefix is unique)' + perDay, name + ': per-day rate only when the window allows it');
+    assert(!!card && card[2] === 'Packets an observer saw this node relay (its hop prefix is unique), a lower bound' + perDay, name + ': per-day rate only when the window allows it');
     assert(!html.includes('Relay %'), name + ': Relay % is gone');
     assert(!html.includes('Peer Interactions') && !html.includes('Example Peer'), name + ': peer interactions are not shown');
   }

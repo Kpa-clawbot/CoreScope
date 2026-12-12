@@ -605,9 +605,9 @@ type ComputedNodeStats struct {
 	SnrMean             float64     `json:"snrMean"`
 	SnrStdDev           float64     `json:"snrStdDev"`
 	RelayPct            float64     `json:"relayPct"`
-	// ForwardedCertain counts the packets this node certainly relayed (its
-	// hop prefix in an observed path is unique); ForwardedPerDay is null
-	// under minCoveredHours.
+	// ForwardedCertain counts the packets an observer saw this node relay
+	// (its hop prefix in an observed path is unique, at the pathTrust size or
+	// more), a lower bound; ForwardedPerDay is null under minCoveredHours.
 	ForwardedCertain int      `json:"forwardedCertain"`
 	ForwardedPerDay  *float64 `json:"forwardedPerDay"`
 	TotalPackets     int      `json:"totalPackets"`
