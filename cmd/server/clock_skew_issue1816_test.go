@@ -269,7 +269,7 @@ func TestIssue1818_TwoForeignAdvertsDoNotPoisonIslandNode(t *testing.T) {
 	if r == nil {
 		t.Fatal("expected clock skew result for island node")
 	}
-	if r.Severity == SkewNoClock || r.Severity == SkewBimodalClock {
+	if r.Severity != SkewOK && r.Severity != SkewWarning {
 		t.Errorf("severity = %v, want ok/warning — the node's own adverts are "+
 			"healthy; the two foreign adverts must not be attributed to it (#1818)",
 			r.Severity)
