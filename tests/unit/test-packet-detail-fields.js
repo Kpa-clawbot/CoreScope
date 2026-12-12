@@ -368,6 +368,27 @@ const metaRoute = html => meta(html, 'Route Type');
       decoded_json: JSON.stringify({ type: 'TRACE', tag: 0x12345678, authCode: 0, traceFlags: 0, pathData: 'aabb' }) }, FLOOD_TRACE), observations: [] });
     assert.ok(panel.innerHTML.includes('anomaly-banner'), 'banner');
   });
+  await atest('receive spread: whole seconds, same second when equal', async () => {
+    const spreadOf = async (ts) => {
+      const d = JSON.parse(JSON.stringify(MIXED));
+      d.observations.forEach((o, i) => { o.timestamp = ts[i]; });
+      const panel = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {} };
+      await ctx._packetsTestAPI.renderDetail(panel, d, 11);
+      assert.ok(panel.innerHTML.includes('title="First to last receive time, whole seconds, from each observer\'s clock or the ingest time">Receive spread</dt>'));
+      return (panel.innerHTML.match(/Receive spread<\/dt><dd>([^<]*)/) || [])[1];
+    };
+    assert.strictEqual(await spreadOf(['2026-12-12T10:00:00Z', '2026-12-12T10:00:00Z']), 'same second ');
+    assert.strictEqual(await spreadOf(['2026-12-12T10:00:00Z', '2026-12-12T10:00:03Z']), '3 s ');
+    assert.strictEqual(await spreadOf(['2026-12-12T10:00:00Z', '2026-12-12T10:02:00Z']), '2.0 min ');
+  });
+  test('formatReceiveSpread tiers', () => {
+    const f = ctx.formatReceiveSpread;
+    assert.strictEqual(f(400), 'same second');
+    assert.strictEqual(f(59000), '59 s');
+    assert.strictEqual(f(60000), '1.0 min');
+    assert.strictEqual(f(3600000), '1.0 h');
+    assert.strictEqual(f(43200000), '12.0 h');
+  });
   await atest('transport observation keeps the transport layout', async () => {
     const html = await detailHtml(11);
     assert.strictEqual(metaRoute(html), 'TRANSPORT_FLOOD');

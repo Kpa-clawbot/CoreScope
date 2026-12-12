@@ -3583,22 +3583,13 @@
     const obsCount = data.observation_count || observations.length || 1;
     const uniqueObservers = new Set(observations.map(o => o.observer_id)).size;
 
-    // Propagation time: spread between first and last observation
-    let propagationHtml = '—';
+    // Receive spread: first to last observation (formatReceiveSpread, app.js).
+    let spreadHtml = '—';
     if (observations.length >= 2) {
       const times = observations.map(o => new Date(o.timestamp).getTime()).filter(t => !isNaN(t));
       if (times.length >= 2) {
-        const first = Math.min(...times);
-        const last = Math.max(...times);
-        const spread = last - first;
-        if (spread < 1000) {
-          propagationHtml = `${spread}ms`;
-        } else if (spread < 60000) {
-          propagationHtml = `${(spread / 1000).toFixed(1)}s`;
-        } else {
-          propagationHtml = `${(spread / 60000).toFixed(1)}m`;
-        }
-        propagationHtml += ` <span style="color:var(--text-muted);font-size:0.85em">(${obsCount} obs × ${uniqueObservers} observers)</span>`;
+        spreadHtml = formatReceiveSpread(Math.max(...times) - Math.min(...times))
+          + ` <span style="color:var(--text-muted);font-size:0.85em">(${obsCount} obs × ${uniqueObservers} observers)</span>`;
       }
     }
 
@@ -3710,7 +3701,7 @@
         <dt>Route Type</dt><dd>${routeTypeName(shownRouteType)}</dd>
         ${pkt.scope_name != null && isTransportRoute(shownRouteType) ? `<dt>Scope</dt><dd>${pkt.scope_name !== '' ? escapeHtml(pkt.scope_name) : '<span style="color:var(--text-muted)">unknown scope</span>'}</dd>` : ''}
         ${hashSize ? `<dt>Hash Size</dt><dd>${hashSize} byte${hashSize !== 1 ? 's' : ''}</dd>` : ''}
-        <dt>Propagation</dt><dd>${propagationHtml}</dd>
+        <dt title="First to last receive time, whole seconds, from each observer's clock or the ingest time">Receive spread</dt><dd>${spreadHtml}</dd>
         ${transportCodesRow}
         ${rawCustomRow}
         ${effectivePkt.direction ? `<dt>Direction</dt><dd>${escapeHtml(effectivePkt.direction)}</dd>` : ''}

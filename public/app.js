@@ -24,6 +24,19 @@ function packetAnomaly(payloadType, routeType, decoded) {
   }
   return '';
 }
+/**
+ * A spread between receive times as text. Observation times are whole
+ * seconds, each from its observer's clock or the ingest time
+ * (cmd/ingestor/main.go resolveRxTimeCore), so nothing finer is shown.
+ */
+function formatReceiveSpread(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 1) return 'same second';
+  if (s < 60) return s + ' s';
+  if (s < 3600) return (s / 60).toFixed(1) + ' min';
+  return (s / 3600).toFixed(1) + ' h';
+}
+
 /** Route type from raw_hex's header byte (firmware Packet.h: bits 0-1), or null without one. */
 function rawHexRouteType(rawHex) {
   if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return null;
