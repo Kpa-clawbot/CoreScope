@@ -3641,8 +3641,9 @@
       }
     }
 
-    const anomalyBanner = decoded.anomaly
-      ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(decoded.anomaly)}</div>`
+    const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType, decoded);
+    const anomalyBanner = anomaly
+      ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(anomaly)}</div>`
       : '';
 
     // Hop count display: use pathHops length (= effective observation's path_json).
@@ -4120,8 +4121,9 @@
       rows += fieldRow(off, 'Raw', truncate(buf.slice(off * 2), 40), '');
     }
 
-    if (decoded.anomaly) {
-      rows += `<tr class="anomaly-row" style="background:var(--warning, #f0ad4e); color:#000; font-weight:600;"><td colspan="2"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly</td><td colspan="2">${escapeHtml(decoded.anomaly)}</td></tr>`;
+    const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, pkt.route_type, decoded);
+    if (anomaly) {
+      rows += `<tr class="anomaly-row" style="background:var(--warning, #f0ad4e); color:#000; font-weight:600;"><td colspan="2"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly</td><td colspan="2">${escapeHtml(anomaly)}</td></tr>`;
     }
 
     return `<table class="field-table">
@@ -4251,13 +4253,18 @@
       + kv('Payload Type', payloadTypeName(h.payloadType))
       + kv('Version', h.payloadVersion)
       + kv('Size', size + ' bytes')
+      + (d.transportCodes ? kv('Transport Codes', 'Code1: <code>' + escapeHtml(d.transportCodes.code1 || '') + '</code> · Code2: <code>' + escapeHtml(d.transportCodes.code2 || '') + '</code>') : '')
       + '</div></div>';
 
-    // Path section
+    // Path section. A TRACE's path is its route from the payload, and
+    // hopsCompleted counts the SNR bytes: the hops that forwarded this copy.
     if (path.hops && path.hops.length) {
+      const pathTitle = path.hopsCompleted != null
+        ? 'Route (' + Math.min(Number(path.hopsCompleted), path.hops.length) + ' of ' + path.hops.length + ' hops so far)'
+        : 'Path (' + path.hops.length + ' hops)';
       html += '<div class="byop-section">'
-        + '<div class="byop-section-title">Path (' + path.hops.length + ' hops)</div>'
-        + '<div class="byop-path">' + path.hops.map(function(hop) { return '<span class="hop">' + hop + '</span>'; }).join('<span class="arrow">→</span>') + '</div>'
+        + '<div class="byop-section-title">' + pathTitle + '</div>'
+        + '<div class="byop-path">' + path.hops.map(function(hop) { return '<span class="hop">' + escapeHtml(hop) + '</span>'; }).join('<span class="arrow">→</span>') + '</div>'
         + '</div>';
     }
 
@@ -4268,9 +4275,9 @@
     for (const [k, v] of Object.entries(p)) {
       if (v === null || v === undefined) continue;
       if (typeof v === 'object') {
-        html += kv(k, '<pre class="byop-pre">' + JSON.stringify(v, null, 2) + '</pre>');
+        html += kv(escapeHtml(k), '<pre class="byop-pre">' + escapeHtml(JSON.stringify(v, null, 2)) + '</pre>');
       } else {
-        html += kv(k, String(v));
+        html += kv(escapeHtml(k), escapeHtml(String(v)));
       }
     }
     // Special handling for advert signature validation

@@ -267,6 +267,7 @@
     "pad3": "readonly",
     "pages": "readonly",
     "parseViewportHash": "readonly",
+    "packetAnomaly": "readonly",
     "pathHashSize": "readonly",
     "NeighborRank": "readonly",
     "payloadTypeColor": "readonly",

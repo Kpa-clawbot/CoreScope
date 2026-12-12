@@ -108,15 +108,17 @@ function loadInCtx(ctx, file) {
 
 // The real pathHashSize from app.js, for sandboxes that stub app.js piece by
 // piece (loading app.js into them would replace their api/registerPage stubs).
-let _appPathHashSize = null;
-function realPathHashSize() {
-  if (!_appPathHashSize) {
-    const appCtx = makeSandbox();
-    loadInCtx(appCtx, 'public/roles.js');
-    loadInCtx(appCtx, 'public/app.js');
-    _appPathHashSize = appCtx.pathHashSize;
+let _appCtx = null;
+function realAppHelper(name) {
+  if (!_appCtx) {
+    _appCtx = makeSandbox();
+    loadInCtx(_appCtx, 'public/roles.js');
+    loadInCtx(_appCtx, 'public/app.js');
   }
-  return _appPathHashSize;
+  return _appCtx[name];
+}
+function realPathHashSize() {
+  return realAppHelper('pathHashSize');
 }
 
 // ===== APP.JS TESTS =====
@@ -6045,6 +6047,7 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
   ftCtx.getPathLenOffset = (rt) => ftCtx.isTransportRoute(rt) ? 5 : 1;
   ftCtx.window.getPathLenOffset = ftCtx.getPathLenOffset;
   ftCtx.pathHashSize = ftCtx.window.pathHashSize = realPathHashSize();
+  ftCtx.packetAnomaly = ftCtx.window.packetAnomaly = realAppHelper('packetAnomaly');
   loadInCtx(ftCtx, 'public/packets.js');
   const { buildFieldTable, fieldRow } = ftCtx.window._packetsTestAPI;
 
@@ -6136,6 +6139,7 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
   ftCtx.getPathLenOffset = (rt) => ftCtx.isTransportRoute(rt) ? 5 : 1;
   ftCtx.window.getPathLenOffset = ftCtx.getPathLenOffset;
   ftCtx.pathHashSize = ftCtx.window.pathHashSize = realPathHashSize();
+  ftCtx.packetAnomaly = ftCtx.window.packetAnomaly = realAppHelper('packetAnomaly');
   loadInCtx(ftCtx, 'public/packets.js');
   const { buildFieldTable } = ftCtx.window._packetsTestAPI;
 
