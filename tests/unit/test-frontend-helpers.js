@@ -4633,6 +4633,9 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     ['accepts legacy packets for null transmissions', { advert_count: 9 }, { totalTransmissions: null, totalPackets: 7 }, '7'],
     ['prefers zero transmissions to legacy packets', { advert_count: 9 }, { totalTransmissions: 0, totalPackets: 7 }, '0'],
     ['treats a string zero like a numeric zero', { advert_count: 9 }, { totalTransmissions: '0', totalPackets: 7 }, '0'],
+    ['shows a dash for negative transmissions despite legacy packets and adverts', { advert_count: 9 }, { totalTransmissions: -1, totalPackets: 7 }, '—'],
+    ['shows a dash for unsafe legacy packets despite adverts', { advert_count: 9 }, { totalPackets: Number.MAX_SAFE_INTEGER + 1 }, '—'],
+    ['shows a dash for a malformed advert count', { advert_count: 'bad' }, {}, '—'],
   ]) {
     test('#2688 preview Total Packets ' + scenario, () => {
       const { value } = renderPreview(node, undefined, undefined, { stats });
