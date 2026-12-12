@@ -35,6 +35,48 @@ window.ObserverDetailRadioHistory = {
 };
 
 // Issue #1478 — naive-clock banner for observer detail page.
+// Chart labels for the analytics timelines, from each bucket's start
+// (RFC3339): hours in the viewer's local time; day buckets are UTC days, so
+// they keep their UTC date (a local date would be a day off west of UTC).
+// The server's own label is the fallback. A label that repeats (the window's
+// partial first bucket and the current one share hour and weekday) gets its
+// date; one that still repeats (the doubled hour when DST ends) gets UTC.
+window.ObserverDetailBucketLabels = {
+  labels: function (series, days) {
+    var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+    function date(d) { return MON[d.getMonth()] + ' ' + pad(d.getDate()); }
+    function utcDate(d) { return MON[d.getUTCMonth()] + ' ' + pad(d.getUTCDate()); }
+    function utcHm(d) { return utcDate(d) + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' UTC'; }
+    var dates = (series || []).map(function (b) {
+      var t = b && b.bucket ? Date.parse(b.bucket) : NaN;
+      return isNaN(t) ? null : new Date(t);
+    });
+    var out = dates.map(function (d, i) {
+      if (!d) return series[i] && series[i].label != null ? String(series[i].label) : '';
+      if (days <= 1) return hm(d);
+      if (days <= 7) return DOW[d.getDay()] + ' ' + hm(d);
+      return utcDate(d);
+    });
+    function count(list) {
+      var seen = {};
+      list.forEach(function (l) { seen[l] = (seen[l] || 0) + 1; });
+      return seen;
+    }
+    var seen = count(out);
+    var dated = out.map(function (l, i) {
+      var d = dates[i];
+      return seen[l] > 1 && d && days <= 7 ? date(d) + ' ' + hm(d) : l;
+    });
+    var again = count(dated);
+    return dated.map(function (l, i) {
+      return again[l] > 1 && dates[i] && days <= 7 ? utcHm(dates[i]) : l;
+    });
+  }
+};
+
 // Exposed as a window global so a jsdom-style test can call it directly.
 // Returns the banner HTML when clock_naive is true, or "" when clean.
 window.ObserverDetailNaiveBanner = {
@@ -426,7 +468,7 @@ window.ObserverDetailNaiveBanner = {
     const c = new Chart(ctx, {
       type: 'bar',
       data: {
-        labels: timeline.map(t => t.label),
+        labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
           label: 'Packets',
           data: timeline.map(t => t.count),
@@ -472,7 +514,7 @@ window.ObserverDetailNaiveBanner = {
     const c = new Chart(ctx, {
       type: 'line',
       data: {
-        labels: timeline.map(t => t.label),
+        labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
           label: 'Unique Nodes',
           data: timeline.map(t => t.count),

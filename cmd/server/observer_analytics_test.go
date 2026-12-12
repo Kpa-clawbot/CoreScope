@@ -38,22 +38,33 @@ func TestObserverAnalyticsReceptionCharts(t *testing.T) {
 	var got ObserverAnalyticsResponse
 	getJSON(t, setupTestRouter(srv), "/api/observers/observer/analytics?days=1", &got)
 
-	counts := func(series []TimeBucket) []int {
+	// Gaps are filled from the first bucket with data up to the current hour
+	// (legacy is 21 h before mixed, sent is the current hour): 23 buckets,
+	// 24 if the hour turned during the test.
+	nonzero := func(series []TimeBucket) []int {
 		var out []int
-		for _, bucket := range series {
-			out = append(out, bucket.Count)
+		for _, b := range series {
+			if b.Count != 0 {
+				out = append(out, b.Count)
+			}
 		}
 		return out
 	}
+	if n := len(got.Timeline); n != 23 && n != 24 {
+		t.Errorf("timeline has %d buckets, want 23 (legacy hour to now, zero-filled)", n)
+	}
+	if n := len(got.NodesTimeline); n != len(got.Timeline) {
+		t.Errorf("nodesTimeline has %d buckets, timeline %d: both fill to now", n, len(got.Timeline))
+	}
 	// Directly heard (Heard By rule): the legacy flood path ends in the
 	// relay's 2-byte hop, the mixed advert reached this observer with no hops.
-	if nodes := counts(got.NodesTimeline); !slices.Equal(nodes, []int{1, 1}) {
+	if nodes := nonzero(got.NodesTimeline); !slices.Equal(nodes, []int{1, 1}) {
 		t.Errorf("nodesTimeline counts = %v, want [1 1] (the legacy last relay, then the zero-hop advert sender)", nodes)
 	}
 	if want := []SnrDistributionEntry{{Range: "-6 to -4", Count: 1}, {Range: "0 to 2", Count: 1}}; !slices.Equal(got.SnrDistribution, want) {
 		t.Errorf("snrDistribution = %v, want %v", got.SnrDistribution, want)
 	}
-	if timeline := counts(got.Timeline); !slices.Equal(timeline, []int{2, 2, 1}) {
+	if timeline := nonzero(got.Timeline); !slices.Equal(timeline, []int{2, 2, 1}) {
 		t.Errorf("timeline counts = %v, want [2 2 1] including TX", timeline)
 	}
 	if want := map[string]int{"2": 1, "4": 2, "5": 2}; !maps.Equal(got.PacketTypes, want) {
@@ -300,5 +311,49 @@ func TestBuildNodesTimelineDistinct(t *testing.T) {
 	}
 	if got := buildNodesTimeline(filtered[10:], 1, txByID, chPM()); len(got) != 1 || got[0].Count != 0 {
 		t.Errorf("observer hearing itself = %+v, want 0", got)
+	}
+}
+
+// fillTimelineGaps adds zero buckets between the first bucket with data and
+// the one holding now, and none before the first.
+func TestFillTimelineGaps(t *testing.T) {
+	start := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	series := buildTimelineBuckets(map[int64]int{
+		start.Unix():                    4,
+		start.Add(3 * time.Hour).Unix(): 1,
+	}, 1)
+	now := start.Add(5*time.Hour + 20*time.Minute)
+	got := fillTimelineGaps(series, 1, now)
+	var counts []int
+	var starts []string
+	for _, b := range got {
+		counts = append(counts, b.Count)
+		starts = append(starts, *b.Bucket)
+	}
+	if !slices.Equal(counts, []int{4, 0, 0, 1, 0, 0}) {
+		t.Errorf("counts = %v, want [4 0 0 1 0 0] (10:00 to 15:00)", counts)
+	}
+	if starts[0] != "2026-03-04T10:00:00Z" || starts[5] != "2026-03-04T15:00:00Z" {
+		t.Errorf("bucket starts = %v", starts)
+	}
+	if *got[1].Label != "11:00" {
+		t.Errorf("filled bucket label = %q, want 11:00", *got[1].Label)
+	}
+	// A bucket after now (a future-dated row) is kept, never filled up to.
+	future := buildTimelineBuckets(map[int64]int{
+		start.Unix():                           4,
+		start.Add(24 * 365 * time.Hour).Unix(): 1,
+	}, 1)
+	if got := fillTimelineGaps(future, 1, now); len(got) != 7 || got[6].Count != 1 {
+		t.Errorf("future bucket: %d buckets, want 7 (10:00 to 15:00, then the future one)", len(got))
+	}
+	if out := fillTimelineGaps(nil, 1, now); len(out) != 0 {
+		t.Errorf("empty series = %v, want empty", out)
+	}
+	// 7 days: 4-hour buckets, 08:00 to the one holding 19:00.
+	four := start.Add(-2 * time.Hour)
+	week := fillTimelineGaps(buildTimelineBuckets(map[int64]int{four.Unix(): 1}, 7), 7, start.Add(9*time.Hour))
+	if len(week) != 3 {
+		t.Errorf("7-day series = %d buckets, want 3 (08:00, 12:00, 16:00)", len(week))
 	}
 }
