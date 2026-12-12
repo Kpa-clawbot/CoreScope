@@ -56,6 +56,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/meshcore-analyzer/users"
 )
 
 const (
@@ -153,6 +155,9 @@ type plannerData interface {
 	filter() plannerNodeFilter
 	// filterGen changes whenever the hiding rules change.
 	filterGen() string
+	// registered is the operator-registered repeater info by lower-case
+	// pubkey; nil when user management is off.
+	registered() map[string]plannerRegistered
 }
 
 type serverPlannerData struct{ s *Server }
@@ -202,6 +207,37 @@ func (d serverPlannerData) filter() plannerNodeFilter {
 }
 
 func (d serverPlannerData) filterGen() string { return d.s.nodeVisibilityGen() }
+
+// registered reads users.db through internal/users only (AGENTS.md
+// read/write separation); one query per planner job.
+func (d serverPlannerData) registered() map[string]plannerRegistered {
+	if d.s == nil || d.s.auth == nil || d.s.auth.st == nil {
+		return nil
+	}
+	rows, err := d.s.auth.st.ListRepeaterInfo()
+	if err != nil {
+		log.Printf("[planner] repeater info: %v", err)
+		return nil
+	}
+	return plannerRegisteredFrom(rows)
+}
+
+// plannerRegisteredFrom keeps the rows that change a plan: a registered
+// height (clamped like a query height) or the decommissioned status.
+func plannerRegisteredFrom(rows []users.RepeaterInfo) map[string]plannerRegistered {
+	out := make(map[string]plannerRegistered)
+	for i := range rows {
+		var r plannerRegistered
+		if h := rows[i].HeightM; h != nil && !math.IsNaN(*h) {
+			r.AntennaM = plannerHeight(*h)
+		}
+		r.Decommissioned = rows[i].Status == users.RepeaterStatusDecommissioned
+		if r != (plannerRegistered{}) {
+			out[strings.ToLower(rows[i].Pubkey)] = r
+		}
+	}
+	return out
+}
 
 // ─── Service ────────────────────────────────────────────────────────────────
 
@@ -708,7 +744,8 @@ const viewshedSelfKm = 0.1
 
 // viewshedLinks is the site's link to every repeater within rangeKm that
 // Relay would offer (not stale, valid position), nearest first (then by
-// pubkey), the site at h and the repeater at rx.
+// pubkey), the site at h and the repeater at its registered antenna height,
+// else rx.
 func viewshedLinks(v terrainView, site geoPoint, nodes []plannerNode, rangeKm float64, lp losParams, h, rx float64) []PlannerViewshedLink {
 	type near struct {
 		n *plannerNode
@@ -735,7 +772,7 @@ func viewshedLinks(v terrainView, site geoPoint, nodes []plannerNode, rangeKm fl
 		pt := geoPoint{Lat: e.n.Lat, Lon: e.n.Lon}
 		out[i] = PlannerViewshedLink{
 			PubKey: e.n.PubKey, Name: e.n.Name, Lat: e.n.Lat, Lon: e.n.Lon,
-			Link: relayLink(v, site, pt, e.d, lp, h, rx, false),
+			Link: relayLink(v, site, pt, e.d, lp, h, e.n.antennaM(rx), false),
 		}
 	}
 	return out
@@ -849,6 +886,7 @@ func (p *plannerService) handleCoverage(w http.ResponseWriter, r *http.Request) 
 			if res.ComputedAt.IsZero() {
 				res.ComputedAt = now.UTC()
 			}
+			res.NodesTruncated = res.NodesTruncated || truncated
 			res.Truncated = res.Truncated || truncated
 			res.Nodes = plannerNonNil(res.Nodes)
 			res.Edges = plannerNonNil(res.Edges)
@@ -875,7 +913,9 @@ func (p *plannerService) snapshotNodes(area geoBBox, marginKm float64, now time.
 			pubkeys = append(pubkeys, n.PublicKey)
 		}
 	}
-	return selectPlannerNodes(all, p.data.lastHeard(pubkeys), area, marginKm, p.data.filter(), now)
+	f := p.data.filter()
+	f.Registered = p.data.registered()
+	return selectPlannerNodes(all, p.data.lastHeard(pubkeys), area, marginKm, f, now)
 }
 
 // ─── Parsing ────────────────────────────────────────────────────────────────

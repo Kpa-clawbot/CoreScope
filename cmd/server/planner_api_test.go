@@ -195,6 +195,13 @@ type fakePlannerData struct {
 	ns    []nodeInfo
 	heard map[string]time.Time
 	es    []NeighborEdge
+	reg   map[string]plannerRegistered
+}
+
+func (d *fakePlannerData) registered() map[string]plannerRegistered {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.reg
 }
 
 func (d *fakePlannerData) nodes() []nodeInfo { d.mu.Lock(); defer d.mu.Unlock(); return d.ns }
