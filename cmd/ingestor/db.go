@@ -968,8 +968,8 @@ func applySchema(db *sql.DB) error {
 		log.Println("[migration] code1/code2 columns added")
 	}
 
-	// Migration: nodes that came back from inactive_nodes before the upsert
-	// kept their history restarted first_seen and advert_count. The archived
+	// Migration: before the upsert kept their history, nodes that came back
+	// from inactive_nodes restarted first_seen and advert_count. The archived
 	// row ended before the node's current row began, so its first_seen is
 	// the real one and its adverts come on top.
 	row = db.QueryRow("SELECT 1 FROM _migrations WHERE name = 'node_restore_archived_history_v1'")
