@@ -212,6 +212,8 @@
     } catch { nodeCache[name] = null; return null; }
   }
 
+  // How many nodes share a sender's name. At most 10: the result limit of
+  // /api/nodes/search (handleNodeSearch in routes.go), so 10 reads "10 or more".
   function sameName(name) {
     var c = nodeCache[name];
     return (c && c.same) || 0;
