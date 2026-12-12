@@ -611,6 +611,8 @@ test('client-side decrypted message takes its time from the /api/packets row lat
   });
   const msgs = ctx.window._channelsGetStateForTest().messages;
   assert.deepStrictEqual(Array.from(msgs, (m) => m.timestamp + ' ' + m.first_seen), fx.packets.map((p) => p.latest_seen + ' ' + p.first_seen));
+  // The full decrypt stores the newest first heard as the delta start, not a latest time.
+  assert.strictEqual(ctx.ChannelDecrypt.getCache('#secret').lastTimestamp, '2026-09-01T10:03:00Z');
 });
 
 test('a decrypt cache written before messages carried first_seen is decrypted again', async () => {
