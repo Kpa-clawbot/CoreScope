@@ -2614,10 +2614,8 @@ func (s *Store) UpdateNodeConfiguredScope(pubkey, scope, reportedAt string) erro
 // server can surface a ⚠️ chip + banner in the UI.
 //
 // The count is reset to 1 (not incremented) on the first event of a UTC day,
-// otherwise incremented: it counts the events of the day of
-// clock_last_naive_at. A reset after 24 h without an event never happened
-// for an observer that keeps sending, so the count ran on forever while the
-// UI called it "in the last 24h". deltaSec is signed: negative = observer
+// otherwise incremented: it counts the events of the UTC day of
+// clock_last_naive_at. deltaSec is signed: negative = observer
 // clock is behind UTC, positive = ahead.
 func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time) error {
 	if observerID == "" {

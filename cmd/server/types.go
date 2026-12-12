@@ -1019,7 +1019,7 @@ type ObserverResp struct {
 	// chip and banner clear automatically.
 	ClockNaive        bool        `json:"clock_naive"`
 	ClockSkewSeconds  interface{} `json:"clock_skew_seconds"`
-	ClockSkewCount24h int         `json:"clock_skew_count_24h"`
+	ClockSkewCount24h int         `json:"clock_skew_count_24h"` // events on the UTC day of clock_last_naive_at
 	ClockLastNaiveAt  interface{} `json:"clock_last_naive_at"`
 	// Issue #1290: firmware 1.16 `repeat` flag — true=repeater,
 	// false=listener-only, nil=unknown (legacy observer never sent the

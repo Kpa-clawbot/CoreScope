@@ -238,7 +238,7 @@ func TestUpdateObserverMatchesUpsert(t *testing.T) {
 func TestUpdateNaiveSkewMatchesUpsert(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	nowStr := now.Format(time.RFC3339)
-	cutoff := now.Add(-24 * time.Hour).Format(time.RFC3339)
+	cutoff := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339) // start of the UTC day
 	cases := []struct {
 		name      string
 		lastNaive any
@@ -246,10 +246,10 @@ func TestUpdateNaiveSkewMatchesUpsert(t *testing.T) {
 		wantCount string
 	}{
 		{"first event", nil, 0, "1"},
-		{"previous event outside 24h resets", "2026-05-30T12:00:00Z", 9, "1"},
-		{"previous event inside 24h increments", "2026-06-01T11:00:00Z", 9, "10"},
+		{"previous event before the cutoff resets", "2026-05-31T23:00:00Z", 9, "1"},
+		{"previous event after the cutoff increments", "2026-06-01T11:00:00Z", 9, "10"},
 		{"previous event exactly at the cutoff increments", cutoff, 9, "10"},
-		{"NULL count inside 24h", "2026-06-01T11:00:00Z", nil, "1"},
+		{"NULL count after the cutoff", "2026-06-01T11:00:00Z", nil, "1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -341,5 +341,17 @@ func TestRecordNaiveSkewCountsPerUTCDay(t *testing.T) {
 	}
 	if got := count(); got != 1 {
 		t.Fatalf("first event of the next UTC day: count %d, want 1", got)
+	}
+	// The day is the UTC day, whatever zone now carries: 00:30 at +01:00 is
+	// 23:30 UTC on the same day as the event before it, so it increments.
+	cet := time.FixedZone("CET", 3600)
+	if err := s.RecordNaiveSkew("obs-day", -3600, time.Date(2026, 12, 3, 0, 30, 0, 0, cet)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordNaiveSkew("obs-day", -3600, time.Date(2026, 12, 2, 23, 10, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 3 {
+		t.Fatalf("events at 00:00, 23:10 and 23:30 UTC (00:30 CET) of one UTC day: count %d, want 3", got)
 	}
 }
