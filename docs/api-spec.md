@@ -2965,7 +2965,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
   non-transport routes 1 and 2, so it can exceed `transportTotal`; compute shares against `total` (#2364).
 - `unscopedFlood` is the figure to watch for region rollout: DIRECT traffic (`unscopedDirect`) is not
   subject to flood-region filtering, which repeaters apply to flood routes only.
-- `timeSeries` counts transport routes (0, 3) only; its `unscoped` corresponds to `unscopedTransport`.
+- `timeSeries` uses the same definitions as the summary: summed over the buckets, `scoped` and `unscoped` equal
+  the summary's `scoped` and `unscoped` (all routes).
 - `unknownScope` = scoped packets that did not match any configured region name
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
