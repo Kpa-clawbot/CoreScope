@@ -46,6 +46,7 @@ node tests/unit/test-channel-ux-round2.js
 node tests/unit/test-channels-approved-ui.js
 node tests/unit/test-channels-merge-1498-unit.js
 node tests/unit/test-channel-sender-link.js
+node tests/unit/test-clock-health-severity-counts.js
 node tests/unit/test-clear-filters.js
 node tests/unit/test-color-picker-ux.js
 node tests/unit/test-compare-flood-filter.js
