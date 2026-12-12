@@ -6145,7 +6145,19 @@ func (s *PacketStore) GetAnalyticsRF(region, area string) map[string]interface{}
 
 // GetAnalyticsRFWithWindow returns RF analytics bounded by an optional
 // time window (issue #842). Zero TimeWindow = all data (backwards compatible).
+// A region with no observers returns nil for the handler's empty RF response.
 func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+	// Resolve once before the RF cache: a region can lose its last observer
+	// while a previous RF result is still cached (#2630). Never scan or cache
+	// the whole network for an unmatched code.
+	region = strings.Join(normalizeRegionCodes(region), ",")
+	var regionObs map[string]bool
+	if region != "" {
+		regionObs = s.resolveRegionObservers(region)
+		if len(regionObs) == 0 {
+			return nil
+		}
+	}
 	if region == "" && area == "" && window.IsZero() {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompRF
@@ -6174,7 +6186,7 @@ func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeW
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeAnalyticsRF(region, area, window)
+	result := s.computeAnalyticsRF(regionObs, area, window)
 
 	s.cacheMu.Lock()
 	s.rfCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
@@ -6183,14 +6195,10 @@ func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeW
 	return result
 }
 
-func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow) map[string]interface{} {
+func (s *PacketStore) computeAnalyticsRF(regionObs map[string]bool, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
-	}
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
 	}
 
 	s.mu.RLock()

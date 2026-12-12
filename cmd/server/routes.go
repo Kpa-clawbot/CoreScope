@@ -2412,7 +2412,7 @@ func (s *Server) handleAnalyticsRF(w http.ResponseWriter, r *http.Request) {
 		// completion of the RF recomputer. Otherwise the post-restart
 		// in-RAM slice is served until the next recompute tick, and
 		// the client pins it via CLIENT_TTL.analyticsRF.
-		if region == "" && area == "" && window.IsZero() {
+		if area == "" && window.IsZero() && len(normalizeRegionCodes(region)) == 0 {
 			s.store.analyticsRecomputerMu.RLock()
 			rc := s.store.recompRF
 			s.store.analyticsRecomputerMu.RUnlock()
@@ -2421,9 +2421,12 @@ func (s *Server) handleAnalyticsRF(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeJSON(w, s.store.GetAnalyticsRFWithWindow(region, area, window))
-		return
+		if result := s.store.GetAnalyticsRFWithWindow(region, area, window); result != nil {
+			writeJSON(w, result)
+			return
+		}
 	}
+	// The same empty payload covers a missing store and a region with no observers.
 	writeJSON(w, RFAnalyticsResponse{
 		SNR:            SignalStats{},
 		RSSI:           SignalStats{},
