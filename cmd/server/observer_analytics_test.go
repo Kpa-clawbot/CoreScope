@@ -175,18 +175,21 @@ func TestBuildSnrDistribution(t *testing.T) {
 		buildObsForTest(1, now, f(12.5), "[]"), // bucket 12
 		buildObsForTest(1, now, f(13.9), "[]"), // bucket 12
 		buildObsForTest(1, now, f(-1.0), "[]"), // bucket -2
-		buildObsForTest(1, now, nil, "[]"),     // no SNR → skip
+		buildObsForTest(1, now, f(-2.25), "[]"),
+		buildObsForTest(1, now, f(-2.0), "[]"),
+		buildObsForTest(1, now, f(-0.25), "[]"),
+		buildObsForTest(1, now, f(0), "[]"),
+		buildObsForTest(1, now, nil, "[]"), // no SNR → skip
 	}
 	got := buildSnrDistribution(filtered)
-	if len(got) != 2 {
-		t.Fatalf("snr entries = %d, want 2 (got %+v)", len(got), got)
+	want := []SnrDistributionEntry{
+		{Range: "-4 to -2", Count: 1},
+		{Range: "-2 to 0", Count: 3},
+		{Range: "0 to 2", Count: 1},
+		{Range: "12 to 14", Count: 2},
 	}
-	// sorted ascending by bucket
-	if got[0].Range != "-2 to 0" || got[0].Count != 1 {
-		t.Errorf("snr[0] = %+v, want {Range:'-2 to 0', Count:1}", got[0])
-	}
-	if got[1].Range != "12 to 14" || got[1].Count != 2 {
-		t.Errorf("snr[1] = %+v, want {Range:'12 to 14', Count:2}", got[1])
+	if !slices.Equal(got, want) {
+		t.Errorf("SNR distribution = %+v, want %+v", got, want)
 	}
 }
 
