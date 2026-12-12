@@ -699,6 +699,121 @@ async function until(fn, label) {
     assert(notesBox.maxHeight !== 'none' && notesBox.overflowY === 'auto', 'long notes are not capped: ' + JSON.stringify(notesBox));
   });
 
+
+  async function checkEditorRedraw(routeKey) {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const theme = url => url.pathname === '/api/config/theme';
+    await userA.route(theme, async route => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    const notes = userA.locator(riSel + ' [name="notes"]');
+    async function redraw(selector) {
+      const oldNotes = await notes.elementHandle();
+      // More than one refresh can be in flight while the node page loads.
+      await userA.evaluate(() => {
+        window.dispatchEvent(new Event('timestamp-mode-changed'));
+        window.dispatchEvent(new Event('timestamp-mode-changed'));
+      });
+      await userA.waitForFunction(([old, sel]) =>
+        !old.isConnected && document.querySelector(sel) === document.activeElement, [oldNotes, selector]);
+    }
+    try {
+      await userA.goto('about:blank');
+      await userA.goto(BASE + '/#/nodes/' + routeKey, { waitUntil: 'domcontentloaded' });
+      await userA.click(riSel + ' [data-ri-edit]');
+      await notes.fill('field observations');
+      // Select the current DOM field in one browser task. A locator handle can
+      // already be detached by another startup render before its evaluation.
+      const pendingRedraw = await userA.evaluateHandle(sel => {
+        const field = document.querySelector(sel + ' [name="notes"]');
+        field.focus();
+        field.setSelectionRange(6, 18, 'backward');
+        const refreshed = new Promise(resolve => window.addEventListener('theme-refresh', () => resolve(), { once: true }));
+        return { field, refreshed };
+      }, riSel);
+      const response = userA.waitForResponse(r => theme(new URL(r.url())));
+      release();
+      await response;
+      await pendingRedraw.evaluate(state => state.refreshed);
+      await userA.waitForFunction(state => !state.field.isConnected && document.activeElement?.name === 'notes', pendingRedraw);
+      const selection = await userA.evaluate(() => {
+        const n = document.activeElement;
+        return [n.selectionStart, n.selectionEnd, n.selectionDirection];
+      });
+      await userA.keyboard.insertText('report');
+      assert(await notes.inputValue() === 'field report', 'typed text did not replace the selected notes after redraw: ' + JSON.stringify(selection));
+      assert(JSON.stringify(selection) === JSON.stringify([6, 18, 'backward']), 'restored notes selection: ' + JSON.stringify(selection));
+      for (const name of ['heightM', 'status']) {
+        await userA.focus(riSel + ' [name="' + name + '"]');
+        await redraw(riSel + ' [name="' + name + '"]');
+      }
+      await notes.focus();
+      for (const action of ['save', 'cancel']) {
+        await userA.keyboard.press('Tab');
+        await redraw(riSel + ' [data-ri-' + action + ']');
+      }
+      await userA.focus('#accountToggle');
+      await redraw('#accountToggle');
+    } finally {
+      release();
+      await userA.unroute(theme);
+      const cancel = userA.locator(riSel + ' [data-ri-cancel]');
+      if (await cancel.isVisible()) await cancel.click();
+    }
+  }
+  for (const routeKey of [rpk, rpk.slice(0, 8)]) {
+    await step('repeater info: delayed redraw preserves focus (link length ' + routeKey.length + ')',
+      () => checkEditorRedraw(routeKey));
+  }
+
+  for (const status of [200, 500]) {
+    await step('repeater info: late ' + status + ' leaves the current editor and selection alone', async () => {
+      const page = await userA.context().newPage();
+      let release;
+      const hold = new Promise(resolve => { release = resolve; });
+      try {
+        const nodes = (await (await page.request.get(BASE + '/api/nodes?role=repeater&limit=2')).json()).nodes;
+        assert(nodes.length >= 2, 'fixture needs two repeaters');
+        const [first, current] = nodes.map(n => n.public_key);
+        const firstDetail = '/nodes/' + first;
+        await page.route(url => url.pathname === '/api' + firstDetail, async route => {
+          const response = await route.fetch();
+          await hold;
+          await route.fulfill(status === 200 ? { response } : { status, json: { error: 'Unavailable' } });
+        });
+        const requested = page.waitForRequest(req => new URL(req.url()).pathname === '/api' + firstDetail);
+        await page.goto(BASE + '/#/nodes/' + first, { waitUntil: 'domcontentloaded' });
+        await requested;
+        await page.goto(BASE + '/#/nodes/' + current, { waitUntil: 'domcontentloaded' });
+        await nodePageRendered(page);
+        await page.click(riSel + ' [data-ri-edit]');
+        await page.fill(riSel + ' [name="notes"]', 'current note');
+        const title = await page.evaluate(sel => {
+          const n = document.querySelector(sel + ' [name="notes"]');
+          n.focus();
+          n.setSelectionRange(0, 7, 'forward');
+          return document.querySelector('.node-full-title').textContent;
+        }, riSel);
+        // Join the real requests already in flight and let their render continuations run.
+        const settled = page.evaluate(async path => {
+          await Promise.allSettled([api(path, { ttl: CLIENT_TTL.nodeDetail }), api(path + '/health', { ttl: CLIENT_TTL.nodeDetail })]);
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }, firstDetail);
+        release();
+        await settled;
+        assert(await page.locator('.node-full-title').textContent() === title, 'the earlier node replaced the current title');
+        assert(await page.evaluate(sel => {
+          const n = document.querySelector(sel + ' [name="notes"]');
+          return n && n === document.activeElement && n.value === 'current note' &&
+            n.selectionStart === 0 && n.selectionEnd === 7;
+        }, riSel), 'the earlier node replaced the current editor');
+      } finally { release(); await page.close(); }
+    });
+  }
+
   await step('repeater info: A claims after the confirm and the button turns into Unclaim', async () => {
     await userA.click(riSel + ' [data-ri-claim]');
     await userA.click(riSel + ' [data-ri-confirm]');
@@ -726,6 +841,41 @@ async function until(fn, label) {
     const status = await userB.evaluate((pk) => window.CSAuth.request('PUT', '/api/repeaters/' + pk + '/info',
       { heightM: 1, gainDbi: 0, status: 'active', power: '', notes: 'b' }).then((r) => r.status), rpk);
     assert(status === 403, 'PUT by non-maintainer returned ' + status);
+  });
+
+  await step('repeater info: expired Save keeps text for copying but never passes it to another account', async () => {
+    const context = await browser.newContext({ storageState: await userA.context().storageState() });
+    const page = await context.newPage();
+    try {
+      await openRepeater(page);
+      await page.click(riSel + ' [data-ri-edit]');
+      const notes = page.locator(riSel + ' [name="notes"]');
+      await notes.fill('unsaved note');
+      // Expire only Save. An unrelated startup request must not sign the user
+      // out before the click. The actual server still handles the PUT.
+      const path = '/api/repeaters/' + rpk.toLowerCase() + '/info';
+      await page.route(url => url.pathname === path, async route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        const response = await route.fetch({ headers: { cookie: 'expired=1' } });
+        await route.fulfill({ response });
+      });
+      const [saved] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === path),
+        page.click(riSel + ' [data-ri-save]'),
+      ]);
+      assert(saved.status() === 401, 'Save did not reach the expired-session path');
+      await page.waitForFunction(() => !window.CSAuth.user());
+      assert(await notes.isVisible() && await notes.inputValue() === 'unsaved note', 'expired Save lost notes');
+      assert(await notes.isEnabled() && !await notes.isEditable(), 'notes must be read-only and selectable');
+      assert(await page.isDisabled(riSel + ' [data-ri-save]'), 'Save still enabled while signed out');
+      assert(/sign in again/i.test(await riText(page)), 'no recovery message beside the draft');
+
+      await context.clearCookies();
+      await context.addCookies(await userB.context().cookies());
+      await page.evaluate(() => window.CSAuth.refreshMe());
+      await page.waitForSelector(riSel + ' [data-ri-claim]');
+      assert(await notes.count() === 0 && !(await riText(page)).includes('unsaved note'), 'draft leaked to B');
+    } finally { await context.close(); }
   });
 
   await step('repeater info: Unclaim on My repeaters asks first, then empties the list', async () => {
@@ -793,6 +943,27 @@ async function until(fn, label) {
     await userA.waitForSelector(pane + ':not([hidden]) .repeater-info-list');
     const t = (await userA.innerText(pane)).replace(/\s+/g, ' ');
     assert(t.indexOf('25 m') !== -1, 'pane height missing: ' + t);
+  });
+
+  await step('repeater info: retrying a failed pane refresh does not steal focus', async () => {
+    const pane = '#node-repeater-info-pane';
+    const notes = userA.locator(pane + ' [name="notes"]');
+    await userA.click(pane + ' [data-ri-edit]');
+    await notes.fill('preserved note');
+    await userA.route(url => url.pathname === '/api/nodes/' + rpk,
+      route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+    await userA.evaluate(pk => {
+      invalidateApiCache('/nodes/' + pk);
+      window.dispatchEvent(new Event('timestamp-mode-changed'));
+    }, rpk);
+    await userA.waitForSelector('#nodesRight:has-text("Error: API 500")');
+    await userA.evaluate(() => window.dispatchEvent(new Event('timestamp-mode-changed')));
+    await notes.waitFor();
+    assert(await notes.inputValue() === 'preserved note', 'failed refresh lost notes');
+    assert(await userA.evaluate(() => document.activeElement?.name !== 'notes'), 'retry unexpectedly focused notes');
+    await userA.click(pane + ' [data-ri-cancel]');
+    // The pane shares the full node URL. Close it so the next visit navigates.
+    await userA.click('#nodesRight .panel-close-btn');
   });
 
   // Claim requests (repeaterClaimApproval "claimers"): A is the claimer here.
