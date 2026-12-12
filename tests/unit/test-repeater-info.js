@@ -40,7 +40,7 @@ function load(opts) {
     errText(r) { return (r.data && r.data.error) || ('Request failed (HTTP ' + r.status + ')'); },
   };
   const listeners = {};
-  const ctx = { CSAuth, console, escapeHtml: loadEscapeHtml(), location: { hash: opts.hash || '' },
+  const ctx = { CSAuth, console, document: { getElementById: () => null }, escapeHtml: loadEscapeHtml(), location: { hash: opts.hash || '' },
     addEventListener(t, fn) { (listeners[t] = listeners[t] || []).push(fn); } };
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -376,6 +376,33 @@ for (const [label, user] of [['a different account', { id: 3 }], ['signed out', 
     assert(b.el.innerHTML.includes('No details yet.'), b.el.innerHTML);
   });
 }
+test('a redraw after session expiry keeps notes for copying until navigation', async () => {
+  const opts = { info: INFO({ canEdit: true }), form: { notes: 'unsaved note' } };
+  const a = mountFlow(opts);
+  const mount = (f) => f.l.R.mount(f.el, { public_key: PK, role: 'repeater' });
+  await mount(a);
+  a.click('data-ri-edit');
+  a.el.handlers.input({});
+  // Auth clears the session synchronously before resolving the failed PUT.
+  a.l.auth.request = async method => {
+    if (method === 'PUT') {
+      opts.user = null;
+      a.l.fire('cs-auth-changed');
+      return { ok: false, status: 401 };
+    }
+    return { ok: true, status: 200, data: INFO({ canEdit: false }) };
+  };
+  a.click('data-ri-save');
+  await tick();
+  const b = mountFlow(opts, a.l);
+  await mount(b);
+  assert(b.el.innerHTML.includes('unsaved note'), 'the expired session lost the typed notes');
+  assert.match(b.el.msg.textContent, /sign in again/i);
+  a.l.fire('hashchange');
+  const c = mountFlow(opts, a.l);
+  await mount(c);
+  assert(!c.el.innerHTML.includes('unsaved note'), 'notes survived navigation');
+});
 test('the early draft form gives way to the view when the GET says no edit rights', async () => {
   const { b, answer } = await remountWithPendingGet();
   await answer({ ok: true, status: 200, data: INFO({ canEdit: false }) });
