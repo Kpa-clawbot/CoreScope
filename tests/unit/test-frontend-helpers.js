@@ -2230,8 +2230,10 @@ console.log('\n=== Relay airtime advert labels ===');
   ctx.getComputedStyle = () => ({ getPropertyValue: () => '' });
   ctx.esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const source = fs.readFileSync(REPO_ROOT + '/public/analytics.js', 'utf8');
-  vm.runInContext(source.replace("  registerPage('analytics',", "  window.testRelayRenderer = renderRelayAirtimeDumbbell;\n  registerPage('analytics',"), ctx);
-  const render = ctx.window.testRelayRenderer;
+  vm.runInContext(source.replace("  registerPage('analytics',", `
+    window.testRenderers = { renderRelayAirtimeDumbbell, renderOverview, renderRF };
+    registerPage('analytics',`), ctx);
+  const { renderRelayAirtimeDumbbell: render, renderOverview, renderRF } = ctx.window.testRenderers;
   const rows = [
     { payload_type: 'ADVERT', type: 4, advert_kind: 'flood', count: 1, count_pct: 20, score: 100, airtime_pct: 33.333 },
     { payload_type: 'ADVERT', type: 4, advert_kind: 'zero_hop', count: 1, count_pct: 20, score: 0, airtime_pct: 0 },
@@ -2266,6 +2268,37 @@ console.log('\n=== Relay airtime advert labels ===');
     assert.ok(!html.includes('all packets direct'), 'flood adverts can have no resolved relays');
     assert.ok(render({ rows: [] }).includes('No relay-airtime data'));
   });
+
+  console.log('\n=== analytics.js: missing signal readings (#2693) ===');
+  // Both summaries are zero-filled. Only the samples distinguish measured zero from no reading.
+  const stats = { min: 0, max: 0, avg: 0, median: 0, stddev: 0 };
+  const empty = { bins: [], min: 0, max: 0 };
+  const zero = { bins: [{ x: 0, w: 0.05, count: 1 }], min: 0, max: 0 };
+  for (const [format, missing, measured] of [['histogram', empty, zero], ['raw array', [], [0]]]) {
+    for (const noSnr of [true, false]) {
+      const rfData = {
+        totalTransmissions: 7, totalPackets: noSnr ? 0 : 1, packetsPerHour: [], payloadTypes: [],
+        snr: stats, rssi: stats, snrValues: noSnr ? missing : measured, rssiValues: noSnr ? measured : missing,
+        scatterData: [], snrByType: [], signalOverTime: [], packetSizes: empty,
+      };
+      const absent = noSnr ? 'SNR' : 'RSSI';
+      const reading = noSnr ? '0 dBm' : '0.0 dB';
+      test(`Overview omits missing ${absent} average and range, keeps ${reading} (${format})`, () => {
+        const el = {};
+        renderOverview(el, { rfData, topoData: { hopDistribution: [] }, chanData: {} });
+        const card = el.innerHTML.split('class="stat-card"').find(c => c.includes(noSnr ? 'Avg Receive SNR' : 'Avg RSSI'));
+        assert.doesNotMatch(card.replace(/<[^>]*>/g, ''), /\d/);
+        assert.ok(el.innerHTML.includes(reading));
+      });
+      test(`RF omits missing ${absent} statistics, keeps ${reading} (${format})`, () => {
+        const el = {};
+        renderRF(el, rfData);
+        const text = el.innerHTML.replace(/<[^>]*>/g, '');
+        assert.doesNotMatch(text, noSnr ? /\d dB\b/ : /\d dBm\b/);
+        assert.ok(text.includes('Mean: ' + reading));
+      });
+    }
+  }
 }
 // ===== ANALYTICS.JS: Channel Sort =====
 console.log('\n=== analytics.js: sortChannels ===');
