@@ -367,6 +367,42 @@ func TestBuildDirectHeardIndex_SkipsOwnTransmissions(t *testing.T) {
 	}
 }
 
+// A repeater that also observes reports its own retransmissions; without a
+// direction field they are not marked "tx", and the last hop is the observer
+// itself. It must not appear in its own Heard By.
+func TestBuildDirectHeardIndex_ObserverNotHeardByItself(t *testing.T) {
+	snr := 0.0
+	relayed := dhTx(RouteFlood, PayloadTXT_MSG, "")
+	relayed.Observations = []*StoreObs{
+		{ObserverID: "BB11220000000000000000000000000000000000000000000000000000000003", ObserverName: "self", PathJSON: `["A433","BB11"]`, SNR: &snr},
+		{ObserverID: "cc00000000000000000000000000000000000000000000000000000000000004", ObserverName: "other", PathJSON: `["A433","BB11"]`, SNR: &snr},
+	}
+	ownAdvert := dhTx(RouteFlood, PayloadADVERT, `{"type":"ADVERT","pubKey":"`+dhUnique+`"}`)
+	ownAdvert.Observations = []*StoreObs{
+		{ObserverID: dhUnique, ObserverName: "self", PathJSON: `[]`, SNR: &snr},
+	}
+
+	idx := buildDirectHeardIndex([]*StoreTx{relayed, ownAdvert}, buildPrefixMap(directHeardNodes))
+
+	if len(idx[dhUnique]) != 1 || idx[dhUnique]["cc00000000000000000000000000000000000000000000000000000000000004"] == nil {
+		t.Fatalf("Heard By of the observing repeater = %#v, want only the other observer", idx[dhUnique])
+	}
+}
+
+// The repeater's own observer is not counted as a relay-only observer of it
+// either, now that it is out of its own Heard By.
+func TestRelayOnlyObserverCount_SkipsTheNodeItself(t *testing.T) {
+	seen := map[string]struct{}{
+		"BB11220000000000000000000000000000000000000000000000000000000003": {},
+		"cc00000000000000000000000000000000000000000000000000000000000004": {},
+		"dd00000000000000000000000000000000000000000000000000000000000005": {},
+	}
+	direct := map[string]*directHeardAgg{"cc00000000000000000000000000000000000000000000000000000000000004": {Count: 1}}
+	if got := relayOnlyObserverCount(seen, direct, dhUnique); got != 1 {
+		t.Fatalf("relay-only observers = %d, want 1 (the node itself and the direct one left out)", got)
+	}
+}
+
 // BenchmarkBuildDirectHeardIndex_MixedHops runs the compute pass over 50,000
 // transmissions with 10 observations each: mixed 1-, 2- and 3-byte last
 // hops, 5% zero-hop adverts.
