@@ -1,0 +1,155 @@
+/**
+ * Packet detail field table: the rows read the fields the decoder sends.
+ *
+ * Decoder (cmd/server/decoder.go):
+ *   decodeAck          checksum in extraHash, firmware 1.16 extended ACK adds
+ *                      ackAttempt (byte 4) and ackRand (byte 5)
+ *   decodePathPayload  ciphertext in pathData
+ * Firmware (meshcore-dev/MeshCore):
+ *   helpers/RegionMap.cpp  transport code 1 is the region scope, 0 = unscoped
+ *   simple_repeater        transport code 2 is always 0 ("REVISIT: home Region")
+ */
+'use strict';
+const vm = require('vm');
+const { loadApiBase } = require('./api-base-sandbox');
+const fs = require('fs');
+const assert = require('assert');
+
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ✅ ' + name); }
+  catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }
+}
+
+function makeSandbox() {
+  const registeredPages = {};
+  const ctx = {
+    window: {
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {},
+      innerWidth: 1200, PacketFilter: null,
+    },
+    document: {
+      readyState: 'complete',
+      createElement: () => ({ id: '', textContent: '', innerHTML: '', className: '', style: {},
+        appendChild: () => {}, setAttribute: () => {}, addEventListener: () => {},
+        querySelectorAll: () => [], querySelector: () => null,
+        classList: { add: () => {}, remove: () => {}, contains: () => false } }),
+      head: { appendChild: () => {} }, getElementById: () => null,
+      addEventListener: () => {}, removeEventListener: () => {},
+      querySelectorAll: () => [], querySelector: () => null, body: { appendChild: () => {} },
+    },
+    console, Date, Infinity, Math, Array, Object, String, Number, JSON, RegExp,
+    Error, TypeError, RangeError, parseInt, parseFloat, isNaN, isFinite,
+    encodeURIComponent, decodeURIComponent,
+    setTimeout: () => {}, clearTimeout: () => {}, setInterval: () => {}, clearInterval: () => {},
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    performance: { now: () => Date.now() },
+    localStorage: (() => { const s = {}; return {
+      getItem: k => s[k] || null, setItem: (k, v) => { s[k] = String(v); }, removeItem: k => { delete s[k]; },
+    }; })(),
+    location: { hash: '' }, history: { replaceState: () => {} },
+    CustomEvent: class CustomEvent {}, Map, Set, Promise, URLSearchParams,
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {},
+    requestAnimationFrame: (cb) => setTimeout(cb, 0),
+    registerPage: (name, handler) => { registeredPages[name] = handler; },
+  };
+  vm.createContext(ctx);
+  loadApiBase(ctx);
+  return ctx;
+}
+
+function loadInCtx(ctx, file) {
+  vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+  for (const k of Object.keys(ctx.window)) { ctx[k] = ctx.window[k]; }
+}
+
+function loadPacketsSandbox() {
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  loadInCtx(ctx, 'public/packet-helpers.js');
+  loadInCtx(ctx, 'public/hop-resolver.js');
+  vm.runInContext(`
+    window.HopDisplay = {
+      renderHop: function(h) { return '<span>' + h + '</span>'; },
+      _showFromBtn: function() {}
+    };
+  `, ctx);
+  loadInCtx(ctx, 'public/packets.js');
+  ctx.fetchAllNodes = () => Promise.resolve({ nodes: [] });
+  ctx.api = (path) => Promise.resolve(path === '/observers' ? { observers: [] } : {});
+  return ctx;
+}
+
+function row(html, label) {
+  const m = html.match(new RegExp('<td class="mono">(\\d+)</td><td>' + label.replace(/[()]/g, '\\$&') + '</td><td[^>]*>([^<]*)</td><td[^>]*>([^<]*)</td>'));
+  return m ? { offset: Number(m[1]), value: m[2], note: m[3] } : null;
+}
+
+const ctx = loadPacketsSandbox();
+const table = (pkt, decoded) => ctx._packetsTestAPI.buildFieldTable(pkt, decoded, [], []);
+
+console.log('\n=== packet detail: field table reads the decoder fields ===');
+
+test('ACK: checksum comes from extraHash', () => {
+  const html = table({ raw_hex: '0d00' + '78563412', route_type: 1, payload_type: 3 },
+    { type: 'ACK', extraHash: '12345678' });
+  assert.strictEqual(row(html, 'Checksum (4B)').value, '12345678', html);
+});
+test('extended ACK: attempt and random byte rows', () => {
+  const html = table({ raw_hex: '0d00' + '78563412' + '04' + 'ab', route_type: 1, payload_type: 3 },
+    { type: 'ACK', extraHash: '12345678', ackAttempt: 4, ackRand: 0xab });
+  const attempt = row(html, 'Attempt (ext)'), rnd = row(html, 'Random');
+  assert.ok(attempt && rnd, html);
+  assert.strictEqual(attempt.value, '4');
+  assert.strictEqual(attempt.offset, 6, 'byte 4 of the payload, after header and path length');
+  assert.strictEqual(rnd.value, '0xab');
+  assert.strictEqual(rnd.offset, 7);
+});
+test('5-byte ACK: attempt row, no random row', () => {
+  const html = table({ raw_hex: '0d00' + '78563412' + '04', route_type: 1, payload_type: 3 },
+    { type: 'ACK', extraHash: '12345678', ackAttempt: 4 });
+  assert.ok(row(html, 'Attempt (ext)'), html);
+  assert.strictEqual(row(html, 'Random'), null);
+});
+test('plain ACK: no attempt row', () => {
+  const html = table({ raw_hex: '0d00' + '78563412', route_type: 1, payload_type: 3 },
+    { type: 'ACK', extraHash: '12345678' });
+  assert.strictEqual(row(html, 'Attempt (ext)'), null);
+});
+test('PATH: encrypted data comes from pathData', () => {
+  const html = table({ raw_hex: '2100' + 'aabbccdd' + '0102030405', route_type: 1, payload_type: 8 },
+    { type: 'PATH', destHash: 'aa', srcHash: 'bb', mac: 'ccdd', pathData: '0102030405' });
+  assert.strictEqual(row(html, 'Encrypted Data').value, '0102030405', html);
+});
+test('transport direct, codes 0/0: labelled zero-hop share', () => {
+  const html = table({ raw_hex: '13' + '0000' + '0000' + '00', route_type: 3, payload_type: 4 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, 'zero-hop share, not forwarded', html);
+});
+test('transport flood, codes 0/0: unscoped, not a share', () => {
+  const html = table({ raw_hex: '14' + '0000' + '0000' + '00', route_type: 0, payload_type: 5 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, 'unscoped', html);
+});
+test('transport route, scope 0 with code 2 set: labelled unscoped', () => {
+  const html = table({ raw_hex: '14' + '0000' + '0100' + '00', route_type: 0, payload_type: 5 }, {});
+  const r = row(html, 'Scope Code');
+  assert.ok(r, html);
+  assert.strictEqual(r.value, '0000');
+  assert.strictEqual(r.offset, 1);
+  assert.strictEqual(r.note, 'unscoped');
+  assert.strictEqual(row(html, 'Code 2').note, 'reserved');
+});
+test('transport route, scope set: labelled region scope', () => {
+  const html = table({ raw_hex: '14' + '3412' + '0000' + '00', route_type: 0, payload_type: 5 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, 'region scope', html);
+  assert.ok(!html.includes('Next Hop') && !html.includes('Last Hop'), 'old labels gone');
+});
+
+test('transport route, raw hex cut short: no scope label', () => {
+  const html = table({ raw_hex: '14', route_type: 0, payload_type: 5 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, '', html);
+});
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+if (failed) process.exit(1);

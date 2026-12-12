@@ -3912,8 +3912,18 @@
     let off = 1;
     if (isTransportRoute(pkt.route_type)) {
       rows += sectionRow('Transport Codes', 'section-transport');
-      rows += fieldRow(off, 'Next Hop', buf.slice(off * 2, (off + 2) * 2), '');
-      rows += fieldRow(off + 2, 'Last Hop', buf.slice((off + 2) * 2, (off + 4) * 2), '');
+      // Firmware docs/packet_format.md: code 1 is calculated from the region
+      // scope (0 = wildcard, RegionMap.cpp), code 2 is reserved (always 0).
+      // Codes { 0, 0 } on TRANSPORT_DIRECT mark a zero-hop contact share,
+      // "send this nowhere" (sendZeroHop, isShare in simple_repeater).
+      const scopeCode = buf.slice(off * 2, (off + 2) * 2);
+      const code2 = buf.slice((off + 2) * 2, (off + 4) * 2);
+      const scopeZero = scopeCode === '0000';
+      const scopeNote = scopeCode.length !== 4 ? ''
+        : scopeZero && code2 === '0000' && pkt.route_type === 3 ? 'zero-hop share, not forwarded'
+        : scopeZero ? 'unscoped' : 'region scope';
+      rows += fieldRow(off, 'Scope Code', scopeCode, scopeNote);
+      rows += fieldRow(off + 2, 'Code 2', code2, 'reserved');
       off += 4;
     }
 
@@ -3992,7 +4002,11 @@
       rows += fieldRow(off + 1, 'Sender', escapeHtml(decoded.sender || '—'), '');
       if (decoded.sender_timestamp) rows += fieldRow(off + 2, 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), '');
     } else if (decoded.type === 'ACK') {
-      rows += fieldRow(off, 'Checksum (4B)', decoded.ackChecksum || '', '');
+      rows += fieldRow(off, 'Checksum (4B)', decoded.extraHash || '', 'uint32 little-endian');
+      // Firmware BaseChatMesh.cpp: the sender writes its attempt number only
+      // from attempt 4 on, so 0 here covers attempts 0 to 3.
+      if (decoded.ackAttempt != null) rows += fieldRow(off + 4, 'Attempt (ext)', String(Number(decoded.ackAttempt)), 'extended ACK, 0 for attempts 0-3');
+      if (decoded.ackRand != null) rows += fieldRow(off + 5, 'Random', '0x' + Number(decoded.ackRand).toString(16).padStart(2, '0'), 'extended ACK');
     } else if (decoded.type === 'TRACE') {
       rows += fieldRow(off, 'Trace Tag (4B)', decoded.tag ? '0x' + decoded.tag.toString(16).toUpperCase().padStart(8, '0') : '—', '');
       rows += fieldRow(off + 4, 'Auth Code (4B)', decoded.authCode ? '0x' + decoded.authCode.toString(16).toUpperCase().padStart(8, '0') : '—', '');
@@ -4072,7 +4086,8 @@
       rows += fieldRow(off, 'Dest Hash (1B)', decoded.destHash || '', '');
       rows += fieldRow(off + 1, 'Src Hash (1B)', decoded.srcHash || '', '');
       rows += fieldRow(off + 2, 'MAC (2B)', decoded.mac || '', '');
-      rows += fieldRow(off + 4, 'Encrypted Data', truncate(decoded.encryptedData || '', 30), '');
+      // PATH: the decoder names its ciphertext pathData (decodePathPayload).
+      rows += fieldRow(off + 4, 'Encrypted Data', truncate(decoded.encryptedData || decoded.pathData || '', 30), '');
     } else {
       rows += fieldRow(off, 'Raw', truncate(buf.slice(off * 2), 40), '');
     }
