@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
@@ -1003,8 +1004,8 @@ func (s *PacketStore) Load() error {
 				ObserverName:   internStr(nullStrVal(observerName)),
 				ObserverIATA:   internStr(nullStrVal(observerIATA)),
 				Direction:      internStr(nullStrVal(direction)),
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi),
+				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -1284,8 +1285,8 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				ObserverName:   internStr(nullStrVal(observerName)),
 				ObserverIATA:   internStr(nullStrVal(observerIATA)),
 				Direction:      internStr(nullStrVal(direction)),
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi),
+				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -3020,8 +3021,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			relayHopHexLen: n,
 			reception:      reception,
 			scopeName:      nullStrPtr(scopeName),
-			snr:            nullFloatPtr(snrVal),
-			rssi:           nullFloatPtr(rssiVal),
+			snr:            obsSNR(snrVal, rssiVal),
+			rssi:           obsRSSI(snrVal, rssiVal),
 			score:          nullIntPtr(scoreVal),
 		}
 		if obsIDVal.Valid {
@@ -3225,6 +3226,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				"payload_type":      intPtrOrNil(tx.PayloadType),
 				"decoded_json":      strOrNil(tx.DecodedJSON),
 				"observer_id":       strOrNil(obs.ObserverID),
+				"observed_at":       strOrNil(obs.Timestamp), // this reception; channel message time
 				"observer_name":     strOrNil(obs.ObserverName),
 				"snr":               floatPtrOrNil(obs.SNR),
 				"rssi":              floatPtrOrNil(obs.RSSI),
@@ -3379,8 +3381,8 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			observerName:   internStr(nullStrVal(observerName)),
 			observerIATA:   internStr(nullStrVal(observerIATA)),
 			direction:      internStr(nullStrVal(direction)),
-			snr:            nullFloatPtr(snr),
-			rssi:           nullFloatPtr(rssi),
+			snr:            obsSNR(snr, rssi),
+			rssi:           obsRSSI(snr, rssi),
 			score:          nullIntPtr(score),
 			pathJSON:       nullStrVal(pathJSON),
 			relayHopHexLen: n,
@@ -3501,6 +3503,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			"payload_type":      intPtrOrNil(tx.PayloadType),
 			"decoded_json":      strOrNil(tx.DecodedJSON),
 			"observer_id":       strOrNil(obs.ObserverID),
+			"observed_at":       strOrNil(obs.Timestamp), // this reception; channel message time
 			"observer_name":     strOrNil(obs.ObserverName),
 			"snr":               floatPtrOrNil(obs.SNR),
 			"rssi":              floatPtrOrNil(obs.RSSI),
@@ -4201,6 +4204,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 		"hash":              strOrNil(tx.Hash),
 		"first_seen":        strOrNil(tx.FirstSeen),
 		"timestamp":         strOrNil(tx.FirstSeen),
+		"latest_seen":       strOrNil(tx.LatestSeen), // newest observation; not "latest", which packets.js sorts grouped rows by
 		"route_type":        intPtrOrNil(tx.RouteType),
 		"payload_type":      intPtrOrNil(tx.PayloadType),
 		"decoded_json":      strOrNil(tx.DecodedJSON),
@@ -4309,6 +4313,42 @@ func nullIntPtr(ni sql.NullInt64) *int {
 		return &v
 	}
 	return nil
+}
+
+// obsSNR and obsRSSI read an observation's signal as measured (internal/lora
+// signal.go): rows written before the ingestor normalized it still hold
+// wrapped RSSI bytes and 0/0 pairs.
+func obsSNR(snr, rssi sql.NullFloat64) *float64 {
+	if !snr.Valid || !lora.SNRMeasured(snr.Float64, rssi.Float64, rssi.Valid) {
+		return nil
+	}
+	v := snr.Float64
+	return &v
+}
+
+// measuredSNR is obsSNR as a NullFloat64, for code that passes the scanned value on.
+func measuredSNR(snr, rssi sql.NullFloat64) sql.NullFloat64 {
+	if p := obsSNR(snr, rssi); p != nil {
+		return sql.NullFloat64{Float64: *p, Valid: true}
+	}
+	return sql.NullFloat64{}
+}
+
+func obsRSSI(_, rssi sql.NullFloat64) *float64 {
+	if !rssi.Valid {
+		return nil
+	}
+	v, ok := lora.MeasuredRSSI(rssi.Float64)
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+// measuredSNRSQL is obsSNR for SQL aggregates over observations aliased p:
+// the SNR of a 0/0 pair is no reading.
+func measuredSNRSQL(p string) string {
+	return "CASE WHEN " + p + "snr = 0 AND " + p + "rssi = 0 THEN NULL ELSE " + p + "snr END"
 }
 
 func nullFloatPtr(nf sql.NullFloat64) *float64 {
@@ -8249,7 +8289,7 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 	// Inconsistent nodes
 	var inconsistentNodes []collisionNode
 	for _, cn := range allCNodes {
-		if cn.HashSizeInconsistent && (cn.Role == "repeater" || cn.Role == "room_server") {
+		if cn.HashSizeInconsistent && (cn.Role == "repeater" || cn.Role == "room") {
 			inconsistentNodes = append(inconsistentNodes, cn)
 		}
 	}
@@ -8919,6 +8959,22 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		result = append(result, entry)
 	}
 
+	// An adopter can be missing from the nodes table: the ingestor moves a node
+	// to inactive_nodes after retention.nodeDays, while its adverts stay in the
+	// packet store for the longer packet window. It still advertised a
+	// multi-byte hash, so it is confirmed like any other adopter.
+	for pk, hs := range adopterHashSizes {
+		if _, ok := nodeByPK[pk]; ok {
+			continue
+		}
+		result = append(result, MultiByteCapEntry{
+			PublicKey:   pk,
+			Status:      "confirmed",
+			Evidence:    "advert",
+			MaxHashSize: hs,
+		})
+	}
+
 	// Sort: confirmed first, then suspected, then unknown; within each group by name
 	statusOrder := map[string]int{"confirmed": 0, "suspected": 1, "unknown": 2}
 	sort.Slice(result, func(i, j int) bool {
@@ -8926,7 +8982,12 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		if oi != oj {
 			return oi < oj
 		}
-		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+		ni, nj := strings.ToLower(result[i].Name), strings.ToLower(result[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		// Adopters without a nodes row have no name: keep their order fixed.
+		return result[i].PublicKey < result[j].PublicKey
 	})
 
 	return result
