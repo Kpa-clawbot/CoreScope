@@ -3912,8 +3912,11 @@
     let off = 1;
     if (isTransportRoute(pkt.route_type)) {
       rows += sectionRow('Transport Codes', 'section-transport');
-      rows += fieldRow(off, 'Next Hop', buf.slice(off * 2, (off + 2) * 2), '');
-      rows += fieldRow(off + 2, 'Last Hop', buf.slice((off + 2) * 2, (off + 4) * 2), '');
+      // Firmware: code 1 is the region scope (0 = unscoped, RegionMap.cpp),
+      // code 2 is not used yet (always 0, "REVISIT: home Region").
+      const scopeCode = buf.slice(off * 2, (off + 2) * 2);
+      rows += fieldRow(off, 'Scope Code', scopeCode, /^0+$/.test(scopeCode) ? 'unscoped' : 'region scope');
+      rows += fieldRow(off + 2, 'Code 2', buf.slice((off + 2) * 2, (off + 4) * 2), 'reserved');
       off += 4;
     }
 
@@ -3992,7 +3995,9 @@
       rows += fieldRow(off + 1, 'Sender', escapeHtml(decoded.sender || '—'), '');
       if (decoded.sender_timestamp) rows += fieldRow(off + 2, 'Sender Time', escapeHtml(String(decoded.sender_timestamp)), '');
     } else if (decoded.type === 'ACK') {
-      rows += fieldRow(off, 'Checksum (4B)', decoded.ackChecksum || '', '');
+      rows += fieldRow(off, 'Checksum (4B)', decoded.extraHash || '', '');
+      if (decoded.ackAttempt != null) rows += fieldRow(off + 4, 'Attempt', String(decoded.ackAttempt), 'extended ACK');
+      if (decoded.ackRand != null) rows += fieldRow(off + 5, 'Random', '0x' + decoded.ackRand.toString(16).padStart(2, '0'), 'extended ACK');
     } else if (decoded.type === 'TRACE') {
       rows += fieldRow(off, 'Trace Tag (4B)', decoded.tag ? '0x' + decoded.tag.toString(16).toUpperCase().padStart(8, '0') : '—', '');
       rows += fieldRow(off + 4, 'Auth Code (4B)', decoded.authCode ? '0x' + decoded.authCode.toString(16).toUpperCase().padStart(8, '0') : '—', '');
@@ -4072,7 +4077,8 @@
       rows += fieldRow(off, 'Dest Hash (1B)', decoded.destHash || '', '');
       rows += fieldRow(off + 1, 'Src Hash (1B)', decoded.srcHash || '', '');
       rows += fieldRow(off + 2, 'MAC (2B)', decoded.mac || '', '');
-      rows += fieldRow(off + 4, 'Encrypted Data', truncate(decoded.encryptedData || '', 30), '');
+      // PATH: the decoder names its ciphertext pathData (decodePathPayload).
+      rows += fieldRow(off + 4, 'Encrypted Data', truncate(decoded.encryptedData || decoded.pathData || '', 30), '');
     } else {
       rows += fieldRow(off, 'Raw', truncate(buf.slice(off * 2), 40), '');
     }

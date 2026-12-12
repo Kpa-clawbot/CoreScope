@@ -761,8 +761,8 @@ console.log('\n=== packets.js: buildFieldTable ===');
     const decoded = { destHash: 'aa', srcHash: 'bb', mac: 'cc', encryptedData: 'dd' };
     const result = api.buildFieldTable(pkt, decoded, [], []);
     assert(result.includes('Transport Codes'));
-    assert(result.includes('Next Hop'));
-    assert(result.includes('Last Hop'));
+    assert(result.includes('Scope Code'));
+    assert(result.includes('Code 2'));
   });
 
   test('buildFieldTable renders path hops', () => {
@@ -813,7 +813,7 @@ console.log('\n=== packets.js: buildFieldTable ===');
 
   test('buildFieldTable renders ACK payload', () => {
     const pkt = { raw_hex: 'c040', route_type: 1, payload_type: 3 };
-    const decoded = { type: 'ACK', ackChecksum: 'DEADBEEF' };
+    const decoded = { type: 'ACK', extraHash: 'DEADBEEF' };
     const result = api.buildFieldTable(pkt, decoded, [], []);
     assert(result.includes('Checksum'));
     assert(result.includes('DEADBEEF'));

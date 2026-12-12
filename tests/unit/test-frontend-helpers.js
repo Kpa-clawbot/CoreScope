@@ -6060,24 +6060,24 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     assert.ok(html.includes('>1<') || html.includes('data-offset="1"'),
       'FLOOD: Path Length row should reference byte offset 1');
     // Should NOT contain transport codes
-    assert.ok(!html.includes('Next Hop'), 'FLOOD: should not show Next Hop transport');
-    assert.ok(!html.includes('Last Hop'), 'FLOOD: should not show Last Hop transport');
+    assert.ok(!html.includes('Scope Code'), 'FLOOD: should not show Scope Code');
+    assert.ok(!html.includes('Code 2'), 'FLOOD: should not show Code 2');
   });
 
   test('TRANSPORT_FLOOD (route_type=0): transport codes at bytes 1-4, path_length at byte 5', () => {
-    // header=0x04 (route_type=0, payload=1), next_hop=1122, last_hop=3344, path_length=0x41
+    // header=0x04 (route_type=0, payload=1), scope code=1122, code 2=3344, path_length=0x41
     const raw = makeHex([0x04, 0x11, 0x22, 0x33, 0x44, 0x41, 0xAA, 0xBB]);
     const pkt = { raw_hex: raw, route_type: 0, payload_type: 1 };
     const html = buildFieldTable(pkt, {}, [], {});
     // Transport codes should appear
-    assert.ok(html.includes('Next Hop'), 'TRANSPORT_FLOOD: should show Next Hop');
-    assert.ok(html.includes('Last Hop'), 'TRANSPORT_FLOOD: should show Last Hop');
+    assert.ok(html.includes('Scope Code'), 'TRANSPORT_FLOOD: should show Scope Code');
+    assert.ok(html.includes('Code 2'), 'TRANSPORT_FLOOD: should show Code 2');
     // Path Length should be at offset 5, not 1
     // Check that Path Length row does NOT show offset 1
     const pathLenMatch = html.match(/Path Length/);
     assert.ok(pathLenMatch, 'TRANSPORT_FLOOD: should have Path Length row');
     // The field table renders offset in first <td>. Check transport codes come before path length
-    const nextHopIdx = html.indexOf('Next Hop');
+    const nextHopIdx = html.indexOf('Scope Code');
     const pathLenIdx = html.indexOf('Path Length');
     assert.ok(nextHopIdx < pathLenIdx,
       'TRANSPORT_FLOOD: transport codes should appear before Path Length in table order');
@@ -6087,9 +6087,9 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const raw = makeHex([0x0F, 0x11, 0x22, 0x33, 0x44, 0x41]);
     const pkt = { raw_hex: raw, route_type: 3, payload_type: 3 };
     const html = buildFieldTable(pkt, {}, [], {});
-    assert.ok(html.includes('Next Hop'), 'TRANSPORT_DIRECT: should show Next Hop');
-    assert.ok(html.includes('Last Hop'), 'TRANSPORT_DIRECT: should show Last Hop');
-    const nextHopIdx = html.indexOf('Next Hop');
+    assert.ok(html.includes('Scope Code'), 'TRANSPORT_DIRECT: should show Scope Code');
+    assert.ok(html.includes('Code 2'), 'TRANSPORT_DIRECT: should show Code 2');
+    const nextHopIdx = html.indexOf('Scope Code');
     const pathLenIdx = html.indexOf('Path Length');
     assert.ok(nextHopIdx < pathLenIdx,
       'TRANSPORT_DIRECT: transport codes should appear before Path Length');
@@ -6099,14 +6099,14 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const raw = makeHex([0x04, 0x11, 0x22, 0x33, 0x44, 0x41, 0xAA, 0xBB]);
     const pkt = { raw_hex: raw, route_type: 0, payload_type: 1 };
     const html = buildFieldTable(pkt, {}, [], {});
-    // Order: Header (0) → Next Hop (1) → Last Hop (3) → Path Length (5)
+    // Order: Header (0) → Scope Code (1) → Code 2 (3) → Path Length (5)
     const headerIdx = html.indexOf('Header Byte');
-    const nextHopIdx = html.indexOf('Next Hop');
-    const lastHopIdx = html.indexOf('Last Hop');
+    const nextHopIdx = html.indexOf('Scope Code');
+    const lastHopIdx = html.indexOf('Code 2');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(headerIdx < nextHopIdx, 'Header should come before Next Hop');
-    assert.ok(nextHopIdx < lastHopIdx, 'Next Hop should come before Last Hop');
-    assert.ok(lastHopIdx < pathLenIdx, 'Last Hop should come before Path Length');
+    assert.ok(headerIdx < nextHopIdx, 'Header should come before Scope Code');
+    assert.ok(nextHopIdx < lastHopIdx, 'Scope Code should come before Code 2');
+    assert.ok(lastHopIdx < pathLenIdx, 'Code 2 should come before Path Length');
   });
 }
 
