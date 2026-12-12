@@ -2091,6 +2091,7 @@
       renderDetail(panel, data);
     } catch (e) {
       if (selectedKey !== pubkey || !panel.isConnected) return;
+      window.CSRepeaterInfo?.clearFocus?.('node-repeater-info-pane');
       panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
     }
   }

@@ -105,8 +105,8 @@
       '<label>Notes<textarea name="notes" maxlength="500" rows="3">' + esc(info.notes || '') + '</textarea></label>' +
       saved +
       '<p class="repeater-info-notice">Your display name will be shown publicly as the last editor of this repeater.</p>' +
-      '<div class="repeater-info-actions"><button type="submit" class="btn-primary" data-ri-save>Save</button> ' +
-      '<button type="button" class="btn-primary" data-ri-cancel>Cancel</button></div>' +
+      '<div class="repeater-info-actions"><button type="submit" name="save" class="btn-primary" data-ri-save>Save</button> ' +
+      '<button type="button" name="cancel" class="btn-primary" data-ri-cancel>Cancel</button></div>' +
       '<small class="repeater-info-msg" data-ri-msg role="status" aria-live="polite"></small></form>';
   }
 
@@ -165,10 +165,18 @@
       var id = currentUserId();
       Object.keys(drafts).forEach(function (slot) {
         var draft = drafts[slot];
-        if (id !== null && draft.userId === id) return;
+        if (!draft.expired && id !== null && draft.userId === id) return;
+        var el = document.getElementById(slot);
+        // A 401 clears the user before the Save promise settles. Only a
+        // signed-out redraw on this page may show the draft for copying.
+        if (window.CSAuth.user() === null) {
+          draft.expired = true;
+          clearFocus(slot);
+          lockDraft(el);
+          return;
+        }
         delete drafts[slot];
         // Recheck the active account's permissions before displaying the section.
-        var el = document.getElementById(slot);
         if (!el || !el.querySelector('[data-ri-form]')) return;
         var fresh = el.cloneNode(false);
         fresh.hidden = true;
@@ -192,13 +200,29 @@
     if (m) m.textContent = text;
   }
 
+  // Keep notes selectable after a 401, without allowing changes or resubmission.
+  function lockDraft(el) {
+    var form = el && el.querySelector('[data-ri-form]');
+    if (!form) return;
+    for (var i = 0; i < form.length; i++) {
+      var control = form.elements[i];
+      if (control.tagName === 'TEXTAREA' || control.tagName === 'INPUT') control.readOnly = true;
+      else control.disabled = true;
+    }
+    say(el, 'Your session ended. Copy your changes before leaving this page, then sign in again to save them.');
+  }
+
+  function clearFocus(slot) {
+    if (drafts[slot]) delete drafts[slot].focus;
+  }
+
   // The new section may be mounted after another redraw has already removed
   // the old controls. Carry the focused field on the same node's open draft.
   function captureFocus(container, slot, pubkey) {
     var draft = drafts[slot];
-    if (!draft || !container || !container.isConnected) return;
+    if (!draft || draft.expired || !container || !container.isConnected) return;
     if (draft.userId !== currentUserId()) { delete drafts[slot]; return; }
-    if (draft.pk !== String(pubkey).toLowerCase()) { delete draft.focus; return; }
+    if (draft.pk !== String(pubkey).toLowerCase()) { clearFocus(slot); return; }
     var field = container.ownerDocument.activeElement;
     if (!field || field === container.ownerDocument.body) return;
     var form = field.closest('[data-ri-form]');
@@ -265,7 +289,7 @@
       if (busy) return Promise.resolve();
       busy = true;
       if (btn) btn.disabled = true;
-      function settle() { busy = false; if (btn) btn.disabled = false; }
+      function settle() { busy = false; if (btn && ownerId === currentUserId()) btn.disabled = false; }
       return auth.request(method, path, body).then(function (r) {
         settle();
         if (el.isConnected === false || ownerId !== currentUserId()) return;
@@ -295,13 +319,16 @@
         if (!r.ok) { say(el, auth.errText(r)); return; }
         info = r.data;
         done();
-      }, function () { settle(); say(el, 'Network error, try again.'); });
+      }, function () {
+        settle();
+        if (ownerId === currentUserId()) say(el, 'Network error, try again.');
+      });
     }
 
     function bind() {
       el.addEventListener('click', function (ev) {
         var t = ev.target && ev.target.closest ? ev.target.closest('button') : null;
-        if (!t || busy || ownerId !== currentUserId()) return;
+        if (!t || busy || ownerId === null || ownerId !== currentUserId()) return;
         var back = function () { show('view'); };
         // backSay returns to the view with a status message.
         var backSay = function (text) { return function () { show('view'); say(el, text); }; };
@@ -343,7 +370,13 @@
       // An open draft comes back at once, in the same task as the re-render:
       // waiting for the GET would empty the section for a round trip.
       var d = drafts[slot];
-      if (d && (ownerId === null || d.userId !== ownerId)) {
+      if (d && d.expired && d.pk === pk && auth.user() === null) {
+        show('edit', d.values);
+        el.hidden = false;
+        lockDraft(el);
+        return;
+      }
+      if (d && (d.expired || ownerId === null || d.userId !== ownerId)) {
         delete drafts[slot];
       } else if (d && d.pk === pk) {
         editRev = d.rev;
@@ -365,5 +398,5 @@
     });
   }
 
-  window.CSRepeaterInfo = { mount: mount, captureFocus: captureFocus, _test: { viewHtml: viewHtml, formHtml: formHtml, confirmHtml: confirmHtml, requestsHtml: requestsHtml, readForm: readForm, formError: formError } };
+  window.CSRepeaterInfo = { mount: mount, captureFocus: captureFocus, clearFocus: clearFocus, _test: { viewHtml: viewHtml, formHtml: formHtml, confirmHtml: confirmHtml, requestsHtml: requestsHtml, readForm: readForm, formError: formError } };
 })();

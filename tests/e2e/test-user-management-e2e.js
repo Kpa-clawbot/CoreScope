@@ -851,18 +851,26 @@ async function until(fn, label) {
       await page.click(riSel + ' [data-ri-edit]');
       const notes = page.locator(riSel + ' [name="notes"]');
       await notes.fill('unsaved note');
-      // Drop the cookie in this context only. The real PUT must reject the stale session.
-      await context.clearCookies();
-      const saved = page.waitForResponse(r => r.request().method() === 'PUT' &&
-        new URL(r.url()).pathname === '/api/repeaters/' + rpk.toLowerCase() + '/info');
-      await page.click(riSel + ' [data-ri-save]');
-      assert((await saved).status() === 401, 'Save did not reach the expired-session path');
+      // Expire only Save. An unrelated startup request must not sign the user
+      // out before the click. The actual server still handles the PUT.
+      const path = '/api/repeaters/' + rpk.toLowerCase() + '/info';
+      await page.route(url => url.pathname === path, async route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        const response = await route.fetch({ headers: { cookie: 'expired=1' } });
+        await route.fulfill({ response });
+      });
+      const [saved] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === path),
+        page.click(riSel + ' [data-ri-save]'),
+      ]);
+      assert(saved.status() === 401, 'Save did not reach the expired-session path');
       await page.waitForFunction(() => !window.CSAuth.user());
       assert(await notes.isVisible() && await notes.inputValue() === 'unsaved note', 'expired Save lost notes');
       assert(await notes.isEnabled() && !await notes.isEditable(), 'notes must be read-only and selectable');
       assert(await page.isDisabled(riSel + ' [data-ri-save]'), 'Save still enabled while signed out');
       assert(/sign in again/i.test(await riText(page)), 'no recovery message beside the draft');
 
+      await context.clearCookies();
       await context.addCookies(await userB.context().cookies());
       await page.evaluate(() => window.CSAuth.refreshMe());
       await page.waitForSelector(riSel + ' [data-ri-claim]');
@@ -954,6 +962,8 @@ async function until(fn, label) {
     assert(await notes.inputValue() === 'preserved note', 'failed refresh lost notes');
     assert(await userA.evaluate(() => document.activeElement?.name !== 'notes'), 'retry unexpectedly focused notes');
     await userA.click(pane + ' [data-ri-cancel]');
+    // The pane shares the full node URL. Close it so the next visit navigates.
+    await userA.click('#nodesRight .panel-close-btn');
   });
 
   // Claim requests (repeaterClaimApproval "claimers"): A is the claimer here.
