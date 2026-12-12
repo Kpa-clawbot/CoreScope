@@ -2,6 +2,7 @@
  * #2200: the Analytics bulk load must only render for the current page visit
  * and the current filter selection. Loads the real public/analytics.js in a
  * vm sandbox with a held api() so every race runs deterministically.
+ * Also: the Prefix Tool's hash-sizes request carries region and area.
  *
  * Usage: node tests/unit/test-issue-2200-analytics-stale-load.js
  */
