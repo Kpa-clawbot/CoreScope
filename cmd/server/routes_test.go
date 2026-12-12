@@ -4325,12 +4325,24 @@ func TestHandleScopeStats(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", w.Code, w.Body.String())
 	}
+	body := w.Body.Bytes()
 	var resp ScopeStatsResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if resp.Window != "24h" {
 		t.Errorf("window = %q, want 24h", resp.Window)
+	}
+	// The Scoped card reads these keys by name: floods are h1, h3, h4_null
+	// (route 0) and h5_nt1 (route 1); h1 and h3 carry a scope.
+	var raw struct {
+		Summary map[string]json.Number `json:"summary"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	if raw.Summary["floodTotal"] != "4" || raw.Summary["scopedFlood"] != "2" {
+		t.Errorf("summary floodTotal/scopedFlood = %q/%q, want 4/2", raw.Summary["floodTotal"], raw.Summary["scopedFlood"])
 	}
 	if resp.Summary.TransportTotal != 4 {
 		t.Errorf("transportTotal = %d, want 4", resp.Summary.TransportTotal)

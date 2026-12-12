@@ -5139,7 +5139,9 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
   // #2364: summary cards for /api/scope-stats. Shares are of `total`
   // (scoped + unscoped, all routes); servers older than #2364 send no
   // `total`, so it falls back to scoped + unscoped. The route split of
-  // unscoped is only shown when the server reports it.
+  // unscoped is only shown when the server reports it. Flood shares are of
+  // `floodTotal` (routes 0 and 1), the traffic region filtering acts on;
+  // shown only when the server reports it.
   function scopeSummaryCardsHtml(s) {
     function pct(n, total) {
       if (!total) return '—';
@@ -5154,7 +5156,8 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     }
     return [
       { label: 'Transport Total', value: transportTotal.toLocaleString(), note: 'routes 0,3 (carry scope)' },
-      { label: 'Scoped', value: s.scoped.toLocaleString(), note: pct(s.scoped, overall) + ' of all traffic' },
+      { label: 'Scoped', value: s.scoped.toLocaleString(), note: pct(s.scoped, overall) + ' of all traffic' +
+        (s.floodTotal != null && s.scopedFlood != null ? ' · ' + pct(s.scopedFlood, s.floodTotal) + ' of floods' : '') },
       { label: 'Unscoped', value: s.unscoped.toLocaleString(), note: unscopedNote },
       { label: 'Unknown Scope', value: s.unknownScope.toLocaleString(), note: pct(s.unknownScope, s.scoped) + ' of scoped' },
     ].map(function(c) {
