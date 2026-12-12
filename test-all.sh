@@ -173,6 +173,7 @@ node tests/unit/test-issue-1868-control-decode.js
 node tests/unit/test-packet-detail-channel-escape.js
 node tests/unit/test-packet-detail-hash-size.js
 node tests/unit/test-packet-detail-fields.js
+node tests/unit/test-packets-list-sort.js
 node tests/unit/test-issue-1890-og-url.js
 node tests/unit/test-issue-1956-release-routing.js
 node tests/unit/test-issue-1979-scope-adverts-by-role.js
