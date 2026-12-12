@@ -3583,19 +3583,13 @@
     const obsCount = data.observation_count || observations.length || 1;
     const uniqueObservers = new Set(observations.map(o => o.observer_id)).size;
 
-    // Receive spread: first to last observation. Receive times are whole
-    // seconds (observations.timestamp), each from its observer's clock or the
-    // ingest time (resolveRxTimeCore), so this is no propagation delay and
-    // nothing below a second can be told apart.
-    let propagationHtml = '—';
+    // Receive spread: first to last observation (formatReceiveSpread, app.js).
+    let spreadHtml = '—';
     if (observations.length >= 2) {
       const times = observations.map(o => new Date(o.timestamp).getTime()).filter(t => !isNaN(t));
       if (times.length >= 2) {
-        const spreadS = Math.round((Math.max(...times) - Math.min(...times)) / 1000);
-        propagationHtml = spreadS < 1 ? 'same second'
-          : spreadS < 60 ? `${spreadS} s`
-          : `${(spreadS / 60).toFixed(1)} min`;
-        propagationHtml += ` <span style="color:var(--text-muted);font-size:0.85em">(${obsCount} obs × ${uniqueObservers} observers)</span>`;
+        spreadHtml = formatReceiveSpread(Math.max(...times) - Math.min(...times))
+          + ` <span style="color:var(--text-muted);font-size:0.85em">(${obsCount} obs × ${uniqueObservers} observers)</span>`;
       }
     }
 
@@ -3707,7 +3701,7 @@
         <dt>Route Type</dt><dd>${routeTypeName(shownRouteType)}</dd>
         ${pkt.scope_name != null && isTransportRoute(shownRouteType) ? `<dt>Scope</dt><dd>${pkt.scope_name !== '' ? escapeHtml(pkt.scope_name) : '<span style="color:var(--text-muted)">unknown scope</span>'}</dd>` : ''}
         ${hashSize ? `<dt>Hash Size</dt><dd>${hashSize} byte${hashSize !== 1 ? 's' : ''}</dd>` : ''}
-        <dt title="First to last receive time, whole seconds, from each observer's clock">Receive spread</dt><dd>${propagationHtml}</dd>
+        <dt title="First to last receive time, whole seconds, from each observer's clock or the ingest time">Receive spread</dt><dd>${spreadHtml}</dd>
         ${transportCodesRow}
         ${rawCustomRow}
         ${effectivePkt.direction ? `<dt>Direction</dt><dd>${escapeHtml(effectivePkt.direction)}</dd>` : ''}
