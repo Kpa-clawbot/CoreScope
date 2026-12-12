@@ -244,7 +244,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,       // requests > 100ms since the last reset (same as /api/perf slowQueriesTotal)
     "recentSlow": [            // last 5
       {
         "path":   string,
