@@ -9,7 +9,7 @@ function routeTypeName(n) { return ROUTE_TYPES[n] || 'UNKNOWN'; }
 function payloadTypeName(n) { return window.PayloadLabels.api.shortById(n) || 'UNKNOWN'; }
 function payloadTypeColor(n) { return PAYLOAD_COLORS[n] || 'unknown'; }
 function isTransportRoute(rt) { return rt === 0 || rt === 3; }
-/** Byte offset of path_len in raw_hex: 5 for transport routes (4 bytes of next/last hop codes precede it), 1 otherwise. */
+/** Byte offset of path_len in raw_hex: 5 for transport routes (the 4 bytes of transport codes precede it), 1 otherwise. */
 function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
 /**
  * Path hash size (1-3 bytes) the originator chose, from raw_hex's path byte, or
