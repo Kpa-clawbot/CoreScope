@@ -95,6 +95,8 @@ window.ObserverDetailNaiveBanner = {
     var dir = sec < 0 ? 'behind' : 'ahead of';
     var count = Number(obs.clock_skew_count_24h || 0);
     var lastAt = obs.clock_last_naive_at ? new Date(obs.clock_last_naive_at).toLocaleString() : '';
+    // The ingestor counts the events of one UTC day: the day of the last one.
+    var day = obs.clock_last_naive_at ? String(obs.clock_last_naive_at).slice(0, 10) : '';
     // Neutral inline notice (toned down from the original alert card per #1478 follow-up).
     // clock_naive / clamped kept in code comments only — not shown to operators.
     return '<div class="obs-clock-naive-banner" role="note" style="'
@@ -102,7 +104,7 @@ window.ObserverDetailNaiveBanner = {
       + 'color:var(--text-muted, #666)">'
       + 'Observer clock is currently <strong>' + magnitude + ' ' + dir + ' UTC</strong>; '
       + 'rxTime is normalized to ingest time.'
-      + (count > 0 ? ' (' + count + ' occurrence' + (count === 1 ? '' : 's') + ' in 24 h)' : '')
+      + (count > 0 ? ' (' + count + ' occurrence' + (count === 1 ? '' : 's') + (day ? ' on ' + day + ' UTC' : '') + ')' : '')
       + ' <details style="display:inline;font-size:12px"><summary>How to fix</summary>'
       + '<span style="display:block;margin-top:4px">'
       + 'Set the observer host clock to UTC, or emit Z-suffixed '
@@ -350,7 +352,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${Number.isFinite(Number(obs.battery_mv)) && Number(obs.battery_mv) ? Number(obs.battery_mv) + ' mV' : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Uptime</div>
+          <div class="stat-label" title="Device uptime from its last status message">Uptime</div>
           <div class="stat-value">${formatDuration(Number.isFinite(Number(obs.uptime_secs)) ? Number(obs.uptime_secs) : 0)}</div>
         </div>
         <div class="stat-card">
@@ -362,7 +364,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${(obs.packet_count || 0).toLocaleString()}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Packets/Hour</div>
+          <div class="stat-label" title="Reports in the last hour: a packet heard over two paths counts twice, and the observer's own transmissions count too">Reports/Hour</div>
           <div class="stat-value">${(obs.packetsLastHour || 0).toLocaleString()}</div>
         </div>
         <div class="stat-card">
@@ -370,7 +372,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value" style="font-size:0.85em">${obs.first_seen ? new Date(obs.first_seen).toLocaleDateString() : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Last Status Update</div>
+          <div class="stat-label" title="Last message of any kind from this observer: a status message or a packet">Last Message</div>
           <div class="stat-value" style="font-size:0.85em">${obs.last_seen ? timeAgo(obs.last_seen) + '<br><span style="font-size:0.8em;color:var(--text-muted)">' + new Date(obs.last_seen).toLocaleString() + '</span>' : '—'}</div>
         </div>
         <div class="stat-card" data-testid="obs-stat-neighbors-report">
@@ -391,7 +393,7 @@ window.ObserverDetailNaiveBanner = {
       </div>
       <div id="obsClockOffset" aria-busy="true"><div class="text-muted" role="status" style="margin-bottom:20px">Loading clock calibration…</div></div>
       ${window.ObserverDetailRadioHistory ? window.ObserverDetailRadioHistory.render(obs.radio_history) : ''}
-      ${window.ObserverNeighbors ? window.ObserverNeighbors.detailHtml(obs.neighbor_report) : ''}
+      ${window.ObserverNeighbors ? window.ObserverNeighbors.detailHtml(obs.neighbor_report, Date.now()) : ''}
       <div id="obsAnalytics" aria-busy="true"><div class="text-muted" role="status">Loading analytics…</div></div>`;
   }
 
@@ -428,7 +430,8 @@ window.ObserverDetailNaiveBanner = {
           <div style="max-width:280px;aspect-ratio:1;margin:0 auto"><canvas id="obsTypeChart" role="img" aria-label="Packet types chart"></canvas></div>
         </div>
         <div class="chart-card" style="padding:12px">
-          <h3 style="margin:0 0 8px;font-size:0.95em">Unique Nodes Heard</h3>
+          <h3 style="margin:0 0 4px;font-size:0.95em">Unique Nodes Heard</h3>
+          <div class="text-muted" style="font-size:12px;margin-bottom:8px">Heard directly, as in a node's Heard By: the last relay when its hash is at least 2 bytes and names one node, or an advert's sender with no hops.</div>
           <canvas id="obsNodesChart" role="img" aria-label="Unique nodes heard chart"></canvas>
         </div>
         <div class="chart-card" style="padding:12px">

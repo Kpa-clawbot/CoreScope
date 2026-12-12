@@ -824,6 +824,13 @@ Per-node analytics over a time range.
                                       // counts once; 0 when there is none
     "snrStdDev":          number,     // spread of those medians
     "relayPct":           number,     // % of packets with >1 hop
+    "forwardedCertain":   number,     // packets an observer saw this node
+                                      // relay: its hop prefix in an observed
+                                      // path is one no other node has, at the
+                                      // pathTrust hash size or more; a lower
+                                      // bound
+    "forwardedPerDay":    number | null, // forwardedCertain per day; null like
+                                      // avgPacketsPerDay
     "totalPackets":       number,
     "uniqueObservers":    number,     // fixed observers in heardBy
     "uniquePeers":        number,
@@ -848,8 +855,13 @@ A reception counts when its heard key is this node's full key, its 8-byte
 discover prefix, or a 2- or 3-byte prefix that no other known node and no
 retired repeater shares. These receptions do not enter `computedStats`.
 
-`hopDistribution`, `peerInteractions` and `computedStats.relayPct` are
-deprecated: the analytics page will stop showing them.
+`hopDistribution`, `peerInteractions`, `computedStats.relayPct` and
+`computedStats.uniquePeers` are deprecated. The analytics page no longer
+shows the last three; Hop Distribution is still shown until it gets its
+replacement. `peerInteractions` is always empty: it reads sender and
+recipient keys no decoder writes, and a message names its peer only by a
+1-byte hash. `relayPct` is the share of linked packets with more than one
+hop, which says nothing about this node; `forwardedCertain` replaces it.
 
 ### Response `404`
 
@@ -1331,7 +1343,7 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "bucket": string, "count": number }  // unique nodes per time bucket, filled the same way from its own first bucket
+    { "label": string, "bucket": string, "count": number }  // nodes heard directly per time bucket, by the Heard By rule: the last relay of a flood path when its hop is at least 2 bytes and names one node, or the sender of an advert with no hops; never the observer itself. Filled the same way from its own first bucket
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"
