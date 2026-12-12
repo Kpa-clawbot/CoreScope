@@ -771,6 +771,28 @@ test('setItem throws but getItem works: the in-page value wins until a write suc
 
 function overlayLayersOn(map) { return map._layers.filter(l => l.options && l.options.pane === 'mcOverlayPane'); }
 
+test('only a registered ducting overlay on a picker map publishes the restored preference', () => {
+  const s = makeSandbox();
+  const w = s.w, original = '#/map?foreign=true';
+  w.URLState = require('../../public/url-state.js');
+  w.location = { hash: original };
+  w.history = { replaceState(state, title, hash) { w.location.hash = hash; } };
+  vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'public/map-ducting.js'), 'utf8'), s.ctx);
+  w.MC_createDuctingLayer = () => ({ options: {} });
+  w.localStorage.setItem('mc-tile-overlays', '["ducting"]');
+  const disabled = w.MC_attachAutoTiles(makeMap(), { controlPosition: 'topleft' });
+  assert.strictEqual(w.location.hash, original, 'disabled server');
+  disabled.destroy();
+  w.MC_DUCTING_CFG = { attribution: 'Forecast' };
+  w.MC_initTileRegistry(true);
+  w.MC_attachAutoTiles(makeMap());
+  assert.strictEqual(w.location.hash, original, 'map without a picker');
+  w.MC_attachAutoTiles(makeMap(), { controlPosition: 'topleft' });
+  assert.deepStrictEqual(w.URLState.parseHash(w.location.hash).params, { foreign: 'true', overlays: 'ducting' });
+  w.MC_setTileOverlay('ducting', false);
+  assert.deepStrictEqual(w.URLState.parseHash(w.location.hash).params, { foreign: 'true', overlays: 'none' });
+});
+
 test('attach restores ticked overlays into its own pane; destroy removes them and keeps the preference', () => {
   const calls = [];
   const s = makeSandbox({ before: (w) => hillshadeStub(w, calls) });

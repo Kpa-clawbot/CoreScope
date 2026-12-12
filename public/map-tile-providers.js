@@ -52,7 +52,8 @@
  *   opacity  number 0-1 (default 1; hillshade default 0.35)
  *   zIndex   number (default 250, above tiles 200, below overlayPane 400)
  *   Overlays are off until the viewer ticks them; the ticked set persists in
- *   localStorage 'mc-tile-overlays' (JSON array of ids).
+ *   localStorage 'mc-tile-overlays' (JSON array of ids). A ducting link
+ *   overrides this browser's ducting choice for the current map visit.
  *
  * MC_resolveTile(isDark) descriptor gains: format, category, maxNativeZoom,
  *   subdomains (existing fields unchanged).
@@ -1018,7 +1019,7 @@
     // click handler).
     if (overlay && overlay.kind === 'ducting') {
       if (typeof window.MC_createDuctingLayer !== 'function') return null;
-      try { return window.MC_createDuctingLayer(overlay) || null; } catch (_) { return null; }
+      try { return window.MC_createDuctingLayer(overlay, opts.ductLink) || null; } catch (_) { return null; }
     }
     if (!overlay || typeof overlay.url !== 'string') return null;
     var o = {
@@ -1453,7 +1454,7 @@
         map._mcOverlayHandler = function (e) {
           var ids = _control && _control._mcOverlayIds;
           if (!e || !ids || overlaySet.busy() || !_inSet(ids, e.name)) return;
-          window.MC_setTileOverlay(e.name, e.type === 'overlayadd');
+          overlaySet.pick(e.name, e.type === 'overlayadd');
         };
         map.on('overlayadd', map._mcOverlayHandler);
         map.on('overlayremove', map._mcOverlayHandler);
@@ -1512,8 +1513,8 @@
 
 
   // ── Overlay preference + per-map overlay set ────────────────────────────
-  // The ticked overlays are a per-browser preference shared by every map
-  // (like the provider pick), so they are not put in the URL hash.
+  // Ticked overlays are a per-browser preference. A shared ducting link
+  // can override that one layer for the current picker map.
 
   var _overlaysMemo = null;      // last value written, for when localStorage throws
   var _overlaysUnsaved = false;  // the last write failed: _overlaysMemo is newer than storage
@@ -1604,6 +1605,15 @@
     var built = {};   // id -> { entry, layer }
     var busy = false; // true while this set adds/removes layers itself
     var pane = _overlayPane(map);
+    var ductLink = typeof window.MC_ductingLink === 'function' ? window.MC_ductingLink() : null;
+
+    function pick(id, on) {
+      if (id === 'ducting' && ductLink) {
+        ductLink.write(on, on ? ductLink.hour : null);
+        if (ductLink.on !== null) return;  // an incoming overlay choice belongs to this map only
+      }
+      window.MC_setTileOverlay(id, on);
+    }
 
     function drop(id) {
       try { map.removeLayer(built[id].layer); } catch (_) {}
@@ -1614,7 +1624,7 @@
       var e = OVERLAYS[id];
       if (built[id] && built[id].entry !== e) drop(id); // registry rebuilt (config arrived)
       if (!built[id]) {
-        var l = window.MC_buildOverlayLayer(e, { pane: pane });
+        var l = window.MC_buildOverlayLayer(e, { pane: pane, ductLink: ductLink });
         if (!l) return null;
         built[id] = { entry: e, layer: l };
       }
@@ -1649,6 +1659,17 @@
       _ensureHillshade();
       var want = {};
       _readOverlays().forEach(function (id) { want[id] = true; });
+      if (_hasOverlay('ducting') && ductLink) {
+        if (ductLink.on === null) {
+          // Ordinary visits follow the saved choice on restore and on later
+          // storage events. Their copyable URL must follow the same choice.
+          ductLink.write(!!want.ducting, want.ducting ? ductLink.hour : null);
+        } else if (ductLink.on) {
+          want.ducting = true;
+        } else {
+          delete want.ducting;
+        }
+      }
       busy = true;
       try {
         Object.keys(built).forEach(function (id) {
@@ -1691,7 +1712,7 @@
       busy = false;
     }
 
-    return { layers: layers, sync: sync, destroy: destroy, busy: function () { return busy; } };
+    return { layers: layers, sync: sync, pick: pick, destroy: destroy, busy: function () { return busy; } };
   }
 
 
