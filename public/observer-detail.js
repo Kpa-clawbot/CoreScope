@@ -53,9 +53,8 @@ window.ObserverDetailNaiveBanner = {
     var dir = sec < 0 ? 'behind' : 'ahead of';
     var count = Number(obs.clock_skew_count_24h || 0);
     var lastAt = obs.clock_last_naive_at ? new Date(obs.clock_last_naive_at).toLocaleString() : '';
-    // The count covers the current run, which restarts only after 24 h
-    // without an event: since clock_naive_since, not "in the last 24 h".
-    var since = obs.clock_naive_since ? new Date(obs.clock_naive_since).toLocaleString() : '';
+    // The ingestor counts the events of one UTC day: the day of the last one.
+    var day = obs.clock_last_naive_at ? String(obs.clock_last_naive_at).slice(0, 10) : '';
     // Neutral inline notice (toned down from the original alert card per #1478 follow-up).
     // clock_naive / clamped kept in code comments only — not shown to operators.
     return '<div class="obs-clock-naive-banner" role="note" style="'
@@ -63,7 +62,7 @@ window.ObserverDetailNaiveBanner = {
       + 'color:var(--text-muted, #666)">'
       + 'Observer clock is currently <strong>' + magnitude + ' ' + dir + ' UTC</strong>; '
       + 'rxTime is normalized to ingest time.'
-      + (count > 0 ? ' (' + count + ' occurrence' + (count === 1 ? '' : 's') + (since ? ' since ' + since : '') + ')' : '')
+      + (count > 0 ? ' (' + count + ' occurrence' + (count === 1 ? '' : 's') + (day ? ' on ' + day + ' UTC' : '') + ')' : '')
       + ' <details style="display:inline;font-size:12px"><summary>How to fix</summary>'
       + '<span style="display:block;margin-top:4px">'
       + 'Set the observer host clock to UTC, or emit Z-suffixed '

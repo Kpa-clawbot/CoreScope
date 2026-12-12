@@ -316,7 +316,6 @@ func applySchema(db *sql.DB) error {
 			clock_skew_seconds INTEGER DEFAULT NULL,
 			clock_skew_count_24h INTEGER DEFAULT 0,
 			clock_last_naive_at TEXT DEFAULT NULL,
-			clock_naive_since TEXT DEFAULT NULL,
 			can_relay INTEGER DEFAULT 1,
 			can_relay_seen INTEGER DEFAULT 0
 		);
@@ -865,19 +864,6 @@ func applySchema(db *sql.DB) error {
 		}
 		db.Exec(`INSERT INTO _migrations (name) VALUES ('observers_clock_naive_v1')`)
 		log.Println("[migration] observers.clock_naive columns added")
-	}
-
-	// Migration: start of the current naive-clock run. clock_skew_count_24h
-	// restarts only after a 24 h gap, so under steady events it is a running
-	// total; the UI shows it as "since clock_naive_since". NULL for a run
-	// that began before this column: its start is unknown.
-	row = db.QueryRow("SELECT 1 FROM _migrations WHERE name = 'observers_clock_naive_since_v1'")
-	if row.Scan(&migDone) != nil {
-		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN clock_naive_since TEXT DEFAULT NULL`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-			return fmt.Errorf("clock_naive_since migration: %w", err)
-		}
-		db.Exec(`INSERT INTO _migrations (name) VALUES ('observers_clock_naive_since_v1')`)
-		log.Println("[migration] observers.clock_naive_since column added")
 	}
 
 	// Migration: backfill observations.path_json from raw_hex (#888)
@@ -2627,16 +2613,19 @@ func (s *Store) UpdateNodeConfiguredScope(pubkey, scope, reportedAt string) erro
 // clock_skew_seconds / clock_skew_count_24h / clock_last_naive_at so the
 // server can surface a ⚠️ chip + banner in the UI.
 //
-// The count is reset to 1 (not incremented) if no event has been recorded in
-// the past 24h, otherwise incremented: it counts the events of the current
-// run, which began at clock_naive_since and can be far longer than 24 h. deltaSec is signed: negative = observer
+// The count is reset to 1 (not incremented) on the first event of a UTC day,
+// otherwise incremented: it counts the events of the day of
+// clock_last_naive_at. A reset after 24 h without an event never happened
+// for an observer that keeps sending, so the count ran on forever while the
+// UI called it "in the last 24h". deltaSec is signed: negative = observer
 // clock is behind UTC, positive = ahead.
 func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time) error {
 	if observerID == "" {
 		return nil
 	}
 	nowStr := now.UTC().Format(time.RFC3339)
-	cutoff := now.Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	y, m, d := now.UTC().Date()
+	cutoff := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	// UPDATE first, INSERT only for an unknown observer, for the same reason
 	// as upsertObserver: an attempted INSERT advances sqlite_sequence.
 	updated, err := s.updateNaiveSkew(observerID, deltaSec, nowStr, cutoff)
@@ -2647,24 +2636,19 @@ func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time
 }
 
 // updateNaiveSkew records a naive-clock event on an existing observer and
-// reports whether there was one. The rolling counter resets to 1 when the
-// previous event is older than the 24h window (cutoff), otherwise increments.
+// reports whether there was one. The counter resets to 1 when the previous
+// event is before the start of the UTC day (cutoff), otherwise increments.
 func (s *Store) updateNaiveSkew(observerID string, deltaSec int64, nowStr, cutoff string) (bool, error) {
 	res, err := s.db.Exec(`
 		UPDATE observers SET
-			clock_skew_seconds = ?1,
-			clock_naive_since = CASE
-				WHEN clock_last_naive_at IS NULL OR clock_last_naive_at < ?3
-					THEN ?2
-				ELSE clock_naive_since
-			END,
-			clock_last_naive_at = ?2,
+			clock_skew_seconds = ?,
+			clock_last_naive_at = ?,
 			clock_skew_count_24h = CASE
-				WHEN clock_last_naive_at IS NULL OR clock_last_naive_at < ?3
+				WHEN clock_last_naive_at IS NULL OR clock_last_naive_at < ?
 					THEN 1
 				ELSE COALESCE(clock_skew_count_24h, 0) + 1
 			END
-		WHERE id = ?4
+		WHERE id = ?
 	`, deltaSec, nowStr, cutoff, observerID)
 	if err != nil {
 		return false, err
@@ -2677,18 +2661,13 @@ func (s *Store) updateNaiveSkew(observerID string, deltaSec int64, nowStr, cutof
 // fallback for an observer that has no row yet.
 func (s *Store) insertNaiveSkew(observerID string, deltaSec int64, nowStr, cutoff string) error {
 	_, err := s.db.Exec(`
-		INSERT INTO observers (id, clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at, clock_naive_since)
-		VALUES (?1, ?2, 1, ?3, ?3)
+		INSERT INTO observers (id, clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at)
+		VALUES (?, ?, 1, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			clock_skew_seconds = excluded.clock_skew_seconds,
-			clock_naive_since = CASE
-				WHEN clock_last_naive_at IS NULL OR clock_last_naive_at < ?4
-					THEN excluded.clock_last_naive_at
-				ELSE clock_naive_since
-			END,
 			clock_last_naive_at = excluded.clock_last_naive_at,
 			clock_skew_count_24h = CASE
-				WHEN clock_last_naive_at IS NULL OR clock_last_naive_at < ?4
+				WHEN clock_last_naive_at IS NULL OR clock_last_naive_at < ?
 					THEN 1
 				ELSE COALESCE(clock_skew_count_24h, 0) + 1
 			END

@@ -7,7 +7,7 @@ import "time"
 // the UI. Read-time decay (no background sweep) keeps it cheap.
 const observerNaiveClockWindow = 24 * time.Hour
 
-// applyObserverNaiveClock populates the clock_* fields on ObserverResp
+// applyObserverNaiveClock populates the four clock_* fields on ObserverResp
 // from the underlying Observer row, applying read-time decay: any event
 // older than observerNaiveClockWindow is treated as absent so the chip and
 // banner clear automatically without a background sweep.
@@ -34,7 +34,4 @@ func applyObserverNaiveClock(resp *ObserverResp, o *Observer, now time.Time) {
 	}
 	resp.ClockSkewCount24h = o.ClockSkewCount24h
 	resp.ClockLastNaiveAt = *o.ClockLastNaiveAt
-	if o.ClockNaiveSince != nil && *o.ClockNaiveSince != "" {
-		resp.ClockNaiveSince = *o.ClockNaiveSince
-	}
 }
