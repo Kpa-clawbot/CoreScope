@@ -56,6 +56,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/meshcore-analyzer/users"
 )
 
 const (
@@ -153,6 +155,9 @@ type plannerData interface {
 	filter() plannerNodeFilter
 	// filterGen changes whenever the hiding rules change.
 	filterGen() string
+	// registered is the operator-registered repeater info by lower-case
+	// pubkey; nil when user management is off.
+	registered() map[string]plannerRegistered
 }
 
 type serverPlannerData struct{ s *Server }
@@ -202,6 +207,38 @@ func (d serverPlannerData) filter() plannerNodeFilter {
 }
 
 func (d serverPlannerData) filterGen() string { return d.s.nodeVisibilityGen() }
+
+// registered reads users.db through internal/users only (AGENTS.md
+// read/write separation); one query per planner job.
+func (d serverPlannerData) registered() map[string]plannerRegistered {
+	if d.s == nil || d.s.auth == nil || d.s.auth.st == nil {
+		return nil
+	}
+	rows, err := d.s.auth.st.ListRepeaterInfo()
+	if err != nil {
+		log.Printf("[planner] repeater info: %v", err)
+		return nil
+	}
+	return plannerRegisteredFrom(rows)
+}
+
+// plannerRegisteredFrom keeps the rows that change a plan: a registered
+// height (clamped like a query height) or the decommissioned status.
+func plannerRegisteredFrom(rows []users.RepeaterInfo) map[string]plannerRegistered {
+	out := make(map[string]plannerRegistered)
+	for i := range rows {
+		var r plannerRegistered
+		// 0 m is not a height the planner can use: treat it as not set.
+		if h := rows[i].HeightM; h != nil && *h > 0 && !math.IsInf(*h, 1) {
+			r.AntennaM = plannerHeight(*h)
+		}
+		r.Decommissioned = rows[i].Status == users.RepeaterStatusDecommissioned
+		if r != (plannerRegistered{}) {
+			out[strings.ToLower(rows[i].Pubkey)] = r
+		}
+	}
+	return out
+}
 
 // ─── Service ────────────────────────────────────────────────────────────────
 
@@ -566,7 +603,7 @@ func (p *plannerService) handleRelay(w http.ResponseWriter, r *http.Request) {
 		key:      key,
 		view:     view,
 		compute: func(ctx context.Context, v terrainView, progress func(float64)) (any, error) {
-			nodes, _ := p.snapshotNodes(view, 0, p.now())
+			nodes, _, _ := p.snapshotNodes(view, 0, p.now())
 			res, err := p.relay(ctx, v, nodes, params, progress)
 			if err != nil {
 				return nil, err
@@ -666,7 +703,7 @@ func (p *plannerService) handleViewshed(w http.ResponseWriter, r *http.Request) 
 			if err != nil {
 				return nil, err
 			}
-			nodes, truncated := p.snapshotNodes(view, 0, p.now())
+			nodes, truncated, _ := p.snapshotNodes(view, 0, p.now())
 			res := PlannerViewshedResponse{
 				Source:    p.source,
 				Params:    params,
@@ -708,7 +745,8 @@ const viewshedSelfKm = 0.1
 
 // viewshedLinks is the site's link to every repeater within rangeKm that
 // Relay would offer (not stale, valid position), nearest first (then by
-// pubkey), the site at h and the repeater at rx.
+// pubkey), the site at h and the repeater at its registered antenna height,
+// else rx.
 func viewshedLinks(v terrainView, site geoPoint, nodes []plannerNode, rangeKm float64, lp losParams, h, rx float64) []PlannerViewshedLink {
 	type near struct {
 		n *plannerNode
@@ -735,7 +773,7 @@ func viewshedLinks(v terrainView, site geoPoint, nodes []plannerNode, rangeKm fl
 		pt := geoPoint{Lat: e.n.Lat, Lon: e.n.Lon}
 		out[i] = PlannerViewshedLink{
 			PubKey: e.n.PubKey, Name: e.n.Name, Lat: e.n.Lat, Lon: e.n.Lon,
-			Link: relayLink(v, site, pt, e.d, lp, h, rx, false),
+			Link: relayLink(v, site, pt, e.d, lp, h, e.n.antennaM(rx), false),
 		}
 	}
 	return out
@@ -827,14 +865,15 @@ func (p *plannerService) handleCoverage(w http.ResponseWriter, r *http.Request) 
 		view:     view,
 		compute: func(ctx context.Context, v terrainView, progress func(float64)) (any, error) {
 			now := p.now()
-			nodes, truncated := p.snapshotNodes(area, margin, now)
+			nodes, truncated, decommissioned := p.snapshotNodes(area, margin, now)
 			pubkeys := make([]string, len(nodes))
 			for i := range nodes {
 				pubkeys[i] = nodes[i].PubKey
 			}
 			observed := observedPlannerEdges(nodes, p.data.edges(pubkeys), now, plannerObservedMinScore)
 			res, err := p.coverage(ctx, v, planInputs{
-				Area: area, Nodes: nodes, Observed: observed, Truncated: truncated, Params: params,
+				Area: area, Nodes: nodes, Observed: observed, Truncated: truncated,
+				Decommissioned: decommissioned, Params: params,
 			}, progress)
 			if err != nil {
 				return nil, err
@@ -865,7 +904,7 @@ func (p *plannerService) handleCoverage(w http.ResponseWriter, r *http.Request) 
 // snapshotNodes selects a job's repeaters/rooms from one read of the node
 // cache. Only candidates' pubkeys go to LastHeardMap, keeping its store
 // read lock short.
-func (p *plannerService) snapshotNodes(area geoBBox, marginKm float64, now time.Time) ([]plannerNode, bool) {
+func (p *plannerService) snapshotNodes(area geoBBox, marginKm float64, now time.Time) ([]plannerNode, bool, int) {
 	all := p.data.nodes()
 	outer := plannerExpandBBox(area, marginKm)
 	var pubkeys []string
@@ -875,7 +914,9 @@ func (p *plannerService) snapshotNodes(area geoBBox, marginKm float64, now time.
 			pubkeys = append(pubkeys, n.PublicKey)
 		}
 	}
-	return selectPlannerNodes(all, p.data.lastHeard(pubkeys), area, marginKm, p.data.filter(), now)
+	f := p.data.filter()
+	f.Registered = p.data.registered()
+	return selectPlannerNodes(all, p.data.lastHeard(pubkeys), area, marginKm, f, now)
 }
 
 // ─── Parsing ────────────────────────────────────────────────────────────────
@@ -1188,7 +1229,9 @@ func (p *plannerService) knownSet() *plannerKnown {
 	if k := p.known.Load(); fresh(k) {
 		return k
 	}
-	k = buildPlannerKnown(p.data.nodes(), p.data.filter(), gen, now)
+	f := p.data.filter()
+	f.Registered = p.data.registered()
+	k = buildPlannerKnown(p.data.nodes(), f, gen, now)
 	p.known.Store(k)
 	return k
 }
@@ -1204,7 +1247,10 @@ func buildPlannerKnown(nodes []nodeInfo, f plannerNodeFilter, gen string, now ti
 			continue
 		}
 		k.byLat = append(k.byLat, geoPoint{Lat: n.Lat, Lon: n.Lon})
-		if (n.Role == "repeater" || n.Role == "room") && n.PublicKey != "" {
+		// A decommissioned repeater does not make an area plannable (scan)
+		// and leaves the fingerprint, so cached plans that held it lapse.
+		if (n.Role == "repeater" || n.Role == "room") && n.PublicKey != "" &&
+			!f.Registered[strings.ToLower(n.PublicKey)].Decommissioned {
 			k.infra = append(k.infra, plannerKnownInfra{
 				key: strings.ToLower(n.PublicKey), lat: n.Lat, lon: n.Lon,
 				qlat: plannerMilli(n.Lat), qlon: plannerMilli(n.Lon),

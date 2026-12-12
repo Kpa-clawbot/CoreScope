@@ -2824,13 +2824,14 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	payloadType := 4
 
-	// Create three nodes: repeater, room_server, companion — all with inconsistent hash sizes
+	// Create three nodes: repeater, room, companion — all with inconsistent hash sizes.
+	// "room" is the role the ingestor stores for a room server (advertRole).
 	nodes := []struct {
 		pk   string
 		role string
 	}{
 		{"aa11111111111111111111111111111111111111111111111111111111111111", "repeater"},
-		{"bb22222222222222222222222222222222222222222222222222222222222222", "room_server"},
+		{"bb22222222222222222222222222222222222222222222222222222222222222", "room"},
 		{"cc33333333333333333333333333333333333333333333333333333333333333", "companion"},
 	}
 
@@ -2881,7 +2882,7 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 		}
 	}
 
-	// Repeater and room_server should be present
+	// Repeater and room should be present
 	roles := make(map[string]bool)
 	for _, item := range incon {
 		node := item.(map[string]interface{})
@@ -2890,8 +2891,8 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 	if !roles["repeater"] {
 		t.Error("expected repeater in inconsistent_nodes")
 	}
-	if !roles["room_server"] {
-		t.Error("expected room_server in inconsistent_nodes")
+	if !roles["room"] {
+		t.Error("expected room in inconsistent_nodes")
 	}
 }
 
