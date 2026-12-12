@@ -61,6 +61,13 @@ async function pickAnyPubkey(page) {
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
 
+  // Home replaces its input and cards on the initial theme refresh (#2677).
+  await page.addInitScript(() => {
+    window.addEventListener('theme-refresh', () => {
+      if (window._customizerV2?.initDone) window.__homeThemeReady = true;
+    });
+  });
+
   console.log('\n=== home.js coverage E2E against ' + BASE + ' ===');
 
   // ── 1. First-time chooser flow ──
@@ -71,6 +78,7 @@ async function pickAnyPubkey(page) {
       localStorage.removeItem('meshcore-my-nodes');
     });
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.__homeThemeReady === true);
     await page.waitForSelector('.home-chooser', { timeout: 8000 });
     const newBtn = await page.$('#chooseNew');
     const expBtn = await page.$('#chooseExp');
@@ -126,91 +134,57 @@ async function pickAnyPubkey(page) {
       nodes: [{ public_key: FIXTURE_PUBKEY, name: FIXTURE_NAME, role: 'companion' }],
     }),
   }));
-  let pickedPubkey = null;
-  let pickedName = null;
   await step('search input renders suggestions for a 1-char query', async () => {
-    // Make sure home.js has finished its async init (loadStats fetch
-    // resolves, setupSearch has bound the input listener) before we
-    // type. Otherwise the very first keystroke can fire before the
-    // 'input' handler is attached and the debounce timer never starts.
-    await page.waitForLoadState('networkidle');
-    const input = await page.waitForSelector('#homeSearch', { timeout: 5000 });
-    await input.click();
-    await input.type('h', { delay: 20 });
+    // setupSearch binds the input before loadStats. Other requests may stay active.
+    await page.locator('#homeSearch').press('h');
     await page.waitForSelector('.home-suggest.open', { timeout: 5000 });
     const items = await page.$$('.suggest-item');
     assert(items.length >= 1, 'expected >=1 .suggest-item, got ' + items.length);
     const names = await page.$$eval('.suggest-item .suggest-name', els => els.map(e => e.textContent));
     assert(names.includes(FIXTURE_NAME),
       'expected suggestion list to include mocked name "' + FIXTURE_NAME + '", got ' + JSON.stringify(names));
-    pickedPubkey = FIXTURE_PUBKEY;
-    pickedName = FIXTURE_NAME;
   });
 
   await step('claim button adds a node to My Mesh (localStorage)', async () => {
-    // First suggest item with a claim button
-    const claim = await page.$('.suggest-item .suggest-claim');
-    if (!claim) {
-      // No matches for our prefix; manually inject and reload.
-      await page.evaluate((pk) => {
-        localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: pk, name: 'TestNode', addedAt: new Date().toISOString() }]));
-      }, pickedPubkey);
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('.home-hero', { timeout: 5000 });
-    } else {
-      await claim.click();
-    }
+    await page.locator(`.suggest-item[data-key="${FIXTURE_PUBKEY}"] .suggest-claim`).click();
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]'));
-    assert(stored.length >= 1, 'expected at least one node in My Mesh');
+    assert(stored.some(n => n.pubkey === FIXTURE_PUBKEY && n.name === FIXTURE_NAME),
+      'expected the selected node in My Mesh');
   });
 
   // ── 3. My Mesh card render + interactions ──
-  await step('My Mesh grid renders at least one card', async () => {
-    // Clear search and reload to render the grid fresh
+  const card = page.locator(`#myNodesGrid .my-node-card[data-key="${FIXTURE_PUBKEY}"]`);
+  const banner = page.locator('#homeHealth .health-banner');
+  async function checkHealth() {
+    await banner.waitFor({ state: 'visible' });
+    const title = await banner.locator('strong').textContent();
+    const expected = _fixtureNode.name || await page.evaluate(pk => truncate(pk, 16), FIXTURE_PUBKEY);
+    assert(title === expected, 'health banner should identify the selected node');
+  }
+
+  await step('My Mesh grid renders the claimed card', async () => {
     await page.fill('#homeSearch', '');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.my-node-card', { timeout: 10000 });
-    const count = await page.$$eval('.my-node-card', els => els.length);
-    assert(count >= 1, 'expected >=1 my-node-card');
+    await page.waitForFunction(() => window.__homeThemeReady === true);
+    await card.waitFor({ state: 'visible' });
   });
 
   await step('clicking a My Mesh card loads health detail panel', async () => {
-    await page.click('.my-node-card');
-    await page.waitForSelector('#homeHealth.visible, .health-banner', { timeout: 8000 });
-    const visible = await page.$('.health-banner');
-    assert(visible, 'expected .health-banner after card click');
+    await card.locator('.mnc-name').click();
+    await checkHealth();
   });
 
   await step('"Full health" button triggers loadHealth again without error', async () => {
-    // The home page re-renders the My Mesh grid on health load, which can
-    // detach the .mnc-btn handle we capture. Use a locator + retry pattern
-    // so Playwright re-queries each attempt and waits for stability.
-    const btnLocator = page.locator('.mnc-btn[data-action="health"]').first();
-    if (await btnLocator.count() > 0) {
-      // Wait for the surrounding card to stop mutating before clicking.
-      await page.waitForFunction(() => {
-        const el = document.querySelector('.mnc-btn[data-action="health"]');
-        return el && el.getBoundingClientRect().width > 0;
-      }, { timeout: 5000 }).catch(() => {});
-      // Playwright auto-waits + retries on actionability with click(); use
-      // force as a last-resort fallback if the element keeps reflowing.
-      try {
-        await btnLocator.click({ timeout: 5000 });
-      } catch (_) {
-        await btnLocator.click({ force: true, timeout: 5000 });
-      }
-      await page.waitForTimeout(400);
-      const visible = await page.$('.health-banner');
-      assert(visible, 'health banner should remain after re-load');
-    }
+    // A cached response can replace the banner without another network request.
+    const previous = await banner.elementHandle();
+    await card.locator('.mnc-btn[data-action="health"]').click();
+    await page.waitForFunction(old => !old.isConnected, previous);
+    await checkHealth();
   });
 
   await step('Remove (✕) button removes the card and clears localStorage', async () => {
-    const remove = await page.$('.mnc-remove');
-    if (remove) {
-      await remove.click();
-      await page.waitForTimeout(300);
-    }
+    await card.locator('.mnc-remove').click();
+    await card.waitFor({ state: 'detached' });
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]'));
     assert(stored.length === 0, 'expected localStorage cleared after remove');
   });
