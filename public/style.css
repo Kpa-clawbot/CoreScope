@@ -3114,6 +3114,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .badge-hash-2 { background: var(--palette-green-700, #15803d); color: var(--palette-gray-50, #f9fafb); }
 .badge-success { background: var(--palette-green-700, #15803d); color: var(--palette-gray-50, #f9fafb); }
 .badge-danger { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); }
+.malformed-banner { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); padding: 8px 12px; border-radius: 4px; margin-bottom: 8px; font-weight: 600; }
 .badge-hash-3 { background: var(--palette-blue-700, #1d4ed8); color: var(--palette-gray-50, #f9fafb); }
 .timeline-legend { display: flex; gap: 16px; justify-content: center; margin-top: 8px; font-size: 12px; }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }

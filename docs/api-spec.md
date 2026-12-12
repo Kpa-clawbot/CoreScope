@@ -3546,7 +3546,7 @@ When `?area=` is active, **only ADVERT packets** (and nodes derived from them) a
 
 ### GPS staleness
 
-Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (typically 12–24 hours for repeaters). The area node set is cached for 30 seconds server-side.
+Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (repeaters and rooms flood-advertise every 47 hours by default, configurable 3-168 hours or off). The area node set is cached for 30 seconds server-side.
 
 An area without nodes gives an empty result; only counts that always cover the whole mesh stay (`uniqueNodes` of `/api/analytics/topology`, `multiByteCapability` of `/api/analytics/hash-sizes`, `counts` of `/api/nodes`). An area key that is not in the config is ignored: the result is not filtered.
 

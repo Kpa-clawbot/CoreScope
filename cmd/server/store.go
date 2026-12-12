@@ -9036,7 +9036,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 
 		directByObs := directHeard[strings.ToLower(n.pk)]
 		observerRows := buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
-		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs)
+		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs, n.pk)
 
 		// Direct receptions only, see direct_heard.go.
 		avgSnr := directAvgSNR(directByObs)
@@ -9184,7 +9184,7 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 
 		directByObs := directHeard[strings.ToLower(pubkey)]
 		observerRows = buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
-		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs)
+		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs, pubkey)
 
 		// Direct receptions only, see direct_heard.go.
 		avgSnr = directAvgSNR(directByObs)
@@ -9254,9 +9254,9 @@ const coverageSlack = time.Minute
 
 // minCoveredHours is the shortest covered window that yields availability
 // and packets/day. Below it the rates are extrapolation (5 packets in 6 min
-// read as 1200/day) and a partial first hour bucket weighs heavily. A
-// repeater floods an advert every 12 h by default (firmware docs/faq.md), so
-// a day holds at least two of them.
+// read as 1200/day) and a partial first hour bucket weighs heavily. It is not
+// tied to adverts: a repeater floods one every 47 h by default (firmware
+// simple_repeater MyMesh.cpp), so a day can hold none.
 const minCoveredHours = 24.0
 
 // Why the covered window starts after the requested range (#748).
