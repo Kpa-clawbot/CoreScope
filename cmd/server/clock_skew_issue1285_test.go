@@ -116,7 +116,7 @@ func TestIssue1285_RecentBadCount_NotPollutedByOldOutlier(t *testing.T) {
 			"~−20s (healthy); the historical RTC-reset outlier is outside the "+
 			"recent window and must not be counted", r.RecentBadSampleCount)
 	}
-	if r.Severity == SkewBimodalClock || r.Severity == SkewNoClock {
+	if r.Severity != SkewOK && r.Severity != SkewWarning {
 		t.Errorf("severity = %v, want ok/warning — recent samples are all "+
 			"healthy (~−20s skew), one historical outlier must not flip the node "+
 			"to bimodal/no-clock", r.Severity)

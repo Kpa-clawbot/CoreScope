@@ -244,7 +244,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,       // requests > 100ms since the last reset (same as /api/perf slowQueriesTotal)
     "recentSlow": [            // last 5
       {
         "path":   string,
@@ -285,9 +285,10 @@ Detailed performance metrics per endpoint.
       "path":   string,
       "ms":     number,
       "time":   string,             // ISO timestamp
-      "status": number
+      "status": number              // HTTP status the handler wrote
     }
   ],
+  "slowQueriesTotal": number,       // all queries > 100ms since the last reset
   "cache": {
     "size":       number,
     "hits":       number,
@@ -318,7 +319,6 @@ Detailed performance metrics per endpoint.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -2599,7 +2599,7 @@ Returns a JSON array (not wrapped in an object):
     "nodeRole":       string | null,
     "skewMs":         number | null,          // current estimated clock offset (ms)
     "driftPerDaySec": number | null,          // drift rate (seconds/day)
-    "severity":       string,                 // "good" | "warning" | "critical"
+    "severity":       string,                 // "ok" | "warning" | "critical" (1 h - 30 d) | "absurd" (30 d - 365 d) | "no_clock" (over 365 d) | "bimodal_clock"
     "samples":        null                    // always null in fleet response (too large)
   }
 ]
@@ -2990,7 +2990,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
   non-transport routes 1 and 2, so it can exceed `transportTotal`; compute shares against `total` (#2364).
 - `unscopedFlood` is the figure to watch for region rollout: DIRECT traffic (`unscopedDirect`) is not
   subject to flood-region filtering, which repeaters apply to flood routes only.
-- `timeSeries` counts transport routes (0, 3) only; its `unscoped` corresponds to `unscopedTransport`.
+- `timeSeries` uses the same definitions as the summary: summed over the buckets, `scoped` and `unscoped` equal
+  the summary's `scoped` and `unscoped` (all routes).
 - `unknownScope` = scoped packets that did not match any configured region name
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
@@ -3386,6 +3387,7 @@ Broadcast on every new packet ingestion.
     "hash":              string | null,
     "observer":          string | null,    // observer_id
     "observer_name":     string | null,
+    "observed_at":       string (ISO) | null, // time of this reception (also in data.packet); compare as a time
     "path_json":         string | null,    // JSON-stringified hops array
     "packet":            Packet | undefined, // full packet object (when available)
     "observation_count": number | undefined
@@ -3448,6 +3450,7 @@ A transmission/packet as stored in memory and returned by most endpoints:
   "hash":              string,              // content hash (dedup key)
   "first_seen":        string (ISO),        // when first observed
   "timestamp":         string (ISO),        // display timestamp (= first_seen)
+  "latest_seen":       string (ISO) | undefined, // newest observation (in-memory store rows); compare as a time, the format can differ from first_seen
   "route_type":        number,              // 0=TRANSPORT_FLOOD, 1=FLOOD, 2=DIRECT, 3=TRANSPORT_DIRECT
   "payload_type":      number,              // 0=REQ, 1=RESPONSE, 2=TXT_MSG, 3=ACK, 4=ADVERT, 5=GRP_TXT, 7=ANON_REQ, 8=PATH, 9=TRACE, 11=CONTROL
   "payload_version":   number | null,

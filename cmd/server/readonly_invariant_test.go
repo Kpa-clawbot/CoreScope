@@ -531,3 +531,32 @@ func read(db *DB) {
 		t.Errorf("violations:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
+
+// TestServerSourceRunsNoWALCheckpoint pins that cmd/server never sends PRAGMA
+// wal_checkpoint. A checkpoint is a write attempt (it copies WAL frames into the
+// main database file and takes the checkpoint lock), and the server's handle is
+// read-only (#1283): /api/perf attempted a PASSIVE checkpoint on every call and
+// reported its result as "WAL Busy Pages". The ingestor owns checkpointing
+// (Store.Checkpoint, hourly). Only string literals are checked, so comments that
+// explain this stay allowed.
+func TestServerSourceRunsNoWALCheckpoint(t *testing.T) {
+	fset, files := parseServerSources(t)
+	var violations []string
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			if strings.Contains(strings.ToLower(lit.Value), "wal_checkpoint") {
+				p := fset.Position(lit.Pos())
+				violations = append(violations, p.Filename+":"+strconv.Itoa(p.Line))
+			}
+			return true
+		})
+	}
+	sort.Strings(violations)
+	if len(violations) > 0 {
+		t.Errorf("cmd/server runs a WAL checkpoint; the ingestor owns it:\n  %s", strings.Join(violations, "\n  "))
+	}
+}
