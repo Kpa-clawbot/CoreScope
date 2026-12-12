@@ -28,7 +28,9 @@ type planInputs struct {
 	Nodes     []plannerNode
 	Observed  []plannerEdge
 	Truncated bool
-	Params    PlannerPlanParams
+	// Decommissioned: in-area repeaters/rooms left out for that status.
+	Decommissioned int
+	Params         PlannerPlanParams
 }
 
 const (
@@ -188,8 +190,9 @@ type coverageSearch struct {
 	progress func(float64)
 	ev       *planLinkEval
 	pts      []geoPoint
-	active   []bool // !Stale || IncludeStale
-	counted  []bool // active && InArea
+	antM     []float64 // per node: registered antenna height, else ExistingAntennaM
+	active   []bool    // !Stale || IncludeStale
+	counted  []bool    // active && InArea
 	countFn  func(int) bool
 	inRange  planNear // RangeKm prefilter
 	spacing  planNear // planSiteSpacingKm prefilter
@@ -256,6 +259,7 @@ func newCoverageSearch(ctx context.Context, v terrainView, in planInputs, progre
 		ctx: ctx, in: in, p: p, progress: progress,
 		ev:      newPlanLinkEval(ctx, v, p.FrequencyMHz, p.KFactor),
 		pts:     make([]geoPoint, n),
+		antM:    make([]float64, n),
 		active:  make([]bool, n),
 		counted: make([]bool, n),
 		linked:  make([]bool, n),
@@ -263,6 +267,7 @@ func newCoverageSearch(ctx context.Context, v terrainView, in planInputs, progre
 	maxAbsLat := math.Max(math.Abs(in.Area.S), math.Abs(in.Area.N))
 	for i, nd := range in.Nodes {
 		s.pts[i] = geoPoint{nd.Lat, nd.Lon}
+		s.antM[i] = nd.antennaM(p.ExistingAntennaM)
 		s.active[i] = !nd.Stale || p.IncludeStale
 		s.counted[i] = s.active[i] && nd.InArea
 		if s.counted[i] {
@@ -284,7 +289,6 @@ func newCoverageSearch(ctx context.Context, v terrainView, in planInputs, progre
 // within range as solid or marginal. Pairs are canonical i<j, profiled i→j.
 func (s *coverageSearch) baselineEdges() error {
 	n := len(s.pts)
-	he := s.p.ExistingAntennaM
 	predicted := s.p.Baseline == "predicted"
 	total := len(s.in.Observed)
 	if predicted {
@@ -313,7 +317,7 @@ func (s *coverageSearch) baselineEdges() error {
 		isObserved[a*n+b] = true
 		d := geoDistKm(s.pts[a], s.pts[b])
 		pct := 0.0 // terrain unknown: a sample has no terrain
-		if c, ok := s.ev.clearance(s.pts[a], s.pts[b], d, he, he, math.Inf(-1)); ok {
+		if c, ok := s.ev.clearance(s.pts[a], s.pts[b], d, s.antM[a], s.antM[b], math.Inf(-1)); ok {
 			pct = planPct(c)
 		}
 		if s.ev.err != nil {
@@ -336,7 +340,7 @@ func (s *coverageSearch) baselineEdges() error {
 			if d > s.p.RangeKm {
 				continue
 			}
-			c, ok := s.ev.clearance(s.pts[i], s.pts[j], d, he, he, 0)
+			c, ok := s.ev.clearance(s.pts[i], s.pts[j], d, s.antM[i], s.antM[j], 0)
 			if s.ev.err != nil {
 				return s.ev.err
 			}
@@ -385,7 +389,7 @@ func (s *coverageSearch) findCandidates() (int, error) {
 		}
 	}
 	peaks = grid.thin(eligible, planPeakRadius)
-	hr, he := s.p.NewAntennaM, s.p.ExistingAntennaM
+	hr := s.p.NewAntennaM
 	for k, gi := range peaks {
 		if err := s.ctx.Err(); err != nil {
 			return 0, err
@@ -401,7 +405,7 @@ func (s *coverageSearch) findCandidates() (int, error) {
 			if d > s.p.RangeKm {
 				continue
 			}
-			c, ok := s.ev.clearance(pt, q, d, hr, he, s.p.MinClearance)
+			c, ok := s.ev.clearance(pt, q, d, hr, s.antM[j], s.p.MinClearance)
 			if s.ev.err != nil {
 				return 0, s.ev.err
 			}
@@ -603,27 +607,29 @@ func (s *coverageSearch) pick(k, step int, gain planGain, after backboneStats) e
 
 func (s *coverageSearch) summary(st backboneStats) PlannerSummary {
 	return PlannerSummary{
-		Repeaters:        s.repeaters,
-		Components:       st.Components,
-		LargestComponent: st.Largest,
-		Isolated:         st.Isolated,
-		CutVertices:      st.CutVertices,
-		StaleExcluded:    s.staleExcluded,
+		Repeaters:              s.repeaters,
+		Components:             st.Components,
+		LargestComponent:       st.Largest,
+		Isolated:               st.Isolated,
+		CutVertices:            st.CutVertices,
+		StaleExcluded:          s.staleExcluded,
+		DecommissionedExcluded: s.in.Decommissioned,
 	}
 }
 
 func (s *coverageSearch) response() (PlannerPlanResponse, error) {
 	in := s.in
 	resp := PlannerPlanResponse{
-		Area:       geoBBoxJSON{S: in.Area.S, W: in.Area.W, N: in.Area.N, E: in.Area.E},
-		Params:     s.p,
-		Baseline:   s.summary(s.s0),
-		Final:      s.summary(s.cur),
-		Nodes:      make([]PlannerNodeOut, len(in.Nodes)),
-		Sites:      make([]PlannerSite, 0, len(s.picks)),
-		Warnings:   []string{},
-		Truncated:  in.Truncated,
-		ComputedAt: time.Now().UTC(),
+		Area:           geoBBoxJSON{S: in.Area.S, W: in.Area.W, N: in.Area.N, E: in.Area.E},
+		Params:         s.p,
+		Baseline:       s.summary(s.s0),
+		Final:          s.summary(s.cur),
+		Nodes:          make([]PlannerNodeOut, len(in.Nodes)),
+		Sites:          make([]PlannerSite, 0, len(s.picks)),
+		Warnings:       []string{},
+		Truncated:      in.Truncated,
+		NodesTruncated: in.Truncated,
+		ComputedAt:     time.Now().UTC(),
 	}
 	switch {
 	case s.s0.Components <= 1:
@@ -636,12 +642,11 @@ func (s *coverageSearch) response() (PlannerPlanResponse, error) {
 	for i, nd := range in.Nodes {
 		resp.Nodes[i] = PlannerNodeOut{
 			PubKey: nd.PubKey, Name: nd.Name, Role: nd.Role, Lat: nd.Lat, Lon: nd.Lon,
-			Stale: nd.Stale, InArea: nd.InArea, Component: s.s0.ComponentOf[i],
+			Stale: nd.Stale, InArea: nd.InArea, Component: s.s0.ComponentOf[i], AntennaM: nd.AntennaM,
 		}
 	}
-	var cut bool
-	resp.Edges, cut = planEdgesOut(s.observed, s.solid, s.marginal)
-	resp.Truncated = resp.Truncated || cut
+	resp.Edges, resp.EdgesTruncated = planEdgesOut(s.observed, s.solid, s.marginal)
+	resp.Truncated = resp.Truncated || resp.EdgesTruncated
 	for step, pk := range s.picks {
 		site, err := s.siteOut(step+1, pk)
 		if err != nil {
@@ -711,7 +716,7 @@ func (s *coverageSearch) siteOut(step int, pk planPick) (PlannerSite, error) {
 		links = append(links, ranked{PlannerSiteLink{Node: -1, PeerStep: l.peer, DistanceKm: losRound(l.dist, 1000),
 			ClearancePct: planPct(l.clear), Class: "solid"}, l.clear})
 	}
-	hr, he := s.p.NewAntennaM, s.p.ExistingAntennaM
+	hr := s.p.NewAntennaM
 	for j, q := range s.pts {
 		if !s.active[j] || isSolid[j] || !s.inRange.maybe(c.pt, q) {
 			continue
@@ -720,7 +725,7 @@ func (s *coverageSearch) siteOut(step int, pk planPick) (PlannerSite, error) {
 		if d > s.p.RangeKm {
 			continue
 		}
-		cl, ok := s.ev.clearance(c.pt, q, d, hr, he, 0)
+		cl, ok := s.ev.clearance(c.pt, q, d, hr, s.antM[j], 0)
 		if s.ev.err != nil {
 			return PlannerSite{}, s.ev.err
 		}
@@ -833,13 +838,15 @@ func runRelaySearch(ctx context.Context, v terrainView, nodes []plannerNode, p P
 			continue
 		}
 		if e, okE := v.ElevationAt(pt.Lat, pt.Lon); okE && losFinite(e) {
-			existing = append(existing, relayCand{order: i, node: i, pt: pt, elev: e, dA: dA, dB: dB})
+			existing = append(existing, relayCand{order: i, node: i, pt: pt, elev: e, dA: dA, dB: dB,
+				h: nd.antennaM(p.ExistingAntennaM)})
 		}
 	}
 	for _, gi := range grid.peaks(relayPeakRadius) {
 		pt := grid.point(gi)
 		if dA, dB, ok := fits(pt); ok {
-			open = append(open, relayCand{order: gi, node: -1, pt: pt, elev: grid.elev[gi], dA: dA, dB: dB})
+			open = append(open, relayCand{order: gi, node: -1, pt: pt, elev: grid.elev[gi], dA: dA, dB: dB,
+				h: p.RelayAntennaM})
 		}
 	}
 	// Highest first; on a plateau, the shortest detour.
@@ -858,11 +865,11 @@ func runRelaySearch(ctx context.Context, v terrainView, nodes []plannerNode, p P
 
 	ev := newPlanLinkEval(ctx, v, p.FrequencyMHz, p.KFactor)
 	total, done := 2*(len(existing)+len(open)), 0
-	rank := func(list []relayCand, hR float64) ([]relayCand, error) {
+	rank := func(list []relayCand) ([]relayCand, error) {
 		kept := list[:0]
 		for _, c := range list {
-			ca, okA := ev.clearance(a, c.pt, c.dA, p.AntennaAM, hR, math.Inf(-1))
-			cb, okB := ev.clearance(c.pt, b, c.dB, hR, p.AntennaBM, math.Inf(-1))
+			ca, okA := ev.clearance(a, c.pt, c.dA, p.AntennaAM, c.h, math.Inf(-1))
+			cb, okB := ev.clearance(c.pt, b, c.dB, c.h, p.AntennaBM, math.Inf(-1))
 			if ev.err != nil {
 				return nil, ev.err
 			}
@@ -877,10 +884,10 @@ func runRelaySearch(ctx context.Context, v terrainView, nodes []plannerNode, p P
 		slices.SortFunc(kept, relayCandCompare)
 		return kept, nil
 	}
-	if existing, err = rank(existing, p.ExistingAntennaM); err != nil {
+	if existing, err = rank(existing); err != nil {
 		return PlannerRelayResponse{}, err
 	}
-	if open, err = rank(open, p.RelayAntennaM); err != nil {
+	if open, err = rank(open); err != nil {
 		return PlannerRelayResponse{}, err
 	}
 	if len(existing) > relayMaxOptions {
@@ -895,8 +902,8 @@ func runRelaySearch(ctx context.Context, v terrainView, nodes []plannerNode, p P
 	lp := losParams{FreqMHz: p.FrequencyMHz, KFactor: p.KFactor}
 	resp := PlannerRelayResponse{
 		Direct:   relayLink(v, a, b, D, lp, p.AntennaAM, p.AntennaBM, true),
-		Existing: relayOptions(v, nodes, existing, a, b, lp, p, "existing", p.ExistingAntennaM),
-		Open:     relayOptions(v, nodes, open, a, b, lp, p, "open", p.RelayAntennaM),
+		Existing: relayOptions(v, nodes, existing, a, b, lp, p, "existing"),
+		Open:     relayOptions(v, nodes, open, a, b, lp, p, "open"),
 		Params:   p,
 		Warnings: []string{},
 	}
@@ -941,12 +948,14 @@ func checkRelayParams(v terrainView, p PlannerRelayParams) error {
 }
 
 // relayCand: order is the node index (existing) or grid index (open);
-// pct is the bottleneck as PlannerRelayOption.BottleneckPct reports it.
+// pct is the bottleneck as PlannerRelayOption.BottleneckPct reports it;
+// h the relay's antenna (a node's registered height, else the param).
 type relayCand struct {
 	order, node int // node −1 for open terrain
 	pt          geoPoint
 	elev        float64
 	dA, dB      float64
+	h           float64
 	pct         float64
 }
 
@@ -998,11 +1007,11 @@ func relayLink(v terrainView, a, b geoPoint, d float64, lp losParams, ha, hb flo
 }
 
 func relayOptions(v terrainView, nodes []plannerNode, list []relayCand, a, b geoPoint, lp losParams,
-	p PlannerRelayParams, kind string, hR float64) []PlannerRelayOption {
+	p PlannerRelayParams, kind string) []PlannerRelayOption {
 	out := make([]PlannerRelayOption, 0, len(list))
 	for _, c := range list {
-		legA := relayLink(v, a, c.pt, c.dA, lp, p.AntennaAM, hR, true)
-		legB := relayLink(v, c.pt, b, c.dB, lp, hR, p.AntennaBM, true)
+		legA := relayLink(v, a, c.pt, c.dA, lp, p.AntennaAM, c.h, true)
+		legB := relayLink(v, c.pt, b, c.dB, lp, c.h, p.AntennaBM, true)
 		if legA.Error != "" || legB.Error != "" {
 			// The search measured both legs, so only an interior sample an
 			// ulp across the edge of a tile without data gets here (planArc
@@ -1010,7 +1019,7 @@ func relayOptions(v terrainView, nodes []plannerNode, list []relayCand, a, b geo
 			continue
 		}
 		o := PlannerRelayOption{
-			Kind: kind, Lat: c.pt.Lat, Lon: c.pt.Lon, ElevM: losRound(c.elev, 10), AntennaM: hR,
+			Kind: kind, Lat: c.pt.Lat, Lon: c.pt.Lon, ElevM: losRound(c.elev, 10), AntennaM: c.h,
 			LegA: legA, LegB: legB,
 		}
 		o.BottleneckPct = math.Min(o.LegA.ClearancePct, o.LegB.ClearancePct)
