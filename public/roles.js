@@ -1072,6 +1072,9 @@
     return '<span class="' + cls + '" title="Clock skew: ' + window.formatSkew(skewSec) + ' (' + (SKEW_SEVERITY_LABELS[severity] || severity) + ')">' + label + '</span>';
   };
 
+  // The ingestor advances packet_count on both paths, excluding retained status.
+  window.OBSERVER_UPDATES_HELP = 'Observer updates include packet reports and live status messages.';
+
   /** Compute severity for an observer's clock offset (seconds). */
   window.observerSkewSeverity = function(offsetSec) {
     var abs = Math.abs(offsetSec);

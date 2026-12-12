@@ -316,8 +316,9 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${obs.noise_floor != null && Number.isFinite(Number(obs.noise_floor)) ? Number(obs.noise_floor) + ' dBm' : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Total Packets</div>
+          <div class="stat-label">Observer Updates</div>
           <div class="stat-value">${(obs.packet_count || 0).toLocaleString()}</div>
+          <small class="text-muted">${window.OBSERVER_UPDATES_HELP}</small>
         </div>
         <div class="stat-card">
           <div class="stat-label">Packets/Hour</div>

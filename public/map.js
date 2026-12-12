@@ -2070,7 +2070,7 @@
     const name = safeEsc(obs.name || obs.id || 'Unknown');
     const iata = obs.iata ? `<span class="badge-region">${safeEsc(obs.iata)}</span>` : '';
     const lastSeen = obs.last_seen ? timeAgo(obs.last_seen) : '—';
-    const packets = (obs.packet_count || 0).toLocaleString();
+    const updates = (obs.packet_count || 0).toLocaleString();
     const loc = `${obs.lat.toFixed(5)}, ${obs.lon.toFixed(5)}`;
     const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:#fff;">OBSERVER</span>`;
 
@@ -2083,8 +2083,8 @@
           <dd style="margin-left:88px;padding:2px 0;">${loc}</dd>
           <dt style="color:var(--text-muted);float:left;clear:left;width:80px;padding:2px 0;">Last Seen</dt>
           <dd style="margin-left:88px;padding:2px 0;">${lastSeen}</dd>
-          <dt style="color:var(--text-muted);float:left;clear:left;width:80px;padding:2px 0;">Packets</dt>
-          <dd style="margin-left:88px;padding:2px 0;">${packets}</dd>
+          <dt style="color:var(--text-muted);float:left;clear:left;width:80px;padding:2px 0;" title="${window.OBSERVER_UPDATES_HELP}">Updates</dt>
+          <dd style="margin-left:88px;padding:2px 0;">${updates}</dd>
         </dl>
         <a href="#/observers/${encodeURIComponent(obs.id || obs.observer_id)}" style="display:block;margin-top:8px;font-size:12px;color:var(--link-color);">View Detail →</a>
       </div>`;
