@@ -180,7 +180,7 @@ test('TRACE: payload offsets start after the SNR bytes', () => {
   assert.strictEqual(row(html, 'Trace Tag (4B)').offset, 4, html);
   assert.strictEqual(row(html, 'Flags').offset, 12);
 });
-test('TRACE: route hops in the payload, 2 of 4 completed', () => {
+test('TRACE: route hops in the payload, 2 of 4 so far', () => {
   const html = traceTable();
   assert.ok(html.includes('Route (2 of 4 hops so far)'), html);
   const hops = [...html.matchAll(/<td class="mono">(\d+)<\/td><td>Hop (\d)[^]*?<td class="mono">([0-9A-F]+)<\/td><td[^>]*>([^<]*)<\/td>/g)]
