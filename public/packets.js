@@ -752,7 +752,6 @@
   // observer-filter dropdown when observers resolve after the filter UI is
   // already built (decouples observer fetch from row render).
   let _rebuildObserverMenu = null;
-  let regionMap = {};
   function typeName(t) { return window.PayloadLabels.api.displayName(t); }
   const isMobile = window.innerWidth <= 1024;
   const PACKET_LIMIT = isMobile ? 1000 : 50000;
@@ -1486,7 +1485,6 @@
     directPacketHash = null;
     groupByHash = true;
     filters = {};
-    regionMap = {};
   }
 
   async function loadObservers() {
@@ -1504,7 +1502,11 @@
       // Rows drawn before observers arrived show raw observer ids (a 64-char
       // pubkey under Full Names). Redraw them with names and re-measure:
       // grow() alone would leave the Observer column at the id's width.
-      if (_colFit) renderTableRows().then(() => { if (_colFit) _colFit.refit(); });
+      // A Region or Observer sort that ran before observers arrived sorted on
+      // empty names; sort again now they are known.
+      const sortNeedsObservers = _packetSortColumn === 'region' || _packetSortColumn === 'observer';
+      if (sortNeedsObservers) sortPacketsArray();
+      if (_colFit || sortNeedsObservers) renderTableRows().then(() => { if (_colFit) _colFit.refit(); });
     } catch {}
   }
 
@@ -2990,13 +2992,17 @@
       case 'type': accessor = function(p) { return typeName(p.payload_type); }; break;
       case 'hash': accessor = function(p) { return p.hash || ''; }; break;
       case 'observer': accessor = function(p) { return obsName(p.observer_id); }; break;
-      case 'size': accessor = function(p) { return p.packet_size || 0; }; break;
-      case 'hb': accessor = function(p) { return p.hash_byte_count != null ? p.hash_byte_count : (p.hash_size || 0); }; break;
+      // Each accessor reads what its column shows (buildGroupRowHtml, buildFlatRowHtml).
+      case 'size': accessor = function(p) { return p.raw_hex ? Math.floor(p.raw_hex.length / 2) : 0; }; break;
+      case 'hb': accessor = function(p) { return p.payload_type === 9 ? 0 : (pathHashSize(p.raw_hex) || 0); }; break;
+      // The cell shows the count only above 1, and nothing on a flat row.
       case 'rpt': accessor = function(p) {
-        try { var pj = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : p.path_json; return Array.isArray(pj) ? pj.length : 0; } catch(e) { return 0; }
+        if (p._isObservation) return 0;
+        var n = p.observation_count || p.count || 0;
+        return n > 1 ? n : 0;
       }; break;
       case 'scope': accessor = function(p) { return p.scope_name || ''; }; break;
-      case 'region': accessor = function(p) { return (regionMap && regionMap[p.observer_id]) || ''; }; break;
+      case 'region': accessor = function(p) { return (p.observer_id && observerMap.get(p.observer_id)?.iata) || ''; }; break;
       case 'path': accessor = function(p) {
         try { var pj = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : p.path_json; return Array.isArray(pj) ? pj.join(',') : ''; } catch(e) { return ''; }
       }; break;
@@ -3007,6 +3013,11 @@
     var isNumeric = (col === 'size' || col === 'hb' || col === 'rpt');
     var isDate = (col === 'time');
 
+    // One key per row, not two accessor calls per comparison: pathHashSize
+    // per comparison made HB about 3x slower on 50,000 rows.
+    var keys = new Map();
+    for (var i = 0; i < packets.length; i++) keys.set(packets[i], accessor(packets[i]));
+
     packets.sort(function(a, b) {
       // Most packets carry no scope (FLOOD and DIRECT cannot), so an ascending
       // sort would bury every scoped row under a wall of dashes. Pin the empties
@@ -3015,7 +3026,7 @@
         var aHasScope = a.scope_name ? 1 : 0, bHasScope = b.scope_name ? 1 : 0;
         if (aHasScope !== bHasScope) return bHasScope - aHasScope;
       }
-      var va = accessor(a), vb = accessor(b);
+      var va = keys.get(a), vb = keys.get(b);
       var result;
       if (isDate) {
         result = TableSort.comparators.date(va, vb);
@@ -3200,8 +3211,30 @@
     return (key && window.HopResolver && HopResolver.nodeForKey) ? HopResolver.nodeForKey(key) : null;
   }
 
+  // A GRP_DATA error is left out: the ingestor tries every channel key
+  // without the hash byte check the firmware does, so its inner-length
+  // errors are mostly a wrong key, not a malformed packet.
+  function isMalformedPayload(decoded) {
+    return !!(decoded && decoded.error && decoded.type !== 'GRP_DATA');
+  }
+
+  function malformedBanner(decoded) {
+    if (!isMalformedPayload(decoded)) return '';
+    return `<div class="malformed-banner"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Malformed payload: ${escapeHtml(decoded.error)}. The decoder could not parse it, so the fields below are incomplete.</div>`;
+  }
+
+  function malformedBadge(error) {
+    return `<span class="badge badge-danger" title="The payload could not be decoded: ${escapeHtml(error)}">Malformed</span>`;
+  }
+
   function getDetailPreview(decoded) {
     if (!decoded) return '';
+    // The decoder could not parse the payload (decoded.error, cmd/ingestor
+    // decoder.go: too short for its type). GRP_DATA keeps its own channel
+    // label below (isMalformedPayload).
+    if (isMalformedPayload(decoded)) {
+      return `${malformedBadge(decoded.error)} <span class="muted">${escapeHtml(decoded.type || '')}: ${escapeHtml(decoded.error)}</span>`;
+    }
     // Channel messages (GRP_TXT) — show channel name and message text
     if (decoded.type === 'CHAN' && decoded.text) {
       const ch = decoded.channel ? `<span class="chan-tag">${escapeHtml(decoded.channel)}</span> ` : '';
@@ -3633,9 +3666,9 @@
     }
 
     const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType, decoded);
-    const anomalyBanner = anomaly
+    const anomalyBanner = (anomaly
       ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(anomaly)}</div>`
-      : '';
+      : '') + malformedBanner(decoded);
 
     // Hop count display: use pathHops length (= effective observation's path_json).
     // The raw_hex/path_json mismatch warning is logged above for diagnostics; the UI
@@ -4235,6 +4268,7 @@
     if (d.anomaly) {
       html += '<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ' + escapeHtml(d.anomaly) + '</div>';
     }
+    html += malformedBanner(d.payload);
 
     // Header section
     html += '<div class="byop-section">'
@@ -4292,13 +4326,6 @@
   function kv(key, val) {
     return '<div class="byop-row"><span class="byop-key">' + key + '</span><span class="byop-val">' + val + '</span></div>';
   }
-
-  // Load regions from config API
-  (async () => {
-    try {
-      regionMap = await api('/config/regions', { ttl: 3600 });
-    } catch {}
-  })();
 
   // Observation sort modes
   const SORT_OBSERVER = 'observer';
@@ -4456,6 +4483,9 @@
       applyObserverFilter,
       renderTableRows,
       _setPackets: function(p) { packets = p; },
+      _getPackets: function() { return packets; },
+      _sortBy: function(col, dir) { _packetSortColumn = col; _packetSortDirection = dir; sortPacketsArray(); },
+      _setObserverMap: function(m) { observerMap = m; },
       _setFilter: function(k, v) { filters[k] = v; },
       _setFullNames: function(v) { showFullNames = !!v; },
     };
