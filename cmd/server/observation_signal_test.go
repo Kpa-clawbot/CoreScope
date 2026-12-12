@@ -30,6 +30,7 @@ func TestObservationSignalReadsAsMeasured(t *testing.T) {
 		{"aaaaaaaaaaaaaa02", 0.0, 0.0},
 		{"aaaaaaaaaaaaaa03", 6.25, 0.0},
 		{"aaaaaaaaaaaaaa04", -4.5, -112.0},
+		{"aaaaaaaaaaaaaa05", 0.0, nil},
 	}
 	for i, r := range rows {
 		ts := now.Add(time.Duration(i-5) * time.Minute)
@@ -49,6 +50,7 @@ func TestObservationSignalReadsAsMeasured(t *testing.T) {
 		"aaaaaaaaaaaaaa02": {"nil", "nil"},
 		"aaaaaaaaaaaaaa03": {"6.25", "nil"},
 		"aaaaaaaaaaaaaa04": {"-4.5", "-112"},
+		"aaaaaaaaaaaaaa05": {"0", "nil"},
 	}
 	str := func(v interface{}) string {
 		switch x := v.(type) {

@@ -47,3 +47,15 @@ func TestNormalizeSignalDoesNotWriteThroughItsArguments(t *testing.T) {
 }
 
 func formatFloat(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+
+func TestSNRMeasuredNeedsBothZeros(t *testing.T) {
+	if !SNRMeasured(0, 0, false) {
+		t.Error("SNR 0 with no RSSI reported is a measurement")
+	}
+	if SNRMeasured(0, 0, true) {
+		t.Error("SNR 0 with RSSI 0 is the empty pair")
+	}
+	if !SNRMeasured(0, -90, true) {
+		t.Error("SNR 0 with a real RSSI is a measurement")
+	}
+}
