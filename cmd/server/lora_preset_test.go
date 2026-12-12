@@ -11,7 +11,9 @@ func TestParseRadioPreset(t *testing.T) {
 	if !ok || p.FreqHz != 869.618e6 || p.BWkHz != 62.5 || p.SF != 8 || p.CR != 8 || p.Preamble != 32 {
 		t.Fatalf("parseRadioPreset = %+v %v", p, ok)
 	}
-	for _, bad := range []string{"", "869.6,62.5,8", "869.6,62.5,8,4", "869.6,62.5,8,9", "869.6,62.5,13,5", "869.6,0,8,5", "x,62.5,8,5"} {
+	for _, bad := range []string{"", "869.6,62.5,8", "869.6,62.5,8,4", "869.6,62.5,8,9", "869.6,62.5,13,5", "869.6,0,8,5", "x,62.5,8,5",
+		// outside what firmware `set radio` accepts, or not finite
+		"869.6,1500,8,5", "869.6,5,8,5", "100,62.5,8,5", "3000,62.5,8,5", "NaN,62.5,8,5", "869.6,Inf,8,5"} {
 		if _, ok := parseRadioPreset(bad); ok {
 			t.Errorf("parseRadioPreset(%q) accepted", bad)
 		}
@@ -30,7 +32,16 @@ func TestMostReportedPreset(t *testing.T) {
 	if _, ok := mostReportedPreset([]string{"", "garbage"}); ok {
 		t.Error("no usable radio must report ok=false")
 	}
-	// A tie goes to the lowest canonical string, whatever the input order.
+	// The vote is on bw/sf/cr: CR 8 on two frequencies (3 votes) beats CR 5
+	// on one (2 votes), and takes the frequency most of its group reports.
+	p, ok = mostReportedPreset([]string{
+		"869.618,62.5,8,8", "869.618,62.5,8,8", "433.65,62.5,8,8",
+		"869.618,62.5,8,5", "869.618,62.5,8,5",
+	})
+	if !ok || p.CR != 8 || p.FreqHz != 869.618e6 {
+		t.Errorf("split frequencies = %+v %v, want CR 8 at 869.618 MHz", p, ok)
+	}
+	// A tie goes to the lowest bw/sf/cr, whatever the input order.
 	a, _ := mostReportedPreset([]string{"869.618,62.5,8,8", "869.618,62.5,8,5"})
 	b, _ := mostReportedPreset([]string{"869.618,62.5,8,5", "869.618,62.5,8,8"})
 	if a != b || a.CR != 5 {
@@ -78,6 +89,13 @@ func TestResolveLoRaPresetFromObservers(t *testing.T) {
 	p, src = store.resolveLoRaPreset()
 	if p.CR != 5 || p.FreqHz != 869.618e6 || src != presetSourceConfig {
 		t.Errorf("configured cr = %+v (%s), want CR 5 from config, freq from observers", p, src)
+	}
+
+	// A configured freq alone is a caption: ToA still comes from observers.
+	store.config = &Config{Analytics: &AnalyticsConfig{LoRaPreset: &LoRaPresetConfig{FreqHz: 868e6}}}
+	p, src = store.resolveLoRaPreset()
+	if p.FreqHz != 868e6 || p.CR != 8 || src != presetSourceObservers {
+		t.Errorf("configured freq only = %+v (%s), want freq 868 MHz, CR 8, source observers", p, src)
 	}
 
 	store.config = nil

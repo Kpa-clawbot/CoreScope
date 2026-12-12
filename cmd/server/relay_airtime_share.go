@@ -55,7 +55,9 @@ const (
 
 // parseRadioPreset reads an observer's "MHz,kHz,SF,CR" radio string, the
 // firmware `get radio` reply (CommonRadioPrefs.cpp: freq,bw,sf,cr with cr
-// the 4/N denominator 5..8). ok=false when it is not a usable preset.
+// the 4/N denominator 5..8). ok=false when it is not a usable preset: the
+// ranges are the ones firmware `set radio` accepts (freq 150..2500 MHz,
+// bw 7..500 kHz, cr 5..8), with sf 6..12 as lora.TimeOnAir needs.
 func parseRadioPreset(radio string) (lora.Preset, bool) {
 	parts := strings.Split(radio, ",")
 	if len(parts) != 4 {
@@ -66,32 +68,53 @@ func parseRadioPreset(radio string) (lora.Preset, bool) {
 	sf, err3 := strconv.Atoi(strings.TrimSpace(parts[2]))
 	cr, err4 := strconv.Atoi(strings.TrimSpace(parts[3]))
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil ||
-		!(freq > 0) || !(bw > 0) || sf < 6 || sf > 12 || cr < 5 || cr > 8 {
+		!(freq >= 150 && freq <= 2500) || !(bw >= 7 && bw <= 500) ||
+		sf < 6 || sf > 12 || cr < 5 || cr > 8 {
 		return lora.Preset{}, false
 	}
 	return lora.Preset{FreqHz: freq * 1e6, BWkHz: bw, SF: sf, CR: cr, Preamble: lora.PreambleForSF(sf)}, true
 }
 
-// mostReportedPreset is the usable preset the most radio strings name,
-// after canonicalRadio; ties go to the lowest string so it is stable.
+// mostReportedPreset is the preset most radio strings agree on. The vote is
+// on bw, sf and cr, the fields that set Time-on-Air; the frequency is the
+// one most reported within the winning group (after canonicalRadio). Ties
+// go to the lowest value so the result is stable.
 func mostReportedPreset(radios []string) (lora.Preset, bool) {
-	counts := make(map[string]int, 4)
-	for _, r := range radios {
-		r = canonicalRadio(r)
-		if _, ok := parseRadioPreset(r); ok {
-			counts[r]++
-		}
+	type phy struct {
+		bw     float64
+		sf, cr int
 	}
-	best, bestN := "", 0
-	for r, n := range counts {
-		if n > bestN || (n == bestN && r < best) {
-			best, bestN = r, n
+	votes := make(map[phy]int, 4)
+	freqs := make(map[phy]map[float64]int, 4)
+	for _, r := range radios {
+		p, ok := parseRadioPreset(canonicalRadio(r))
+		if !ok {
+			continue
+		}
+		k := phy{p.BWkHz, p.SF, p.CR}
+		votes[k]++
+		if freqs[k] == nil {
+			freqs[k] = make(map[float64]int, 2)
+		}
+		freqs[k][p.FreqHz]++
+	}
+	var best phy
+	bestN := 0
+	for k, n := range votes {
+		if n > bestN || (n == bestN && (k.bw < best.bw || (k.bw == best.bw && (k.sf < best.sf || (k.sf == best.sf && k.cr < best.cr))))) {
+			best, bestN = k, n
 		}
 	}
 	if bestN == 0 {
 		return lora.Preset{}, false
 	}
-	return parseRadioPreset(best)
+	freq, freqN := 0.0, 0
+	for f, n := range freqs[best] {
+		if n > freqN || (n == freqN && f < freq) {
+			freq, freqN = f, n
+		}
+	}
+	return lora.Preset{FreqHz: freq, BWkHz: best.bw, SF: best.sf, CR: best.cr, Preamble: lora.PreambleForSF(best.sf)}, true
 }
 
 // activeObserverRadios returns the radio string of every active observer
@@ -114,9 +137,11 @@ func (db *DB) activeObserverRadios() ([]string, error) {
 	return out, rows.Err()
 }
 
-// resolveLoRaPreset returns the effective preset and where it came from.
-// The base is the setting most active observers report, or the default
-// when none does; every field set in analytics.loraPreset overrides it.
+// resolveLoRaPreset returns the effective preset and where its Time-on-Air
+// fields came from. The base is the setting most active observers report,
+// or the default when none does; every field set in analytics.loraPreset
+// overrides it. The source is config only when the config sets bw, sf or
+// cr: a configured freq alone is a caption and does not change ToA.
 //
 // Out-of-range SF / CR in the config are NOT silently clamped on a
 // per-field basis. Instead we keep the base value for the offending field
@@ -143,7 +168,6 @@ func (s *PacketStore) resolveLoRaPreset() (lora.Preset, string) {
 	cfg := s.config.Analytics.LoRaPreset
 	if cfg.FreqHz > 0 {
 		p.FreqHz = cfg.FreqHz
-		source = presetSourceConfig
 	}
 	if cfg.BWkHz > 0 {
 		p.BWkHz = cfg.BWkHz
