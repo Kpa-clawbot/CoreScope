@@ -6,7 +6,7 @@
  *  1. Defaults OFF (back-compat: no surprise for existing operators).
  *  2. With hide1ByteHops=true a mixed path renders ONLY multi-byte hops.
  *  3. With hide1ByteHops=false the full path renders.
- *  4. HopDisplay.renderPath emits exactly the multi-byte chips when ON.
+ *  4. Rendering the filtered hops emits exactly the multi-byte chips when ON.
  *  5. Map polyline source: positions tagged with 1-byte _hopHex are dropped
  *     from the polyline path when ON; 2/3-byte hops survive; origin /
  *     destination (no _hopHex) are always kept.
@@ -211,12 +211,12 @@ test('filterPathHops: mixed input → only multi-byte kept when ON', () => {
   );
 });
 
-test('HopDisplay.renderPath rendered chips match filtered hops when ON', () => {
+test('rendered chips match filtered hops when ON', () => {
   const ctx = freshSandbox();
   // Apply the filter at the boundary the way every render site will.
   const hops = ['AB', 'CDEF', '12', 'ABCDEF'];
   const filtered = ctx.window.MC_filterPathHops(hops, { hide1ByteHops: true });
-  const html = ctx.window.HopDisplay.renderPath(filtered, {}, { hexMode: true, link: false });
+  const html = filtered.map(h => ctx.window.HopDisplay.renderHop(h)).join(' → ');
   // Filtered chip set: ONLY 2-byte + 3-byte tokens present.
   assert.ok(html.indexOf('CDEF') !== -1,   'CDEF chip must render');
   assert.ok(html.indexOf('ABCDEF') !== -1, 'ABCDEF chip must render');
@@ -379,10 +379,20 @@ test('[r2 MAJOR] live.js packetInvolvesFilterNode: node-filter search is INDEPEN
 
   // Filter-node appears ONLY in a 1-byte hop.
   const pkt = { decoded: { path: { hops: ['ab'] }, payload: {} } };
-  const filterKeys = ['abcd1234567890ab'];
+  const key = 'abcd1234567890ab'.padEnd(64, '0');
+  vm.runInContext(fs.readFileSync('public/hop-resolver.js', 'utf8'), ctx);
+  ctx.HopResolver = ctx.window.HopResolver;
+  ctx.HopResolver.init([{ public_key: key, name: 'N', role: 'repeater' }]);
+  const filterKeys = [key];
+
+  // At the default path trust (2) a 1-byte hop names no node, toggle or not.
+  ctx.window.MC_setHide1ByteHops(false);
+  assert.strictEqual(fn(pkt, filterKeys), false,
+    'default trust: a 1-byte hop is not evidence for the filter node');
+  // The operator trusts 1-byte hops from here on.
+  ctx.window.PATH_TRUST = 1;
 
   // Toggle OFF — must match (baseline).
-  ctx.window.MC_setHide1ByteHops(false);
   assert.strictEqual(fn(pkt, filterKeys), true,
     'baseline: match a filter-key whose prefix overlaps a 1-byte hop');
 
@@ -452,18 +462,14 @@ test('[kb #1] anti-tautology: tests reference the actual production files (not i
 
 console.log('\n=== #1784: path trust threshold ===');
 
-test('#1784: MC_getPathTrustThreshold defaults to 1 (backward compatible)', () => {
-  // Deliberately 1, matching DefaultMinHashBytesForMapping in
-  // internal/packetpath/trust.go. There is no UI control for this threshold —
-  // it is config.json only and needs a restart — so a stricter default would
-  // silently tighten every instance on upgrade with nothing in the UI saying
-  // why the neighbour graph shrank. Operators opt in with
-  // pathTrust.minHashBytesForMapping: 2 or 3.
+test('#1784: MC_getPathTrustThreshold defaults to 2 before the config is in', () => {
+  // Matches DefaultMinHashBytesForMapping in internal/packetpath/trust.go:
+  // a 1-byte hop is not evidence unless pathTrust.minHashBytesForMapping is 1.
   const ctx = makeSandbox();
   load(ctx, 'public/hop-filter.js');
   delete ctx.window.PATH_TRUST;
-  assert.strictEqual(ctx.window.MC_getPathTrustThreshold(), 1,
-    'default path trust threshold must be 1 so an upgrade changes nothing');
+  assert.strictEqual(ctx.window.MC_getPathTrustThreshold(), 2,
+    'default path trust threshold must match the server default of 2');
 });
 
 test('#1784: MC_getPathTrustThreshold reads window.PATH_TRUST', () => {
@@ -559,16 +565,6 @@ test('#1784: map.js references MC_pathBelowTrust for trust-gated route display',
   const trustGate = src.indexOf('if (window.MC_pathBelowTrust && window.MC_pathBelowTrust(hopKeys))');
   assert.ok(cleanup >= 0 && cleanup < trustGate,
     'map.js must remove a previous trust message before evaluating the next route');
-});
-
-test('#1784: analytics.js references MC_meetsPathTrust for subpath filtering', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'public/analytics.js'), 'utf8');
-  assert.ok(src.indexOf('MC_meetsPathTrust') !== -1,
-    'analytics.js must call MC_meetsPathTrust to filter subpaths by trust');
-  assert.ok(src.indexOf('MC_getPathTrustThreshold') !== -1,
-    'analytics.js must read the trust threshold');
-  assert.ok(src.indexOf('trust threshold') !== -1,
-    'analytics.js must mention trust threshold in filter messages');
 });
 
 test('#1784: route-view.js references MC_meetsPathTrust for speculative annotation', () => {

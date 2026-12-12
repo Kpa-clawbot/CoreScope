@@ -1860,6 +1860,89 @@
   };
 
 
+  /**
+   * The credit of the layers on a map (#2441). A map made with
+   * attributionControl:false calls this right after L.map(), before its
+   * tiles, so the control sees every layer: Leaflet then shows each layer's
+   * own `attribution` and follows picks, pins and theme flips by itself.
+   * The strings come from provider config and operator custom entries,
+   * which are HTML-escaped once on the way in (S1); the control renders them
+   * as the main map's does.
+   *
+   * opts.compact: for small maps. A collapsed "i" button that opens the
+   * credit line over the map (button, aria-expanded, Esc closes) instead of
+   * a strip across it. Without it, Leaflet's own control, as on the main map.
+   * opts.position: control corner (default 'bottomright').
+   * @returns {L.Control.Attribution|null} the control, null without Leaflet
+   */
+  window.MC_addAttribution = function (map, opts) {
+    if (!map || typeof L === 'undefined' || !L.Control || !L.Control.Attribution) return null;
+    if (map.attributionControl) return map.attributionControl;
+    opts = opts || {};
+    var position = opts.position || 'bottomright';
+    var ctl = opts.compact ? new (_compactAttributionClass())({ position: position, prefix: false })
+      : new L.Control.Attribution({ position: position });
+    ctl.addTo(map);
+    return ctl;
+  };
+
+  var _compactSeq = 0;
+  var _CompactAttribution = null;
+  // Leaflet's control rewrites its container's innerHTML on every change, so
+  // the button and the text span are kept apart and only the span is rewritten.
+  function _compactAttributionClass() {
+    if (_CompactAttribution) return _CompactAttribution;
+    var base = L.Control.Attribution;
+    _CompactAttribution = base.extend({
+      onAdd: function (map) {
+        var c = base.prototype.onAdd.call(this, map);
+        c.classList.add('mc-attr-compact');
+        c.textContent = '';
+        var id = 'mc-attr-text-' + (++_compactSeq);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mc-attr-toggle';
+        btn.setAttribute('aria-label', 'Map credits');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-controls', id);
+        btn.textContent = '\u24D8';
+        var text = document.createElement('span');
+        text.className = 'mc-attr-text';
+        text.id = id;
+        text.hidden = true;
+        c.appendChild(btn);
+        c.appendChild(text);
+        this._text = text;
+        function set(open) {
+          text.hidden = !open;
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          c.classList.toggle('mc-attr-open', open);
+        }
+        this._set = set;
+        btn.addEventListener('click', function () { set(text.hidden); });
+        c.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !text.hidden) {
+            // Closes the credit only: a page's own Escape (the nodes panel) stays put.
+            e.stopPropagation();
+            set(false);
+            btn.focus();
+          }
+        });
+        this._update();
+        return c;
+      },
+      _update: function () {
+        if (!this._map || !this._text) return;
+        var attribs = [];
+        for (var k in this._attributions) { if (this._attributions[k]) attribs.push(k); }
+        this._text.innerHTML = attribs.join(', ');
+        this._container.style.display = attribs.length ? '' : 'none';
+        if (!attribs.length) this._set(false);
+      }
+    });
+    return _CompactAttribution;
+  }
+
   // ── Cross-tab sync ──────────────────────────────────────────────────────
   // If another tab in the same browser changes the provider, mirror the
   // dispatch + filter-apply here so live map.js / live.js swap tiles too.

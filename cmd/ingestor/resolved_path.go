@@ -14,8 +14,9 @@ import (
 // removed the server-side writer without porting it — this restores it.
 //
 // Approach:
-//   - `resolvePath` is a pure function: hop prefixes → full pubkeys
-//     using the in-memory prefix index built from `nodes.public_key`.
+//   - `resolveCertainPath` (path_resolver.go) is a pure function: hop
+//     prefixes → full pubkeys using the in-memory prefix index built from
+//     `nodes.public_key`. `resolvePath` below serves the last_seen touch.
 //   - Unique-prefix hops resolve to the full pubkey; ambiguous or
 //     unknown hops resolve to `nil`. The output shape is `[]*string`
 //     (with nulls for unresolved positions) — the JSON serialization

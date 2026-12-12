@@ -173,6 +173,39 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.evaluate(() => localStorage.removeItem('corescope_saved_filters_v1'));
   });
 
+  await step('#2549: the saved menu releases its document listener when leaving Packets', async () => {
+    const menu = page.locator('#filterSavedMenu');
+    const custom = { name: 'Weak signals on longer paths', expr: 'snr < -7 && hops >= 2' };
+    await page.evaluate(({ name, expr }) => window.FilterUX.SavedFilters.save(name, expr), custom);
+    const staleClicks = [];
+    for (let visit = 0; visit < 3; visit++) {
+      const departed = await menu.elementHandle();
+      if (visit === 0) await page.evaluate(() => { location.hash = '#/nodes'; });
+      else await page.goForward();
+      await page.locator('.nodes-page').waitFor();
+      // Make a leaked listener observable without counting unrelated page handlers.
+      staleClicks.push(await departed.evaluate(oldMenu => {
+        if (oldMenu.isConnected) throw new Error('Packets menu is still mounted');
+        oldMenu.classList.remove('hidden');
+        document.body.click();
+        return oldMenu.classList.contains('hidden');
+      }));
+      await departed.dispose();
+      await page.goBack();
+      await menu.waitFor({ state: 'attached' });
+    }
+    await page.click('#filterSavedTrigger');
+    await menu.waitFor();
+    await page.click('#packetFilterInput');
+    await menu.waitFor({ state: 'hidden' });
+    await page.click('#filterSavedTrigger');
+    const saved = menu.getByText(custom.name, { exact: true });
+    assert(await saved.count() === 1, 'custom filter name missing after returning');
+    await saved.click();
+    assert(await page.inputValue('#packetFilterInput') === custom.expr, 'custom filter expression changed after returning');
+    assert(!staleClicks.includes(true), 'a document click changed detached menus: ' + staleClicks);
+  });
+
   // Reuse the real three-observation transmission seeded by deploy.yml for
   // #1486. Missing fixture data must fail, never silently skip this regression.
   for (const routeKind of ['hash', 'id']) {

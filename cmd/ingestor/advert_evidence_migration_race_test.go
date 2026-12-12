@@ -75,7 +75,7 @@ func TestAdvertRouteEvidenceLegacyCoalescedPathAndIndex(t *testing.T) {
 	if mask != 3 {
 		t.Fatalf("coalesced path lookup lost old evidence: mask=%d", mask)
 	}
-	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+legacyAdvertObservationSQL, 1, 1, "")
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+legacyAdvertObservationSQL, 1, 1, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func BenchmarkAdvertEvidenceLegacyPreservation(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if err := s.preserveLegacyAdvertObservation(1, observerIdx, "[]"); err != nil {
+				if err := s.preserveLegacyAdvertObservation(1, observerIdx, "[]", nil); err != nil {
 					b.Fatal(err)
 				}
 			}

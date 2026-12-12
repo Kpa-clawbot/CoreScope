@@ -20,7 +20,6 @@ type fakeNotifySource struct {
 	low            int
 	nodeMap        map[string]notifyNode
 	heard          map[string]time.Time
-	shared         map[string]time.Time
 	acts           map[string]certainActivity
 	actsAsked      [][]string
 	obs            []notifyObserver
@@ -59,7 +58,6 @@ func (f *fakeNotifySource) nodes(pubkeys []string, withForeign bool) (map[string
 	}
 	return out, nil
 }
-func (f *fakeNotifySource) sharedPrefixSeen([]string) map[string]time.Time { return f.shared }
 func (f *fakeNotifySource) certainActivity(pks []string, _ time.Time) map[string]certainActivity {
 	f.actsAsked = append(f.actsAsked, append([]string(nil), pks...))
 	return f.acts

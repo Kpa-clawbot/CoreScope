@@ -222,6 +222,7 @@ func TestHandleNodePaths_FallbackUniquePrefix_1352(t *testing.T) {
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
 	store := NewPacketStore(db, nil)
+	trustOneByteHops(store) // 1-byte hop; the default (2) would not name it
 	if err := store.Load(); err != nil {
 		t.Fatalf("store.Load: %v", err)
 	}

@@ -258,6 +258,48 @@ func TestNodeReach_AttributionAndCacheHit(t *testing.T) {
 	}
 }
 
+func TestNodeReach_OnlyListsVisibleLinksAndObservers(t *testing.T) {
+	db, target := newReachIntegrationDB(t, `["AABB","01FA"]`)
+	defer db.conn.Close()
+	a, b := pk64("aabb"), pk64("ccdd")
+	// Each neighbour sends to the target and hears its final hop.
+	mustExecDB(t, db, `ALTER TABLE observers ADD COLUMN name TEXT;
+		UPDATE observers SET id = '`+a+`', name = 'A' WHERE idx = 1;
+		INSERT INTO observers(id, name) VALUES ('`+b+`', 'B');
+		INSERT INTO observations(transmission_id, observer_idx, direction, path_json, timestamp)
+			VALUES(1, 2, 'rx', '["CCDD","01FA"]', unixepoch())`)
+	for _, tc := range []struct {
+		name string
+		cfg  *Config
+		want int
+	}{
+		{"visible", &Config{}, 2},
+		{"node blacklist", &Config{NodeBlacklist: []string{a}}, 1},
+		{"hidden name", &Config{HiddenNamePrefixes: []string{"A"}}, 1},
+		{"observer blacklist", &Config{ObserverBlacklist: []string{a}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &Server{store: newTestStoreWithDB(t, db, tc.cfg), db: db, cfg: tc.cfg, perfStats: NewPerfStats()}
+			rr := serveReach(srv, "/api/nodes/"+target+"/reach?days=1")
+			var resp NodeReachResponse
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &resp) != nil {
+				t.Fatalf("unexpected response %d: %s", rr.Code, rr.Body)
+			}
+			if len(resp.Links) != tc.want || resp.Importance.BidirectionalLinks != tc.want ||
+				len(resp.DirectObservers) != tc.want || resp.Importance.DirectObservers != tc.want {
+				t.Fatalf("links=%d, two-way=%d, observers=%d, direct count=%d; want %d each",
+					len(resp.Links), resp.Importance.BidirectionalLinks, len(resp.DirectObservers), resp.Importance.DirectObservers, tc.want)
+			}
+			if resp.Importance.RelayObservations != 2 {
+				t.Errorf("relay observations=%d; want both valid receptions", resp.Importance.RelayObservations)
+			}
+			if tc.want == 1 && (resp.Links[0].Pubkey != b || resp.DirectObservers[0].Pubkey != b) {
+				t.Error("expected the visible neighbour in both lists")
+			}
+		})
+	}
+}
+
 // Zero-reach happy path: a node that IS identifiable (has reliable tokens) but
 // whose observations contain none of its tokens must return 200 with empty
 // arrays — NOT 404. A wrong implementation that 404s here passes every other

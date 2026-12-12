@@ -81,30 +81,32 @@ func (s *PacketStore) RegionNodePubkeys(region string) (keys []string, ok bool) 
 	seen := make(map[string]bool, 256)
 	keys = make([]string, 0, 256)
 
-	s.mu.RLock()
-	for _, tx := range s.byPayloadType[PayloadADVERT] {
-		heard := false
-		for _, obs := range tx.Observations {
-			if inRegion[obs.ObserverID] && obs.receivedForRegion() {
-				heard = true
-				break
+	func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		for _, tx := range s.byPayloadType[PayloadADVERT] {
+			heard := false
+			for _, obs := range tx.Observations {
+				if inRegion[obs.ObserverID] && obs.receivedForRegion() {
+					heard = true
+					break
+				}
 			}
+			if !heard {
+				continue
+			}
+			// Parsed only for adverts heard in the region, and cached on the tx.
+			pk := advertPubkey(tx)
+			if pk == "" || seen[pk] {
+				continue
+			}
+			if _, placed := placements[pk]; placed {
+				continue
+			}
+			seen[pk] = true
+			keys = append(keys, pk)
 		}
-		if !heard {
-			continue
-		}
-		// Parsed only for adverts heard in the region, and cached on the tx.
-		pk := advertPubkey(tx)
-		if pk == "" || seen[pk] {
-			continue
-		}
-		if _, placed := placements[pk]; placed {
-			continue
-		}
-		seen[pk] = true
-		keys = append(keys, pk)
-	}
-	s.mu.RUnlock()
+	}()
 
 	wanted := make(map[string]bool, len(codes))
 	for _, c := range codes {

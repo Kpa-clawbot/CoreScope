@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 func numGoroutinesForTest() int { return runtime.NumGoroutine() }
@@ -34,23 +36,15 @@ func TestAnalyticsRecomputerSteadyStateLatency(t *testing.T) {
 	defer db.Close()
 	store := NewPacketStore(db, nil)
 
-	// Populate with enough records to make on-request compute non-trivial.
-	const N = 20000
-	hops := make([]distHopRecord, N)
-	for i := 0; i < N; i++ {
-		hops[i] = distHopRecord{
-			FromName: "A", FromPk: "aa",
-			ToName: "B", ToPk: "bb",
-			Dist:       float64(i%500) + 0.5,
-			Type:       []string{"R↔R", "C↔R", "C↔C"}[i%3],
-			Hash:       "h",
-			Timestamp:  "2024-01-01T00:00:00Z",
-			HourBucket: "2024-01-01-00",
-		}
+	// Enough paths to make an on-request compute non-trivial.
+	db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon) VALUES
+		('aaaa000000000000', 'A', 'repeater', 51.0, 4.0), ('bbbb000000000000', 'B', 'repeater', 51.1, 4.1)`)
+	flood, txtMsg := packetpath.RouteFlood, 2
+	for i := 0; i < 20000; i++ {
+		tx := &StoreTx{ID: i + 1, RouteType: &flood, PayloadType: &txtMsg, FirstSeen: "2024-01-01T00:00:00Z"}
+		setTxPath(tx, `["aaaa","bbbb"]`)
+		store.packets = append(store.packets, tx)
 	}
-	store.mu.Lock()
-	store.distHops = hops
-	store.mu.Unlock()
 
 	// Start the recomputer infrastructure. On master this method
 	// doesn't exist, so this test won't compile until the GREEN commit
@@ -76,11 +70,6 @@ func TestAnalyticsRecomputerSteadyStateLatency(t *testing.T) {
 			defer writerWg.Done()
 			for !stopWriters.Load() {
 				store.mu.Lock()
-				// Trivial mutation: extend distHops by one and shrink back.
-				store.distHops = append(store.distHops, distHopRecord{
-					Dist: 1, Hash: "x", Timestamp: "2024-01-01T00:00:00Z",
-				})
-				store.distHops = store.distHops[:len(store.distHops)-1]
 				store.mu.Unlock()
 				// Brief pause to keep the lock-cycle rate realistic.
 				time.Sleep(100 * time.Microsecond)
@@ -100,8 +89,8 @@ func TestAnalyticsRecomputerSteadyStateLatency(t *testing.T) {
 			t0 := time.Now()
 			r := store.GetAnalyticsDistance("", "")
 			latencies[i] = time.Since(t0)
-			if r == nil {
-				t.Errorf("reader %d got nil result", i)
+			if r == nil || r.Summary.TotalHops != 20000 {
+				t.Errorf("reader %d got %+v, want 20000 hops", i, r)
 			}
 		}()
 	}

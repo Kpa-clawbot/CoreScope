@@ -66,6 +66,26 @@ async function test(name, run) {
       return { ctx, page, host, current };
     }
 
+    for (const [surface, reading, expected] of [
+      [surfaces[0], 0, '0 °C'],
+      [surfaces[1], -12.5, '-12.5 °C'],
+      [surfaces[2], 21.75, '21.75 °C'],
+      [surfaces[3], 0, '0 °C'],
+      [surfaces[0], null, null],
+      [surfaces[1], 'invalid', null],
+    ]) {
+      await test('#2553 ' + surface.name + ' last reported temperature ' + reading, async () => {
+        const { ctx, host } = await open(surface, { temperature_c: reading });
+        try {
+          const label = host.getByText('Last reported temperature', { exact: true });
+          assert.equal(await label.count(), expected === null ? 0 : 1);
+          if (expected !== null) {
+            assert.equal(await label.evaluate(el => el.nextElementSibling.textContent.trim()), expected);
+          }
+        } finally { await ctx.close(); }
+      });
+    }
+
     for (const surface of surfaces) {
       for (const destination of ['map', 'packets']) {
         await test(surface.name + ' opens ' + destination, async () => {

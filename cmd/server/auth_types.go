@@ -190,8 +190,11 @@ type adminUserDetailJSON struct {
 	Companions []companionJSON `json:"companions"`
 	// RepeaterClaims lists every claim of the user, whatever the user's status.
 	RepeaterClaims []repeaterClaimRefJSON `json:"repeaterClaims"`
-	Mail           []mailJSON             `json:"mail"`
-	Audit          []auditJSON            `json:"audit"`
+	// RepeaterClaimRequests lists every request of the user to join a
+	// repeater's claimers, pending and declined.
+	RepeaterClaimRequests []claimRequestRefJSON `json:"repeaterClaimRequests"`
+	Mail                  []mailJSON            `json:"mail"`
+	Audit                 []auditJSON           `json:"audit"`
 	// MailDeliveryStatus is false when the provider cannot report delivery
 	// events (smtp): mail shows as sent and there is nothing to refresh.
 	MailDeliveryStatus bool `json:"mailDeliveryStatus"`

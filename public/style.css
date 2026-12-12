@@ -2804,6 +2804,42 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   z-index: 1001;
 }
 
+/* Compact tile credit for small maps (MC_addAttribution, #2441): a collapsed
+ * info button that opens the credit line. */
+.leaflet-container .leaflet-control-attribution.mc-attr-compact {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 0;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.mc-attr-compact .mc-attr-toggle {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mc-attr-compact .mc-attr-toggle:hover { background: var(--surface-2); }
+.mc-attr-compact .mc-attr-text { padding: 4px 8px 4px 0; overflow-wrap: anywhere; }
+.mc-attr-compact .mc-attr-text[hidden] { display: none; }
+.mc-attr-compact a { color: var(--accent-strong); }
+@media (pointer: coarse) {
+  .mc-attr-compact .mc-attr-toggle { width: 32px; height: 32px; }
+}
+
 /* For Leaflet layer control */
 .leaflet-control-layers,
 .leaflet-control-layers-expanded {
@@ -2842,6 +2878,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   height: 44px !important;
   line-height: 44px !important;
   font-size: 20px !important;
+}
+/* No blur without a GPU (see html.cs-software-render in live.css). Matrix
+   mode keeps its own opaque button colours. */
+html.cs-software-render .leaflet-control-zoom a { backdrop-filter: none; }
+html.cs-software-render .leaflet-container:not(.matrix-theme) .leaflet-control-zoom a:not(:hover) {
+  background: var(--surface-1) !important;
 }
 .leaflet-control-zoom a:hover {
   background: rgba(59, 130, 246, 0.2) !important;
@@ -3241,9 +3283,8 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 
 /* Ambiguous hop indicator */
 .hop-ambiguous { border-bottom: 1px dashed var(--status-yellow, #f59e0b); }
-/* Unlisted hop: no known node with its prefix fits that point in the path */
+/* A hop without a certain node shows its prefix */
 .hop-unlisted { font-family: var(--mono); color: var(--text-muted); }
-.hop-nogps { font-size: 0.85em; color: var(--text-muted); }
 .hop-warn { font-size: 0.7em; margin-left: 2px; vertical-align: super; color: var(--status-yellow, #f59e0b); }
 .hop-conflict-btn { background: var(--status-yellow, #f59e0b); color: #000; border: none; border-radius: 4px; font-size: 11px;
   font-weight: 700; padding: 1px 5px; cursor: pointer; vertical-align: middle; margin-left: 3px; line-height: 1.2; }
@@ -3256,12 +3297,6 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .hop-group .hop-conflict-btn,
 .hop-group .hop-unreliable-btn { margin-left: 2px; }
 
-/* One indicator for a whole path, used by the packets list. The detail pane
-   keeps a badge per hop, because that is where the candidates get read. */
-.hop-path-warn { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; flex: 0 0 auto;
-  background: var(--status-yellow, #f59e0b); color: #000; border-radius: 4px;
-  font-size: 11px; font-weight: 700; padding: 1px 5px; line-height: 1.2;
-  vertical-align: middle; white-space: nowrap; }
 .hop-conflict-popover { position: absolute; z-index: var(--z-popover); background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); width: 260px; max-height: 300px; overflow-y: auto; }
 .hop-conflict-header { padding: 10px 12px; font-size: 12px; font-weight: 700; border-bottom: 1px solid var(--border);
@@ -3282,20 +3317,14 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .hop-unreliable { font-style: italic; }
 .hop-unreliable-btn { background: none; border: none; color: var(--status-yellow, #f59e0b); font-size: 13px;
   cursor: help; vertical-align: middle; margin-left: 2px; padding: 0 2px; line-height: 1; }
-.hop-global-fallback { border-bottom: 1px dashed var(--status-red); }
 .hop-current {
   display: inline-block;
   padding: 0 4px;
-  /* Outline preserves the shared renderer's dashed ambiguity border. */
   outline: 1px solid var(--link-color);
   border-radius: 4px;
   font-weight: 700 !important;
   color: var(--link-color) !important;
 }
-
-/* Self-loop subpath rows */
-.subpath-selfloop { opacity: 0.6; }
-.subpath-selfloop td:first-child::after { content: ''; }
 
 /* Hop prefix in subpath routes */
 .hop-prefix { color: var(--text-muted); font-size: 0.8em; }
@@ -6342,6 +6371,12 @@ body.embed #app.app-fixed {
 .repeater-info-theirs p { margin: 0 0 4px; color: var(--text-muted); }
 .repeater-info-notice, .repeater-info-msg { color: var(--text-muted); font-size: 12px; }
 .repeater-info-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.repeater-info-pending { margin: 0 0 4px; color: var(--text-muted); }
+.repeater-info-requests { border-left: 3px solid var(--border); padding: 2px 0 2px 8px; margin: 8px 0; }
+.repeater-info-requests p { margin: 0 0 4px; color: var(--text-muted); }
+.repeater-info-requests ul { list-style: none; margin: 0; padding: 0; }
+.repeater-info-requests li { padding: 2px 0; }
+.repeater-info-requests .btn-primary { padding: 2px 8px; font-size: 12px; }
 /* Global .btn-primary is white on --accent (2.75:1); same fix as .account-btn-primary. */
 .repeater-info-actions .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
 .repeater-info-actions .btn-primary:hover { background: var(--palette-blue-700); }

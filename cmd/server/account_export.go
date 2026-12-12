@@ -26,11 +26,14 @@ type accountExport struct {
 	ObserverLogin    *exportObserverLogin    `json:"observerLogin"`
 	ObserverBindings []exportObserverBinding `json:"observerBindings"`
 	RepeaterClaims   []repeaterClaimRefJSON  `json:"repeaterClaims"`
-	Settings         *exportSettings         `json:"settings"`
-	Proposals        []exportProposal        `json:"proposals"`
-	Notifications    exportNotifications     `json:"notifications"`
-	Audit            []exportAuditEntry      `json:"audit"`
-	Mail             []exportMail            `json:"mail"`
+	// RepeaterClaimRequests are the user's requests to join a repeater's
+	// claimers, pending and declined.
+	RepeaterClaimRequests []claimRequestRefJSON `json:"repeaterClaimRequests"`
+	Settings              *exportSettings       `json:"settings"`
+	Proposals             []exportProposal      `json:"proposals"`
+	Notifications         exportNotifications   `json:"notifications"`
+	Audit                 []exportAuditEntry    `json:"audit"`
+	Mail                  []exportMail          `json:"mail"`
 }
 
 type exportProfile struct {
@@ -199,6 +202,11 @@ func (a *authService) buildAccountExport(u *users.User, now time.Time) (*account
 		return nil, fmt.Errorf("repeater claims: %w", err)
 	}
 	x.RepeaterClaims = claimRefsJSON(claims)
+	reqs, err := a.st.ClaimRequestsByUser(u.ID)
+	if err != nil {
+		return nil, fmt.Errorf("repeater claim requests: %w", err)
+	}
+	x.RepeaterClaimRequests = claimRequestRefsJSON(reqs)
 	rec, err := a.st.SettingsRecordFor(u.ID)
 	if err != nil {
 		return nil, fmt.Errorf("settings: %w", err)

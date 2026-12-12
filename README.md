@@ -24,6 +24,7 @@ The Go backend serves its packet and analytics API from an in-memory packet stor
 | GOMEMLIMIT (memory-constrained hosts) | **set to ≥1.5× working set** (e.g. 1536 MiB on a 2 GB Pi for a ~1 GB store). Lower values trigger a GC death-spiral. Configure via the `GOMEMLIMIT` env var or `runtime.maxMemoryMB` in `config.json`; env wins. Applies to both server and ingestor. See [#1010](https://github.com/Kpa-clawbot/CoreScope/issues/1010). |
 
 See [PERFORMANCE.md](PERFORMANCE.md) for full benchmarks.
+For peak server memory during startup on databases with 150,000 to 7.3 million observations, see [Cold-start memory](docs/deployment.md#cold-start-memory).
 
 ## ✨ Features
 

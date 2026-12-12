@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/meshcore-analyzer/users"
@@ -34,6 +35,10 @@ type PushoverConfig struct {
 	// instead of pasting their user key. From the application's
 	// subscription settings on pushover.net.
 	SubscriptionCode string `json:"subscriptionCode,omitempty"`
+	// Title is the title of every message. Left out, messages carry the
+	// instance's host name; "" sends no title, so Pushover shows the
+	// application's name from pushover.net.
+	Title *string `json:"title,omitempty"`
 }
 
 const (
@@ -58,8 +63,15 @@ var pushoverSubscriptionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 type pushoverSettings struct {
 	client           *pushoverClient
 	maxPerMonth      int
-	subscriptionCode string // "" when only pasted keys are offered
-	subscribeBase    string // pushover.net, overridden in tests
+	subscriptionCode string  // "" when only pasted keys are offered
+	subscribeBase    string  // pushover.net, overridden in tests
+	title            *string // nil: the instance's host name
+}
+
+// titleLineBreak reports characters that would split a title over lines:
+// control characters and the Unicode line and paragraph separators.
+func titleLineBreak(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
 }
 
 func resolvePushover(c *PushoverConfig, getenv func(string) string) (*pushoverSettings, error) {
@@ -77,11 +89,20 @@ func resolvePushover(c *PushoverConfig, getenv func(string) string) (*pushoverSe
 	if code != "" && !pushoverSubscriptionPattern.MatchString(code) {
 		return nil, errors.New("userManagement.notifications.pushover.subscriptionCode must be the code from the application's subscription settings")
 	}
+	var title *string
+	if c.Title != nil {
+		t := strings.TrimSpace(*c.Title)
+		if utf8.RuneCountInString(t) > pushoverMaxTitle || strings.ContainsFunc(t, titleLineBreak) {
+			return nil, fmt.Errorf("userManagement.notifications.pushover.title must be one line of at most %d characters", pushoverMaxTitle)
+		}
+		title = &t
+	}
 	return &pushoverSettings{
 		client:           newPushoverClient(pushoverAPI, token, nil),
 		maxPerMonth:      positiveOr(c.MaxPerMonth, defaultPushoverMaxMonthly),
 		subscriptionCode: code,
 		subscribeBase:    "https://pushover.net/subscribe/",
+		title:            title,
 	}, nil
 }
 
@@ -167,8 +188,11 @@ func (c *pushoverClient) Validate(ctx context.Context, userKey string) error {
 func (c *pushoverClient) Send(ctx context.Context, userKey string, m pushoverMessage) error {
 	form := url.Values{
 		"user":    {userKey},
-		"title":   {truncateRunes(m.Title, pushoverMaxTitle)},
 		"message": {truncateRunes(m.Message, pushoverMaxMessage)},
+	}
+	// Without a title Pushover shows the application's name.
+	if m.Title != "" {
+		form.Set("title", truncateRunes(m.Title, pushoverMaxTitle))
 	}
 	if m.URL != "" && len(m.URL) <= pushoverMaxURL {
 		form.Set("url", m.URL)
@@ -185,6 +209,15 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n-1]) + "…"
 }
 
+// pushoverTitle is the configured message title, or the instance's host
+// name when none is configured.
+func (a *authService) pushoverTitle() string {
+	if ps := a.set.notify.pushover; ps != nil && ps.title != nil {
+		return *ps.title
+	}
+	return a.set.baseURL.Host
+}
+
 // pushoverMessage renders one user's changes from one evaluation as a
 // single message, like the alert mail: a line per change, the newest
 // state, and a link to the node or to the account's notifications.
@@ -195,7 +228,7 @@ func (a *authService) pushoverMessage(uid int64, changes []notifyChange, now tim
 		lines = append(lines, mailSafeText(notifyChangeText(c, a.set.notify.external.label)))
 	}
 	msg := users.PushoverMessage{
-		UserID: uid, Title: a.set.baseURL.Host, Message: fitPushoverLines(lines),
+		UserID: uid, Title: a.pushoverTitle(), Message: fitPushoverLines(lines),
 		URL: base + "/#/account?section=notifications", URLTitle: "Open notifications",
 		ExpiresAt: now.Add(pushoverMessageLifetime),
 	}

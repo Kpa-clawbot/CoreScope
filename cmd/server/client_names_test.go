@@ -60,7 +60,7 @@ func seedClientNames(t *testing.T) *Server {
 	for _, pk := range []string{cnnOnlyPK, cnnNoNamePK, cnnAdvertPK, cnnClashCli, cnnHiddenPK, cnnBlackPK} {
 		heardDirect(t, db, pk)
 	}
-	return &Server{db: db, cfg: &Config{
+	return &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{
 		NodeBlacklist:      []string{cnnBlackPK},
 		HiddenNamePrefixes: []string{"🚫"},
 	}}
@@ -120,7 +120,7 @@ func TestResolvePrefixClientNames(t *testing.T) {
 func TestClientNodeNamesTableAbsentThenCreated(t *testing.T) {
 	db := seedCoverageDB(t)
 	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, role) VALUES ('`+cnnAdvertPK+`','FromAdvert','repeater')`)
-	srv := &Server{db: db, cfg: &Config{}}
+	srv := &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{}}
 
 	got := srv.batchResolveHeardKeys([]string{"c2c2", "c0cd"})
 	if got["c2c2"] != [2]string{cnnAdvertPK, "FromAdvert"} || got["c0cd"] != [2]string{"c0cd", ""} {
@@ -144,7 +144,7 @@ func TestLookupPrefixesManyKeys(t *testing.T) {
 		keys = append(keys, "ffff"+string("0123456789abcdef"[i%16])+string("0123456789abcdef"[(i/16)%16]))
 	}
 	keys = append(keys, "c0cd")
-	hits := srv.lookupPrefixes(keys)
+	hits := srv.lookupPrefixes(keys, true)
 	if len(hits) != len(keys) {
 		t.Fatalf("hits = %d, want %d (a chunk failed)", len(hits), len(keys))
 	}

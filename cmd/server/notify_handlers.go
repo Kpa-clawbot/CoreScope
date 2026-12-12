@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -81,14 +82,18 @@ func notifyPubkey(raw string) (string, bool) {
 
 // availableNotifyEvents lists what u may choose; node.external only when
 // the instance configures externalAlerts, observer.offline.own only when
-// observer logins are enabled.
-func availableNotifyEvents(u *users.User, external, observerLogins bool) []string {
+// observer logins are enabled, repeater.claim_request only while claims
+// need approval.
+func availableNotifyEvents(u *users.User, external, observerLogins, claimRequests bool) []string {
 	out := append([]string{}, users.NodeNotifyEvents...)
 	if external {
 		out = append(out, users.OptionalNodeNotifyEvents...)
 	}
 	if observerLogins {
 		out = append(out, users.OwnerNotifyEvents...)
+	}
+	if claimRequests {
+		out = append(out, users.ClaimNotifyEvents...)
 	}
 	if u.Role == users.RoleAdmin {
 		out = append(out, users.AdminNotifyEvents...)
@@ -127,7 +132,7 @@ func (s *Server) notifyAccount(u *users.User) (notifyAccountJSON, error) {
 		return notifyAccountJSON{}, err
 	}
 	ext := ns.external.url != ""
-	out := notifyAccountJSON{Enabled: p.Enabled, Events: []string{}, AvailableEvents: availableNotifyEvents(u, ext, s.auth.set.observerLogins.enabled),
+	out := notifyAccountJSON{Enabled: p.Enabled, Events: []string{}, AvailableEvents: availableNotifyEvents(u, ext, s.auth.set.observerLogins.enabled, s.auth.claimApprovalOn()),
 		Watches: make([]notifyWatchJSON, 0, len(ws)),
 		Limits:  notifyLimitsJSON{MaxWatches: ns.maxWatchesPerUser, PerUserPerDay: ns.perUserPerDay, MailsLast24h: perUser[u.ID]}}
 	if ext {
@@ -145,7 +150,8 @@ func (s *Server) notifyAccount(u *users.User) (notifyAccountJSON, error) {
 		return notifyAccountJSON{}, err
 	}
 	for _, e := range p.Events {
-		if (u.Role == users.RoleAdmin || !users.IsAdminNotifyEvent(e)) && (ext || e != users.NotifyNodeExternal) {
+		if (u.Role == users.RoleAdmin || !users.IsAdminNotifyEvent(e)) && (ext || e != users.NotifyNodeExternal) &&
+			(s.auth.claimApprovalOn() || e != users.NotifyRepeaterClaimRequest) {
 			out.Events = append(out.Events, e)
 		}
 	}
@@ -188,7 +194,21 @@ func (s *Server) handleNotifyPut(w http.ResponseWriter, r *http.Request, u *user
 			return
 		}
 	}
-	p, err := s.auth.st.SetNotifyPrefs(u.ID, req.Enabled, req.Events)
+	events := req.Events
+	if !s.auth.claimApprovalOn() {
+		// The choice is not offered while claims need no approval; keep the
+		// stored one, so switching the policy back on restores it.
+		events = slices.DeleteFunc(slices.Clone(events), func(e string) bool { return e == users.NotifyRepeaterClaimRequest })
+		stored, err := s.auth.st.NotifyPrefsFor(u.ID)
+		if err != nil {
+			notifyInternal(w, "read preferences", u.ID, err)
+			return
+		}
+		if stored.Has(users.NotifyRepeaterClaimRequest) {
+			events = append(events, users.NotifyRepeaterClaimRequest)
+		}
+	}
+	p, err := s.auth.st.SetNotifyPrefs(u.ID, req.Enabled, events)
 	if err != nil {
 		notifyInternal(w, "save preferences", u.ID, err)
 		return

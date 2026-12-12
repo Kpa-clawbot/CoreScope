@@ -151,9 +151,10 @@
       var rel = node.last_seen ? relativeTime(node.last_seen) : '–';
       var snr = buildSnrSparkline(ana.snrTrend || []);
       var rx = node.relay_count_24h, total_tx = paths.totalTransmissions;
-      var ratioHtml = (rx != null && total_tx != null && total_tx > 0)
-        ? '<b>' + rx + '</b> relays / <b>' + total_tx + '</b> tx (24h)'
-        : (rx != null ? '<b>' + rx + '</b> relays (24h)' : '<span class="mc-rt-detail-na">no relay data</span>');
+      // Two windows: the relay count is of the last 24 hours, the paths are all
+      // the server has loaded.
+      var ratioHtml = (rx != null ? '<b>' + rx + '</b> relays (24h)' : '<span class="mc-rt-detail-na">no relay data</span>') +
+        (total_tx > 0 ? ' · <b>' + total_tx + '</b> packets through this node (all loaded)' : '');
       var routeCount = paths.totalPaths || (paths.paths ? paths.paths.length : 0);
       // Link to the node's detail page — that page shows all paths through
       // this node in its "Paths Through This Node" section. Earlier label
@@ -308,12 +309,12 @@
         if (p.gpsless) {
           statusBadge = ' <span class="mc-rt-status-chip mc-rt-status-nogps" title="Node identified but has no GPS coordinates"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-pin"/></svg> no GPS</span>';
         } else {
-          // An unlisted hop was inferred as a node missing from the list (or
-          // without GPS): known nodes share its prefix, but none fits here.
-          var unknownTitle = p.unlisted
-            ? 'No listed node with this prefix fits this point in the path'
-            : 'Could not resolve this hop prefix to a known node';
-          statusBadge = ' <span class="mc-rt-status-chip mc-rt-status-unknown" title="' + unknownTitle + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> ' + (p.unlisted ? 'unlisted' : 'unknown') + '</span>';
+          var unknownTitle = p.unreliable
+            ? 'The one known node with this prefix is too far from the hops around it'
+            : p.candidateCount > 1 ? p.candidateCount + ' known nodes share this prefix'
+            : p.candidateCount === 1 ? 'One known node has this prefix, but the hop may be another one'
+            : 'No known node has this prefix';
+          statusBadge = ' <span class="mc-rt-status-chip mc-rt-status-unknown" title="' + unknownTitle + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> ' + (p.unreliable ? 'unreliable' : 'unknown') + '</span>';
         }
       }
       // hops derived from the packet's PAYLOAD (sender/recipient
@@ -416,8 +417,8 @@
           // #1784 — trust threshold: append a speculative annotation when any
           // hop is below the configured minimum hash bytes for mapping.
           if (g.belowTrust) {
-            var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 1;
-            hopsHtml += ' <span class="text-muted" style="font-size:0.85em" title="One or more hops in this path have a shorter prefix than the configured ' + _tt + '-byte trust threshold. These observations count as speculative — raise pathTrust.minHashBytesForMapping in config.json for stricter evidence.">(speculative, <' + _tt + '-byte hops)</span>';
+            var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 2;
+            hopsHtml += ' <span class="text-muted" style="font-size:0.85em" title="One or more hops in this path have a shorter prefix than the configured ' + _tt + '-byte trust threshold. These observations count as speculative: a short prefix can belong to a relay that never advertised. Setting pathTrust.minHashBytesForMapping to 1 in config.json counts them.">(speculative, <' + _tt + '-byte hops)</span>';
           }
         }
         return '<li class="mc-rt-path-row" data-path-key="' + escapeHtml(g.key) + '" data-raw-hops="' + escapeHtml(JSON.stringify(g.rawHops)) + '" data-obs-count="' + g.count + '" tabindex="0" role="button" aria-label="Isolate path with ' + hopsCount + ' hops, seen by ' + g.count + ' of ' + totalObservers + ' observers">' +
@@ -688,6 +689,19 @@
     sidebar._wireRow = wireRow;
     rowEls.forEach(wireRow);
 
+    // The node of a hop prefix in another observation's path: where this route
+    // has it, else the node it certainly names. null leaves a gap in the line.
+    function nodeAtHop(pre) {
+      var own = positions.find(function (p) {
+        return p.resolved && p._hopHex && p._hopHex.toLowerCase() === pre.toLowerCase();
+      });
+      if (own) return own;
+      var n = window.HopResolver && window.HopResolver.certainNode(pre);
+      if (!n || n.lat == null || n.lon == null || (n.lat === 0 && n.lon === 0)) return null;
+      return positions.find(function (p) { return p.resolved && p.pubkey === n.public_key; }) ||
+        { lat: n.lat, lon: n.lon, name: n.name, pubkey: n.public_key, role: n.role, resolved: true };
+    }
+
     // Path picker (multi-path mode) — clicking a path REPLACES the
     // canonical edges + markers with the selected path's own. Stroke-width
     // stays = global observer count per edge. "All" restores the union view.
@@ -696,35 +710,11 @@
       if (!pathKey) return restoreAllPaths();
       var prefixes = pathKey.split('\u2192').filter(function(s){return s.length>0;});
       if (!prefixes.length) return restoreAllPaths();
-      function findPosByPrefix(pre) {
-        var preLow = pre.toLowerCase();
-        for (var k = 0; k < positions.length; k++) {
-          var pk = positions[k].pubkey;
-          if (!pk) continue;
-          var pkLow = String(pk).toLowerCase();
-          if (pkLow === preLow || pkLow.startsWith(preLow) || preLow.startsWith(pkLow)) return positions[k];
-        }
-        return null;
-      }
-      function resolveUnknownPrefix(pre) {
-        if (!window.__mc_nodes && !Array.isArray(window.nodes)) return null;
-        var nodes = window.__mc_nodes || window.nodes || [];
-        var preLow = pre.toLowerCase();
-        var match = nodes.find(function (n) {
-          var pk = (n.public_key || '').toLowerCase();
-          return pk === preLow || pk.startsWith(preLow) || preLow.startsWith(pk);
-        });
-        if (match && match.lat != null && match.lon != null && !(match.lat === 0 && match.lon === 0)) {
-          return { lat: match.lat, lon: match.lon, name: match.name, pubkey: match.public_key, role: match.role, resolved: true, _adhoc: true };
-        }
-        return null;
-      }
       var iso = [];
       if (positions[0] && positions[0].isOrigin) iso.push(positions[0]);
       prefixes.forEach(function (pre) {
-        var p = findPosByPrefix(pre);
-        if (!p) p = resolveUnknownPrefix(pre);
-        if (p && iso.indexOf(p) === -1) iso.push(p);
+        var p = nodeAtHop(pre);
+        if (!p || iso.indexOf(p) === -1) iso.push(p || { name: pre, pubkey: pre, resolved: false });
       });
       var lastPos = positions[positions.length - 1];
       if (lastPos && lastPos.isDest && iso.indexOf(lastPos) === -1) iso.push(lastPos);
@@ -907,29 +897,6 @@
         // Hide canonical edges + markers
         edges.forEach(function (poly) { if (poly) poly.setStyle({ opacity: 0 }); });
         markers.forEach(function (mk) { if (mk && mk._icon) mk._icon.style.opacity = '0'; });
-        // Build position lookup by 2-char prefix → {lat,lon,pubkey,name,role}
-        function resolvePrefix(pre) {
-          var preLow = pre.toLowerCase();
-          for (var k = 0; k < positions.length; k++) {
-            var pk = positions[k].pubkey;
-            if (!pk) continue;
-            var pkLow = String(pk).toLowerCase();
-            if (pkLow === preLow || pkLow.startsWith(preLow) || preLow.startsWith(pkLow)) {
-              if (positions[k].lat != null) return positions[k];
-            }
-          }
-          if (window.__mc_nodes) {
-            var nodes = window.__mc_nodes;
-            var m = nodes.find(function (n) {
-              var p = (n.public_key || '').toLowerCase();
-              return p === preLow || p.startsWith(preLow) || preLow.startsWith(p);
-            });
-            if (m && m.lat != null && m.lon != null && !(m.lat === 0 && m.lon === 0)) {
-              return { lat: m.lat, lon: m.lon, pubkey: m.public_key, name: m.name, role: m.role };
-            }
-          }
-          return null;
-        }
         sidebar._unionOverlay = [];
         sidebar._unionMarkers = [];
         // Track unique nodes seen (for marker rendering)
@@ -938,8 +905,8 @@
           var parts = k.split('\u2192');
           if (parts.length !== 2) return;
           var aPre = parts[0].toUpperCase(), bPre = parts[1].toUpperCase();
-          var aPos = resolvePrefix(aPre);
-          var bPos = resolvePrefix(bPre);
+          var aPos = nodeAtHop(aPre);
+          var bPos = nodeAtHop(bPre);
           if (!aPos || !bPos) return;
           uniqueNodes[aPre] = aPos;
           uniqueNodes[bPre] = bPos;

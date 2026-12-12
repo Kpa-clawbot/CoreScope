@@ -30,7 +30,7 @@ func TestNeighborEdgesBuilderUpsertsFromObservations(t *testing.T) {
 
 	// Seed two nodes whose pubkey prefixes will be used as hops.
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -105,7 +105,7 @@ func TestNeighborEdgesBuilderUpsertsFromAnonReqEphemeralPubKey(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "sender",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -177,7 +177,7 @@ func TestNeighborEdgesBuilderExcludesOtherNonAdvertTypes(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "sender",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -241,7 +241,7 @@ func trustAllPrefixes() *packetpath.TrustConfig {
 func seedTrustFixture(t *testing.T, store *Store, hop string) {
 	t.Helper()
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -345,7 +345,7 @@ func TestNeighborEdgesBuilderSkipsOwnTransmissions(t *testing.T) {
 	defer store.Close()
 
 	if _, err := store.db.Exec(
-		`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?)`,
+		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "from-node",
 		"bbbbbbbbbb", "first-hop",
 	); err != nil {
@@ -396,7 +396,7 @@ func TestNeighborEdgesBuilderSkipsTraceAndDirectRoutePaths(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	defer store.Close()
-	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name) VALUES (?, ?), (?, ?), (?, ?)`,
+	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater'), (?, ?, 'repeater'), (?, ?, 'repeater')`,
 		"aaaaaaaaaa", "originator", "bbbbbbbbbb", "hop", "cccccccccc", "zero-hop-advertiser"); err != nil {
 		t.Fatal(err)
 	}
@@ -446,5 +446,52 @@ func TestNeighborEdgesBuilderSkipsTraceAndDirectRoutePaths(t *testing.T) {
 	want := []string{"cccccccccc|obs-1"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("edges = %v, want %v (only the zero-hop advertiser↔observer)", got, want)
+	}
+}
+
+// An edge between nodes over packetpath.FarLinkKm apart needs a 3-byte hop.
+func TestNeighborEdgesBuilderFarLinkNeedsThreeBytes(t *testing.T) {
+	for hop, want := range map[string]int{"bbbb": 0, "bbbbbb": 1} {
+		store, err := OpenStore(filepath.Join(t.TempDir(), "far.db"))
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		defer store.Close()
+		seedTrustFixture(t, store, hop)
+		for pk, lat := range map[string]float64{"aaaaaaaaaa": 50, "bbbbbbbbbb": 51.5} {
+			if _, err := store.db.Exec(`UPDATE nodes SET lat = ?, lon = 4 WHERE public_key = ?`, lat, pk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.buildAndPersistNeighborEdges(nil); err != nil {
+			t.Fatalf("buildAndPersistNeighborEdges: %v", err)
+		}
+		var got int
+		if err := store.db.QueryRow(`SELECT COUNT(*) FROM neighbor_edges WHERE node_a = ? AND node_b = ?`,
+			"aaaaaaaaaa", "bbbbbbbbbb").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("167 km over hop %s: %d edges, want %d", hop, got, want)
+		}
+	}
+}
+
+// Same cases as TestNeighborGraphLeavesOutNodesTheHopCannotBe in cmd/server.
+func TestNeighbourHopLeavesOutKnownNodes(t *testing.T) {
+	idx := prefixIndex{"ab": {"ab11", "ab99"}, "cd": {"cd22"}, "ee": {"ee11", "ee22", "ee33"}}
+	for _, tc := range []struct{ hop, known, not, want string }{
+		{"AB", "ab11", "", "ab99"},
+		{"ab", "xx", "", ""},
+		{"ab", "xx", "ab99", "ab11"},
+		{"cd", "xx", "", "cd22"},
+		{"cd", "cd22", "", ""},
+		{"cd", "xx", "cd22", ""},
+		{"ee", "ee11", "", ""},
+		{"ff", "xx", "", ""},
+	} {
+		if got, ok := neighbourHop(idx, tc.hop, trustAllPrefixes(), tc.known, tc.not); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%+v: got %q, %v", tc, got, ok)
+		}
 	}
 }
