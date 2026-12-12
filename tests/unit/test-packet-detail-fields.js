@@ -304,6 +304,14 @@ test('BYOP: transport codes in the header, TRACE route says hops so far', () => 
   assert.ok(html.includes('Code1: <code>3412</code>'), html);
   assert.ok(html.includes('Route (1 of 3 hops so far)'), html);
 });
+test('BYOP: decoded strings are escaped', () => {
+  const html = ctx._packetsTestAPI.renderDecodedPacket({
+    header: { routeType: 1, payloadType: 4, payloadVersion: 0 }, path: { hops: [] },
+    payload: { type: 'ADVERT', name: '<img src=x onerror=alert(1)>', flags: { name: '<b>x</b>' } },
+  }, '11');
+  assert.ok(!html.includes('<img src=x') && !html.includes('<b>x</b>'), html);
+  assert.ok(html.includes('&lt;img src=x'));
+});
 test('BYOP: other packets keep the Path title', () => {
   const html = ctx._packetsTestAPI.renderDecodedPacket({
     header: { routeType: 1, payloadType: 5, payloadVersion: 0 }, path: { hops: ['AA'], hashSize: 1, hashCount: 1 }, payload: { type: 'GRP_TXT' },

@@ -4264,7 +4264,7 @@
         : 'Path (' + path.hops.length + ' hops)';
       html += '<div class="byop-section">'
         + '<div class="byop-section-title">' + pathTitle + '</div>'
-        + '<div class="byop-path">' + path.hops.map(function(hop) { return '<span class="hop">' + hop + '</span>'; }).join('<span class="arrow">→</span>') + '</div>'
+        + '<div class="byop-path">' + path.hops.map(function(hop) { return '<span class="hop">' + escapeHtml(hop) + '</span>'; }).join('<span class="arrow">→</span>') + '</div>'
         + '</div>';
     }
 
@@ -4275,9 +4275,9 @@
     for (const [k, v] of Object.entries(p)) {
       if (v === null || v === undefined) continue;
       if (typeof v === 'object') {
-        html += kv(k, '<pre class="byop-pre">' + JSON.stringify(v, null, 2) + '</pre>');
+        html += kv(escapeHtml(k), '<pre class="byop-pre">' + escapeHtml(JSON.stringify(v, null, 2)) + '</pre>');
       } else {
-        html += kv(k, String(v));
+        html += kv(escapeHtml(k), escapeHtml(String(v)));
       }
     }
     // Special handling for advert signature validation
