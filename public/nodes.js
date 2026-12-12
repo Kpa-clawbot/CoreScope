@@ -332,6 +332,17 @@
     return renderTimestampHtml(isoString);
   }
 
+  // SNR and RSSI of a recent advert, only from a reception of the node
+  // itself (advertDirectSignal, roles.js). The row's observation has the
+  // longest path, so the direct one is often another observer: then named.
+  function advertSignal(p, nodePk) {
+    const d = window.advertDirectSignal(p, nodePk);
+    if (!d) return '';
+    let text = (d.snr != null ? ` · SNR ${d.snr}dB` : '') + (d.rssi != null ? ` · RSSI ${d.rssi}dBm` : '');
+    if (d.observer !== (p.observer_name || p.observer_id || '')) text = ` · direct at ${escapeHtml(d.observer)}${text}`;
+    return text;
+  }
+
   /* === Shared helper functions for node detail rendering === */
 
   function renderNodeMetric(label, value, table, title = '', attributes = '') {
@@ -1061,14 +1072,13 @@
               const typeLabel = p.payload_type === 4 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Advert' : p.payload_type === 5 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> Channel' : p.payload_type === 2 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope"/></svg> DM' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> Packet';
               const detail = decoded?.text ? ': ' + escapeHtml(truncate(decoded.text, 50)) : decoded?.name ? ' — ' + escapeHtml(decoded.name) : '';
               const obs = p.observer_name || p.observer_id;
-              const snr = p.snr != null ? ` · SNR ${p.snr}dB` : '';
-              const rssi = p.rssi != null ? ` · RSSI ${p.rssi}dBm` : '';
+              const signal = advertSignal(p, n.public_key);
               const obsBadge = p.observation_count > 1 ? ` <span class="badge badge-obs" title="Seen ${p.observation_count} times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${p.observation_count}</span>` : '';
               // Show hash size per advert if inconsistent
               const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex) : '';
               return `<div class="node-activity-item">
                 <span class="node-activity-time">${renderNodeTimestampHtml(p.timestamp)}</span>
-                <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${snr}${rssi}</span>
+                <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${signal}</span>
                 <a href="#/packets/${p.hash}" class="ch-analyze-link" style="margin-left:8px;font-size:0.8em">Analyze →</a>
               </div>`;
             }).join('') : '<div class="text-muted">None in this recent sample</div>'}
@@ -2165,7 +2175,7 @@
                   <strong>${renderNodeTimestampHtml(a.timestamp)}</strong> ${icon} ${pType}${detail}
                   ${a.observation_count > 1 ? ' <span class="badge badge-obs"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + a.observation_count + '</span>' : ''}
                   ${obs ? ' via ' + escapeHtml(obs) : ''}
-                  ${a.snr != null ? ` · SNR ${a.snr}dB` : ''}${a.rssi != null ? ` · RSSI ${a.rssi}dBm` : ''}
+                  ${advertSignal(a, n.public_key)}
                   <br><a href="#/packets/${a.hash}" class="ch-analyze-link">Analyze →</a>
                 </div>
               </div>`;
