@@ -1637,6 +1637,26 @@
     `;
   }
 
+  // Sort key per adopter-table column: numbers numerically, Last Seen by time,
+  // Status in confirmed/suspected/unknown order, text case-insensitively.
+  var ADOPTER_STATUS_ORDER = { confirmed: 0, suspected: 1, unknown: 2 };
+  function adopterSortKey(r, col) {
+    if (col === 'hashSize' || col === 'packets') return Number(r[col]) || 0;
+    if (col === 'lastSeen') { var t = r.lastSeen ? Date.parse(r.lastSeen) : NaN; return isNaN(t) ? -Infinity : t; }
+    if (col === 'status') return r.status in ADOPTER_STATUS_ORDER ? ADOPTER_STATUS_ORDER[r.status] : 2;
+    return String(r[col] || '').toLowerCase();
+  }
+
+  function sortAdopterRows(rows, col, dir) {
+    var sign = dir === 'desc' ? -1 : 1;
+    return rows.slice().sort(function(a, b) {
+      var va = adopterSortKey(a, col), vb = adopterSortKey(b, col);
+      if (va < vb) return -sign;
+      if (va > vb) return sign;
+      return 0;
+    });
+  }
+
   function renderMultiByteAdopters(nodes, caps) {
     // Merge capability status into adopter nodes
     var capByPubkey = {};
@@ -1717,6 +1737,13 @@
       if (!section) return;
       var currentFilter = 'all';
 
+      var sortCol = null, sortDir = 'asc';
+
+      function redrawTable() {
+        var wrap = section.querySelector('#mbAdoptersTableWrap');
+        if (wrap) wrap.innerHTML = buildTableContent(sortCol ? sortAdopterRows(rows, sortCol, sortDir) : rows, currentFilter);
+      }
+
       section.addEventListener('click', function handler(e) {
         var btn = e.target.closest('[data-mb-filter]');
         if (btn) {
@@ -1725,31 +1752,15 @@
           var buttons = section.querySelectorAll('[data-mb-filter]');
           buttons.forEach(function(b) { b.classList.toggle('active', b.dataset.mbFilter === currentFilter); });
           // Replace only the table content, not the whole section
-          var wrap = section.querySelector('#mbAdoptersTableWrap');
-          if (wrap) wrap.innerHTML = buildTableContent(rows, currentFilter);
+          redrawTable();
           return;
         }
         var th = e.target.closest('[data-sort]');
         if (th) {
-          var tbody = section.querySelector('tbody');
-          if (!tbody) return;
-          var sortRows = Array.from(tbody.querySelectorAll('tr'));
           var col = th.dataset.sort;
-          var colIdx = { name: 0, status: 1, hashSize: 2, packets: 3, lastSeen: 4 };
-          var statusWeight = { 'confirmed': 0, 'suspected': 1, 'unknown': 2 };
-          sortRows.sort(function(a, b) {
-            var va = a.children[colIdx[col]] ? a.children[colIdx[col]].textContent.trim() : '';
-            var vb = b.children[colIdx[col]] ? b.children[colIdx[col]].textContent.trim() : '';
-            if (col === 'status') {
-              va = statusWeight[va.toLowerCase().split(' ').pop()] !== undefined ? statusWeight[va.toLowerCase().split(' ').pop()] : 2;
-              vb = statusWeight[vb.toLowerCase().split(' ').pop()] !== undefined ? statusWeight[vb.toLowerCase().split(' ').pop()] : 2;
-            }
-            if (col === 'hashSize' || col === 'packets') { va = parseInt(va) || 0; vb = parseInt(vb) || 0; }
-            if (va < vb) return -1;
-            if (va > vb) return 1;
-            return 0;
-          });
-          sortRows.forEach(function(r) { tbody.appendChild(r); });
+          if (col === sortCol) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+          else { sortCol = col; sortDir = 'asc'; }
+          redrawTable();
         }
       });
     }, 100);
@@ -1778,7 +1789,7 @@
         <span style="color:var(--border)">|</span>
         <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Check a prefix →</a>
       </nav>
-      <p class="text-muted" style="margin:0 0 12px;font-size:0.78em">Collisions <strong>actually observed in packet traffic</strong> — among <strong>repeaters</strong> grouped by their configured hash size. For <em>theoretical</em> address conflicts that <em>would</em> occur if all repeaters used a given hash size, see the <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> tab.</p>
+      <p class="text-muted" style="margin:0 0 12px;font-size:0.78em">Collisions between <strong>repeaters</strong> in the node list whose public keys share a prefix at the hash size they are configured for (from their adverts). This compares node keys, not packet paths. For <em>theoretical</em> address conflicts that <em>would</em> occur if all repeaters used a given hash size, see the <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> tab.</p>
 
       <div class="analytics-card" id="inconsistentHashSection">
         <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Inconsistent Hash Sizes</h3><a data-hash-section="" href="#/analytics?tab=collisions" style="font-size:11px;color:var(--text-muted)">↑ top</a></div>
@@ -1984,29 +1995,41 @@
 
   // --- Shared helpers for hash matrix rendering ---
 
+  // Cards for one hash size, all from the server's by_size stats so they agree
+  // with its collision table: repeaters configured for this size, the share of
+  // the prefix space they take, and their prefix collisions.
   function hashStatCardsHtml(totalNodes, usingCount, sizeLabel, spaceSize, usedCount, collisionCount) {
     const pct = spaceSize > 0 && usedCount > 0 ? ((usedCount / spaceSize) * 100) : 0;
     const pctStr = spaceSize > 65536 ? pct.toFixed(6) : spaceSize > 256 ? pct.toFixed(3) : pct.toFixed(1);
     const spaceLabel = spaceSize >= 1e6 ? (spaceSize / 1e6).toFixed(1) + 'M' : spaceSize.toLocaleString();
     return `<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px">
       <div class="analytics-stat-card" style="flex:1;min-width:110px">
-        <div class="analytics-stat-label">Nodes tracked</div>
+        <div class="analytics-stat-label">Nodes (all roles)</div>
         <div class="analytics-stat-value">${totalNodes.toLocaleString()}</div>
       </div>
       <div class="analytics-stat-card" style="flex:1;min-width:110px">
-        <div class="analytics-stat-label">Using ${sizeLabel} ID</div>
+        <div class="analytics-stat-label">Repeaters on ${sizeLabel} ID</div>
         <div class="analytics-stat-value">${usingCount.toLocaleString()}</div>
       </div>
       <div class="analytics-stat-card" style="flex:1;min-width:110px">
         <div class="analytics-stat-label">Prefix space used</div>
         <div class="analytics-stat-value" style="font-size:16px">${pctStr}%</div>
-        <div style="font-size:10px;color:var(--text-muted);margin-top:2px">${usedCount > 256 ? usedCount + ' of ' : 'of '}${spaceLabel} possible</div>
+        <div style="font-size:10px;color:var(--text-muted);margin-top:2px">${usedCount.toLocaleString()} of ${spaceLabel} prefixes</div>
       </div>
       <div class="analytics-stat-card" style="flex:1;min-width:110px;border-color:${collisionCount > 0 ? 'var(--status-red)' : 'var(--border)'}${collisionCount > 0 ? ';cursor:pointer' : ''}" ${collisionCount > 0 ? 'onclick="document.getElementById(\'collisionRiskSection\')?.scrollIntoView({behavior:\'smooth\',block:\'start\'})"' : ''} ${collisionCount > 0 ? 'title="Click to see collision details"' : ''}>
         <div class="analytics-stat-label">Prefix collisions</div>
         <div class="analytics-stat-value" style="color:${collisionCount > 0 ? 'var(--status-red)' : 'var(--status-green)'}">${collisionCount}${collisionCount > 0 ? ' <span style="font-size:11px;opacity:0.7"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></span>' : ''}</div>
       </div>
     </div>`;
+  }
+
+  // The 1-byte grid also places every 2- and 3-byte repeater on its first
+  // byte (#1218), so it fills more cells than the cards above it count.
+  function oneByteGridNoteHtml(oneByteCells) {
+    const cells = Object.values(oneByteCells || {});
+    const taken = cells.filter(v => v.length > 0).length;
+    const shared = cells.filter(v => v.length > 1).length;
+    return `<p class="text-muted" style="margin:0 0 8px;font-size:0.8em">The grid also places every 2- and 3-byte repeater on its first byte, because a 1-byte path hop matches on that byte: ${taken} of 256 cells taken, ${shared} shared by 2 or more nodes. The cards and the Collision Risk table count only repeaters configured for 1-byte.</p>`;
   }
 
   function hashMatrixGridHtml(nibbles, cellSize, headerSize, cellDataFn) {
@@ -2110,7 +2133,7 @@
 
     // 3-byte: show a summary panel instead of a matrix
     if (bytes === 3) {
-      el.innerHTML = hashStatCardsHtml(totalNodes, stats.using_this_size || 0, '3-byte', 16777216, stats.unique_prefixes || 0, stats.collision_count || 0) +
+      el.innerHTML = hashStatCardsHtml(totalNodes, stats.nodes_for_byte || 0, '3-byte', 16777216, stats.unique_prefixes || 0, stats.collision_count || 0) +
         `<p class="text-muted" style="margin:0;font-size:0.8em">The 3-byte prefix space (16.7M values) is too large to visualize as a grid.${(stats.collision_count || 0) > 0 ? ' See collision details below.' : ''}</p>` +
         `<p class="text-muted" style="margin:8px 0 0;font-size:0.8em">ℹ️ This tab only counts collisions among repeaters configured for this hash size. The <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> checks all repeaters regardless of configured hash size.</p>`;
       return;
@@ -2118,12 +2141,10 @@
 
     if (bytes === 1) {
       const oneByteCells = sizeData.one_byte_cells || {};
-      const oneByteCount = stats.using_this_size || 0;
-      const oneUsed = Object.values(oneByteCells).filter(v => v.length > 0).length;
-      const oneCollisions = Object.values(oneByteCells).filter(v => v.length > 1).length;
 
       renderHashMatrixPanel(el,
-        hashStatCardsHtml(totalNodes, oneByteCount, '1-byte', 256, oneUsed, oneCollisions),
+        hashStatCardsHtml(totalNodes, stats.nodes_for_byte || 0, '1-byte', 256, stats.unique_prefixes || 0, stats.collision_count || 0) +
+          oneByteGridNoteHtml(oneByteCells),
         (hex, cs) => {
           const nodes = oneByteCells[hex] || [];
           const count = nodes.length;
@@ -2163,12 +2184,9 @@
 
     } else if (bytes === 2) {
       const twoByteCells = sizeData.two_byte_cells || {};
-      const twoByteCount = stats.using_this_size || 0;
-      const uniqueTwoBytePrefixes = stats.unique_prefixes || 0;
-      const twoCollisions = Object.values(twoByteCells).filter(v => v.collision_count > 0).length;
 
       renderHashMatrixPanel(el,
-        hashStatCardsHtml(totalNodes, twoByteCount, '2-byte', 65536, uniqueTwoBytePrefixes, twoCollisions),
+        hashStatCardsHtml(totalNodes, stats.nodes_for_byte || 0, '2-byte', 65536, stats.unique_prefixes || 0, stats.collision_count || 0),
         (hex, cs) => {
           const info = twoByteCells[hex] || { group_nodes: [], max_collision: 0, collision_count: 0, two_byte_map: {} };
           const nodeCount = (info.group_nodes || []).length;
@@ -2243,7 +2261,7 @@
     el.innerHTML = `<table class="analytics-table">
       <thead><tr>
         <th scope="col">Prefix</th>
-        ${showAppearances ? '<th scope="col">Appearances</th>' : ''}
+        ${showAppearances ? '<th scope="col">Nodes</th>' : ''}
         <th scope="col">Max Distance</th>
         <th scope="col">Assessment</th>
         <th scope="col">Colliding Nodes</th>
@@ -2255,9 +2273,9 @@
           tooltip = 'Nodes close enough for direct RF — probably genuine prefix collision';
         } else if (c.classification === 'regional') {
           badge = `<span class="badge" style="background:var(--status-yellow);color:#fff" title="Nodes ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
-          tooltip = 'At edge of 915MHz range — could indicate atmospheric ducting or hilltop-to-hilltop links';
+          tooltip = 'At edge of LoRa range: could indicate atmospheric ducting or hilltop-to-hilltop links';
         } else if (c.classification === 'distant') {
-          badge = `<span class="badge" style="background:var(--status-red);color:#fff" title="Nodes >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
+          badge = `<span class="badge" style="background:var(--status-red);color:#fff" title="Nodes >${t200} apart, beyond typical LoRa range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
           tooltip = 'Beyond typical LoRa range — likely internet bridging, MQTT gateway, or separate mesh networks sharing prefix';
         } else {
           badge = '<span class="badge" style="background:#6b7280;color:#fff"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</span>';
@@ -2282,7 +2300,7 @@
     <div class="text-muted" style="padding:8px;font-size:0.8em">
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</strong> &lt;${t50}: true prefix collision, same mesh area &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
-      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
+      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond LoRa range: internet bridge, MQTT gateway, or separate networks
     </div>`;
   }
   function subpathFilters() {
@@ -3315,6 +3333,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsHashStatCardsHtml = hashStatCardsHtml;
     window._analyticsRenderCollisionsFromServer = renderCollisionsFromServer;
+    window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
     window._analyticsRetransmissionBucketFor = retransmissionBucketFor;
     window._analyticsRenderRetransmissionChart = renderRetransmissionChart;
     window._analyticsScopeAdvertsByRoleHtml = scopeAdvertsByRoleHtml;
@@ -4069,7 +4088,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
             }).join('')}
           </div>
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--accent);border-radius:6px;padding:10px 14px;margin-bottom:12px;font-size:0.85em">
-            <strong>ℹ️ Theoretical vs observed:</strong> These are <em>theoretical address conflicts</em> that would occur IF all repeaters used this hash size (would-collide-if-used). For collisions <em>actually observed in packet traffic</em>, see the <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab.
+            <strong>ℹ️ Theoretical vs configured:</strong> These are <em>theoretical address conflicts</em> that would occur IF all repeaters used this hash size (would-collide-if-used). For collisions between repeaters at the hash size they are actually configured for, see the <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab.
           </div>
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin-bottom:12px">
             <strong>Recommendation: ${rec} prefixes</strong> — ${recDetail}
@@ -4078,7 +4097,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--border);border-radius:6px;padding:10px 14px;font-size:0.85em">
             <strong>ℹ️ About these numbers:</strong> The primary count is how many repeaters are <em>configured</em> for each hash size (their advertised path hash byte length), matching the
             <a href="#/analytics?tab=hashsizes" style="color:var(--link-color)">Hash Stats</a> tab. Address conflicts (would-collide-if-used) count colliding slices among repeaters configured for the same hash size — same definition the
-            <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab uses, except Hash Issues counts collisions <em>actually observed in packet traffic</em> rather than theoretical. The <em>theoretical</em> line shows the math fact: how many distinct slices appear when every repeater pubkey is truncated to N bytes, regardless of configured hash size.
+            <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab uses; Hash Issues lists each colliding prefix with its repeaters. The <em>theoretical</em> line shows the math fact: how many distinct slices appear when every repeater pubkey is truncated to N bytes, regardless of configured hash size.
           </div>
         </div>
       </div>
@@ -5006,7 +5025,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
         filtered = filtered.slice().sort(function(a, b) {
           var v;
           if (sortKey === 'severity') {
-            v = (SKEW_SEVERITY_ORDER[a.severity] || 9) - (SKEW_SEVERITY_ORDER[b.severity] || 9);
+            v = window.skewSeverityRank(a.severity) - window.skewSeverityRank(b.severity);
           } else if (sortKey === 'skew') {
             v = Math.abs(window.currentSkewValue(b) || 0) - Math.abs(window.currentSkewValue(a) || 0);
           } else if (sortKey === 'name') {
@@ -5018,12 +5037,11 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
         });
 
         // Summary
-        var counts = { ok: 0, warning: 0, critical: 0, absurd: 0 };
-        data.forEach(function(n) { if (counts[n.severity] !== undefined) counts[n.severity]++; });
+        var counts = window.countSkewSeverities(data);
 
         // Filter buttons (also serve as summary — no separate stats pills needed)
-        var filterColors = { ok: 'var(--status-green)', warning: 'var(--status-yellow)', critical: 'var(--status-orange)', absurd: 'var(--status-purple)', no_clock: 'var(--text-muted)' };
-        var filters = ['all', 'ok', 'warning', 'critical', 'absurd', 'no_clock'];
+        var filterColors = SKEW_SEVERITY_COLORS;
+        var filters = ['all', 'ok', 'warning', 'critical', 'absurd', 'bimodal_clock', 'no_clock'];
         var filterHtml = '<div style="margin-bottom:10px">' + filters.map(function(f) {
           var dot = f !== 'all' ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + filterColors[f] + ';margin-right:4px;vertical-align:middle"></span>' : '';
           return '<button class="clock-filter-btn' + (activeFilter === f ? ' active' : '') + '" data-filter="' + f + '">' +
@@ -5337,7 +5355,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
           '<span title="OK (skew &lt; 5min)" style="color:var(--color-success,#0a0)">' + (r.okCount || 0) + '</span> / ' +
           '<span title="Warning (5min – 1h)" style="color:var(--color-warning,#e80)">' + (r.warningCount || 0) + '</span> / ' +
           '<span title="Critical (1h – 30d)" style="color:var(--color-error,#c00)">' + (r.criticalCount || 0) + '</span> / ' +
-          '<span title="Absurd (&gt; 30d)" style="color:#a0a">' + (r.absurdCount || 0) + '</span> / ' +
+          '<span title="Absurd (&gt; 30d)" style="color:var(--skew-absurd-text)">' + (r.absurdCount || 0) + '</span> / ' +
           '<span title="No clock (&gt; 365d)" style="color:var(--text-muted)">' + (r.noClockCount || 0) + '</span>';
         return '' +
           '<tr data-role="' + esc(r.role) + '">' +

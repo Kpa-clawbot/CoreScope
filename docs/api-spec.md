@@ -244,7 +244,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,       // requests > 100ms since the last reset (same as /api/perf slowQueriesTotal)
     "recentSlow": [            // last 5
       {
         "path":   string,
@@ -285,9 +285,10 @@ Detailed performance metrics per endpoint.
       "path":   string,
       "ms":     number,
       "time":   string,             // ISO timestamp
-      "status": number
+      "status": number              // HTTP status the handler wrote
     }
   ],
+  "slowQueriesTotal": number,       // all queries > 100ms since the last reset
   "cache": {
     "size":       number,
     "hits":       number,
@@ -318,7 +319,6 @@ Detailed performance metrics per endpoint.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -2606,7 +2606,7 @@ Returns a JSON array (not wrapped in an object):
     "nodeRole":       string | null,
     "skewMs":         number | null,          // current estimated clock offset (ms)
     "driftPerDaySec": number | null,          // drift rate (seconds/day)
-    "severity":       string,                 // "good" | "warning" | "critical"
+    "severity":       string,                 // "ok" | "warning" | "critical" (1 h - 30 d) | "absurd" (30 d - 365 d) | "no_clock" (over 365 d) | "bimodal_clock"
     "samples":        null                    // always null in fleet response (too large)
   }
 ]
@@ -2740,12 +2740,14 @@ not being the same as "declared nothing"), which apply here identically.
       "declaredAt":       string (ISO),// age of the DECLARED answer, not bounded by window
       "truncated":        boolean,     // declared list may have had entries silently dropped
 
-      "notObserved":            [string],            // declared regions with zero matched-forwarding observed this window
+      "notObserved":            [string],            // declared regions not seen forwarded although the window holds evidence; see note below
+      "noEvidence":             [string],            // declared regions this window can say nothing about; see note below
+      "attributedPackets":      number,              // packets credited to this repeater this window (named + unscoped + unmatched)
       "undeclaredObserved":     [
         { "scope": string, "packets": number, "firstSeen": string (ISO), "lastSeen": string (ISO) }
       ],
       "observedUnscopedPackets": number,               // plain-FLOOD packets forwarded this window
-      "wildcardContradiction":   boolean,               // observed unscoped forwarding but '*' not declared
+      "wildcardContradiction":   boolean,               // at least 2 unscoped packets forwarded but '*' not declared
       "ambiguousHops":            number,                // forwarder hops this window that could not be attributed — see note below
       "observedUnmatchedPackets": number,                // forwarded packets whose scope this instance holds no key for — see note below
       "observedUnmatchedSampled": number,                // how many of those verification could examine — see note below
@@ -2772,6 +2774,19 @@ or, for an unknown `mode`:
   repeater that was never successfully asked is absent, not shown as a row that declares
   nothing — those are different facts (see `GET /api/nodes/:pubkey/scopes`'s "never asked"
   note).
+- A declared region the repeater was not seen forwarding by name (and that verification
+  did not establish) lands in exactly one of two lists:
+  - `notObserved`: the window holds evidence about the region (at least **2**
+    transmissions carried it, by name or by verification, as heard by the selected
+    observers, counted once per transmission however many hops it has) **and** about
+    this repeater (`attributedPackets >= 2`). That is a finding.
+  - `noEvidence`: one of the two is short, so the absence says nothing. Either fewer
+    than 2 transmissions carried the region in the window, or this repeater was credited
+    with fewer than 2 packets (quiet, or only on 1-byte path hashes, which are never
+    attributed and are no region evidence either). One packet is not enough for the same
+    reason as `wildcardContradiction` below.
+  A row with `attributedPackets` below 2 has no evidence either way; a client must not
+  show it as agreeing or as missing anything.
 - `window` bounds `notObserved` / `undeclaredObserved` / `observedUnscopedPackets` only —
   `declaredAt` is always the latest declared reading regardless of age, exactly like
   `declared.observedAt` on the per-node endpoint. **A "declared but not observed" result
@@ -2860,13 +2875,17 @@ or, for an unknown `mode`:
   from this data alone. In practice `"no-scopes"` is almost always "no scopes configured",
   but a client MUST NOT present it as proven absence of configuration; word it as "no
   region is flood-allowed" rather than "no regions exist".
-- `wildcardContradiction` is `true` when the repeater was observed forwarding unscoped
-  (plain-`FLOOD`) traffic this window but its declared list omits `'*'` — it declares it
-  will NOT forward those packets, and the traffic says otherwise.
+- `wildcardContradiction` is `true` when the repeater was observed forwarding at least
+  **2** unscoped (plain-`FLOOD`) packets this window but its declared list omits `'*'`: it
+  declares it will NOT forward those packets, and the traffic says otherwise. One packet
+  is not enough: a hop is attributed by its truncated prefix against the declared
+  repeaters only, so a single packet relayed by another repeater sharing a 2-byte prefix
+  is credited here.
 - Rows are sorted with the interesting cases first: most `notObserved` entries first, then
   `wildcardContradiction`, then most `undeclaredObserved` entries, then alphabetically by
   name. A repeater in full agreement (no `notObserved`, no `wildcardContradiction`, no
-  `undeclaredObserved`) sorts to the bottom.
+  `undeclaredObserved`) sorts to the bottom. A row with no evidence (`attributedPackets`
+  below 2) has none of those either, so it sorts among the agreeing rows, by name.
 - Cached 30 seconds per window, mirroring `/api/scope-stats`.
 - Blacklisted nodes and nodes matching an operator-configured hidden-name prefix are
   excluded, same as other multi-node endpoints.
@@ -2910,7 +2929,8 @@ separately where it exists. Cached per window with the same TTLs as the declared
       "declaredWildcard": boolean,
       "configState":      string | undefined, // as in the declared view; only when asked
       "declaredAt":       string | undefined, // only when asked
-      "notObserved":      [string] | null,    // declared regions not seen carried; null when not asked
+      "notObserved":      [string] | null,    // declared regions not seen carried although the window holds evidence; null when not asked
+      "noEvidence":       [string] | null,    // declared regions without evidence this window; null when not asked
       "carriesScope":     boolean | undefined // only with scope
     }
   ]
@@ -2919,6 +2939,11 @@ separately where it exists. Cached per window with the same TTLs as the declared
 
 A repeater with no attributed forwarding in the window (only ambiguous hops, or no traffic)
 is not listed. Rows are sorted by name, then public key.
+
+`notObserved` / `noEvidence` follow the declared view's evidence rule (2 transmissions
+for the region, 2 packets credited to the repeater), with one difference: the transport
+view runs no declared-region verification, so a region evidenced only by verification is
+`noEvidence` here while the declared view may report it as observed or `notObserved`.
 
 ## GET /api/scope-stats
 
@@ -2972,7 +2997,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
   non-transport routes 1 and 2, so it can exceed `transportTotal`; compute shares against `total` (#2364).
 - `unscopedFlood` is the figure to watch for region rollout: DIRECT traffic (`unscopedDirect`) is not
   subject to flood-region filtering, which repeaters apply to flood routes only.
-- `timeSeries` counts transport routes (0, 3) only; its `unscoped` corresponds to `unscopedTransport`.
+- `timeSeries` uses the same definitions as the summary: summed over the buckets, `scoped` and `unscoped` equal
+  the summary's `scoped` and `unscoped` (all routes).
 - `unknownScope` = scoped packets that did not match any configured region name
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
@@ -3368,6 +3394,7 @@ Broadcast on every new packet ingestion.
     "hash":              string | null,
     "observer":          string | null,    // observer_id
     "observer_name":     string | null,
+    "observed_at":       string (ISO) | null, // time of this reception (also in data.packet); compare as a time
     "path_json":         string | null,    // JSON-stringified hops array
     "packet":            Packet | undefined, // full packet object (when available)
     "observation_count": number | undefined
@@ -3430,6 +3457,7 @@ A transmission/packet as stored in memory and returned by most endpoints:
   "hash":              string,              // content hash (dedup key)
   "first_seen":        string (ISO),        // when first observed
   "timestamp":         string (ISO),        // display timestamp (= first_seen)
+  "latest_seen":       string (ISO) | undefined, // newest observation (in-memory store rows); compare as a time, the format can differ from first_seen
   "route_type":        number,              // 0=TRANSPORT_FLOOD, 1=FLOOD, 2=DIRECT, 3=TRANSPORT_DIRECT
   "payload_type":      number,              // 0=REQ, 1=RESPONSE, 2=TXT_MSG, 3=ACK, 4=ADVERT, 5=GRP_TXT, 7=ANON_REQ, 8=PATH, 9=TRACE, 11=CONTROL
   "payload_version":   number | null,

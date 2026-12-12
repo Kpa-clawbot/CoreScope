@@ -434,6 +434,47 @@ func TestMultiByteCapability_AdopterEvidenceTakesPrecedence(t *testing.T) {
 	}
 }
 
+// TestMultiByteCapability_AdopterWithoutNodesRow: an adopter whose nodes row
+// is gone (moved to inactive_nodes after retention.nodeDays) while its
+// multi-byte adverts are still in the packet store must still get a
+// capability entry, or the Hash Stats adopter table shows it as Unknown.
+func TestMultiByteCapability_AdopterWithoutNodesRow(t *testing.T) {
+	db := setupCapabilityTestDB(t)
+	defer db.conn.Close()
+
+	db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
+		"aabbccdd11223344", "RepListed", "repeater", recentTS(24))
+
+	store := NewPacketStore(db, nil)
+	addTestPacket(store, makeTestAdvert("aabbccdd11223344", 2))
+	addTestPacket(store, makeTestAdvert("eeff001122334455", 3)) // no nodes row
+
+	result := store.computeAnalyticsHashSizesWithCapability("", "")
+	adopters, _ := result["multiByteNodes"].([]map[string]interface{})
+	caps, _ := result["multiByteCapability"].([]MultiByteCapEntry)
+	capByPK := map[string]MultiByteCapEntry{}
+	for _, c := range caps {
+		capByPK[c.PublicKey] = c
+	}
+	if len(adopters) != 2 {
+		t.Fatalf("expected 2 adopters, got %d", len(adopters))
+	}
+	for _, a := range adopters {
+		pk, _ := a["pubkey"].(string)
+		c, ok := capByPK[pk]
+		if !ok {
+			t.Errorf("adopter %s has no capability entry", pk)
+			continue
+		}
+		if c.Status != "confirmed" || c.Evidence != "advert" {
+			t.Errorf("adopter %s: expected confirmed/advert, got %s/%s", pk, c.Status, c.Evidence)
+		}
+	}
+	if got := capByPK["eeff001122334455"].MaxHashSize; got != 3 {
+		t.Errorf("adopter without nodes row: expected max hash size 3, got %d", got)
+	}
+}
+
 // --- Persistence layer tests (#903, relocated #1324 follow-up) ---
 //
 // The actual DB persistence now lives in cmd/ingestor (see

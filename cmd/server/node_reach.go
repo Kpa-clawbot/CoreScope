@@ -833,7 +833,7 @@ func reachScanSQL(nTokens int) string {
 	for i := range likes {
 		likes[i] = "o.path_json LIKE ?"
 	}
-	return `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr
+	return `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr, o.rssi
 	      FROM observations o
 	      CROSS JOIN transmissions t ON t.id = o.transmission_id
 	      LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -903,8 +903,8 @@ func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}
 	for rows.Next() {
 		var oid, fpk, pj string
 		var rt, pt int
-		var snr sql.NullFloat64
-		if err := rows.Scan(&oid, &fpk, &rt, &pt, &pj, &snr); err != nil {
+		var snr, rssi sql.NullFloat64
+		if err := rows.Scan(&oid, &fpk, &rt, &pt, &pj, &snr, &rssi); err != nil {
 			skipped++
 			continue
 		}
@@ -914,8 +914,8 @@ func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}
 			continue
 		}
 		pr := pathRow{routeType: rt, observerPK: oid, fromPubkey: fpk, payloadType: pt, path: path}
-		if snr.Valid {
-			pr.snr = snr.Float64
+		if v := obsSNR(snr, rssi); v != nil {
+			pr.snr = *v
 			pr.snrValid = true
 		}
 		out = append(out, pr)
@@ -961,7 +961,7 @@ func (s *Server) scanReachRowsIndexed(ctx context.Context, tokens map[string]boo
 		args = append(args, tok)
 	}
 	args = append(args, sinceEpoch, reachScanRowLimit)
-	q := `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr
+	q := `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr, o.rssi
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
 	      LEFT JOIN observers obs ON obs.idx = o.observer_idx
