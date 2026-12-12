@@ -4073,7 +4073,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
           </div>
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin-bottom:12px">
             <strong>Recommendation: ${rec} prefixes</strong> — ${recDetail}
-            <span class="text-muted" style="font-size:0.8em;display:block;margin-top:4px">Hash size is set per node with the CLI command <code>set path.hash.mode</code> (firmware 1.14 or newer); no reflash needed.</span>
+            <span class="text-muted" style="font-size:0.8em;display:block;margin-top:4px">Hash size is set per node with the CLI command <code>set path.hash.mode</code> (firmware 1.14 or newer; <code>set path.hash.mode 1</code> for 2-byte, 2 for 3-byte); no reflash needed.</span>
           </div>
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--border);border-radius:6px;padding:10px 14px;font-size:0.85em">
             <strong>ℹ️ About these numbers:</strong> The primary count is how many repeaters are <em>configured</em> for each hash size (their advertised path hash byte length), matching the

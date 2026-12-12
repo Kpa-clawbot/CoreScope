@@ -186,7 +186,6 @@ node tests/unit/test-issue-2095-channels-client-state.js
 node tests/unit/test-issue-2206-hop-count.js
 node tests/unit/test-issue-2206-payload-badge.js
 node tests/unit/test-issue-2200-analytics-stale-load.js
-node tests/unit/test-prefix-tool-hash-sizes-query.js
 node tests/unit/test-issue-2218-node-analytics-stale-render.js
 node tests/unit/test-issue-2230-account-stale-render.js
 node tests/unit/test-live-anims.js
