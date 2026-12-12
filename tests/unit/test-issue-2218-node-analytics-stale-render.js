@@ -276,7 +276,30 @@ function loadRouter() {
     assert(badge.style.color === color, status + ': badge uses its theme color');
   }
 
-  console.log('Node Analytics: Last Contact timestamps (#1154 U10)');
+  console.log('Node Analytics: Forwarded replaces Relay %, no Peer Interactions');
+  for (const [name, stats, value, perDay] of [
+    ['with a rate', { forwardedCertain: 42, forwardedPerDay: 6 }, '42', ', 6 per day'],
+    ['short window', { forwardedCertain: 3, forwardedPerDay: null }, '3', ''],
+    ['older server', {}, '—', ''],
+  ]) {
+    const t = load();
+    t.page.init(t.app, PK + '/analytics');
+    const data = analyticsData(7);
+    Object.assign(data.computedStats, stats);
+    data.peerInteractions = [{ peer_key: 'cd'.repeat(32), peer_name: 'Example Peer', messageCount: 3, lastContact: '2024-01-02T03:04:05Z' }];
+    t.call('/nodes/')[0].resolve(data);
+    await flush();
+    const html = t.app.innerHTML;
+    const card = html.match(/<div class="analytics-stat-label">Forwarded<\/div>\s*<div class="analytics-stat-value">([^<]*)<\/div>\s*<div class="analytics-stat-desc">([^<]*)<\/div>/);
+    assert(!!card && card[1] === value, name + ': Forwarded shows the certain count');
+    assert(!!card && card[2] === 'Packets an observer saw this node relay (its hop prefix is unique), a lower bound' + perDay, name + ': per-day rate only when the window allows it');
+    assert(!html.includes('Relay %'), name + ': Relay % is gone');
+    assert(!html.includes('Peer Interactions') && !html.includes('Example Peer'), name + ': peer interactions are not shown');
+  }
+
+  // Kept from the removed Last Contact column: the shared timestamp markup
+  // (escaping, future warning, Nodes = Packets).
+  console.log('Shared node timestamps (#1154 U10)');
   for (const [name, lastContact, settings, text, title] of [
     ['relative UTC', '2024-01-02T03:04:05.123Z', {}, '1h ago', '2024-01-02 03:04:05'],
     ['absolute UTC', '2024-01-02T03:04:05.123Z', { mode: 'absolute' }, '2024-01-02 03:04:05', '1h ago'],
@@ -291,31 +314,20 @@ function loadRouter() {
     ['empty', '', {}, '—', '—'],
     ['invalid', 'not-a-date', {}, '—', '—'],
   ]) {
-    const t = load();
     const shared = loadRouter().ctx;
     shared.Date = class extends Date { static now() { return Date.parse('2024-01-02T04:04:05.123Z'); } };
     shared.SITE_CONFIG = { timestamps: { allowCustomFormat: true } };
     const prefs = Object.assign({ mode: 'ago', timezone: 'utc', format: 'iso' }, settings);
     shared.localStorage.getItem = (key) => prefs[key.replace('meshcore-timestamp-', '')] || null;
-    t.ctx.timeAgo = shared.timeAgo;
-    t.ctx.formatTimestampWithTooltip = shared.formatTimestampWithTooltip;
-    t.ctx.escapeHtml = shared.escapeHtml;
     // Load the actual page renderers alongside app.js, including its shared
     // helpers; no copied timestamp formatting or markup in the test.
     for (const file of ['payload-labels.js', 'nodes.js', 'packets.js']) {
       vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'public', file), 'utf8'), shared);
     }
-    t.ctx.renderTimestampHtml = shared.renderTimestampHtml;
-    t.page.init(t.app, PK + '/analytics');
-    const data = analyticsData(7);
-    data.peerInteractions = [{ peer_key: 'cd'.repeat(32), peer_name: 'Example Peer', messageCount: 3, lastContact }];
-    t.call('/nodes/')[0].resolve(data);
-    await flush();
-    const cells = [...t.app.innerHTML.matchAll(/<td>([\s\S]*?)<\/td>/g)];
-    const contact = cells[2] && cells[2][1];
-    assert(!!contact && contact.includes('title="' + title + '"'), name + ': Last Contact has the expected tooltip');
+    const contact = shared._nodesRenderNodeTimestampHtml(lastContact);
+    assert(!!contact && contact.includes('title="' + title + '"'), name + ': node timestamp has the expected tooltip');
     const display = contact && contact.match(/<span class="timestamp-text"[^>]*>([\s\S]*?)<\/span>/);
-    assert(!!display && display[1] === text, name + ': Last Contact has the expected display text');
+    assert(!!display && display[1] === text, name + ': node timestamp has the expected display text');
     const future = name === 'future';
     assert(!!contact && contact.includes('class="timestamp-future-icon"') === future,
       name + ': only future contacts show a clock warning');
@@ -323,10 +335,8 @@ function loadRouter() {
       assert(contact.includes('title="Timestamp is in the future — node clock may be skewed"') &&
         contact.includes('phosphor-sprite.svg#ph-warning'), 'future: clock warning explains the skew');
     }
-    const node = shared._nodesRenderNodeTimestampHtml(lastContact);
     const packet = shared._packetsTestAPI.renderTimestampCell(lastContact);
-    assert(node === packet, name + ': Nodes and Packets preserve identical timestamp markup');
-    assert(contact === node, name + ': Last Contact matches the existing Nodes timestamp');
+    assert(contact === packet, name + ': Nodes and Packets preserve identical timestamp markup');
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

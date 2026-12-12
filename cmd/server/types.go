@@ -605,10 +605,15 @@ type ComputedNodeStats struct {
 	SnrMean             float64     `json:"snrMean"`
 	SnrStdDev           float64     `json:"snrStdDev"`
 	RelayPct            float64     `json:"relayPct"`
-	TotalPackets        int         `json:"totalPackets"`
-	UniqueObservers     int         `json:"uniqueObservers"`
-	UniquePeers         int         `json:"uniquePeers"`
-	AvgPacketsPerDay    *float64    `json:"avgPacketsPerDay"`
+	// ForwardedCertain counts the packets an observer saw this node relay
+	// (its hop prefix in an observed path is unique, at the pathTrust size or
+	// more), a lower bound; ForwardedPerDay is null under minCoveredHours.
+	ForwardedCertain int      `json:"forwardedCertain"`
+	ForwardedPerDay  *float64 `json:"forwardedPerDay"`
+	TotalPackets     int      `json:"totalPackets"`
+	UniqueObservers  int      `json:"uniqueObservers"`
+	UniquePeers      int      `json:"uniquePeers"`
+	AvgPacketsPerDay *float64 `json:"avgPacketsPerDay"`
 }
 
 type NodeAnalyticsResponse struct {
@@ -1019,7 +1024,7 @@ type ObserverResp struct {
 	// chip and banner clear automatically.
 	ClockNaive        bool        `json:"clock_naive"`
 	ClockSkewSeconds  interface{} `json:"clock_skew_seconds"`
-	ClockSkewCount24h int         `json:"clock_skew_count_24h"`
+	ClockSkewCount24h int         `json:"clock_skew_count_24h"` // events on the UTC day of clock_last_naive_at
 	ClockLastNaiveAt  interface{} `json:"clock_last_naive_at"`
 	// Issue #1290: firmware 1.16 `repeat` flag — true=repeater,
 	// false=listener-only, nil=unknown (legacy observer never sent the
