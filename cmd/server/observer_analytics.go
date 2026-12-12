@@ -28,6 +28,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -158,10 +159,7 @@ func buildSnrDistribution(filtered []*StoreObs) []SnrDistributionEntry {
 		if obs.SNR == nil || obs.isOwnTransmission() {
 			continue
 		}
-		bucket := int(*obs.SNR) / 2 * 2
-		if *obs.SNR < 0 && int(*obs.SNR) != bucket {
-			bucket -= 2
-		}
+		bucket := int(math.Floor(*obs.SNR/2)) * 2
 		if snrBuckets[bucket] == nil {
 			snrBuckets[bucket] = &SnrDistributionEntry{Range: fmt.Sprintf("%d to %d", bucket, bucket+2)}
 		}
