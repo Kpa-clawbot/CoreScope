@@ -123,9 +123,13 @@ test('PATH: encrypted data comes from pathData', () => {
     { type: 'PATH', destHash: 'aa', srcHash: 'bb', mac: 'ccdd', pathData: '0102030405' });
   assert.strictEqual(row(html, 'Encrypted Data').value, '0102030405', html);
 });
-test('transport route, codes 0/0: labelled zero-hop share', () => {
-  const html = table({ raw_hex: '14' + '0000' + '0000' + '00', route_type: 0, payload_type: 5 }, {});
+test('transport direct, codes 0/0: labelled zero-hop share', () => {
+  const html = table({ raw_hex: '13' + '0000' + '0000' + '00', route_type: 3, payload_type: 4 }, {});
   assert.strictEqual(row(html, 'Scope Code').note, 'zero-hop share, not forwarded', html);
+});
+test('transport flood, codes 0/0: unscoped, not a share', () => {
+  const html = table({ raw_hex: '14' + '0000' + '0000' + '00', route_type: 0, payload_type: 5 }, {});
+  assert.strictEqual(row(html, 'Scope Code').note, 'unscoped', html);
 });
 test('transport route, scope 0 with code 2 set: labelled unscoped', () => {
   const html = table({ raw_hex: '14' + '0000' + '0100' + '00', route_type: 0, payload_type: 5 }, {});

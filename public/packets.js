@@ -3914,13 +3914,13 @@
       rows += sectionRow('Transport Codes', 'section-transport');
       // Firmware docs/packet_format.md: code 1 is calculated from the region
       // scope (0 = wildcard, RegionMap.cpp), code 2 is reserved (always 0).
-      // Codes { 0, 0 } mark a zero-hop contact share, "send this nowhere"
-      // (BaseChatMesh.cpp, isShare in simple_repeater).
+      // Codes { 0, 0 } on TRANSPORT_DIRECT mark a zero-hop contact share,
+      // "send this nowhere" (sendZeroHop, isShare in simple_repeater).
       const scopeCode = buf.slice(off * 2, (off + 2) * 2);
       const code2 = buf.slice((off + 2) * 2, (off + 4) * 2);
       const scopeZero = scopeCode === '0000';
       const scopeNote = scopeCode.length !== 4 ? ''
-        : scopeZero && code2 === '0000' ? 'zero-hop share, not forwarded'
+        : scopeZero && code2 === '0000' && pkt.route_type === 3 ? 'zero-hop share, not forwarded'
         : scopeZero ? 'unscoped' : 'region scope';
       rows += fieldRow(off, 'Scope Code', scopeCode, scopeNote);
       rows += fieldRow(off + 2, 'Code 2', code2, 'reserved');
