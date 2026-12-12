@@ -195,7 +195,7 @@ func TestUpdateObserverMatchesUpsert(t *testing.T) {
 			seedObserverPair(t, s.db, tc.seed)
 			seeded := observerRow(t, s.db, "old")
 
-			u := observerUpsert{name: tc.obsName, iata: "SJC", lastSeen: tc.lastSeen, ingestNow: now}
+			u := observerUpsert{name: tc.obsName, iata: "SJC", lastSeen: tc.lastSeen, ingestNow: now, packets: 1}
 			u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay = observerMetaColumns(tc.meta)
 			u.id = "upd"
 			updated, err := s.updateObserver(u)
@@ -312,6 +312,42 @@ func dumpQueryCols(t *testing.T, db *sql.DB, query string) []string {
 		out[i] = fmt.Sprintf("%v", v)
 	}
 	return out
+}
+
+// A live status message is a sign of life, not a packet: Total Packets
+// (packet_count) counts only the packet path.
+func TestObserverStatusDoesNotCountAsPacket(t *testing.T) {
+	s := newTestStore(t)
+	count := func(id string) int {
+		var n int
+		if err := s.db.QueryRow("SELECT packet_count FROM observers WHERE id = ?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := s.UpsertObserverStatusAt("obs-status", "Status first", "BRU", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := count("obs-status"); got != 0 {
+		t.Fatalf("new observer from a status: packet_count %d, want 0", got)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.UpsertObserverAt("obs-status", "Status first", "BRU", nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpsertObserverStatusAt("obs-status", "Status first", "BRU", nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := count("obs-status"); got != 2 {
+		t.Fatalf("2 packets and 3 status messages: packet_count %d, want 2", got)
+	}
+	if err := s.UpsertObserverAt("obs-packet", "Packet first", "BRU", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := count("obs-packet"); got != 1 {
+		t.Fatalf("new observer from a packet: packet_count %d, want 1", got)
+	}
 }
 
 // The naive-clock count covers one UTC day: it restarts on the first event
