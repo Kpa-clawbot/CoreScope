@@ -23,7 +23,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed
 
 const pkt = {
   route_type: 1, payload_type: 5, snr: 8.5, rssi: -45,
-  hash: 'abc123def456', raw_hex: '110500aabbccdd',
+  hash: 'abc123def456', raw_hex: '1503' + '8ab597' + 'aabbccdd',
   path_json: '["8A","B5","97"]',
   decoded_json: JSON.stringify({
     name: "ESP1 Gilroy Repeater", lat: 37.005, lon: -121.567,
@@ -141,6 +141,15 @@ test('payload.flags.hasLocation (truthy)', () => { assert(PF.compile('payload.fl
 test('payload.flags.room is false (truthy)', () => { assert(!PF.compile('payload.flags.room').filter(pkt)); });
 test('payload.flags.raw == 147', () => { assert(PF.compile('payload.flags.raw == 147').filter(pkt)); });
 test('payload_hex contains "aabb"', () => { assert(PF.compile('payload_hex contains "aabb"').filter(pkt)); });
+// The payload starts after header, transport codes and path (firmware Packet.cpp writeTo).
+test('payload_bytes counts the payload only, not the path', () => { assert(PF.compile('payload_bytes == 4').filter(pkt)); });
+test('payload_hex does not include path bytes', () => { assert(!PF.compile('payload_hex contains "8ab5"').filter(pkt)); });
+test('payload_bytes with 2-byte hops', () => {
+  assert(PF.compile('payload_bytes == 3').filter({ ...pkt, raw_hex: '15' + '42' + 'aaaa' + 'bbbb' + '010203' }));
+});
+test('payload_bytes on a transport route skips the codes', () => {
+  assert(PF.compile('payload_bytes == 2').filter({ ...pkt, route_type: 0, raw_hex: '14' + '3412' + '0000' + '01' + '8a' + 'ffee' }));
+});
 
 // --- Logic ---
 test('type == GRP_TXT && snr > 5', () => { assert(PF.compile('type == GRP_TXT && snr > 5').filter(pkt)); });
