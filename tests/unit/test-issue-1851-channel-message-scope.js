@@ -479,8 +479,25 @@ test('client-side decrypt requests GRP_TXT packets with type=5', async () => {
     const params = new URLSearchParams(path.slice(path.indexOf('?') + 1));
     assert.strictEqual(params.get('type'), '5', 'packet fetch must filter with type=5: ' + path);
     assert.strictEqual(params.get('payloadType'), null, 'the API does not read payloadType: ' + path);
-    assert.strictEqual(params.get('limit'), '1000', path);
+    assert.strictEqual(params.get('limit'), '10000', path);
   }
+  // The server filters on this channel, not the newest N of every channel.
+  const hex = ('0' + fx.channelHash.toString(16)).slice(-2).toUpperCase();
+  assert.deepStrictEqual(paths.map((p) => new URLSearchParams(p.slice(p.indexOf('?') + 1)).get('channel')).sort(),
+    ['#secret', 'enc_' + hex].sort());
+});
+
+test('channelPacketPaths: one request per channel identity, region kept', () => {
+  const { ctx } = makeChannelsSandbox(listApi(() => Promise.resolve({})));
+  const paths = (...a) => Array.from(ctx.window._channelsPacketPathsForTest(...a));
+  const ch = (p) => new URLSearchParams(p.slice(p.indexOf('?') + 1));
+  const two = paths(5, '#a b', 'BRU,ANR');
+  assert.deepStrictEqual(two.map((p) => ch(p).get('channel')), ['enc_05', '#a b']);
+  for (const p of two) assert.strictEqual(ch(p).get('region'), 'BRU,ANR', p);
+  assert.deepStrictEqual(paths(255, '', '').map((p) => ch(p).get('channel')), ['enc_FF']);
+  assert.ok(paths(255, '', '').every((p) => !ch(p).has('region')));
+  assert.deepStrictEqual(paths(undefined, '#x', '').map((p) => ch(p).get('channel')), ['#x']);
+  assert.strictEqual(paths(256, '', '').length, 0);
 });
 
 Promise.all(pending).then(() => {

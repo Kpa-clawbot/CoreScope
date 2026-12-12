@@ -617,6 +617,24 @@
     }
   }
 
+  // The /api/packets requests for one user channel: the server's channel
+  // filter, so the client gets that channel's packets over the whole
+  // retention window instead of the newest N of every channel. enc_<HEX> is
+  // the channel hash byte of packets the server could not decrypt; the name
+  // matches packets it decrypted itself (a key the server also has).
+  // 10000 is the default ListLimits.PacketsMax; the busiest hash byte had
+  // under 2000 packets in 14 days on a large instance.
+  function channelPacketPaths(channelHashByte, channelName, regionParam) {
+    var qs = '/packets?limit=10000&type=5' + (regionParam ? '&region=' + encodeURIComponent(regionParam) : '') + '&channel=';
+    var paths = [];
+    if (typeof channelHashByte === 'number' && channelHashByte >= 0 && channelHashByte < 256) {
+      paths.push(qs + 'enc_' + ('0' + channelHashByte.toString(16)).slice(-2).toUpperCase());
+    }
+    if (channelName) paths.push(qs + encodeURIComponent(channelName));
+    return paths;
+  }
+  window._channelsPacketPathsForTest = channelPacketPaths;
+
   // Fetch and decrypt GRP_TXT packets client-side (M5: delta fetch + cache)
   async function fetchAndDecryptChannel(keyHex, channelHashByte, channelName, opts) {
     opts = opts || {};
@@ -635,19 +653,26 @@
       if (opts.onCacheHit) opts.onCacheHit(cachedMsgs);
     }
 
-    // Fetch packets from API — get all payload_type=5 (GRP_TXT/CHAN). The
+    // Fetch this channel's payload_type=5 packets (channelPacketPaths). The
     // parameter is `type`: /api/packets ignores any other name and returns
     // every packet type (#2515).
-    var rp = RegionFilter.getRegionParam();
-    var qs = (rp ? '&region=' + encodeURIComponent(rp) : '');
-    var data;
+    var packets = [];
     try {
-      data = await api('/packets?limit=1000&type=5' + qs, { ttl: 10000 });
+      var replies = await Promise.all(channelPacketPaths(channelHashByte, channelName, RegionFilter.getRegionParam())
+        .map(function (path) { return api(path, { ttl: 10000 }); }));
+      var seenPkt = new Set();
+      replies.forEach(function (data) {
+        (data && data.packets || []).forEach(function (p) {
+          var id = p.id != null ? 'i' + p.id : 'h' + p.hash;
+          if (seenPkt.has(id)) return;
+          seenPkt.add(id);
+          packets.push(p);
+        });
+      });
     } catch (e) {
       return { messages: cachedMsgs, error: 'Failed to fetch packets: ' + e.message, fromCache: cachedMsgs.length > 0 };
     }
 
-    var packets = data.packets || [];
     // Filter for GRP_TXT (encrypted) packets matching our channel hash byte
     var candidates = [];
     for (var i = 0; i < packets.length; i++) {
