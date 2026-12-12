@@ -11,6 +11,11 @@ function payloadTypeColor(n) { return PAYLOAD_COLORS[n] || 'unknown'; }
 function isTransportRoute(rt) { return rt === 0 || rt === 3; }
 /** Byte offset of path_len in raw_hex: 5 for transport routes (the 4 bytes of transport codes precede it), 1 otherwise. */
 function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
+/** Route type from raw_hex's header byte (firmware Packet.h: bits 0-1), or null without one. */
+function rawHexRouteType(rawHex) {
+  if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return null;
+  return parseInt(rawHex.slice(0, 2), 16) & 0x03;
+}
 /**
  * Path hash size (1-3 bytes) the originator chose, from raw_hex's path byte, or
  * 0 when the packet carries none. Same rule as packetpath.HashSize on the
@@ -25,7 +30,7 @@ function pathHashSize(rawHex) {
   if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return 0;
   const header = parseInt(rawHex.slice(0, 2), 16);
   if (((header >> 2) & 0x0F) === PAYLOAD_TRACE) return 0;
-  const routeType = header & 0x03;
+  const routeType = rawHexRouteType(rawHex);
   const off = getPathLenOffset(routeType) * 2;
   const pathHex = rawHex.slice(off, off + 2);
   if (!/^[0-9a-f]{2}$/i.test(pathHex)) return 0;

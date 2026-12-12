@@ -238,6 +238,7 @@
     "getParsedDecoded": "readonly",
     "getParsedPath": "readonly",
     "getPathLenOffset": "readonly",
+    "rawHexRouteType": "readonly",
     "getResolvedPath": "readonly",
     "getTileUrl": "readonly",
     "getTimestampCustomFormat": "readonly",

@@ -3480,8 +3480,12 @@
     // post-#882 per-obs raw_hex with a different path length than the top-level
     // packet's raw_hex still gets accurate byte highlights.
     const obsRawHexForRanges = effectivePkt.raw_hex || pkt.raw_hex || '';
+    // An observer can receive a different route type than the transmission
+    // row records (a transport flood one observer hears as a plain flood):
+    // the bytes shown are this observation's, so read its own header.
+    const shownRouteType = rawHexRouteType(obsRawHexForRanges) ?? pkt.route_type;
     const ranges = obsRawHexForRanges
-      ? computeBreakdownRanges(obsRawHexForRanges, pkt.route_type, pkt.payload_type)
+      ? computeBreakdownRanges(obsRawHexForRanges, shownRouteType, pkt.payload_type)
       : [];
 
     // Cross-check: hop count from raw_hex path_len byte vs path_json length
@@ -3489,7 +3493,7 @@
     let rawHopCount = null;
     if (obsRawHex.length >= 4) {
       // path_len byte position depends on route type
-      const plOff = getPathLenOffset(pkt.route_type);
+      const plOff = getPathLenOffset(shownRouteType);
       const plByte = parseInt(obsRawHex.slice(plOff * 2, plOff * 2 + 2), 16);
       if (!isNaN(plByte)) rawHopCount = plByte & 0x3F;
     }
@@ -3549,7 +3553,7 @@
     }
 
     // Same rule as the Channels view: a flood heard at 0 hops still has a size.
-    const hashSize = pathHashSize(pkt.raw_hex);
+    const hashSize = pathHashSize(obsRawHex);
 
     const size = effectivePkt.raw_hex ? Math.floor(effectivePkt.raw_hex.length / 2) : (pkt.raw_hex ? Math.floor(pkt.raw_hex.length / 2) : 0);
     const typeName = payloadTypeName(pkt.payload_type);
@@ -3654,7 +3658,7 @@
     // parsed at cmd/server/decoder.go:492-498). Present on TRANSPORT_FLOOD/
     // TRANSPORT_DIRECT routes only.
     var tcCode1 = '—', tcCode2 = '—', tcShow = false;
-    if (decoded.transportCodes) {
+    if (decoded.transportCodes && isTransportRoute(shownRouteType)) {
       tcShow = true;
       if (decoded.transportCodes.code1) tcCode1 = String(decoded.transportCodes.code1).toUpperCase();
       if (decoded.transportCodes.code2) tcCode2 = String(decoded.transportCodes.code2).toUpperCase();
@@ -3702,7 +3706,7 @@
         ${effectivePkt.radio ? `<dt>Radio</dt><dd data-testid="detail-radio" title="Radio setting the observer was on when it heard this packet">${radioSettingHtml(effectivePkt.radio)}</dd>` : ''}
         ${locationHtml ? `<dt>Location</dt><dd>${locationHtml}</dd>` : ''}
         <dt>SNR / RSSI</dt><dd>${snr != null ? snr + ' dB' : '—'} / ${rssi != null ? rssi + ' dBm' : '—'}</dd>
-        <dt>Route Type</dt><dd>${routeTypeName(pkt.route_type)}</dd>
+        <dt>Route Type</dt><dd>${routeTypeName(shownRouteType)}</dd>
         ${pkt.scope_name != null ? `<dt>Scope</dt><dd>${pkt.scope_name !== '' ? escapeHtml(pkt.scope_name) : '<span style="color:var(--text-muted)">unknown scope</span>'}</dd>` : ''}
         ${hashSize ? `<dt>Hash Size</dt><dd>${hashSize} byte${hashSize !== 1 ? 's' : ''}</dd>` : ''}
         <dt>Propagation</dt><dd>${propagationHtml}</dd>
@@ -3722,7 +3726,7 @@
         ${hasRawHex ? `<div class="hex-legend">${buildHexLegend(ranges)}</div>
         <div class="hex-dump">${createColoredHexDump(effectivePkt.raw_hex || pkt.raw_hex, ranges)}</div>` : ''}
 
-        ${hasRawHex ? buildFieldTable(effectivePkt.raw_hex ? effectivePkt : pkt, decoded, pathHops, ranges, pathEntries) : buildDecodedTable(decoded)}
+        ${hasRawHex ? buildFieldTable(Object.assign({}, effectivePkt.raw_hex ? effectivePkt : pkt, { route_type: shownRouteType }), decoded, pathHops, ranges, pathEntries) : buildDecodedTable(decoded)}
       </details>` : ''}
 
       ${observations.length > 1 ? `
