@@ -77,6 +77,42 @@ async function main() {
     fail(`(3) the URL was rewritten to ${JSON.stringify(page.url())}`);
   }
 
+  // #2624: the results must still match the URL after an older trace finishes.
+  await page.goto(`${BASE}/#/tools/trace/`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.getElementById('traceHashInput')?.value === '');
+  await page.evaluate(() => {
+    const get = window.api;
+    const calls = [];
+    window.api = (...args) => {
+      const pending = get(...args);
+      if (args[0].startsWith('/traces/') || args[0].startsWith('/packets?hash=')) calls.push(pending);
+      return pending;
+    };
+    window.settleTraces = () => Promise.allSettled(calls);
+  });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/packets?hash=*', route => route.fulfill({ json: { packets: [] } }));
+  await page.route('**/api/traces/*', async route => {
+    const observer = route.request().url().endsWith('/aaaaaaaa') ? 'earlier' : 'latest';
+    if (observer === 'earlier') await held;
+    await route.fulfill({ json: { traces: [{ observer, time: '2026-01-01T00:00:00Z' }] } });
+  });
+  await page.fill('#traceHashInput', 'aaaaaaaa');
+  await Promise.all([page.waitForRequest('**/api/traces/aaaaaaaa'), page.click('#traceBtn')]);
+  await page.fill('#traceHashInput', 'bbbbbbbb');
+  await page.press('#traceHashInput', 'Enter');
+  await page.locator('.tl-observer').filter({ hasText: 'latest' }).waitFor();
+  release();
+  await page.evaluate(() => window.settleTraces());
+  const label = await page.locator('.tl-observer').textContent();
+  if (label === 'latest' && await page.inputValue('#traceHashInput') === 'bbbbbbbb' &&
+      page.url().endsWith('#/tools/trace/bbbbbbbb')) {
+    pass('(4) the newest trace keeps its timeline and URL');
+  } else {
+    fail(`(4) the latest observer should remain visible, got ${label}`);
+  }
+
   await browser.close();
   console.log(`\ntest-issue-1522-trace-url-sync-e2e: ${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
