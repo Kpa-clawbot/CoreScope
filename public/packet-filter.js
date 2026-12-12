@@ -31,6 +31,20 @@
   // Mirrors isTransportRoute() in cmd/server/decoder.go.
   function isTransportRouteType(rt) { return rt === 0 || rt === 3; }
 
+  // Firmware Packet.cpp writeTo: header (1), transport codes (4, transport
+  // routes only), path length (1), path (size * count, bits 7-6 and 5-0 of
+  // the path length byte), then the payload. Read from raw_hex's own header.
+  function rawLayout(rawHex) {
+    if (typeof rawHex !== 'string' || !/^[0-9a-f]{4}/i.test(rawHex)) return null;
+    var transport = isTransportRouteType(parseInt(rawHex.slice(0, 2), 16) & 0x03);
+    var pathLenOff = transport ? 5 : 1;
+    var pathByte = parseInt(rawHex.slice(pathLenOff * 2, pathLenOff * 2 + 2), 16);
+    if (isNaN(pathByte)) return null;
+    var payloadOff = pathLenOff + 1 + ((pathByte >> 6) + 1) * (pathByte & 0x3F);
+    if (payloadOff * 2 > rawHex.length) return null;
+    return { transport: transport, payloadOff: payloadOff };
+  }
+
   // Use window globals if available (they may have more types)
   function getRT() { return window.ROUTE_TYPES || ROUTE_TYPES; }
 
@@ -337,20 +351,19 @@
       return arr.map(function(h) { return String(h || '').toLowerCase(); }).join(' ');
     }
     if (field === 'payload_bytes') {
-      return packet.raw_hex ? Math.max(0, packet.raw_hex.length / 2 - 2) : 0;
+      var lb = rawLayout(packet.raw_hex);
+      return lb ? packet.raw_hex.length / 2 - lb.payloadOff : 0;
     }
     if (field === 'payload_hex') {
-      return packet.raw_hex ? packet.raw_hex.slice(4) : '';
+      var lh = rawLayout(packet.raw_hex);
+      return lh ? packet.raw_hex.slice(lh.payloadOff * 2) : '';
     }
-    // TransportCodes fields surfaced from decoded_json.transportCodes
-    // (firmware/src/Packet.h:46, parsed at cmd/server/decoder.go:492-498).
+    // Transport codes, bytes 1-4 of a transport route (firmware Packet.h:46).
+    // Read from raw_hex: decoded_json holds the payload only.
     if (field === 'code1' || field === 'code2') {
-      try {
-        var dc = typeof packet.decoded_json === 'string' ? JSON.parse(packet.decoded_json) : packet.decoded_json;
-        if (!dc || !dc.transportCodes) return null;
-        var v = field === 'code1' ? dc.transportCodes.code1 : dc.transportCodes.code2;
-        return v ? String(v).toUpperCase() : null;
-      } catch (e) { return null; }
+      var lc = rawLayout(packet.raw_hex);
+      if (!lc || !lc.transport) return null;
+      return packet.raw_hex.slice(field === 'code1' ? 2 : 6, field === 'code1' ? 6 : 10).toUpperCase();
     }
     // Decoded payload fields (dot notation)
     if (field.startsWith('payload.')) {
@@ -512,8 +525,8 @@
     { name: 'path',          desc: 'Hop path as 1-byte prefixes joined (e.g. a3→7f). For pubkey search use routed_through.' },
     { name: 'path_prefixes', desc: 'Alias of path (1-byte hop prefixes joined with arrows)' },
     { name: 'routed_through', desc: 'Match packets routed through a node by pubkey (full or prefix)' },
-    { name: 'payload_bytes', desc: 'Payload size in bytes (size - 2 header bytes)' },
-    { name: 'payload_hex',   desc: 'Payload bytes as hex (raw without header)' },
+    { name: 'payload_bytes', desc: 'Payload size in bytes (after header, transport codes and path)' },
+    { name: 'payload_hex',   desc: 'Payload bytes as hex (after header, transport codes and path)' },
     { name: 'time',          desc: 'Packet timestamp (epoch ms)' },
     { name: 'age',           desc: 'Seconds since the packet was observed (use with durations: age < 1h)' },
     { name: 'payload.name',         desc: 'Decoded payload: node name (adverts)' },

@@ -22,11 +22,13 @@ function test(name, fn) {
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 const withCodes = {
-  route_type: 0, payload_type: 2, raw_hex: '00aabbccdd',
-  decoded_json: JSON.stringify({ transportCodes: { code1: 'AABB', code2: 'CCDD' } })
+  // Header 0x08 = TXT_MSG on TRANSPORT_FLOOD, codes AABB/CCDD, 0 hops. As the
+  // server stores it, decoded_json has no transportCodes: they come from raw_hex.
+  route_type: 0, payload_type: 2, raw_hex: '08' + 'aabbccdd' + '00' + '0102030405',
+  decoded_json: JSON.stringify({})
 };
 const noCodes = {
-  route_type: 1, payload_type: 2, raw_hex: '04',
+  route_type: 1, payload_type: 2, raw_hex: '09' + '00' + '0102030405',
   decoded_json: JSON.stringify({})
 };
 
