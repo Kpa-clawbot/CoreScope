@@ -3546,8 +3546,8 @@
           if (nd?.node?.lat && nd.node.lon) { senderLat = nd.node.lat; senderLon = nd.node.lon; }
         }
         if (senderLat == null && senderName) {
-          const sd = await api(`/nodes/search?q=${encodeURIComponent(senderName)}`, { ttl: 30000 }).catch(() => null);
-          const match = sd?.nodes?.[0];
+          const sd = await api(nodeByNamePath(senderName), { ttl: 30000 }).catch(() => null);
+          const match = pickNodeByName(sd?.nodes, senderName).node;
           if (match?.lat && match.lon) { senderLat = match.lat; senderLon = match.lon; }
         }
       } catch {}
@@ -3651,9 +3651,9 @@
             if (nodeData.node.name) locationHtml = `${escapeHtml(nodeData.node.name)} — ${locationHtml}`;
             locationHtml += ` <a href="#/map?node=${encodeURIComponent(locationNodeKey)}" class="loc-map-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-pin"/></svg>map</a>`;
           } else if (senderName && !senderKey) {
-            // Search by name
-            const searchData = await api(`/nodes/search?q=${encodeURIComponent(senderName)}`, { ttl: 30000 }).catch(() => null);
-            const match = searchData && searchData.nodes && searchData.nodes[0];
+            // Search by name: only a node that alone has the name (unverified text).
+            const searchData = await api(nodeByNamePath(senderName), { ttl: 30000 }).catch(() => null);
+            const match = pickNodeByName(searchData && searchData.nodes, senderName).node;
             if (match && match.lat && match.lon) {
               locationNodeKey = match.public_key;
               locationHtml = `${match.lat.toFixed(5)}, ${match.lon.toFixed(5)}`;

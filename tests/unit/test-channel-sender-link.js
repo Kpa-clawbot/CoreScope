@@ -1,17 +1,18 @@
 /**
- * Channel message sender -> node link (pickSenderNode in public/channels.js):
- * a channel sender is a name in the message text, not verified by the
- * firmware, so it links only to the one node with exactly that name.
+ * A name in packet text (a channel sender) names a node only when exactly one
+ * node has that name: window.pickNodeByName / nodeByNamePath (public/roles.js),
+ * used by the Channels page (lookupNode) and the packet detail (packets.js).
  */
 'use strict';
 const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
 
-// channels.js is large and references many DOM/globals it expects only at
-// call time. The merge helper itself touches none of them. We load the
-// file inside a tolerant sandbox; if any IIFE init fails on missing DOM,
-// we still grab the helper if it was exported before the failure.
+let apiCalls = [];
+let apiReply = { nodes: [] };
+
+// channels.js references many DOM globals only at call time; load it in a
+// tolerant sandbox after roles.js, which defines the shared helpers.
 const noop = () => {};
 const fakeEl = { addEventListener: noop, querySelector: () => fakeEl, classList: { add: noop, remove: noop, toggle: noop, contains: () => false }, appendChild: noop, removeChild: noop, setAttribute: noop, getAttribute: () => null, textContent: '', innerHTML: '', style: {}, dataset: {} };
 const doc = {
@@ -29,7 +30,7 @@ const ctx = {
   // Stub out helpers channels.js references at top-level eval (none, but
   // belt-and-braces against globals referenced inside the IIFE body).
   RegionFilter: { getRegionParam: () => '' },
-  api: () => Promise.resolve({ messages: [] }),
+  api: (url) => { apiCalls.push(url); return Promise.resolve(apiReply); },
   CLIENT_TTL: {},
   ChannelDecrypt: undefined,
   truncate: (s) => s,
@@ -40,28 +41,33 @@ const ctx = {
   fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
 };
 vm.createContext(ctx);
-try {
-  vm.runInContext(fs.readFileSync('public/channels.js', 'utf8'), ctx);
-} catch (e) {
-  // Some downstream code may throw — that's fine as long as the merge
-  // helper was exported before the throw.
-}
-
-const pick = ctx.window._channelsPickSenderNodeForTest;
-if (typeof pick !== 'function') {
-  console.error('FATAL: _channelsPickSenderNodeForTest not exported by channels.js');
+ctx.window.window = ctx.window;
+ctx.window.document = doc;
+try { vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), ctx); } catch (e) { /* DOM-only setup */ }
+const pick = ctx.window.pickNodeByName;
+const pathOf = ctx.window.nodeByNamePath;
+ctx.pickNodeByName = pick;
+ctx.nodeByNamePath = pathOf;
+try { vm.runInContext(fs.readFileSync('public/channels.js', 'utf8'), ctx); } catch (e) { /* DOM-only setup */ }
+const lookup = ctx.window._channelsLookupNodeForTest;
+const sameName = ctx.window._channelsSameNameForTest;
+if (typeof pick !== 'function' || typeof pathOf !== 'function' || typeof lookup !== 'function') {
+  console.error('FATAL: pickNodeByName / nodeByNamePath / _channelsLookupNodeForTest not exported');
   process.exit(2);
 }
 
 let passed = 0, failed = 0;
+const pending = [];
 function test(name, fn) {
-  try { fn(); passed++; console.log('  ✅ ' + name); }
-  catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }
+  const run = Promise.resolve().then(fn).then(
+    () => { passed++; console.log('  \u2705 ' + name); },
+    (e) => { failed++; console.log('  \u274c ' + name + ': ' + e.message); });
+  pending.push(run);
 }
 
 const n = (name, pk) => ({ name: name, public_key: pk });
 
-console.log('\n=== channel sender -> node: exact and unique only ===');
+console.log('\n=== name in packet text -> node: exact and unique only ===');
 
 test('one node with the exact name is linked', () => {
   const r = pick([n('Bob', 'b1'), n('Bobby', 'b2')], 'Bob');
@@ -91,16 +97,36 @@ test('case-sensitive match first, then one ignoring case', () => {
   assert.strictEqual(pick([n('BOB', 'b5'), n('bob', 'b4')], 'Bob').node, null);
 });
 
+test('surrounding spaces in the text name are ignored, as the server trims q', () => {
+  assert.strictEqual(pick([n('Bob', 'b1')], ' Bob ').node.public_key, 'b1');
+  assert.strictEqual(pathOf(' Bob & co '), '/nodes/search?exact=1&q=Bob%20%26%20co');
+});
+
 test('empty and missing input', () => {
   assert.strictEqual(pick([], 'Bob').node, null);
   assert.strictEqual(pick(undefined, 'Bob').node, null);
   assert.strictEqual(pick([null, n(null, 'x')], 'Bob').node, null);
 });
 
-test('lookup asks the server for exact names', () => {
-  const src = fs.readFileSync('public/channels.js', 'utf8');
-  assert.ok(src.includes("api('/nodes/search?exact=1&q=' + encodeURIComponent(name)"), 'exact=1 in the lookup');
+test('Channels lookup asks for exact names and keeps the shared-name count', async () => {
+  apiCalls = [];
+  apiReply = { nodes: [n('Carol', 'c1'), n('Carol', 'c2')] };
+  assert.strictEqual(await lookup('Carol'), null);
+  assert.deepStrictEqual(apiCalls, ['/nodes/search?exact=1&q=Carol']);
+  assert.strictEqual(sameName('Carol'), 2);
+  apiReply = { nodes: [n('Dave', 'd1')] };
+  assert.strictEqual((await lookup('Dave')).public_key, 'd1');
+  assert.strictEqual(sameName('Dave'), 1);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+test('packet detail uses the same helper at both sender lookups', () => {
+  const src = fs.readFileSync('public/packets.js', 'utf8');
+  assert.strictEqual((src.match(/api\(nodeByNamePath\(senderName\)/g) || []).length, 2);
+  assert.strictEqual((src.match(/pickNodeByName\(/g) || []).length, 2);
+  assert.ok(!/nodes\/search\?q=\$\{encodeURIComponent\(senderName\)\}/.test(src), 'no loose sender search left');
+});
+
+Promise.all(pending).then(() => {
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+});

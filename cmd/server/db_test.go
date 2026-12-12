@@ -403,7 +403,7 @@ func TestSearchNodes(t *testing.T) {
 	defer db.Close()
 	seedTestData(t, db)
 
-	nodes, err := db.SearchNodes("Test", 10)
+	nodes, err := db.SearchNodes("Test", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestSearchNodesExactName(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		mustExecDB(t, db, `INSERT INTO nodes (public_key, name, last_seen) VALUES ('bobby`+strconv.Itoa(i)+`', 'Bobby `+strconv.Itoa(i)+`', '2026-02-01T00:00:00Z')`)
 	}
-	loose, err := db.SearchNodes("Bob", 10)
+	loose, err := db.SearchNodes("Bob", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
