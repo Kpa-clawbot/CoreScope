@@ -595,23 +595,6 @@ func (db *DB) GetDBSizeStats() map[string]interface{} {
 	freelistMB := math.Round(float64(pageSize*freelistCount)/1048576*10) / 10
 	result["freelistMB"] = freelistMB
 
-	// WAL checkpoint info (matches Node.js: PRAGMA wal_checkpoint(PASSIVE))
-	var walBusy, walLog, walCheckpointed int
-	err := db.conn.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&walBusy, &walLog, &walCheckpointed)
-	if err == nil {
-		result["walPages"] = map[string]interface{}{
-			"total":        walLog,
-			"checkpointed": walCheckpointed,
-			"busy":         walBusy,
-		}
-	} else {
-		result["walPages"] = map[string]interface{}{
-			"total":        0,
-			"checkpointed": 0,
-			"busy":         0,
-		}
-	}
-
 	// Row counts per table
 	rows := map[string]int{}
 	for _, table := range []string{"transmissions", "observations", "nodes", "observers"} {
@@ -644,18 +627,6 @@ func (db *DB) GetDBSizeStatsTyped() SqliteStats {
 	db.conn.QueryRow("PRAGMA page_size").Scan(&pageSize)
 	db.conn.QueryRow("PRAGMA freelist_count").Scan(&freelistCount)
 	result.FreelistMB = math.Round(float64(pageSize*freelistCount)/1048576*10) / 10
-
-	var walBusy, walLog, walCheckpointed int
-	err := db.conn.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&walBusy, &walLog, &walCheckpointed)
-	if err == nil {
-		result.WalPages = &WalPages{
-			Total:        walLog,
-			Checkpointed: walCheckpointed,
-			Busy:         walBusy,
-		}
-	} else {
-		result.WalPages = &WalPages{}
-	}
 
 	result.Rows = db.cachedRowCounts()
 

@@ -1450,20 +1450,6 @@
           "freelistMB": {
             "type": "number"
           },
-          "walPages": {
-            "type": "object",
-            "keys": {
-              "total": {
-                "type": "number"
-              },
-              "checkpointed": {
-                "type": "number"
-              },
-              "busy": {
-                "type": "number"
-              }
-            }
-          },
           "rows": {
             "type": "object",
             "keys": {

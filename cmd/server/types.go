@@ -278,12 +278,6 @@ type PerfPacketStoreStats struct {
 	LoadCoverageRatio float64 `json:"loadCoverageRatio"`
 }
 
-type WalPages struct {
-	Total        int `json:"total"`
-	Checkpointed int `json:"checkpointed"`
-	Busy         int `json:"busy"`
-}
-
 type SqliteRowCounts struct {
 	Transmissions int `json:"transmissions"`
 	Observations  int `json:"observations"`
@@ -295,7 +289,6 @@ type SqliteStats struct {
 	DbSizeMB   float64          `json:"dbSizeMB"`
 	WalSizeMB  float64          `json:"walSizeMB"`
 	FreelistMB float64          `json:"freelistMB"`
-	WalPages   *WalPages        `json:"walPages"`
 	Rows       *SqliteRowCounts `json:"rows"`
 }
 

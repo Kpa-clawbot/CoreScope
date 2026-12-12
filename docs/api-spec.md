@@ -318,7 +318,6 @@ Detailed performance metrics per endpoint.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
     "rows": {
       "transmissions": number,
       "observations":  number,
