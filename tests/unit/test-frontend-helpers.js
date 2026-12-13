@@ -1703,13 +1703,16 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
 
     // Track API calls and cache invalidation
     let apiCallCount = 0;
+    let nodeListFetches = 0;
     const invalidatedPaths = [];
     ctx.api = async url => {
       apiCallCount++;
       if (url === '/nodes/clock-skew') return [];
       if (url === '/rf-params') return { enabled: false };
+      if (url.startsWith('/nodes?')) nodeListFetches++;
+      const name = nodeListFetches > 1 ? 'RefreshedNode' : 'TestNode';
       return {
-        nodes: [{ public_key: 'abc123def456ghij', name: 'TestNode', role: 'repeater', advert_count: 1 }],
+        nodes: [{ public_key: 'abc123def456ghij', name, role: 'repeater', advert_count: 1 }],
         counts: { repeaters: 1 }, has_more: false,
       };
     };
@@ -1777,7 +1780,8 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.ok(env.getInvalidated().includes('/nodes'), 'should invalidate /nodes cache');
     assert.ok(env.getApiCalls() > 0, 'should call api() to re-fetch nodes');
     await new Promise(resolve => setImmediate(resolve));
-    assert.match(tbody.innerHTML, /TestNode/, 'WS refresh should render the fetched node');
+    assert.match(tbody.innerHTML, /RefreshedNode/, 'WS refresh should render the updated node');
+    assert.doesNotMatch(tbody.innerHTML, /TestNode/, 'WS refresh should replace the initial row');
   });
 
   test('non-ADVERT packet does NOT trigger refresh', () => {
@@ -1810,8 +1814,9 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.ok(env.getApiCalls() > 0, 'api called because _allNodes was reset to null');
   });
 
-  test('ADVERT for known node upserts in-place without API fetch', () => {
+  test('ADVERT for known node upserts in-place without API fetch', async () => {
     const env = makeNodesWsSandbox();
+    await new Promise(resolve => setImmediate(resolve));
     // Pre-populate _allNodes with a known node
     assert.ok(typeof env.ctx.window._nodesSetAllNodes === 'function', '_nodesSetAllNodes must be exposed');
     env.ctx.window._nodesSetAllNodes([
@@ -1830,6 +1835,7 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
       }
     });
     env.fireTimers();
+    await new Promise(resolve => setImmediate(resolve));
 
     assert.strictEqual(env.getApiCalls(), 0, 'known node upsert must NOT trigger API fetch');
     assert.strictEqual(env.getInvalidated().length, 0, 'no cache invalidation for known node upsert');
