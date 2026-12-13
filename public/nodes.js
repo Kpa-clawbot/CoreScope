@@ -977,8 +977,11 @@
 
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
+    if (!body) return;
+    const currentView = () => directNode === pubkey && document.getElementById('nodeFullBody') === body;
     try {
       const nodeData = await fetchNodeDetail(pubkey);
+      if (!currentView()) return;
       const healthData = nodeData.healthData;
       const n = nodeData.node;
       const adverts = (nodeData.recentAdverts || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -1304,6 +1307,7 @@
 
       // Fetch paths through this node (full-screen view)
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
+        if (!currentView()) return;
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
         if (!pathData || !pathData.paths || !pathData.paths.length) {
@@ -1341,11 +1345,13 @@
           });
         }
       }).catch(() => {
+        if (!currentView()) return;
         const el = document.getElementById('fullPathsContent');
         if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
       });
 
     } catch (e) {
+      if (!currentView()) return;
       // #1150: surface a real error state in BOTH the back-row title and the body
       // when /api/nodes/{pubkey} returns 404 (or any failure). Otherwise the title
       // stays "Loading…" forever and there's no link back to the Nodes list.
@@ -1355,8 +1361,8 @@
       // Checked before the title changes, so it never flashes "not found".
       if (is404 && window.ReportedNodes) {
         const rep = await window.ReportedNodes.load();
+        if (!currentView()) return;
         const hit = window.ReportedNodes.find(rep.nodes, pubkey);
-        if (document.getElementById('nodeFullBody') !== body) return;
         if (hit) {
           const t = document.querySelector('.node-full-title');
           if (t) t.textContent = (hit.name || hit.pubkey.slice(0, 12)) + ' (self-reported)';
@@ -2286,9 +2292,10 @@
 
 
     // Fetch paths through this node
+    const el = panel.querySelector('#pathsContent');
+    if (!el) return;
     api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-      const el = document.getElementById('pathsContent');
-      if (!el) return;
+      if (!el.isConnected) return;
       if (!pathData || !pathData.paths || !pathData.paths.length) {
         el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
         document.querySelector('#pathsSection h4').textContent = 'Paths Through This Node';
@@ -2322,8 +2329,7 @@
         });
       }
     }).catch(() => {
-      const el = document.getElementById('pathsContent');
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+      if (el.isConnected) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
     });
   }
 
