@@ -150,6 +150,32 @@ test('payload_bytes with 2-byte hops', () => {
 test('payload_bytes on a transport route skips the codes', () => {
   assert(PF.compile('payload_bytes == 2').filter({ ...pkt, route_type: 0, raw_hex: '14' + '3412' + '0000' + '01' + '8a' + 'ffee' }));
 });
+test('payload_bytes and payload_hex match nothing on a reserved hash size 4', () => {
+  // path byte 0xC2: bits 7-6 = 3 -> hash size 4, reserved (Packet::isValidPathLen)
+  const p4 = { ...pkt, raw_hex: '15' + 'c2' + 'aabbccdd' + '11223344' + '0102' };
+  assert(!PF.compile('payload_bytes == 2').filter(p4));
+  assert(!PF.compile('payload_bytes == 0').filter(p4));
+  assert(!PF.compile('payload_hex contains "0102"').filter(p4));
+});
+test('payload_bytes matches nothing on a path longer than 64 bytes', () => {
+  // path byte 0x61: hash size 2, 33 hops = 66 bytes > MAX_PATH_SIZE
+  const long = { ...pkt, raw_hex: '15' + '61' + 'ab'.repeat(66) + '0102' };
+  assert(!PF.compile('payload_bytes == 2').filter(long));
+});
+test('a path of exactly 64 bytes still has a payload; size 4 with no hops does not', () => {
+  // 0x60: hash size 2, 32 hops = 64 bytes = MAX_PATH_SIZE (accepted)
+  assert(PF.compile('payload_bytes == 2').filter({ ...pkt, raw_hex: '15' + '60' + 'ab'.repeat(64) + '0102' }));
+  // 0xC0: hash size 4, 0 hops (reserved whatever the count)
+  assert(!PF.compile('payload_bytes == 2').filter({ ...pkt, raw_hex: '15' + 'c0' + '0102' }));
+});
+test('groupedViewNote names routed_through and nothing else', () => {
+  assert(/grouped view/.test(PF.groupedViewNote('routed_through contains "ab12"')));
+  assert(/grouped view/.test(PF.groupedViewNote('type == Advert && routed_through contains "ab"')));
+  assert(PF.groupedViewNote('type == routed_through') === '');
+  assert(PF.groupedViewNote('payload.text contains "routed_through"') === '');
+  assert(PF.groupedViewNote('snr > 5') === '');
+  assert(PF.groupedViewNote(undefined) === '');
+});
 
 // --- Logic ---
 test('type == GRP_TXT && snr > 5', () => { assert(PF.compile('type == GRP_TXT && snr > 5').filter(pkt)); });
