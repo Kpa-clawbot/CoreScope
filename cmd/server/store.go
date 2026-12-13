@@ -7797,18 +7797,18 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 // unfilteredHashSizes returns the unfiltered hash-size result for a filtered
 // request's capability pass: the steady-state recomputer's snapshot when it
 // holds one, so a region or area request does not scan every transmission a
-// second time, else a fresh compute. The snapshot is the same result the
-// unfiltered endpoint serves, and it is only read here.
-func (s *PacketStore) unfilteredHashSizes() map[string]interface{} {
+// second time, else a fresh compute (fresh == true). The snapshot is the same
+// result the unfiltered endpoint serves, and it is only read here.
+func (s *PacketStore) unfilteredHashSizes() (m map[string]interface{}, fresh bool) {
 	s.analyticsRecomputerMu.RLock()
 	rc := s.recompHashSizes
 	s.analyticsRecomputerMu.RUnlock()
 	if rc != nil {
 		if m, ok := rc.Load().(map[string]interface{}); ok {
-			return m
+			return m, false
 		}
 	}
-	return s.computeAnalyticsHashSizes("", "")
+	return s.computeAnalyticsHashSizes("", ""), true
 }
 
 // computeAnalyticsHashSizesWithCapability runs computeAnalyticsHashSizes
@@ -7819,9 +7819,9 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	result := s.computeAnalyticsHashSizes(region, area)
 	// The capability snapshot below is shared by every caller, so its adopters
 	// come from the unfiltered result.
-	global := result
+	global, fresh := result, true
 	if region != "" || area != "" {
-		global = s.unfilteredHashSizes()
+		global, fresh = s.unfilteredHashSizes()
 	}
 	globalAdopterHS := make(map[string]int)
 	if mbNodes, ok := global["multiByteNodes"].([]map[string]interface{}); ok {
@@ -7835,6 +7835,12 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	}
 	mbEntries := s.computeMultiByteCapability(globalAdopterHS)
 	result["multiByteCapability"] = mbEntries
+	// Adopters read from the recomputer's snapshot can be older than the one
+	// the recomputer has just published: only a fresh compute replaces the
+	// shared index and the ingestor handoff.
+	if !fresh {
+		return result
+	}
 
 	// Build the O(1) lookup index OUTSIDE the cache lock — at Cascadia
 	// scale this is a ~2400-entry allocation + hash + insert per cycle.

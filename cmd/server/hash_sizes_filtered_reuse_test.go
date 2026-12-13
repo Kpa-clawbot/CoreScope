@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -51,9 +53,78 @@ func TestHashSizesFilteredWithoutRecomputerComputes(t *testing.T) {
 	defer db.Close()
 	store := NewPacketStore(db, nil)
 	store.Load()
-	if got := store.unfilteredHashSizes(); got == nil {
-		t.Fatal("unfilteredHashSizes = nil without a recomputer, want a computed result")
+	got, fresh := store.unfilteredHashSizes()
+	if !fresh {
+		t.Fatal("unfilteredHashSizes reported a snapshot without a recomputer")
 	}
+	if _, ok := got["multiByteNodes"].([]map[string]interface{}); !ok {
+		t.Fatalf("multiByteNodes = %T, want []map[string]interface{}", got["multiByteNodes"])
+	}
+}
+
+// A filtered request that read the snapshot leaves the shared index alone:
+// the recomputer may have published a newer one in between.
+func TestHashSizesFilteredFromSnapshotKeepsSharedIndex(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	store := NewPacketStore(db, nil)
+	store.Load()
+
+	rc := newAnalyticsRecomputer("hash-sizes", time.Hour, func() interface{} {
+		return map[string]interface{}{"multiByteNodes": []map[string]interface{}{}}
+	})
+	rc.Start()
+	defer rc.Stop()
+	store.analyticsRecomputerMu.Lock()
+	store.recompHashSizes = rc
+	store.analyticsRecomputerMu.Unlock()
+
+	marker := map[string]MultiByteCapEntry{"marker": {PublicKey: "marker"}}
+	store.cacheMu.Lock()
+	store.mbCapIndex = marker
+	store.cacheMu.Unlock()
+
+	store.computeAnalyticsHashSizesWithCapability("SJC", "")
+
+	store.cacheMu.Lock()
+	_, kept := store.mbCapIndex["marker"]
+	store.cacheMu.Unlock()
+	if !kept {
+		t.Fatal("a filtered request from the snapshot replaced the shared capability index")
+	}
+}
+
+// The snapshot map is shared with readers of the unfiltered endpoint, so a
+// filtered request may only read it. Run with -race (the CI server shards do).
+func TestHashSizesFilteredSnapshotIsOnlyRead(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	store := NewPacketStore(db, nil)
+	store.Load()
+	rc := newAnalyticsRecomputer("hash-sizes", time.Hour, func() interface{} {
+		return store.computeAnalyticsHashSizesWithCapability("", "")
+	})
+	rc.Start()
+	defer rc.Stop()
+	store.analyticsRecomputerMu.Lock()
+	store.recompHashSizes = rc
+	store.analyticsRecomputerMu.Unlock()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			store.computeAnalyticsHashSizesWithCapability("SJC", "")
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := json.Marshal(store.GetAnalyticsHashSizes("", "")); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // BenchmarkHashSizesFiltered measures one region-filtered hash-size compute,
