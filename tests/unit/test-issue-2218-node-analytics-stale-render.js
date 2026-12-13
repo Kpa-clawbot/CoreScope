@@ -280,6 +280,7 @@ function loadRouter() {
   for (const [name, stats, value, perDay] of [
     ['with a rate', { forwardedCertain: 42, forwardedPerDay: 6 }, '42', ', 6 per day'],
     ['short window', { forwardedCertain: 3, forwardedPerDay: null }, '3', ''],
+    ['a silent relay', { forwardedCertain: 0, forwardedPerDay: 0 }, '0', ', 0 per day'],
     ['older server', {}, '—', ''],
   ]) {
     const t = load();

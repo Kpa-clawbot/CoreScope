@@ -9471,7 +9471,7 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	// this node certainly transmitted (#2260); the rest are linked to it
 	// without that proof, such as packets addressed to it.
 	// Forwarded counts the certain packets it did not send: relays under a
-	// hop prefix only this node has.
+	// hop prefix only this node has, at least pathTrust bytes long.
 	timelineBuckets := map[string]int{}
 	certainBuckets := map[string]int{}
 	forwarded := 0
@@ -9481,7 +9481,7 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 			timelineBuckets[bucket]++
 			if certainFor(p, pubkey, pm) {
 				certainBuckets[bucket]++
-				if !certainSent(p, pubkey) {
+				if !certainSent(p, pubkey) && certainForwarded(p, pubkey, pm, true) {
 					forwarded++
 				}
 			}
