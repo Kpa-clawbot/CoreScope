@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.21.0] - 2026-12-13
+
+See [docs/release-notes/v3.21.0.md](docs/release-notes/v3.21.0.md) for the full notes. 71 commits since v3.20.1: 65 fix, 1 feat, 1 perf, 1 docs, 1 test, 2 untyped.
+
+### Highlights
+- **A 1-byte hop no longer names a node by default** (#2601) - `pathTrust.minHashBytesForMapping` defaults to 2; set it to 1 in both the server and the ingestor config to keep the old behaviour. **Relay counts and neighbours drop on a mesh with many 1-byte hashes.**
+- **Every page names a relay only when its hop prefix can be no other node** (#2585 to #2596, #2599) - guesses are gone from Topology, Route Patterns, Distance, relay counts, neighbours and coverage.
+- **One-time ingestor migration** restores First Seen and advert count of nodes that returned from `inactive_nodes` (#2647).
+- **The Uncertain status is gone** (#2593), and **Relay Airtime Share uses the radio setting observers report** unless `analytics.loraPreset` sets it (#2672).
+- **API:** scope audit `no-flood` is now `empty` (#2702); `/api/perf` drops `walPages` (#2667); `/api/resolve-hops` drops its guess fields (#2596). See the notes for the full list.
+- **Page audit:** packet detail, observers, channels and analytics labels, windows and units say what the number covers (#2600, #2602, #2631 to #2673, #2703 to #2705). Pushover title (#2576), calmer Live page (#2536).
+
 ## [3.20.1] - 2026-12-09
 
 See [docs/release-notes/v3.20.1.md](docs/release-notes/v3.20.1.md) for the full notes. 6 commits since v3.20.0: 5 fix, 1 docs. Security release.
