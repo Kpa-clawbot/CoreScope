@@ -1752,14 +1752,21 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     };
   }
 
-  test('ADVERT packet triggers node list refresh via WS handler', () => {
+  test('ADVERT packet triggers node list refresh via WS handler', async () => {
     const env = makeNodesWsSandbox();
+    await new Promise(resolve => setImmediate(resolve));
+    const tbody = env.domElements.nodesBody;
+    assert.match(tbody.innerHTML, /TestNode/, 'initial load should render the node');
+    tbody.innerHTML = '';
+    env.resetCounters();
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
     assert.strictEqual(env.timers.length, 1, 'debounce timer should be queued');
     assert.strictEqual(env.timers[0].ms, 5000, 'debounce should be 5000ms');
     env.fireTimers();
     assert.ok(env.getInvalidated().includes('/nodes'), 'should invalidate /nodes cache');
     assert.ok(env.getApiCalls() > 0, 'should call api() to re-fetch nodes');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(tbody.innerHTML, /TestNode/, 'WS refresh should render the fetched node');
   });
 
   test('non-ADVERT packet does NOT trigger refresh', () => {
@@ -1818,6 +1825,7 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     const nodes = env.ctx.window._nodesGetAllNodes();
     assert.ok(nodes, '_nodesGetAllNodes must be exposed');
     assert.strictEqual(nodes[0].name, 'NewName', 'name must be updated in place');
+    assert.match(env.domElements.nodesBody.innerHTML, /NewName/, 'WS update should render the new name');
     assert.strictEqual(nodes[0].lat, 50.85, 'lat must be updated in place');
     assert.strictEqual(nodes[0].lon, 4.35, 'lon must be updated in place');
     assert.strictEqual(nodes[0].last_seen, '2024-06-01T12:00:00Z', 'last_seen must be updated from packet timestamp');
