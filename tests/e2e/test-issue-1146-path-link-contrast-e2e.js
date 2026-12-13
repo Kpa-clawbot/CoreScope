@@ -346,6 +346,10 @@ async function effectiveBgFor(page, selector) {
           assert(await rows.count() === count, 'Expected ' + count + ' path rows');
           const title = (await heading.innerText()).toLowerCase();
           assert(recent.test(title) === (totalPaths > 50), 'Wrong path availability: ' + title);
+          if (totalPaths > 50) {
+            const shown = count === 10 ? 'showing 10 of the 50 most recent' : 'showing the 50 most recent';
+            assert(title.includes(shown), 'Expected heading for ' + count + ' visible paths: ' + title);
+          }
           assert(title.includes(totalPaths.toLocaleString(locale) + ' unique') &&
             title.includes(totalTransmissions.toLocaleString(locale) + ' transmissions'), 'Wrong totals: ' + title);
           assert((await content.innerText()).includes((12345).toLocaleString(locale) + '×'), 'Missing formatted path count');
