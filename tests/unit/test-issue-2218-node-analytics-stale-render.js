@@ -280,6 +280,7 @@ function loadRouter() {
   for (const [name, stats, value, perDay] of [
     ['with a rate', { forwardedCertain: 42, forwardedPerDay: 6 }, '42', ', 6 per day'],
     ['short window', { forwardedCertain: 3, forwardedPerDay: null }, '3', ''],
+    ['a silent relay', { forwardedCertain: 0, forwardedPerDay: 0 }, '0', ', 0 per day'],
     ['older server', {}, '—', ''],
   ]) {
     const t = load();
@@ -292,7 +293,7 @@ function loadRouter() {
     const html = t.app.innerHTML;
     const card = html.match(/<div class="analytics-stat-label">Forwarded<\/div>\s*<div class="analytics-stat-value">([^<]*)<\/div>\s*<div class="analytics-stat-desc">([^<]*)<\/div>/);
     assert(!!card && card[1] === value, name + ': Forwarded shows the certain count');
-    assert(!!card && card[2] === 'Packets an observer saw this node relay (its hop prefix is unique), a lower bound' + perDay, name + ': per-day rate only when the window allows it');
+    assert(!!card && card[2] === 'Packets an observer saw this node relay (its hop prefix is unique and at least the pathTrust size), a lower bound' + perDay, name + ': per-day rate only when the window allows it');
     assert(!html.includes('Relay %'), name + ': Relay % is gone');
     assert(!html.includes('Peer Interactions') && !html.includes('Example Peer'), name + ': peer interactions are not shown');
   }
