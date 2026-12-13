@@ -3102,7 +3102,10 @@
     if (groupBtn) groupBtn.classList.toggle('active', groupByHash);
     const pfNote = document.getElementById('packetFilterNote');
     if (pfNote && window.PacketFilter) {
-      const note = groupByHash ? window.PacketFilter.groupedViewNote(filters._filterExpr) : '';
+      // Only for an expression that is applied: a hash lookup bypasses it,
+      // and a restored expression that failed to compile has no filter.
+      const note = groupByHash && filters._packetFilter && !filters.hash
+        ? window.PacketFilter.groupedViewNote(filters._filterExpr) : '';
       pfNote.textContent = note;
       pfNote.style.display = note ? 'block' : 'none';
     }

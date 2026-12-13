@@ -162,9 +162,16 @@ test('payload_bytes matches nothing on a path longer than 64 bytes', () => {
   const long = { ...pkt, raw_hex: '15' + '61' + 'ab'.repeat(66) + '0102' };
   assert(!PF.compile('payload_bytes == 2').filter(long));
 });
+test('a path of exactly 64 bytes still has a payload; size 4 with no hops does not', () => {
+  // 0x60: hash size 2, 32 hops = 64 bytes = MAX_PATH_SIZE (accepted)
+  assert(PF.compile('payload_bytes == 2').filter({ ...pkt, raw_hex: '15' + '60' + 'ab'.repeat(64) + '0102' }));
+  // 0xC0: hash size 4, 0 hops (reserved whatever the count)
+  assert(!PF.compile('payload_bytes == 2').filter({ ...pkt, raw_hex: '15' + 'c0' + '0102' }));
+});
 test('groupedViewNote names routed_through and nothing else', () => {
-  assert(/ungrouped view/.test(PF.groupedViewNote('routed_through contains "ab12"')));
-  assert(/ungrouped view/.test(PF.groupedViewNote('type == Advert && routed_through contains "ab"')));
+  assert(/grouped view/.test(PF.groupedViewNote('routed_through contains "ab12"')));
+  assert(/grouped view/.test(PF.groupedViewNote('type == Advert && routed_through contains "ab"')));
+  assert(PF.groupedViewNote('type == routed_through') === '');
   assert(PF.groupedViewNote('payload.text contains "routed_through"') === '');
   assert(PF.groupedViewNote('snr > 5') === '');
   assert(PF.groupedViewNote(undefined) === '');
