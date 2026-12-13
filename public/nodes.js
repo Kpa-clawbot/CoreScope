@@ -370,6 +370,28 @@
     return Number.isSafeInteger(value) ? (value || 0).toLocaleString() : '—';
   }
 
+  function renderNodePathList(el, { paths, totalPaths, totalTransmissions }, renderPaths, buttonId) {
+    const limit = 10;
+    const heading = el.parentElement.querySelector('h4');
+    const totals = `${formatNodeCount(totalPaths)} unique path${Number(totalPaths) === 1 ? '' : 's'}, ` +
+      `${formatNodeCount(totalTransmissions)} transmission${Number(totalTransmissions) === 1 ? '' : 's'}`;
+    const title = `Paths Through This Node (${totals})`;
+    // The API returns the most recently active groups, but counts every group.
+    const partial = Number(totalPaths) > paths.length;
+    const available = formatNodeCount(paths.length);
+    const recent = `the ${available} most recent`;
+    function showAvailable() {
+      heading.textContent = partial ? `${title} · Showing ${recent}` : title;
+      el.innerHTML = renderPaths(paths);
+    }
+    if (paths.length <= limit) return showAvailable();
+    heading.textContent = partial ? `${title} · Showing ${formatNodeCount(limit)} of ${recent}` : title;
+    const label = partial ? `Show ${recent} paths` : `Show all ${available} paths`;
+    el.innerHTML = renderPaths(paths.slice(0, limit)) +
+      `<button id="${buttonId}" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">${label}</button>`;
+    el.querySelector('#' + buttonId).addEventListener('click', showAvailable);
+  }
+
   function renderLastRelayed(n, table) {
     if (n.role !== 'repeater' && n.role !== 'room') return '';
     const hasRelay = n.last_relayed && Number.isFinite(new Date(n.last_relayed).getTime());
@@ -1310,8 +1332,6 @@
           el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
           return;
         }
-        document.querySelector('#fullPathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
-        const COLLAPSE_LIMIT = 10;
         const currentPubkey = n.public_key.toLowerCase();
         function renderPaths(paths) {
           return paths.map(p => {
@@ -1327,19 +1347,11 @@
             }).join(' → ');
             return `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
               <div>${chain}</div>
-              <div style="color:var(--text-muted);margin-top:2px">${p.count}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
+              <div style="color:var(--text-muted);margin-top:2px">${formatNodeCount(p.count)}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
             </div>`;
           }).join('');
         }
-        if (pathData.paths.length <= COLLAPSE_LIMIT) {
-          el.innerHTML = renderPaths(pathData.paths);
-        } else {
-          el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
-            `<button id="showAllFullPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
-          document.getElementById('showAllFullPaths').addEventListener('click', function() {
-            el.innerHTML = renderPaths(pathData.paths);
-          });
-        }
+        renderNodePathList(el, pathData, renderPaths, 'showAllFullPaths');
       }).catch(() => {
         const el = document.getElementById('fullPathsContent');
         if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
@@ -2294,9 +2306,6 @@
         document.querySelector('#pathsSection h4').textContent = 'Paths Through This Node';
         return;
       }
-      document.querySelector('#pathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique path${pathData.totalPaths !== 1 ? 's' : ''}, ${pathData.totalTransmissions} transmissions)`;
-      const COLLAPSE_LIMIT = 10;
-      const showAll = pathData.paths.length <= COLLAPSE_LIMIT;
       const currentPubkey = n.public_key.toLowerCase();
       function renderPaths(paths) {
         return paths.map(p => {
@@ -2308,19 +2317,11 @@
           }).join(' → ');
           return `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
             <div>${chain}</div>
-            <div style="color:var(--text-muted);margin-top:2px">${p.count}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
+            <div style="color:var(--text-muted);margin-top:2px">${formatNodeCount(p.count)}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
           </div>`;
         }).join('');
       }
-      if (showAll) {
-        el.innerHTML = renderPaths(pathData.paths);
-      } else {
-        el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
-          `<button id="showAllPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
-        document.getElementById('showAllPaths').addEventListener('click', function() {
-          el.innerHTML = renderPaths(pathData.paths);
-        });
-      }
+      renderNodePathList(el, pathData, renderPaths, 'showAllPaths');
     }).catch(() => {
       const el = document.getElementById('pathsContent');
       if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
