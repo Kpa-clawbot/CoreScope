@@ -40,6 +40,13 @@ function loadInCtx(ctx, file) {
   for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
 }
 
+function loadNodesPage(ctx) {
+  ctx.document.getElementById('nodeLoraFilter').options = [{ value: '' }, { value: 'differs' }];
+  ctx.document.getElementById('nodesBody').contains = () => false;
+  loadInCtx(ctx, path.join(REPO_ROOT, 'public/rf-params.js'));
+  loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
+}
+
 function makeSandbox() {
   const ctx = {
     window: { addEventListener: () => {}, dispatchEvent: () => {} },
@@ -152,8 +159,7 @@ function makeNodesEnv(totalNodes, serverCap) {
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
 
-  const repoRoot = path.resolve(REPO_ROOT);
-  loadInCtx(ctx, path.join(repoRoot, 'public/nodes.js'));
+  loadNodesPage(ctx);
 
   return { ctx, pageMod: () => pageMod, apiCalls, fixture, fixtureTotal: fixture.length };
 }
@@ -268,7 +274,7 @@ test('B1: after api() throws mid-pagination, _allNodes resets so next call refet
   ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
-  loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
+  loadNodesPage(ctx);
 
   // First call — will fail on page 2
   pageMod.init(ctx.document.getElementById('page'));
@@ -337,7 +343,7 @@ test('M1: pagination fetches all pages even when total is understated (filter in
   ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
-  loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
+  loadNodesPage(ctx);
 
   pageMod.init(ctx.document.getElementById('page'));
   for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r));
@@ -415,7 +421,7 @@ test('M2: progress feedback is shown between page fetches', async () => {
   ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
-  loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
+  loadNodesPage(ctx);
 
   pageMod.init(ctx.document.getElementById('page'));
   for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r));

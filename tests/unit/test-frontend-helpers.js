@@ -1671,6 +1671,8 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
       }
       return domElements[id];
     }
+    getEl('nodeLoraFilter').options = [{ value: '' }, { value: 'differs' }];
+    getEl('nodesBody').contains = () => false;
     ctx.document.getElementById = getEl;
     ctx.document.querySelectorAll = () => [];
     ctx.document.addEventListener = () => {};
@@ -1702,7 +1704,15 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     // Track API calls and cache invalidation
     let apiCallCount = 0;
     const invalidatedPaths = [];
-    ctx.api = () => { apiCallCount++; return Promise.resolve({ nodes: [{ public_key: 'abc123def456ghij', name: 'TestNode', role: 'repeater', advert_count: 1 }], counts: { repeaters: 1 } }); };
+    ctx.api = async url => {
+      apiCallCount++;
+      if (url === '/nodes/clock-skew') return [];
+      if (url === '/rf-params') return { enabled: false };
+      return {
+        nodes: [{ public_key: 'abc123def456ghij', name: 'TestNode', role: 'repeater', advert_count: 1 }],
+        counts: { repeaters: 1 }, has_more: false,
+      };
+    };
     ctx.invalidateApiCache = (path) => { invalidatedPaths.push(path); };
 
     // WS listener system (real debouncedOnWS from app.js, using our controllable setTimeout)
@@ -1732,6 +1742,7 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     let pageMod = null;
     ctx.registerPage = (name, handlers) => { pageMod = handlers; };
 
+    loadInCtx(ctx, 'public/rf-params.js');
     loadInCtx(ctx, 'public/nodes.js');
 
     // Create a mock app element and call init()
