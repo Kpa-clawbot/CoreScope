@@ -40,7 +40,12 @@
     var pathLenOff = transport ? 5 : 1;
     var pathByte = parseInt(rawHex.slice(pathLenOff * 2, pathLenOff * 2 + 2), 16);
     if (isNaN(pathByte)) return null;
-    var payloadOff = pathLenOff + 1 + ((pathByte >> 6) + 1) * (pathByte & 0x3F);
+    // Packet::isValidPathLen: hash size 4 is reserved and a path holds at
+    // most MAX_PATH_SIZE (64) bytes. Firmware drops such a frame, so it has
+    // no payload to read.
+    var hashSize = (pathByte >> 6) + 1;
+    if (hashSize === 4 || hashSize * (pathByte & 0x3F) > 64) return null;
+    var payloadOff = pathLenOff + 1 + hashSize * (pathByte & 0x3F);
     if (payloadOff * 2 > rawHex.length) return null;
     return { transport: transport, payloadOff: payloadOff };
   }
@@ -352,7 +357,7 @@
     }
     if (field === 'payload_bytes') {
       var lb = rawLayout(packet.raw_hex);
-      return lb ? packet.raw_hex.length / 2 - lb.payloadOff : 0;
+      return lb ? packet.raw_hex.length / 2 - lb.payloadOff : null;
     }
     if (field === 'payload_hex') {
       var lh = rawLayout(packet.raw_hex);
@@ -524,7 +529,7 @@
     { name: 'cr',            desc: 'Coding rate heard on (5-8 = 4/5-4/8)' },
     { name: 'path',          desc: 'Hop path as 1-byte prefixes joined (e.g. a3→7f). For pubkey search use routed_through.' },
     { name: 'path_prefixes', desc: 'Alias of path (1-byte hop prefixes joined with arrows)' },
-    { name: 'routed_through', desc: 'Match packets routed through a node by pubkey (full or prefix)' },
+    { name: 'routed_through', desc: 'Match packets routed through a node by pubkey (full or prefix). Ungrouped view only: grouped rows carry no resolved path' },
     { name: 'payload_bytes', desc: 'Payload size in bytes (after header, transport codes and path)' },
     { name: 'payload_hex',   desc: 'Payload bytes as hex (after header, transport codes and path)' },
     { name: 'time',          desc: 'Packet timestamp (epoch ms)' },
@@ -645,8 +650,24 @@
     return { suggestions: makePrefixSuggestions(fieldItems, 'field'), replaceStart: replaceStart, replaceEnd: replaceEnd };
   }
 
+  // groupedViewNote names what an expression cannot match in the grouped
+  // view, or returns ''. routed_through reads resolved_path, which grouped
+  // rows do not carry (store.go groupedRowsToPage), so it matches no row
+  // there: without a note the list just turns empty.
+  function groupedViewNote(expression) {
+    var lexed = lex(expression || '');
+    if (!lexed.tokens) return '';
+    for (var i = 0; i < lexed.tokens.length; i++) {
+      var t = lexed.tokens[i];
+      if (t.type === TK.FIELD && t.value === 'routed_through') {
+        return 'routed_through only matches in the ungrouped view: turn off Group by Hash.';
+      }
+    }
+    return '';
+  }
+
   var _exports = {
-    parse: parse, evaluate: evaluate, compile: compile,
+    parse: parse, evaluate: evaluate, compile: compile, groupedViewNote: groupedViewNote,
     FIELDS: FIELDS, OPERATORS: OPERATORS,
     TYPE_VALUES: TYPE_VALUES, ROUTE_VALUES: ROUTE_VALUES,
     suggest: suggest,

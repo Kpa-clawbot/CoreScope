@@ -1667,6 +1667,7 @@
           style="width:100%;padding:6px 10px;border:1px solid var(--border);border-radius:6px;font-family:var(--mono);font-size:13px;background:var(--input-bg);color:var(--text)">
         <div id="packetFilterError" style="color:var(--status-red);font-size:11px;margin-top:2px;display:none"></div>
         <div id="packetFilterCount" style="color:var(--text-muted);font-size:11px;margin-top:2px;display:none"></div>
+        <div id="packetFilterNote" style="color:var(--text-muted);font-size:11px;margin-top:2px;display:none"></div>
       </div>
       <div class="filter-bar" id="pktFilters">
         <button class="btn filter-toggle-btn" id="filterToggleBtn">Filters ▾</button>
@@ -3099,6 +3100,12 @@
     const countEl = document.querySelector('#pktLeft .count');
     const groupBtn = document.getElementById('fGroup');
     if (groupBtn) groupBtn.classList.toggle('active', groupByHash);
+    const pfNote = document.getElementById('packetFilterNote');
+    if (pfNote && window.PacketFilter) {
+      const note = groupByHash ? window.PacketFilter.groupedViewNote(filters._filterExpr) : '';
+      pfNote.textContent = note;
+      pfNote.style.display = note ? 'block' : 'none';
+    }
 
     // Filter to claimed/favorited nodes — pure client-side filter (no server round-trip)
     let displayPackets = packets;
