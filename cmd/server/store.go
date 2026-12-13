@@ -7794,6 +7794,23 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 	return result
 }
 
+// unfilteredHashSizes returns the unfiltered hash-size result for a filtered
+// request's capability pass: the steady-state recomputer's snapshot when it
+// holds one, so a region or area request does not scan every transmission a
+// second time, else a fresh compute. The snapshot is the same result the
+// unfiltered endpoint serves, and it is only read here.
+func (s *PacketStore) unfilteredHashSizes() map[string]interface{} {
+	s.analyticsRecomputerMu.RLock()
+	rc := s.recompHashSizes
+	s.analyticsRecomputerMu.RUnlock()
+	if rc != nil {
+		if m, ok := rc.Load().(map[string]interface{}); ok {
+			return m
+		}
+	}
+	return s.computeAnalyticsHashSizes("", "")
+}
+
 // computeAnalyticsHashSizesWithCapability runs computeAnalyticsHashSizes
 // then layers in the multiByteCapability augmentation. Extracted so the
 // steady-state recomputer (issue #1240) produces the same shape as the
@@ -7804,7 +7821,7 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	// come from the unfiltered result.
 	global := result
 	if region != "" || area != "" {
-		global = s.computeAnalyticsHashSizes("", "")
+		global = s.unfilteredHashSizes()
 	}
 	globalAdopterHS := make(map[string]int)
 	if mbNodes, ok := global["multiByteNodes"].([]map[string]interface{}); ok {
