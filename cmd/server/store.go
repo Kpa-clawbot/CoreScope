@@ -6857,7 +6857,8 @@ type prefixMap struct {
 	// evidence for anyone (#2260, uniqueHopPrefix).
 	retired map[string]struct{}
 	// trust is the operator's pathTrust threshold: certainHopNode names no
-	// node for a shorter prefix. nil means the default, every length counts.
+	// node for a shorter prefix, nor does the Forwarded count. nil means the
+	// default of 2 bytes (packetpath.MeetsPathTrust).
 	trust *packetpath.TrustConfig
 }
 
