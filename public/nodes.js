@@ -2331,9 +2331,10 @@
 
 
     // Fetch paths through this node
+    const el = panel.querySelector('#pathsContent');
+    if (!el) return;
     api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-      const el = document.getElementById('pathsContent');
-      if (!el) return;
+      if (!el.isConnected) return;
       if (!pathData || !pathData.paths || !pathData.paths.length) {
         el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
         document.querySelector('#pathsSection h4').textContent = 'Paths Through This Node';
@@ -2356,8 +2357,7 @@
       }
       renderNodePathList(el, pathData, renderPaths, 'showAllPaths');
     }).catch(() => {
-      const el = document.getElementById('pathsContent');
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+      if (el.isConnected) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
     });
   }
 
