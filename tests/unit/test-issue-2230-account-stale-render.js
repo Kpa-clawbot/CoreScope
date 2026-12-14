@@ -46,6 +46,7 @@ function load(hash, opts) {
   ctx.window = Object.assign({ CSAuth, addEventListener(t, fn) { listeners[t] = fn; } }, {});
   vm.createContext(ctx);
   loadApiBase(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'public/page-tabs.js'), 'utf8'), ctx);
   vm.runInContext(SRC, ctx);
   // The shared #app container, counting every render into it.
   const app = { writes: [], set innerHTML(v) { this.writes.push(v); this._html = v; }, get innerHTML() { return this._html; } };

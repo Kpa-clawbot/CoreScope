@@ -102,6 +102,31 @@ function loadRouter() {
 }
 
 (async () => {
+  console.log('Router: a page may show a new address in place (update)');
+  {
+    const r = loadRouter();
+    const log = [];
+    let keep = true;
+    r.ctx.registerPage('account', { init() { log.push('init'); }, destroy() { log.push('destroy'); },
+      update(param) { log.push('update:' + param); return keep; } });
+    r.ctx.registerPage('packets', { init() { log.push('packets'); }, destroy() {} });
+    r.go('#/account');
+    assert(log.join() === 'init', 'arriving from another page inits, without update: ' + log.join());
+    const gen = r.ctx.viewGeneration();
+    log.length = 0;
+    r.go('#/account?tab=nodes');
+    assert(log.join() === 'update:null', 'update true keeps the page mounted: ' + log.join());
+    assert(r.ctx.viewGeneration() === gen, 'an in-place update does not end the view');
+    assert(r.ctx.document.title === 'Account | CoreScope', 'title kept on an in-place update');
+    keep = false;
+    log.length = 0;
+    r.go('#/account/login');
+    assert(log.join() === 'update:login,destroy,init', 'update false falls back to destroy and init: ' + log.join());
+    log.length = 0;
+    r.go('#/packets');
+    assert(log.join() === 'destroy,packets', 'another page never asks update: ' + log.join());
+  }
+
   console.log('Router: current view in the browser title (#2259)');
   {
     const r = loadRouter();
