@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-  let currentHash = null;
+  let traceGeneration = 0;
   let traceData = [];
   let packetMeta = null;
   function init(app, routeParam) {
@@ -36,7 +36,7 @@
   }
 
   function destroy() {
-    currentHash = null;
+    traceGeneration++;
     traceData = [];
     packetMeta = null;
   }
@@ -55,7 +55,7 @@
     const input = document.getElementById('traceHashInput');
     const hash = input.value.trim();
     if (!hash) return;
-    currentHash = hash;
+    const generation = ++traceGeneration;
     history.replaceState(null, '', `#/tools/trace/${encodeURIComponent(hash)}`);
 
     const results = document.getElementById('traceResults');
@@ -67,6 +67,9 @@
         api(`/packets?hash=${encodeURIComponent(hash)}&limit=50`)
       ]);
 
+      // Repeated hashes can share an in-flight request. Only its latest
+      // submission should parse paths and render the result (#2624).
+      if (generation !== traceGeneration) return;
       traceData = traceResp.traces || [];
       const packets = pktResp.packets || [];
 
@@ -107,7 +110,8 @@
 
       renderResults(results, allPaths, allPathsRaw, decoded);
     } catch (e) {
-      results.innerHTML = `<div class="trace-empty" style="color:var(--danger)">Error: ${e.message}</div>`;
+      if (generation !== traceGeneration) return;
+      results.innerHTML = `<div class="trace-empty" style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`;
     }
   }
 

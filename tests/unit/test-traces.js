@@ -158,8 +158,56 @@ console.log('\n=== traces.js: renderPathGraph hop-SNR overlay ===');
   });
 }
 
-// ===== SUMMARY =====
-console.log(`\n${'═'.repeat(40)}`);
-console.log(`  traces.js: ${passed} passed, ${failed} failed`);
-console.log(`${'═'.repeat(40)}\n`);
-if (failed > 0) process.exit(1);
+// #2624: dispatch the registered click handler and settle replies out of order.
+async function checkTraceOwnership() {
+  const ctx = makeSandbox();
+  let page, submit, pathReads = 0;
+  const input = { addEventListener() {} };
+  const results = {};
+  const button = { addEventListener(_, fn) { submit = fn; } };
+  ctx.document.getElementById = id => ({ traceHashInput: input, traceBtn: button, traceResults: results })[id];
+  ctx.history = { replaceState() {} };
+  ctx.registerPage = (_, handlers) => { page = handlers; };
+  loadTracesJs(ctx);
+  page.init({});
+
+  function search(hash, response) {
+    input.value = hash;
+    ctx.api = path => path.startsWith('/traces/') ? response : { packets: [] };
+    return submit();
+  }
+
+  // The first and last searches can share the same in-flight response.
+  let release, reject;
+  const shared = new Promise(resolve => { release = resolve; });
+  const first = search('aa', shared);
+  const middle = search('bb', new Promise((_, fail) => { reject = fail; }));
+  const latest = search('aa', shared);
+  release({ traces: [{
+    time: '2026-01-01T00:00:00Z', observer: 'current',
+    get path_json() { pathReads++; return '[]'; },
+  }] });
+  await Promise.all([first, latest]);
+  reject(new Error('old error'));
+  await middle;
+  test('a repeated hash processes its shared path just once', () => assert.strictEqual(pathReads, 1));
+  test('a stale error leaves the latest timeline intact', () => assert.match(results.innerHTML, /current/));
+
+  const leaving = search('cc', new Promise(resolve => { release = resolve; }));
+  page.destroy();
+  const before = results.innerHTML;
+  release({ traces: [] });
+  await leaving;
+  test('a response after destroy leaves the old view alone', () => assert.strictEqual(results.innerHTML, before));
+  page.init({});
+  ctx.escapeHtml = value => value === '<error>' ? '&lt;error&gt;' : value;
+  await search('dd', Promise.reject(new Error('<error>')));
+  test('a current failure renders as text', () => assert.match(results.innerHTML, /&lt;error&gt;/));
+}
+
+checkTraceOwnership().then(() => {
+  console.log(`\n${'═'.repeat(40)}`);
+  console.log(`  traces.js: ${passed} passed, ${failed} failed`);
+  console.log(`${'═'.repeat(40)}\n`);
+  if (failed > 0) process.exitCode = 1;
+}).catch(err => { console.error(err); process.exitCode = 1; });
