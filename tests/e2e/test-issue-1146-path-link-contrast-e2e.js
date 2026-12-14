@@ -18,6 +18,7 @@
  * in an 18-hop chain, without marking a different node with the same prefix.
  * Covers the desktop side/full views and mobile full view in both themes.
  * #2291 checks the example-packet label and follows its canonical packet link.
+ * #2708 distinguishes a complete 50 paths from the latest 50 of a larger set.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1146-path-link-contrast-e2e.js
  * Optional SCREENSHOT_DIR saves PNG evidence; use an ignored output directory.
@@ -311,6 +312,52 @@ async function effectiveBgFor(page, selector) {
     await assertCurrentHop('#fullPathsContent', false);
     assert(await page.evaluate(() => !window.HopDisplay), 'Expected the real full-view fallback');
   });
+
+  // Use a fresh page for each response so the node detail cache cannot serve
+  // the previous totals. Both responses contain exactly the server's 50-row cap.
+  for (const totalPaths of [1075, 50]) {
+    const nodes = await ctx.newPage();
+    const paths = Array.from({ length: 50 }, (_, i) => ({
+      hops: [{ prefix: i.toString(16).padStart(2, '0'), name: 'Relay ' + (i + 1) }],
+      count: i === 0 ? 12345 : 1, sampleHash,
+      lastSeen: new Date(Date.UTC(2026, 0, 1) - i * 60000).toISOString(),
+    }));
+    const totalTransmissions = 12345 + totalPaths - 1;
+    await nodes.route('**/api/nodes/*/paths*', route => route.fulfill({
+      json: { paths, totalPaths, totalTransmissions },
+    }));
+    await nodes.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+    await nodes.waitForFunction(() => window.__pathThemeReady === true);
+    const locale = await nodes.evaluate(() => navigator.language);
+    await nodes.locator('#nodesBody tr[data-key]').first().click();
+    for (const selector of ['#pathsContent', '#fullPathsContent']) {
+      await step(`#2708 ${selector} shows 50 of ${totalPaths} paths`, async () => {
+        if (selector === '#fullPathsContent') await nodes.locator('#nodesRight .node-detail-btn').click();
+        const content = nodes.locator(selector);
+        const heading = content.locator('..').locator('h4');
+        const expand = content.locator(':scope > button');
+        const rows = content.locator('a.ch-analyze-link');
+        const recent = /(?:latest|most recent) 50|50 most recent/i;
+        const label = await expand.innerText();
+        assert(totalPaths > 50 ? recent.test(label) && !/show all/i.test(label) : /show all 50/i.test(label),
+          'Misleading path expansion label: ' + label);
+        for (const count of [10, 50]) {
+          if (count === 50) await expand.click();
+          assert(await rows.count() === count, 'Expected ' + count + ' path rows');
+          const title = (await heading.innerText()).toLowerCase();
+          assert(recent.test(title) === (totalPaths > 50), 'Wrong path availability: ' + title);
+          if (totalPaths > 50) {
+            const shown = count === 10 ? 'showing 10 of the 50 most recent' : 'showing the 50 most recent';
+            assert(title.includes(shown), 'Expected heading for ' + count + ' visible paths: ' + title);
+          }
+          assert(title.includes(totalPaths.toLocaleString(locale) + ' unique') &&
+            title.includes(totalTransmissions.toLocaleString(locale) + ' transmissions'), 'Wrong totals: ' + title);
+          assert((await content.innerText()).includes((12345).toLocaleString(locale) + '×'), 'Missing formatted path count');
+        }
+      });
+    }
+    await nodes.close();
+  }
 
   await browser.close();
 
