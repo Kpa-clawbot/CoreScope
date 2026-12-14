@@ -7,10 +7,10 @@
  *   im3:  v3 palette image
  *   im4:  v4 drawing (figures, text, raster layers), drawn as vectors
  *
- * The decoders are vendored unmodified: vendor/mcoimg-612357d/ (im:, im3:;
- * MIT) and vendor/mcoimg-v4-meshmonitor-75899c7/ (im4:; BSD-3 and MIT), see
- * their READMEs. Each is only loaded once a message of its format appears,
- * so pages without images download nothing extra.
+ * The decoders are vendored unmodified: vendor/mcoimg-meshmonitor-46a0d4b/
+ * (im3:, im4:; BSD-3 and MIT) and vendor/mcoimg-612357d/ (legacy im: and its
+ * palettes; MIT), see their READMEs. Each is only loaded once a message of
+ * its format appears, so pages without images download nothing extra.
  *
  * Safety: detection is strict (whole message, case-sensitive prefix, Base91
  * characters only, length cap) and runs before any decoding. Decoded images
@@ -21,13 +21,10 @@
   'use strict';
 
   var MCO_VENDOR_DIR = 'vendor/mcoimg-612357d/';
-  var VENDOR_FILES = ['mcoimg-codec.global.js', 'mcoimg-v3-codec.global.js'];
-  var V4_VENDOR_DIR = 'vendor/mcoimg-v4-meshmonitor-75899c7/';
-  var V4_VENDOR_FILES = ['mcoimg-v4.global.js'];
+  var VENDOR_FILES = ['mcoimg-codec.global.js'];
+  var MM_VENDOR_DIR = 'vendor/mcoimg-meshmonitor-46a0d4b/';
+  var MM_VENDOR_FILES = ['mcoimg-meshmonitor.global.js'];
 
-  var PREFIX_V4 = 'im4:';
-  var PREFIX_V3 = 'im3:';
-  var PREFIX_LEGACY = 'im:';
   var MAX_TEXT_LENGTH = 512;      // whole trimmed message, prefix included
   var MIN_PAYLOAD_CHARS = 5;      // shortest valid payloads are 4–5 bytes
   var MAX_DIMENSION = 256;        // all codecs reject larger, checked again here
@@ -40,7 +37,9 @@
   var CACHE_MAX_PIXELS = 1048576; // ~4 MB of RGBA across all cached images
   var DYNAMIC_PROFILE_MIN = 9;    // profiles 9..15 index the shared 512-colour table
 
-  // Same alphabet as both codecs' BASE91_ALPHABET.
+  // "im:", "im3:" or "im4:".
+  var PREFIX_RE = /^im([34])?:/;
+  // Same alphabet as every codec's BASE91_ALPHABET.
   var BASE91_RE = /^[A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]+$/;
 
   /**
@@ -50,15 +49,12 @@
   function detect(text) {
     if (typeof text !== 'string') return null;
     var t = text.trim();
-    if (t.length > MAX_TEXT_LENGTH) return null;
-    var format, prefix;
-    if (t.indexOf(PREFIX_V4) === 0) { format = 'im4'; prefix = PREFIX_V4; }
-    else if (t.indexOf(PREFIX_V3) === 0) { format = 'im3'; prefix = PREFIX_V3; }
-    else if (t.indexOf(PREFIX_LEGACY) === 0) { format = 'im'; prefix = PREFIX_LEGACY; }
-    else return null;
-    var payload = t.slice(prefix.length);
+    if (t.length > MAX_TEXT_LENGTH || t.charCodeAt(0) !== 105 /* i */) return null;
+    var m = PREFIX_RE.exec(t);
+    if (!m) return null;
+    var payload = t.slice(m[0].length);
     if (payload.length < MIN_PAYLOAD_CHARS || !BASE91_RE.test(payload)) return null;
-    return { format: format, payload: payload, text: t };
+    return { format: m[1] ? 'im' + m[1] : 'im', payload: payload, text: t };
   }
 
   /**
@@ -102,10 +98,9 @@
   }
 
   /**
-   * Palette-indexed image → RGBA bytes. `palettes` is the MCOImg global (for
-   * getPalette and the DynamicGlobal512 table); colours are 0xAARRGGBB.
-   * Mirrors MCOImg.mcoImageToRgba, which v3 images cannot be passed to
-   * directly because its MCOImage constructor validates against v2 rules.
+   * Legacy (im:) palette-indexed image → RGBA bytes. `palettes` is the MCOImg
+   * global (getPalette and the DynamicGlobal512 table); colours are
+   * 0xAARRGGBB. Mirrors MCOImg.mcoImageToRgba.
    */
   function toRgba(image, palettes) {
     var dynamic = image.paletteProfile >= DYNAMIC_PROFILE_MIN;
@@ -166,47 +161,58 @@
    * points, text, raster layers) and throws on anything damaged, newer or
    * too large.
    */
-  function decodeV4(text, v4) {
+  function decodeV4(text, mm) {
     try {
-      var doc = v4.decodeV4Text(text).document;
+      var doc = mm.decodeV4Text(text).document;
       if (!doc || !withinCaps(doc.width, doc.height)) return null;
-      return { format: 'im4', width: doc.width, height: doc.height, document: doc, captions: v4.collectV4Captions(doc) };
+      return { format: 'im4', width: doc.width, height: doc.height, document: doc, captions: mm.collectV4Captions(doc) };
     } catch (e) {
-      return null;              // damaged, unsupported or too complex: caller keeps the text
+      return null;              // damaged, unsupported or too complex
     }
   }
 
+  function decodeV3(text, mm) {
+    try {
+      var image = mm.decodeV3Text(text);
+      if (!withinCaps(image.width, image.height) || image.pixels.length !== image.width * image.height) return null;
+      return { format: 'im3', width: image.width, height: image.height, rgba: mm.v3ToRgba(image) };
+    } catch (e) {
+      return null;              // damaged or unsupported
+    }
+  }
+
+  function decodeLegacy(text, legacy) {
+    try {
+      var image = new legacy.MCOImageCodec().decode(text);
+      if (!withinCaps(image.width, image.height) || image.pixels.length !== image.width * image.height) return null;
+      return { format: 'im', width: image.width, height: image.height, rgba: toRgba(image, legacy) };
+    } catch (e) {
+      return null;              // damaged or unsupported
+    }
+  }
+
+  /** Is the codec this detected image needs among `codecs`? */
+  function hasCodec(hit, codecs) {
+    if (!codecs) return false;
+    return hit.format === 'im' ? !!codecs.MCOImg : !!codecs.MCOImgMeshMonitor;
+  }
+
   /**
-   * Decode one message with already-loaded codecs ({ MCOImg, MCOImgV3 } for
-   * im:/im3:, { MCOImgV4 } for im4:). Returns { format, width, height, rgba }
-   * (im4: { format, width, height, document, captions }) or null (not an
-   * image, damaged, or over the size caps). Results, failures included, are
-   * cached by text.
+   * Decode one message with already-loaded codecs ({ MCOImg } for im:,
+   * { MCOImgMeshMonitor } for im3:/im4:). Returns { format, width, height,
+   * rgba } (im4: { format, width, height, document, captions }) or null
+   * (not an image, codec missing, damaged, or over the size caps). Results,
+   * failures included, are cached by text.
    */
   function decode(text, codecs) {
     var hit = detect(text);
-    if (!hit || !codecs) return null;
-    if (hit.format === 'im4' ? !codecs.MCOImgV4 : !codecs.MCOImg) return null;
+    if (!hit || !hasCodec(hit, codecs)) return null;
     var cached = cacheGet(hit.text);
     if (cached !== undefined) return cached;
-    if (hit.format === 'im4') return cachePut(hit.text, decodeV4(hit.text, codecs.MCOImgV4));
-
-    var result = null;
-    try {
-      var image;
-      if (hit.format === 'im3') {
-        if (!codecs.MCOImgV3) return null;
-        image = new codecs.MCOImgV3.MCOImageV3Codec().decodeText(hit.text);
-      } else {
-        image = new codecs.MCOImg.MCOImageCodec().decode(hit.text);
-      }
-      var w = image.width, h = image.height;
-      if (withinCaps(w, h) && image.pixels.length === w * h) {
-        result = { format: hit.format, width: w, height: h, rgba: toRgba(image, codecs.MCOImg) };
-      }
-    } catch (e) {
-      result = null;            // damaged or unsupported: caller keeps the text
-    }
+    var result;
+    if (hit.format === 'im4') result = decodeV4(hit.text, codecs.MCOImgMeshMonitor);
+    else if (hit.format === 'im3') result = decodeV3(hit.text, codecs.MCOImgMeshMonitor);
+    else result = decodeLegacy(hit.text, codecs.MCOImg);
     return cachePut(hit.text, result);
   }
 
@@ -257,14 +263,14 @@
     };
   }
 
-  /** im:/im3: codecs → { MCOImg, MCOImgV3 } or null. */
+  /** Legacy im: codec → { MCOImg } or null. */
   var loadCodecs = scriptLoader(MCO_VENDOR_DIR, VENDOR_FILES, function (win) {
-    return win.MCOImg && win.MCOImgV3 ? { MCOImg: win.MCOImg, MCOImgV3: win.MCOImgV3 } : null;
+    return win.MCOImg ? { MCOImg: win.MCOImg } : null;
   });
 
-  /** im4: decoder → { MCOImgV4 } or null. */
-  var loadV4Codec = scriptLoader(V4_VENDOR_DIR, V4_VENDOR_FILES, function (win) {
-    return win.MCOImgV4 ? { MCOImgV4: win.MCOImgV4 } : null;
+  /** im3:/im4: decoders → { MCOImgMeshMonitor } or null. */
+  var loadMeshMonitorCodec = scriptLoader(MM_VENDOR_DIR, MM_VENDOR_FILES, function (win) {
+    return win.MCOImgMeshMonitor ? { MCOImgMeshMonitor: win.MCOImgMeshMonitor } : null;
   });
 
   // --- DOM -----------------------------------------------------------------
@@ -283,7 +289,7 @@
   }
 
   // im4: vectors drawn at device resolution, fitted to the display size.
-  function paintV4(el, decoded, doc, win, v4) {
+  function paintV4(el, decoded, doc, win, mm) {
     var w = decoded.width, h = decoded.height;
     var hasText = decoded.captions.length > 0;
     var size = displaySize(w, h, hasText ? DISPLAY_TEXT_MAX_PX : DISPLAY_MAX_PX);
@@ -303,7 +309,7 @@
     el.appendChild(canvas);       // attached first: the font comes from the page
     try {
       var style = win && win.getComputedStyle ? win.getComputedStyle(canvas) : null;
-      v4.paintMcoImageV4(ctx, decoded.document, {
+      mm.paintMcoImageV4(ctx, decoded.document, {
         pixelWidth: canvas.width,
         pixelHeight: canvas.height,
         fontFamily: (style && style.fontFamily) || 'sans-serif',
@@ -349,16 +355,17 @@
     var pending = container.querySelectorAll('.mco-image[data-mco-state="pending"]');
     if (!pending.length) return Promise.resolve(0);
     // Load only the codecs the pending images need.
-    var needV4 = false, needBase = false;
+    var needMeshMonitor = false, needLegacy = false;
     for (var j = 0; j < pending.length; j++) {
       var hit = detect(pending[j].textContent);
-      if (hit && hit.format === 'im4') needV4 = true; else needBase = true;
+      if (!hit) continue;
+      if (hit.format === 'im') needLegacy = true; else needMeshMonitor = true;
     }
-    var loadBase = deps.loadCodecs || loadCodecs;
-    var loadV4 = deps.loadV4Codec || loadV4Codec;
+    var loadLegacy = deps.loadCodecs || loadCodecs;
+    var loadMM = deps.loadMeshMonitorCodec || loadMeshMonitorCodec;
     return Promise.all([
-      needBase ? loadBase(doc) : null,
-      needV4 ? loadV4(doc) : null,
+      needLegacy ? loadLegacy(doc) : null,
+      needMeshMonitor ? loadMM(doc) : null,
     ]).then(function (loaded) {
       var codecs = Object.assign({}, loaded[0] || {}, loaded[1] || {});
       var drawn = 0;
@@ -368,7 +375,9 @@
         var decoded = decode(el.textContent, codecs);
         var ok = false;
         if (decoded) {
-          ok = decoded.format === 'im4' ? paintV4(el, decoded, doc, win, codecs.MCOImgV4) : paint(el, decoded, doc);
+          ok = decoded.format === 'im4'
+            ? paintV4(el, decoded, doc, win, codecs.MCOImgMeshMonitor)
+            : paint(el, decoded, doc);
         }
         el.setAttribute('data-mco-state', ok ? 'drawn' : 'failed');
         if (ok) drawn++;
@@ -388,12 +397,12 @@
     placeholderHtml: placeholderHtml,
     hydrate: hydrate,
     loadCodecs: loadCodecs,
-    loadV4Codec: loadV4Codec,
+    loadMeshMonitorCodec: loadMeshMonitorCodec,
     clearCache: clearCache,
     VENDOR_DIR: MCO_VENDOR_DIR,
     VENDOR_FILES: VENDOR_FILES,
-    V4_VENDOR_DIR: V4_VENDOR_DIR,
-    V4_VENDOR_FILES: V4_VENDOR_FILES,
+    MM_VENDOR_DIR: MM_VENDOR_DIR,
+    MM_VENDOR_FILES: MM_VENDOR_FILES,
     limits: {
       MAX_TEXT_LENGTH: MAX_TEXT_LENGTH,
       MAX_DIMENSION: MAX_DIMENSION,

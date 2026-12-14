@@ -1,10 +1,11 @@
 /**
  * Tests for public/mco-image.js — MCOimg chat images (im:, im3:).
  *
- * Runs the real vendored decoders (public/vendor/mcoimg-*) against the
- * upstream cross-runtime fixtures in test-fixtures/mcoimg/, then covers
- * detection, size caps, colour mapping, the decode cache, drawing and
- * on-demand loading with small fakes for the DOM.
+ * Runs the real vendored decoders (public/vendor/mcoimg-*: HDDen's for im:,
+ * MeshMonitor's for im3:) against the upstream cross-runtime fixtures in
+ * test-fixtures/mcoimg/, then covers detection, size caps, colour mapping,
+ * the decode cache, drawing and on-demand loading with small fakes for the
+ * DOM.
  */
 'use strict';
 const REPO_ROOT = require('path').resolve(__dirname, '..', '..');
@@ -28,7 +29,7 @@ function read(rel) { return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'); 
 // One sandbox per call: mco-image.js plus, optionally, the vendored codecs.
 function load(opts) {
   opts = opts || {};
-  const sandbox = { console, Promise, Map, Uint8ClampedArray };
+  const sandbox = { console, Promise, Map, Uint8Array, Uint8ClampedArray, TextDecoder, Object, Math };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
@@ -38,8 +39,11 @@ function load(opts) {
     for (const file of M.VENDOR_FILES) {
       vm.runInContext(read('public/' + M.VENDOR_DIR + file), sandbox, { filename: file });
     }
+    for (const file of M.MM_VENDOR_FILES) {
+      vm.runInContext(read('public/' + M.MM_VENDOR_DIR + file), sandbox, { filename: file });
+    }
   }
-  return { M, sandbox, codecs: opts.codecs ? { MCOImg: sandbox.MCOImg, MCOImgV3: sandbox.MCOImgV3 } : null };
+  return { M, sandbox, codecs: opts.codecs ? { MCOImg: sandbox.MCOImg, MCOImgMeshMonitor: sandbox.MCOImgMeshMonitor } : null };
 }
 
 const real = load({ codecs: true });
@@ -84,6 +88,9 @@ function expectFixture(M, codecs, f) {
   check(Buffer.compare(Buffer.from(out.rgba), Buffer.from(want)) === 0, f.name + ': pixels differ');
 }
 
+// im3: is decoded by MeshMonitor's v3 decoder; the expected pixels come from
+// the fixture's palette indexes through HDDen's palette tables, so this also
+// checks the two codecs agree on every colour.
 test('all ' + v3Fixtures.length + ' upstream v3 (im3:) fixtures decode to their expected pixels', () => {
   check(v3Fixtures.length > 30, 'fixture file looks truncated');
   for (const f of v3Fixtures) {
@@ -184,13 +191,19 @@ test('decode: damaged payloads and look-alike chat return null', () => {
   check(M.decode(SAMPLE.text, null) === null, 'codecs not loaded');
 });
 
+// Codecs that "decode" any text to `image`: MeshMonitor's shape for im3:,
+// HDDen's for im:.
 function fakeCodecs(image, counter) {
-  const make = () => function () {
-    this.decodeText = this.decode = () => { if (counter) counter.n++; return image; };
-  };
+  const decodeOnce = () => { if (counter) counter.n++; return image; };
   return {
-    MCOImg: { MCOImageCodec: make(), getPalette: () => [0xff000000, 0xffffffff], DynamicGlobal512: [] },
-    MCOImgV3: { MCOImageV3Codec: make() },
+    MCOImg: {
+      MCOImageCodec: function () { this.decode = decodeOnce; },
+      getPalette: () => [0xff000000, 0xffffffff], DynamicGlobal512: [],
+    },
+    MCOImgMeshMonitor: {
+      decodeV3Text: decodeOnce,
+      v3ToRgba: img => new Uint8ClampedArray(img.width * img.height * 4),
+    },
   };
 }
 
@@ -225,7 +238,7 @@ test('decode cache: repeats are free, failures are cached, size stays bounded', 
   check(counter.n === texts.length + 1, 'oldest entry was evicted');
 
   const failing = fakeCodecs(null, counter);
-  failing.MCOImgV3.MCOImageV3Codec = function () { this.decodeText = () => { counter.n++; throw new Error('bad'); }; };
+  failing.MCOImgMeshMonitor.decodeV3Text = () => { counter.n++; throw new Error('bad'); };
   counter.n = 0;
   M.decode('im3:BBBBBB', failing);
   M.decode('im3:BBBBBB', failing);
@@ -270,11 +283,25 @@ test('displaySize: whole-number upscale, longest side at most 192 px', () => {
 
 // ── DOM: placeholder, hydrate, loading ──────────────────────────────────────
 
+// Minimal DOM: elements with children, attributes, listeners, and a
+// textContent that, as in a browser, replaces the children when set.
+function fakeEl(tag) {
+  return {
+    tagName: tag, style: {}, attrs: {}, children: [], listeners: {}, _text: '',
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    appendChild(c) { this.children.push(c); return c; },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    get textContent() { return this.children.length ? this.children.map(c => c.textContent || '').join('') : this._text; },
+    set textContent(v) { this._text = String(v); this.children = []; },
+  };
+}
+
 function fakeDom() {
   const painted = [];
   const doc = {
     createElement(tag) {
-      const el = { tagName: tag, style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); } };
+      const el = fakeEl(tag);
       if (tag === 'canvas') {
         el.getContext = () => ({
           createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
@@ -285,11 +312,11 @@ function fakeDom() {
     },
   };
   function span(text, connected) {
-    return {
-      textContent: text, isConnected: connected !== false, children: [], attrs: { 'data-mco-state': 'pending' },
-      setAttribute(k, v) { this.attrs[k] = String(v); },
-      appendChild(c) { this.children.push(c); },
-    };
+    const el = fakeEl('span');
+    el.textContent = text;
+    el.isConnected = connected !== false;
+    el.attrs['data-mco-state'] = 'pending';
+    return el;
   }
   const container = { spans: [], querySelectorAll() { return this.spans.filter(s => s.attrs['data-mco-state'] === 'pending'); } };
   return { doc, span, container, painted };
@@ -309,13 +336,14 @@ test('hydrate: draws good images, keeps text for bad ones, skips detached nodes'
   const bad = dom.span('im3:' + SAMPLE.text.slice(4, 8) + 'zzzzzzzz');
   const gone = dom.span(SAMPLE.text, false);
   dom.container.spans.push(good, bad, gone);
-  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadCodecs: () => Promise.resolve(codecs) });
+  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve(codecs) });
   check(drawn === 1, 'drawn count ' + drawn);
   check(good.attrs['data-mco-state'] === 'drawn' && good.children[0].tagName === 'canvas', 'good image drawn');
   const canvas = good.children[0];
   check(canvas.width === 4 && canvas.height === 2 && canvas.style.width === '192px', 'canvas sized from the image');
   check(canvas.attrs.role === 'img' && /4 by 2/.test(canvas.attrs['aria-label']), 'canvas has an accessible label');
-  check(good.textContent === '', 'fallback text replaced');
+  check(good.children.length === 1 && good.textContent === '', 'fallback text replaced');
+  check(good.title === 'im3 image, 4×2', 'title ' + good.title);
   check(dom.painted.length === 1 && dom.painted[0].data.length === 4 * 2 * 4, 'pixels written once');
   check(bad.attrs['data-mco-state'] === 'failed' && bad.textContent.startsWith('im3:'), 'bad image keeps its text');
   check(gone.attrs['data-mco-state'] === 'pending' && gone.children.length === 0, 'detached node untouched');
@@ -333,8 +361,9 @@ test('hydrate: codecs unavailable leaves every image as text', async () => {
   const dom = fakeDom();
   const s = dom.span(SAMPLE.text);
   dom.container.spans.push(s);
-  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadCodecs: () => Promise.resolve(null) });
-  check(drawn === 0 && s.attrs['data-mco-state'] === 'failed' && s.textContent === SAMPLE.text, 'kept as text');
+  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve(null) });
+  check(drawn === 0 && s.attrs['data-mco-state'] === 'failed' && s.textContent === SAMPLE.text && s.children.length === 0,
+    'kept as text');
 });
 
 function fakeLoaderDoc(win, failOn) {
@@ -348,7 +377,6 @@ function fakeLoaderDoc(win, failOn) {
         setTimeout(() => {
           if (failOn && s.src.endsWith(failOn)) return s.onerror();
           if (s.src.endsWith('mcoimg-codec.global.js')) win.MCOImg = {};
-          if (s.src.endsWith('mcoimg-v3-codec.global.js')) win.MCOImgV3 = {};
           s.onload();
         }, 0);
       },
@@ -356,7 +384,7 @@ function fakeLoaderDoc(win, failOn) {
   };
 }
 
-test('loadCodecs: loads both files once, in order, from the vendor folder', async () => {
+test('loadCodecs: loads the legacy codec once from its vendor folder', async () => {
   const { M } = load();
   const win = {};
   const doc = fakeLoaderDoc(win);
@@ -364,7 +392,7 @@ test('loadCodecs: loads both files once, in order, from the vendor folder', asyn
   check(a && a === b, 'concurrent callers share one load');
   check(doc.added.join() === M.VENDOR_FILES.map(f => M.VENDOR_DIR + f).join(), 'scripts: ' + doc.added.join());
   await M.loadCodecs(doc, win);
-  check(doc.added.length === 2, 'already-loaded codecs are not fetched again');
+  check(doc.added.length === 1, 'already-loaded codecs are not fetched again');
 });
 
 test('loadCodecs: a failed load resolves null and is retried next time', async () => {
@@ -373,13 +401,13 @@ test('loadCodecs: a failed load resolves null and is retried next time', async (
   const realWarn = console.warn;
   console.warn = () => {};
   try {
-    const first = await M.loadCodecs(fakeLoaderDoc(win, 'mcoimg-v3-codec.global.js'), win);
+    const first = await M.loadCodecs(fakeLoaderDoc(win, 'mcoimg-codec.global.js'), win);
     check(first === null, 'failed load should resolve null');
   } finally {
     console.warn = realWarn;
   }
   const second = await M.loadCodecs(fakeLoaderDoc(win), win);
-  check(second && second.MCOImgV3, 'retry succeeds');
+  check(second && second.MCOImg, 'retry succeeds');
 });
 
 // ── Perf guard ──────────────────────────────────────────────────────────────

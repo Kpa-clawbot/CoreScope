@@ -1,4 +1,4 @@
-var MCOImgV4 = (() => {
+var MCOImgMeshMonitor = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
   var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -24,79 +24,19 @@ var MCOImgV4 = (() => {
   __export(entry_exports, {
     MCO_V4_DEFAULT_LIMITS: () => MCO_V4_DEFAULT_LIMITS,
     McoImageV3CodecError: () => McoImageV3CodecError,
+    McoImageV3InvalidInputError: () => McoImageV3InvalidInputError,
+    McoImageV3InvalidPayloadError: () => McoImageV3InvalidPayloadError,
     McoImageV4CodecError: () => McoImageV4CodecError,
     McoImageV4InvalidPayloadError: () => McoImageV4InvalidPayloadError,
     McoImageV4TooLargeError: () => McoImageV4TooLargeError,
     McoImageV4UnsupportedFormatError: () => McoImageV4UnsupportedFormatError,
     collectV4Captions: () => collectV4Captions,
+    decodeV3Text: () => decodeV3Text,
     decodeV4Text: () => decodeV4Text,
     dumpV4: () => dumpV4,
-    paintMcoImageV4: () => paintMcoImageV4
+    paintMcoImageV4: () => paintMcoImageV4,
+    v3ToRgba: () => v3ToRgba
   });
-
-  // ../meshmonitor-src/src/utils/mcoImage/v3/errors.ts
-  var McoImageV3CodecError = class extends Error {
-    constructor(message) {
-      super(message);
-      this.name = "McoImageV3CodecError";
-      Object.setPrototypeOf(this, new.target.prototype);
-    }
-  };
-  var McoImageV3InvalidPayloadError = class extends McoImageV3CodecError {
-    constructor(message) {
-      super(message);
-      this.name = "McoImageV3InvalidPayloadError";
-    }
-  };
-
-  // ../meshmonitor-src/src/utils/mcoImage/base91.ts
-  var BASE91_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~"';
-  var BASE91_DECODE = new Map(
-    Array.from(BASE91_ALPHABET).map((character, index) => [character.charCodeAt(0), index])
-  );
-  function base91Decode(text) {
-    const output = [];
-    let value = -1;
-    let queue = 0;
-    let bitCount2 = 0;
-    for (let i = 0; i < text.length; i++) {
-      const decoded = BASE91_DECODE.get(text.charCodeAt(i));
-      if (decoded === void 0) {
-        throw new McoImageV3InvalidPayloadError("Invalid basE91 character");
-      }
-      if (value < 0) {
-        value = decoded;
-      } else {
-        value += decoded * 91;
-        queue |= value << bitCount2;
-        bitCount2 += (value & 8191) > 88 ? 13 : 14;
-        while (bitCount2 > 7) {
-          output.push(queue & 255);
-          queue >>>= 8;
-          bitCount2 -= 8;
-        }
-        value = -1;
-      }
-    }
-    if (value >= 0) output.push((queue | value << bitCount2) & 255);
-    return Uint8Array.from(output);
-  }
-
-  // ../meshmonitor-src/src/utils/mcoImage/mcotxt/errors.ts
-  var McotxtCodecError = class extends Error {
-    constructor(code, message) {
-      super(message);
-      __publicField(this, "code");
-      this.name = "McotxtCodecError";
-      this.code = code;
-      Object.setPrototypeOf(this, new.target.prototype);
-    }
-  };
-  var MCOTXT_UNSUPPORTED_CODES = /* @__PURE__ */ new Set([
-    "unknownVersion",
-    "unsupportedModelGeneration",
-    "modelUnavailable"
-  ]);
 
   // ../meshmonitor-src/src/utils/mcoImage/v3/constants.ts
   var PaletteProfile = {
@@ -240,6 +180,29 @@ var MCOImgV4 = (() => {
   var ROW_DELTA_PREDICTOR_SAME = 0;
   var ROW_DELTA_PREDICTOR_LEFT = 1;
   var ROW_DELTA_PREDICTOR_RIGHT = 2;
+  var SUBTYPE_VERSION = 19;
+  var TEXT_PREFIX = "im3:";
+
+  // ../meshmonitor-src/src/utils/mcoImage/v3/errors.ts
+  var McoImageV3CodecError = class extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV3CodecError";
+      Object.setPrototypeOf(this, new.target.prototype);
+    }
+  };
+  var McoImageV3InvalidPayloadError = class extends McoImageV3CodecError {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV3InvalidPayloadError";
+    }
+  };
+  var McoImageV3InvalidInputError = class extends McoImageV3CodecError {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV3InvalidInputError";
+    }
+  };
 
   // ../meshmonitor-src/src/utils/mcoImage/v3/palettes.ts
   var DynamicGlobalIndices = Object.freeze({
@@ -360,361 +323,6 @@ var MCOImgV4 = (() => {
     return PALETTE_RGB[profile][color];
   }
 
-  // ../meshmonitor-src/src/utils/mcoImage/v4/errors.ts
-  var McoImageV4CodecError = class extends Error {
-    constructor(message) {
-      super(message);
-      this.name = "McoImageV4CodecError";
-      Object.setPrototypeOf(this, new.target.prototype);
-    }
-  };
-  var McoImageV4InvalidPayloadError = class extends McoImageV4CodecError {
-    constructor(message) {
-      super(message);
-      this.name = "McoImageV4InvalidPayloadError";
-    }
-  };
-  var McoImageV4UnsupportedFormatError = class extends McoImageV4CodecError {
-    constructor(message) {
-      super(message);
-      this.name = "McoImageV4UnsupportedFormatError";
-    }
-  };
-  var McoImageV4TooLargeError = class extends McoImageV4CodecError {
-    constructor(message) {
-      super(message);
-      this.name = "McoImageV4TooLargeError";
-    }
-  };
-
-  // ../meshmonitor-src/src/utils/mcoImage/v4/bitReader.ts
-  var V4BitReader = class {
-    constructor(bytes, bitLimit) {
-      __publicField(this, "bytes");
-      __publicField(this, "bitLimit");
-      __publicField(this, "bitIndex", 0);
-      this.bytes = bytes;
-      this.bitLimit = bitLimit != null ? bitLimit : bytes.length * 8;
-    }
-    get remainingBits() {
-      return this.bitLimit - this.bitIndex;
-    }
-    get byteOffset() {
-      return this.bitIndex + 7 >> 3;
-    }
-    readBit() {
-      return this.readBits(1) !== 0;
-    }
-    readBits(bits) {
-      if (bits < 0 || bits > 32 || this.bitIndex + bits > this.bitLimit) {
-        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bits");
-      }
-      let value = 0;
-      for (let shift = 0; shift < bits; shift++) {
-        const byte = this.bytes[this.bitIndex >> 3];
-        value += (byte >> (this.bitIndex & 7) & 1) * 2 ** shift;
-        this.bitIndex++;
-      }
-      return value;
-    }
-    readCompactUint() {
-      if (this.readBits(1) === 0) return this.readBits(2);
-      if (this.readBits(1) === 0) return this.readBits(4) + 4;
-      if (this.readBits(1) === 0) return this.readBits(8) + 20;
-      const value = this.readCanonicalBitVarUint();
-      if (value <= 275) {
-        throw new McoImageV4InvalidPayloadError("Non-canonical v4 compact uint");
-      }
-      return value;
-    }
-    readCanonicalBitVarUint() {
-      let result = 0;
-      let shift = 0;
-      for (let i = 0; i < 5; i++) {
-        const byte = this.readBits(8);
-        result += (byte & 127) * 2 ** shift;
-        if ((byte & 128) === 0) {
-          if (i > 0 && (byte & 127) === 0) {
-            throw new McoImageV4InvalidPayloadError("Non-canonical v4 bit varuint");
-          }
-          return result;
-        }
-        shift += 7;
-      }
-      throw new McoImageV4InvalidPayloadError("V4 bit varuint is too long");
-    }
-    readBytes(length) {
-      if (length < 0 || length > Math.floor(this.remainingBits / 8)) {
-        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bits");
-      }
-      const out = new Uint8Array(length);
-      for (let i = 0; i < length; i++) out[i] = this.readBits(8);
-      return out;
-    }
-    finish() {
-      while (this.bitIndex < this.bitLimit) {
-        if (this.readBits(1) !== 0) {
-          throw new McoImageV4InvalidPayloadError("Non-zero MCOimg v4 padding");
-        }
-      }
-    }
-    finishByte() {
-      const padding = this.bitIndex & 7;
-      if (padding === 0) return;
-      const remaining = 8 - padding;
-      if (this.readBits(remaining) !== 0) {
-        throw new McoImageV4InvalidPayloadError("Non-zero MCOimg v4 padding");
-      }
-    }
-  };
-  var V4ByteReader = class {
-    constructor(bytes) {
-      __publicField(this, "bytes");
-      __publicField(this, "offset", 0);
-      this.bytes = bytes;
-    }
-    get remaining() {
-      return this.bytes.length - this.offset;
-    }
-    readByte() {
-      if (this.offset >= this.bytes.length) {
-        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bytes");
-      }
-      return this.bytes[this.offset++];
-    }
-    readCanonicalVarUint7() {
-      let result = 0;
-      let shift = 0;
-      for (let i = 0; i < 5; i++) {
-        const byte = this.readByte();
-        result += (byte & 127) * 2 ** shift;
-        if ((byte & 128) === 0) {
-          if (i > 0 && (byte & 127) === 0) {
-            throw new McoImageV4InvalidPayloadError("Non-canonical v4 byte varuint");
-          }
-          return result;
-        }
-        shift += 7;
-      }
-      throw new McoImageV4InvalidPayloadError("V4 byte varuint is too long");
-    }
-    readBytes(length) {
-      if (length < 0 || length > this.remaining) {
-        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bytes");
-      }
-      const result = this.bytes.slice(this.offset, this.offset + length);
-      this.offset += length;
-      return result;
-    }
-    readUint32Le() {
-      const b0 = this.readByte();
-      const b1 = this.readByte();
-      const b2 = this.readByte();
-      const b3 = this.readByte();
-      return (b0 | b1 << 8 | b2 << 16 | b3 << 24) >>> 0;
-    }
-  };
-
-  // ../meshmonitor-src/src/utils/mcoImage/v4/budget.ts
-  var V4DecodeBudget = class {
-    constructor(limits) {
-      this.limits = limits;
-      __publicField(this, "figures", 0);
-      __publicField(this, "points", 0);
-      __publicField(this, "textCodePoints", 0);
-      __publicField(this, "rasterLayers", 0);
-      __publicField(this, "rasterPixels", 0);
-      __publicField(this, "depth", 0);
-    }
-    /** Throws McoImageV4TooLargeError naming the limit. */
-    charge(w) {
-      var _a, _b, _c, _d, _e;
-      const { limits } = this;
-      if (w.figures !== void 0) {
-        if (this.figures + w.figures > limits.maxFigures) {
-          throw new McoImageV4TooLargeError(`MCOimg v4 image has too many figures (limit ${limits.maxFigures})`);
-        }
-      }
-      if (w.points !== void 0) {
-        if (this.points + w.points > limits.maxPathPoints) {
-          throw new McoImageV4TooLargeError(`MCOimg v4 image has too many path points (limit ${limits.maxPathPoints})`);
-        }
-      }
-      if (w.textCodePoints !== void 0) {
-        if (this.textCodePoints + w.textCodePoints > limits.maxTextCodePoints) {
-          throw new McoImageV4TooLargeError(
-            `MCOimg v4 image has too much text (limit ${limits.maxTextCodePoints} code points)`
-          );
-        }
-      }
-      if (w.rasterLayers !== void 0) {
-        if (this.rasterLayers + w.rasterLayers > limits.maxRasterLayers) {
-          throw new McoImageV4TooLargeError(`MCOimg v4 image has too many raster layers (limit ${limits.maxRasterLayers})`);
-        }
-      }
-      if (w.rasterPixels !== void 0) {
-        if (this.rasterPixels + w.rasterPixels > limits.maxRasterPixels) {
-          throw new McoImageV4TooLargeError(`MCOimg v4 raster layers are too large (limit ${limits.maxRasterPixels} pixels)`);
-        }
-      }
-      this.figures += (_a = w.figures) != null ? _a : 0;
-      this.points += (_b = w.points) != null ? _b : 0;
-      this.textCodePoints += (_c = w.textCodePoints) != null ? _c : 0;
-      this.rasterLayers += (_d = w.rasterLayers) != null ? _d : 0;
-      this.rasterPixels += (_e = w.rasterPixels) != null ? _e : 0;
-    }
-    enterGroup() {
-      if (this.depth + 1 > this.limits.maxGroupDepth) {
-        throw new McoImageV4TooLargeError(`MCOimg v4 groups are nested too deep (limit ${this.limits.maxGroupDepth})`);
-      }
-      this.depth++;
-    }
-    leaveGroup() {
-      this.depth--;
-    }
-  };
-
-  // ../meshmonitor-src/src/utils/mcoImage/v4/constants.ts
-  var TEXT_PREFIX_V4 = "im4:";
-  var OP_END = 0;
-  var OP_SET_FILL = 1;
-  var OP_SET_STROKE = 2;
-  var OP_SET_STROKE_WIDTH = 3;
-  var OP_DOT = 4;
-  var OP_LINE = 5;
-  var OP_RECT = 6;
-  var OP_ELLIPSE = 7;
-  var OP_RECT_AXIS_ALIGNED = 8;
-  var OP_PATH_ABSOLUTE = 9;
-  var OP_PATH_DELTA = 10;
-  var OP_WAVE = 11;
-  var OP_REPEAT_LAST = 12;
-  var OP_ELLIPSE_AXIS_ALIGNED = 13;
-  var OP_REPEAT_SHORT = 14;
-  var OP_EXTENDED = 15;
-  var OP_BITS = 4;
-  var MODE_BITS = 2;
-  var DELTA_WIDTHS = [3, 4, 5, 6];
-  var EXT_LINE_DELTA = 0;
-  var EXT_LINE_AXIS_DELTA = 1;
-  var EXT_AREA_DELTA = 2;
-  var EXT_WAVE_DELTA = 3;
-  var EXT_PATH_ORTHOGONAL = 4;
-  var EXT_PATH_BOUNDS = 5;
-  var EXT_PATH_BOUNDS_DELTA = 6;
-  var EXT_LINE_AXIS_ABSOLUTE = 7;
-  var EXT_ELLIPSE_DEPTH = 8;
-  var EXT_REPEAT_BACK = 9;
-  var EXT_DOT_RUN = 10;
-  var EXT_SET_STYLE = 11;
-  var EXT_REPEAT_COLOR_RUN = 12;
-  var EXT_GROUP = 13;
-  var EXT_RASTER_LAYER = 14;
-  var EXT_ESCAPE = 15;
-  var EXT_BITS = 4;
-  var EXT2_BITS = 4;
-  var EXT2_TEXT = 0;
-  var TEXT_MASK_BITS = 3;
-  var TEXT_ALIGN_BITS = 2;
-  var DIMENSION_MODE_SQUARE642 = 0;
-  var DIMENSION_MODE_SMALL322 = 1;
-  var DIMENSION_MODE_MEDIUM642 = 2;
-  var DIMENSION_MODE_EXTENDED2 = 3;
-  var COORDINATE_OVERSCAN_MAX = 16;
-  var Mode = { vector: 0, mixed: 1, raster: 2, reserved: 3 };
-  var MCO_V4_DEFAULT_LIMITS = Object.freeze({
-    maxFigures: 4096,
-    maxGroupDepth: 16,
-    maxPathPoints: 16384,
-    maxRasterLayers: 16,
-    maxRasterPixels: 262144,
-    maxTextCodePoints: 4096
-  });
-
-  // ../meshmonitor-src/src/utils/mcoImage/v4/model.ts
-  function sameStyle(a, b) {
-    return a.fill === b.fill && a.stroke === b.stroke && a.strokeWidth === b.strokeWidth;
-  }
-  var translatePoint = (p, dx, dy) => ({ x: p.x + dx, y: p.y + dy });
-  var weights = /* @__PURE__ */ new WeakMap();
-  function codePointCount(text) {
-    let n = 0;
-    for (const _ of text) n++;
-    return n;
-  }
-  function figureWeight(figure) {
-    const cached = weights.get(figure);
-    if (cached) return cached;
-    let weight;
-    switch (figure.kind) {
-      case "dot":
-        weight = { figures: 1, points: 1, textCodePoints: 0 };
-        break;
-      case "path":
-        weight = { figures: 1, points: figure.points.length, textCodePoints: 0 };
-        break;
-      case "text":
-        weight = { figures: 1, points: 0, textCodePoints: codePointCount(figure.text) };
-        break;
-      case "group": {
-        let figures = 1;
-        let points = 0;
-        let textCodePoints = 0;
-        for (const child of figure.figures) {
-          const w = figureWeight(child);
-          figures += w.figures;
-          points += w.points;
-          textCodePoints += w.textCodePoints;
-        }
-        weight = { figures, points, textCodePoints };
-        break;
-      }
-      default:
-        weight = { figures: 1, points: 0, textCodePoints: 0 };
-    }
-    weights.set(figure, weight);
-    return weight;
-  }
-  function translated(figure, dx, dy) {
-    switch (figure.kind) {
-      case "dot":
-        return { ...figure, point: translatePoint(figure.point, dx, dy) };
-      case "line":
-        return { ...figure, start: translatePoint(figure.start, dx, dy), end: translatePoint(figure.end, dx, dy) };
-      case "rect":
-      case "ellipse":
-        return {
-          ...figure,
-          first: translatePoint(figure.first, dx, dy),
-          second: translatePoint(figure.second, dx, dy),
-          third: translatePoint(figure.third, dx, dy)
-        };
-      case "path":
-        return { ...figure, points: figure.points.map((p) => translatePoint(p, dx, dy)) };
-      case "wave":
-        return { ...figure, start: translatePoint(figure.start, dx, dy), end: translatePoint(figure.end, dx, dy) };
-      case "text":
-        return { ...figure, origin: translatePoint(figure.origin, dx, dy) };
-      case "raster":
-        return { ...figure, x: figure.x + dx, y: figure.y + dy };
-      case "group":
-        return { ...figure, figures: figure.figures.map((child) => translated(child, dx, dy)) };
-    }
-  }
-  function withStyle(figure, style) {
-    switch (figure.kind) {
-      case "raster":
-        return figure;
-      case "group":
-        if (sameStyle(style, figure.style)) return { ...figure, style };
-        return { ...figure, figures: figure.figures.map((child) => withStyle(child, style)), style };
-      default:
-        return { ...figure, style };
-    }
-  }
-  var textDefaultWidth = (canvasWidth, originX) => Math.max(1, Math.min(canvasWidth, canvasWidth - originX));
-  var textDefaultFontSize = (canvasWidth) => Math.max(1, Math.floor(canvasWidth * 12 / 100));
-
   // ../meshmonitor-src/src/utils/mcoImage/v3/bitReader.ts
   function bitLength(value) {
     if (!Number.isInteger(value) || value < 0) {
@@ -831,288 +439,6 @@ var MCOImgV4 = (() => {
     }
   };
 
-  // ../meshmonitor-src/src/utils/mcoImage/v4/primitives.ts
-  function coordinateMargin(size) {
-    return Math.min(COORDINATE_OVERSCAN_MAX, Math.max(1, size + 7 >> 3));
-  }
-  function coordinateValueCount(size) {
-    return size + coordinateMargin(size) * 2;
-  }
-  function coordinateBits(size) {
-    return Math.max(1, bitLength(coordinateValueCount(size) - 1));
-  }
-  function localCoordinateBits(size) {
-    return Math.max(1, bitLength(size - 1));
-  }
-  function isCoordinateInRange(value, size) {
-    const margin = coordinateMargin(size);
-    return value >= -margin && value < size + margin;
-  }
-  function scalarBits(width, height) {
-    return Math.max(1, bitLength(Math.max(width, height) - 1));
-  }
-  function profilePaletteSize(profile) {
-    return paletteSize(profile);
-  }
-  function profileColorBits(profile) {
-    return Math.max(1, bitLength(profilePaletteSize(profile) - 1));
-  }
-  function colorFromProfileRef2(profile, ref) {
-    const size = profilePaletteSize(profile);
-    if (ref < 0 || ref >= size) {
-      throw new McoImageV4InvalidPayloadError(`Color reference ${ref} is outside ${PaletteProfileName[profile]}`);
-    }
-    return isDynamicProfile(profile) ? DynamicGlobalIndices[profile][ref] : ref;
-  }
-  function zigZagDecode(value) {
-    return (value & 1) === 0 ? value >> 1 : -(value + 1 >> 1);
-  }
-  var FIXED_BLACK_INDEX = {
-    [PaletteProfile.mono]: 1,
-    [PaletteProfile.master4]: 3,
-    [PaletteProfile.master8]: 2,
-    [PaletteProfile.grayscale8]: 7,
-    [PaletteProfile.master16]: 2,
-    [PaletteProfile.grayscale16]: 15,
-    [PaletteProfile.master32]: 3,
-    [PaletteProfile.grayscale32]: 31,
-    [PaletteProfile.master64]: 7
-  };
-  function blackIndexFor(profile) {
-    if (isDynamicProfile(profile)) {
-      for (const globalIndex of DynamicGlobalIndices[profile]) {
-        if (DYNAMIC_GLOBAL512_RGB[globalIndex] === 0) return globalIndex;
-      }
-      throw new McoImageV4InvalidPayloadError(`Dynamic palette ${PaletteProfileName[profile]} has no black color`);
-    }
-    const index = FIXED_BLACK_INDEX[profile];
-    if (index === void 0) {
-      throw new McoImageV4InvalidPayloadError(`Palette profile ${PaletteProfileName[profile]} is not fixed`);
-    }
-    return index;
-  }
-  function readDimensions(reader) {
-    const mode = reader.readBits(2);
-    let width = 0;
-    let height = 0;
-    switch (mode) {
-      case DIMENSION_MODE_SQUARE642:
-        width = reader.readBits(6) + 1;
-        height = width;
-        break;
-      case DIMENSION_MODE_SMALL322:
-        width = reader.readBits(5) + 1;
-        height = reader.readBits(5) + 1;
-        if (width === height) {
-          throw new McoImageV4InvalidPayloadError("Non-canonical v4 small square dimensions");
-        }
-        break;
-      case DIMENSION_MODE_MEDIUM642:
-        width = reader.readBits(6) + 1;
-        height = reader.readBits(6) + 1;
-        if (width === height || width <= 32 && height <= 32) {
-          throw new McoImageV4InvalidPayloadError("Non-canonical v4 medium dimensions");
-        }
-        break;
-      case DIMENSION_MODE_EXTENDED2: {
-        const generalRectangle = reader.readBit();
-        if (!generalRectangle) {
-          width = reader.readBits(8) + 1;
-          height = width;
-          if (width <= 64) {
-            throw new McoImageV4InvalidPayloadError("Non-canonical v4 extended square dimensions");
-          }
-        } else {
-          width = reader.readBits(8) + 1;
-          height = reader.readBits(8) + 1;
-          if (width === height || width <= 64 && height <= 64) {
-            throw new McoImageV4InvalidPayloadError("Non-canonical v4 extended dimensions");
-          }
-        }
-        break;
-      }
-    }
-    return { width, height };
-  }
-  function readCoordinate(reader, bits, size) {
-    const value = reader.readBits(bits);
-    if (value >= coordinateValueCount(size)) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
-    }
-    return value - coordinateMargin(size);
-  }
-  function readLocalCoordinate(reader, bits, size) {
-    const value = reader.readBits(bits);
-    if (value >= size) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
-    }
-    return value;
-  }
-  function readPoint(reader, width, height, xBits, yBits) {
-    const x = readCoordinate(reader, xBits, width);
-    const y = readCoordinate(reader, yBits, height);
-    return { x, y };
-  }
-  function validatePointInPayload(point, width, height) {
-    if (!isCoordinateInRange(point.x, width) || !isCoordinateInRange(point.y, height)) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
-    }
-  }
-  function validateLocalPointInPayload(point, width, height) {
-    if (point.x < 0 || point.x >= width || point.y < 0 || point.y >= height) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
-    }
-  }
-  function ellipseThirdFromDepth(first, second, depth) {
-    const dx = second.x - first.x;
-    const dy = second.y - first.y;
-    const lengthSquared = dx * dx + dy * dy;
-    if (lengthSquared === 0) return null;
-    const length = Math.round(Math.sqrt(lengthSquared));
-    if (length * length !== lengthSquared) return null;
-    const numeratorX = (first.x + second.x) * length - 2 * dy * depth;
-    const numeratorY = (first.y + second.y) * length + 2 * dx * depth;
-    const divisor = 2 * length;
-    if (numeratorX % divisor !== 0 || numeratorY % divisor !== 0) return null;
-    return { x: numeratorX / divisor + 0, y: numeratorY / divisor + 0 };
-  }
-
-  // ../meshmonitor-src/src/utils/mcoImage/v4/paths.ts
-  function readPath(opcode, reader, style, d, budget) {
-    const closed = reader.readBit();
-    const shortBits = opcode === OP_PATH_DELTA ? DELTA_WIDTHS[reader.readBits(2)] : null;
-    const minimum = closed ? 3 : 2;
-    const pointCount = reader.readCompactUint() + minimum;
-    const minimumBitsPerPoint = shortBits === null ? d.xBits + d.yBits : 2 * (shortBits + 1);
-    if (pointCount - 1 > Math.floor(reader.remainingBits / Math.max(1, minimumBitsPerPoint))) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 path point count exceeds payload");
-    }
-    budget.charge({ points: pointCount });
-    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
-    while (points.length < pointCount) {
-      const previous = points[points.length - 1];
-      if (shortBits === null) {
-        points.push(readPoint(reader, d.width, d.height, d.xBits, d.yBits));
-      } else {
-        const x = readPathComponent(reader, previous.x, shortBits, d.xBits, d.width);
-        const y = readPathComponent(reader, previous.y, shortBits, d.yBits, d.height);
-        points.push({ x, y });
-      }
-    }
-    return { kind: "path", points, closed, style };
-  }
-  function readPathComponent(reader, previous, shortBits, absoluteBits, axisSize) {
-    const value = reader.readBit() ? readCoordinate(reader, absoluteBits, axisSize) : previous + zigZagDecode(reader.readBits(shortBits));
-    if (!isCoordinateInRange(value, axisSize)) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 path coordinate is out of range");
-    }
-    return value;
-  }
-  function readOrthogonalPath(reader, style, d, budget) {
-    const closed = reader.readBit();
-    const shortBits = DELTA_WIDTHS[reader.readBits(2)];
-    const minimum = closed ? 3 : 2;
-    const pointCount = reader.readCompactUint() + minimum;
-    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
-    budget.charge({ points: pointCount });
-    while (points.length < pointCount) {
-      const previous = points[points.length - 1];
-      const vertical = reader.readBit();
-      const delta = zigZagDecode(reader.readBits(shortBits));
-      const point = vertical ? { x: previous.x, y: previous.y + delta } : { x: previous.x + delta, y: previous.y };
-      validatePointInPayload(point, d.width, d.height);
-      points.push(point);
-    }
-    return { kind: "path", points, closed, style };
-  }
-  function readDotRun(reader, style, d, budget) {
-    const deltaEncoded = reader.readBit();
-    const shortBits = deltaEncoded ? DELTA_WIDTHS[reader.readBits(2)] : null;
-    const pointCount = reader.readCompactUint() + 2;
-    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
-    budget.charge({ figures: pointCount, points: pointCount });
-    while (points.length < pointCount) {
-      if (shortBits === null) {
-        points.push(readPoint(reader, d.width, d.height, d.xBits, d.yBits));
-        continue;
-      }
-      const previous = points[points.length - 1];
-      const point = {
-        x: previous.x + zigZagDecode(reader.readBits(shortBits)),
-        y: previous.y + zigZagDecode(reader.readBits(shortBits))
-      };
-      validatePointInPayload(point, d.width, d.height);
-      points.push(point);
-    }
-    return points.map((point) => ({ kind: "dot", point, style }));
-  }
-  function readBounds(reader, d) {
-    const origin = readPoint(reader, d.width, d.height, d.xBits, d.yBits);
-    const boundsWidth = reader.readBits(d.xBits) + 1;
-    const boundsHeight = reader.readBits(d.yBits) + 1;
-    if (!isCoordinateInRange(origin.x + boundsWidth - 1, d.width) || !isCoordinateInRange(origin.y + boundsHeight - 1, d.height)) {
-      throw new McoImageV4InvalidPayloadError("MCOimg v4 path bounds are outside the coordinate range");
-    }
-    return { origin, boundsWidth, boundsHeight };
-  }
-  function readBoundsPath(reader, style, d, budget) {
-    const closed = reader.readBit();
-    const minimum = closed ? 3 : 2;
-    const pointCount = reader.readCompactUint() + minimum;
-    const { origin, boundsWidth, boundsHeight } = readBounds(reader, d);
-    const localXBits = localCoordinateBits(boundsWidth);
-    const localYBits = localCoordinateBits(boundsHeight);
-    budget.charge({ points: pointCount });
-    const points = [];
-    while (points.length < pointCount) {
-      points.push({
-        x: origin.x + readLocalCoordinate(reader, localXBits, boundsWidth),
-        y: origin.y + readLocalCoordinate(reader, localYBits, boundsHeight)
-      });
-    }
-    return { kind: "path", points, closed, style };
-  }
-  function readBoundsDeltaPath(reader, style, d, budget) {
-    const closed = reader.readBit();
-    const shortBits = DELTA_WIDTHS[reader.readBits(2)];
-    const minimum = closed ? 3 : 2;
-    const pointCount = reader.readCompactUint() + minimum;
-    const { origin, boundsWidth, boundsHeight } = readBounds(reader, d);
-    const localXBits = localCoordinateBits(boundsWidth);
-    const localYBits = localCoordinateBits(boundsHeight);
-    const first = {
-      x: readLocalCoordinate(reader, localXBits, boundsWidth),
-      y: readLocalCoordinate(reader, localYBits, boundsHeight)
-    };
-    budget.charge({ points: pointCount });
-    const localPoints = [first];
-    while (localPoints.length < pointCount) {
-      const previous = localPoints[localPoints.length - 1];
-      const point = {
-        x: previous.x + zigZagDecode(reader.readBits(shortBits)),
-        y: previous.y + zigZagDecode(reader.readBits(shortBits))
-      };
-      validateLocalPointInPayload(point, boundsWidth, boundsHeight);
-      localPoints.push(point);
-    }
-    const points = localPoints.map((point) => ({ x: origin.x + point.x, y: origin.y + point.y }));
-    return { kind: "path", points, closed, style };
-  }
-  function readPointDeltaSequence(reader, count, d) {
-    const shortBits = DELTA_WIDTHS[reader.readBits(2)];
-    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
-    while (points.length < count) {
-      const previous = points[points.length - 1];
-      const point = {
-        x: previous.x + zigZagDecode(reader.readBits(shortBits)),
-        y: previous.y + zigZagDecode(reader.readBits(shortBits))
-      };
-      validatePointInPayload(point, d.width, d.height);
-      points.push(point);
-    }
-    return points;
-  }
-
   // ../meshmonitor-src/src/utils/mcoImage/v3/validate.ts
   function localBits(colorCount) {
     if (colorCount <= 1) return 0;
@@ -1205,8 +531,41 @@ var MCOImgV4 = (() => {
     }
   }
 
+  // ../meshmonitor-src/src/utils/mcoImage/base91.ts
+  var BASE91_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~"';
+  var BASE91_DECODE = new Map(
+    Array.from(BASE91_ALPHABET).map((character, index) => [character.charCodeAt(0), index])
+  );
+  function base91Decode(text) {
+    const output = [];
+    let value = -1;
+    let queue = 0;
+    let bitCount2 = 0;
+    for (let i = 0; i < text.length; i++) {
+      const decoded = BASE91_DECODE.get(text.charCodeAt(i));
+      if (decoded === void 0) {
+        throw new McoImageV3InvalidPayloadError("Invalid basE91 character");
+      }
+      if (value < 0) {
+        value = decoded;
+      } else {
+        value += decoded * 91;
+        queue |= value << bitCount2;
+        bitCount2 += (value & 8191) > 88 ? 13 : 14;
+        while (bitCount2 > 7) {
+          output.push(queue & 255);
+          queue >>>= 8;
+          bitCount2 -= 8;
+        }
+        value = -1;
+      }
+    }
+    if (value >= 0) output.push((queue | value << bitCount2) & 255);
+    return Uint8Array.from(output);
+  }
+
   // ../meshmonitor-src/src/utils/mcoImage/v3/readers.ts
-  function readDimensions2(reader) {
+  function readDimensions(reader) {
     const mode = reader.readBits(2);
     let width;
     let height;
@@ -2485,7 +1844,7 @@ var MCOImgV4 = (() => {
     const implicitWhiteBackground = (header & IMPLICIT_WHITE_BACKGROUND_FLAG) !== 0;
     const profile = profileFromId(header & PROFILE_MASK);
     const reader = new BitReader(body, 2);
-    const dimensions = readDimensions2(reader);
+    const dimensions = readDimensions(reader);
     const containerByte = reader.readBits(8);
     const container = containerFromId(containerByte >> CONTAINER_CONTEXT_CONTAINER_SHIFT);
     const containerContext = containerByte & CONTAINER_CONTEXT_MASK;
@@ -2619,6 +1978,21 @@ var MCOImgV4 = (() => {
     body.set(bodyWithoutNonce, 1);
     return decodeV3Body(body);
   }
+  function decodeV3AppPayload(payload) {
+    if (payload.length < 2 || payload[0] !== SUBTYPE_VERSION) {
+      const actual = payload.length === 0 ? "empty" : `0x${payload[0].toString(16).padStart(2, "0")}`;
+      throw new McoImageV3InvalidPayloadError(
+        `Unsupported MCOimg app subtype/version ${actual}`
+      );
+    }
+    return decodeV3Body(payload.subarray(1));
+  }
+  function decodeV3Text(text) {
+    if (typeof text !== "string" || !text.startsWith(TEXT_PREFIX)) {
+      throw new McoImageV3InvalidPayloadError("Missing im3: prefix");
+    }
+    return decodeV3AppPayload(base91Decode(text.slice(TEXT_PREFIX.length)));
+  }
 
   // ../meshmonitor-src/src/utils/mcoImage/v3/rgba.ts
   function v3ToRgba(image) {
@@ -2635,6 +2009,659 @@ var MCOImgV4 = (() => {
       rgba[o + 3] = px === transparentColor ? 0 : 255;
     }
     return rgba;
+  }
+
+  // ../meshmonitor-src/src/utils/mcoImage/mcotxt/errors.ts
+  var McotxtCodecError = class extends Error {
+    constructor(code, message) {
+      super(message);
+      __publicField(this, "code");
+      this.name = "McotxtCodecError";
+      this.code = code;
+      Object.setPrototypeOf(this, new.target.prototype);
+    }
+  };
+  var MCOTXT_UNSUPPORTED_CODES = /* @__PURE__ */ new Set([
+    "unknownVersion",
+    "unsupportedModelGeneration",
+    "modelUnavailable"
+  ]);
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/errors.ts
+  var McoImageV4CodecError = class extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV4CodecError";
+      Object.setPrototypeOf(this, new.target.prototype);
+    }
+  };
+  var McoImageV4InvalidPayloadError = class extends McoImageV4CodecError {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV4InvalidPayloadError";
+    }
+  };
+  var McoImageV4UnsupportedFormatError = class extends McoImageV4CodecError {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV4UnsupportedFormatError";
+    }
+  };
+  var McoImageV4TooLargeError = class extends McoImageV4CodecError {
+    constructor(message) {
+      super(message);
+      this.name = "McoImageV4TooLargeError";
+    }
+  };
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/bitReader.ts
+  var V4BitReader = class {
+    constructor(bytes, bitLimit) {
+      __publicField(this, "bytes");
+      __publicField(this, "bitLimit");
+      __publicField(this, "bitIndex", 0);
+      this.bytes = bytes;
+      this.bitLimit = bitLimit != null ? bitLimit : bytes.length * 8;
+    }
+    get remainingBits() {
+      return this.bitLimit - this.bitIndex;
+    }
+    get byteOffset() {
+      return this.bitIndex + 7 >> 3;
+    }
+    readBit() {
+      return this.readBits(1) !== 0;
+    }
+    readBits(bits) {
+      if (bits < 0 || bits > 32 || this.bitIndex + bits > this.bitLimit) {
+        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bits");
+      }
+      let value = 0;
+      for (let shift = 0; shift < bits; shift++) {
+        const byte = this.bytes[this.bitIndex >> 3];
+        value += (byte >> (this.bitIndex & 7) & 1) * 2 ** shift;
+        this.bitIndex++;
+      }
+      return value;
+    }
+    readCompactUint() {
+      if (this.readBits(1) === 0) return this.readBits(2);
+      if (this.readBits(1) === 0) return this.readBits(4) + 4;
+      if (this.readBits(1) === 0) return this.readBits(8) + 20;
+      const value = this.readCanonicalBitVarUint();
+      if (value <= 275) {
+        throw new McoImageV4InvalidPayloadError("Non-canonical v4 compact uint");
+      }
+      return value;
+    }
+    readCanonicalBitVarUint() {
+      let result = 0;
+      let shift = 0;
+      for (let i = 0; i < 5; i++) {
+        const byte = this.readBits(8);
+        result += (byte & 127) * 2 ** shift;
+        if ((byte & 128) === 0) {
+          if (i > 0 && (byte & 127) === 0) {
+            throw new McoImageV4InvalidPayloadError("Non-canonical v4 bit varuint");
+          }
+          return result;
+        }
+        shift += 7;
+      }
+      throw new McoImageV4InvalidPayloadError("V4 bit varuint is too long");
+    }
+    readBytes(length) {
+      if (length < 0 || length > Math.floor(this.remainingBits / 8)) {
+        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bits");
+      }
+      const out = new Uint8Array(length);
+      for (let i = 0; i < length; i++) out[i] = this.readBits(8);
+      return out;
+    }
+    finish() {
+      while (this.bitIndex < this.bitLimit) {
+        if (this.readBits(1) !== 0) {
+          throw new McoImageV4InvalidPayloadError("Non-zero MCOimg v4 padding");
+        }
+      }
+    }
+    finishByte() {
+      const padding = this.bitIndex & 7;
+      if (padding === 0) return;
+      const remaining = 8 - padding;
+      if (this.readBits(remaining) !== 0) {
+        throw new McoImageV4InvalidPayloadError("Non-zero MCOimg v4 padding");
+      }
+    }
+  };
+  var V4ByteReader = class {
+    constructor(bytes) {
+      __publicField(this, "bytes");
+      __publicField(this, "offset", 0);
+      this.bytes = bytes;
+    }
+    get remaining() {
+      return this.bytes.length - this.offset;
+    }
+    readByte() {
+      if (this.offset >= this.bytes.length) {
+        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bytes");
+      }
+      return this.bytes[this.offset++];
+    }
+    readCanonicalVarUint7() {
+      let result = 0;
+      let shift = 0;
+      for (let i = 0; i < 5; i++) {
+        const byte = this.readByte();
+        result += (byte & 127) * 2 ** shift;
+        if ((byte & 128) === 0) {
+          if (i > 0 && (byte & 127) === 0) {
+            throw new McoImageV4InvalidPayloadError("Non-canonical v4 byte varuint");
+          }
+          return result;
+        }
+        shift += 7;
+      }
+      throw new McoImageV4InvalidPayloadError("V4 byte varuint is too long");
+    }
+    readBytes(length) {
+      if (length < 0 || length > this.remaining) {
+        throw new McoImageV4InvalidPayloadError("Unexpected end of v4 bytes");
+      }
+      const result = this.bytes.slice(this.offset, this.offset + length);
+      this.offset += length;
+      return result;
+    }
+    readUint32Le() {
+      const b0 = this.readByte();
+      const b1 = this.readByte();
+      const b2 = this.readByte();
+      const b3 = this.readByte();
+      return (b0 | b1 << 8 | b2 << 16 | b3 << 24) >>> 0;
+    }
+  };
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/budget.ts
+  var V4DecodeBudget = class {
+    constructor(limits) {
+      this.limits = limits;
+      __publicField(this, "figures", 0);
+      __publicField(this, "points", 0);
+      __publicField(this, "textCodePoints", 0);
+      __publicField(this, "rasterLayers", 0);
+      __publicField(this, "rasterPixels", 0);
+      __publicField(this, "depth", 0);
+    }
+    /** Throws McoImageV4TooLargeError naming the limit. */
+    charge(w) {
+      var _a, _b, _c, _d, _e;
+      const { limits } = this;
+      if (w.figures !== void 0) {
+        if (this.figures + w.figures > limits.maxFigures) {
+          throw new McoImageV4TooLargeError(`MCOimg v4 image has too many figures (limit ${limits.maxFigures})`);
+        }
+      }
+      if (w.points !== void 0) {
+        if (this.points + w.points > limits.maxPathPoints) {
+          throw new McoImageV4TooLargeError(`MCOimg v4 image has too many path points (limit ${limits.maxPathPoints})`);
+        }
+      }
+      if (w.textCodePoints !== void 0) {
+        if (this.textCodePoints + w.textCodePoints > limits.maxTextCodePoints) {
+          throw new McoImageV4TooLargeError(
+            `MCOimg v4 image has too much text (limit ${limits.maxTextCodePoints} code points)`
+          );
+        }
+      }
+      if (w.rasterLayers !== void 0) {
+        if (this.rasterLayers + w.rasterLayers > limits.maxRasterLayers) {
+          throw new McoImageV4TooLargeError(`MCOimg v4 image has too many raster layers (limit ${limits.maxRasterLayers})`);
+        }
+      }
+      if (w.rasterPixels !== void 0) {
+        if (this.rasterPixels + w.rasterPixels > limits.maxRasterPixels) {
+          throw new McoImageV4TooLargeError(`MCOimg v4 raster layers are too large (limit ${limits.maxRasterPixels} pixels)`);
+        }
+      }
+      this.figures += (_a = w.figures) != null ? _a : 0;
+      this.points += (_b = w.points) != null ? _b : 0;
+      this.textCodePoints += (_c = w.textCodePoints) != null ? _c : 0;
+      this.rasterLayers += (_d = w.rasterLayers) != null ? _d : 0;
+      this.rasterPixels += (_e = w.rasterPixels) != null ? _e : 0;
+    }
+    enterGroup() {
+      if (this.depth + 1 > this.limits.maxGroupDepth) {
+        throw new McoImageV4TooLargeError(`MCOimg v4 groups are nested too deep (limit ${this.limits.maxGroupDepth})`);
+      }
+      this.depth++;
+    }
+    leaveGroup() {
+      this.depth--;
+    }
+  };
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/constants.ts
+  var TEXT_PREFIX_V4 = "im4:";
+  var OP_END = 0;
+  var OP_SET_FILL = 1;
+  var OP_SET_STROKE = 2;
+  var OP_SET_STROKE_WIDTH = 3;
+  var OP_DOT = 4;
+  var OP_LINE = 5;
+  var OP_RECT = 6;
+  var OP_ELLIPSE = 7;
+  var OP_RECT_AXIS_ALIGNED = 8;
+  var OP_PATH_ABSOLUTE = 9;
+  var OP_PATH_DELTA = 10;
+  var OP_WAVE = 11;
+  var OP_REPEAT_LAST = 12;
+  var OP_ELLIPSE_AXIS_ALIGNED = 13;
+  var OP_REPEAT_SHORT = 14;
+  var OP_EXTENDED = 15;
+  var OP_BITS = 4;
+  var MODE_BITS = 2;
+  var DELTA_WIDTHS = [3, 4, 5, 6];
+  var EXT_LINE_DELTA = 0;
+  var EXT_LINE_AXIS_DELTA = 1;
+  var EXT_AREA_DELTA = 2;
+  var EXT_WAVE_DELTA = 3;
+  var EXT_PATH_ORTHOGONAL = 4;
+  var EXT_PATH_BOUNDS = 5;
+  var EXT_PATH_BOUNDS_DELTA = 6;
+  var EXT_LINE_AXIS_ABSOLUTE = 7;
+  var EXT_ELLIPSE_DEPTH = 8;
+  var EXT_REPEAT_BACK = 9;
+  var EXT_DOT_RUN = 10;
+  var EXT_SET_STYLE = 11;
+  var EXT_REPEAT_COLOR_RUN = 12;
+  var EXT_GROUP = 13;
+  var EXT_RASTER_LAYER = 14;
+  var EXT_ESCAPE = 15;
+  var EXT_BITS = 4;
+  var EXT2_BITS = 4;
+  var EXT2_TEXT = 0;
+  var TEXT_MASK_BITS = 3;
+  var TEXT_ALIGN_BITS = 2;
+  var DIMENSION_MODE_SQUARE642 = 0;
+  var DIMENSION_MODE_SMALL322 = 1;
+  var DIMENSION_MODE_MEDIUM642 = 2;
+  var DIMENSION_MODE_EXTENDED2 = 3;
+  var COORDINATE_OVERSCAN_MAX = 16;
+  var Mode = { vector: 0, mixed: 1, raster: 2, reserved: 3 };
+  var MCO_V4_DEFAULT_LIMITS = Object.freeze({
+    maxFigures: 4096,
+    maxGroupDepth: 16,
+    maxPathPoints: 16384,
+    maxRasterLayers: 16,
+    maxRasterPixels: 262144,
+    maxTextCodePoints: 4096
+  });
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/model.ts
+  function sameStyle(a, b) {
+    return a.fill === b.fill && a.stroke === b.stroke && a.strokeWidth === b.strokeWidth;
+  }
+  var translatePoint = (p, dx, dy) => ({ x: p.x + dx, y: p.y + dy });
+  var weights = /* @__PURE__ */ new WeakMap();
+  function codePointCount(text) {
+    let n = 0;
+    for (const _ of text) n++;
+    return n;
+  }
+  function figureWeight(figure) {
+    const cached = weights.get(figure);
+    if (cached) return cached;
+    let weight;
+    switch (figure.kind) {
+      case "dot":
+        weight = { figures: 1, points: 1, textCodePoints: 0 };
+        break;
+      case "path":
+        weight = { figures: 1, points: figure.points.length, textCodePoints: 0 };
+        break;
+      case "text":
+        weight = { figures: 1, points: 0, textCodePoints: codePointCount(figure.text) };
+        break;
+      case "group": {
+        let figures = 1;
+        let points = 0;
+        let textCodePoints = 0;
+        for (const child of figure.figures) {
+          const w = figureWeight(child);
+          figures += w.figures;
+          points += w.points;
+          textCodePoints += w.textCodePoints;
+        }
+        weight = { figures, points, textCodePoints };
+        break;
+      }
+      default:
+        weight = { figures: 1, points: 0, textCodePoints: 0 };
+    }
+    weights.set(figure, weight);
+    return weight;
+  }
+  function translated(figure, dx, dy) {
+    switch (figure.kind) {
+      case "dot":
+        return { ...figure, point: translatePoint(figure.point, dx, dy) };
+      case "line":
+        return { ...figure, start: translatePoint(figure.start, dx, dy), end: translatePoint(figure.end, dx, dy) };
+      case "rect":
+      case "ellipse":
+        return {
+          ...figure,
+          first: translatePoint(figure.first, dx, dy),
+          second: translatePoint(figure.second, dx, dy),
+          third: translatePoint(figure.third, dx, dy)
+        };
+      case "path":
+        return { ...figure, points: figure.points.map((p) => translatePoint(p, dx, dy)) };
+      case "wave":
+        return { ...figure, start: translatePoint(figure.start, dx, dy), end: translatePoint(figure.end, dx, dy) };
+      case "text":
+        return { ...figure, origin: translatePoint(figure.origin, dx, dy) };
+      case "raster":
+        return { ...figure, x: figure.x + dx, y: figure.y + dy };
+      case "group":
+        return { ...figure, figures: figure.figures.map((child) => translated(child, dx, dy)) };
+    }
+  }
+  function withStyle(figure, style) {
+    switch (figure.kind) {
+      case "raster":
+        return figure;
+      case "group":
+        if (sameStyle(style, figure.style)) return { ...figure, style };
+        return { ...figure, figures: figure.figures.map((child) => withStyle(child, style)), style };
+      default:
+        return { ...figure, style };
+    }
+  }
+  var textDefaultWidth = (canvasWidth, originX) => Math.max(1, Math.min(canvasWidth, canvasWidth - originX));
+  var textDefaultFontSize = (canvasWidth) => Math.max(1, Math.floor(canvasWidth * 12 / 100));
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/primitives.ts
+  function coordinateMargin(size) {
+    return Math.min(COORDINATE_OVERSCAN_MAX, Math.max(1, size + 7 >> 3));
+  }
+  function coordinateValueCount(size) {
+    return size + coordinateMargin(size) * 2;
+  }
+  function coordinateBits(size) {
+    return Math.max(1, bitLength(coordinateValueCount(size) - 1));
+  }
+  function localCoordinateBits(size) {
+    return Math.max(1, bitLength(size - 1));
+  }
+  function isCoordinateInRange(value, size) {
+    const margin = coordinateMargin(size);
+    return value >= -margin && value < size + margin;
+  }
+  function scalarBits(width, height) {
+    return Math.max(1, bitLength(Math.max(width, height) - 1));
+  }
+  function profilePaletteSize(profile) {
+    return paletteSize(profile);
+  }
+  function profileColorBits(profile) {
+    return Math.max(1, bitLength(profilePaletteSize(profile) - 1));
+  }
+  function colorFromProfileRef2(profile, ref) {
+    const size = profilePaletteSize(profile);
+    if (ref < 0 || ref >= size) {
+      throw new McoImageV4InvalidPayloadError(`Color reference ${ref} is outside ${PaletteProfileName[profile]}`);
+    }
+    return isDynamicProfile(profile) ? DynamicGlobalIndices[profile][ref] : ref;
+  }
+  function zigZagDecode(value) {
+    return (value & 1) === 0 ? value >> 1 : -(value + 1 >> 1);
+  }
+  var FIXED_BLACK_INDEX = {
+    [PaletteProfile.mono]: 1,
+    [PaletteProfile.master4]: 3,
+    [PaletteProfile.master8]: 2,
+    [PaletteProfile.grayscale8]: 7,
+    [PaletteProfile.master16]: 2,
+    [PaletteProfile.grayscale16]: 15,
+    [PaletteProfile.master32]: 3,
+    [PaletteProfile.grayscale32]: 31,
+    [PaletteProfile.master64]: 7
+  };
+  function blackIndexFor(profile) {
+    if (isDynamicProfile(profile)) {
+      for (const globalIndex of DynamicGlobalIndices[profile]) {
+        if (DYNAMIC_GLOBAL512_RGB[globalIndex] === 0) return globalIndex;
+      }
+      throw new McoImageV4InvalidPayloadError(`Dynamic palette ${PaletteProfileName[profile]} has no black color`);
+    }
+    const index = FIXED_BLACK_INDEX[profile];
+    if (index === void 0) {
+      throw new McoImageV4InvalidPayloadError(`Palette profile ${PaletteProfileName[profile]} is not fixed`);
+    }
+    return index;
+  }
+  function readDimensions2(reader) {
+    const mode = reader.readBits(2);
+    let width = 0;
+    let height = 0;
+    switch (mode) {
+      case DIMENSION_MODE_SQUARE642:
+        width = reader.readBits(6) + 1;
+        height = width;
+        break;
+      case DIMENSION_MODE_SMALL322:
+        width = reader.readBits(5) + 1;
+        height = reader.readBits(5) + 1;
+        if (width === height) {
+          throw new McoImageV4InvalidPayloadError("Non-canonical v4 small square dimensions");
+        }
+        break;
+      case DIMENSION_MODE_MEDIUM642:
+        width = reader.readBits(6) + 1;
+        height = reader.readBits(6) + 1;
+        if (width === height || width <= 32 && height <= 32) {
+          throw new McoImageV4InvalidPayloadError("Non-canonical v4 medium dimensions");
+        }
+        break;
+      case DIMENSION_MODE_EXTENDED2: {
+        const generalRectangle = reader.readBit();
+        if (!generalRectangle) {
+          width = reader.readBits(8) + 1;
+          height = width;
+          if (width <= 64) {
+            throw new McoImageV4InvalidPayloadError("Non-canonical v4 extended square dimensions");
+          }
+        } else {
+          width = reader.readBits(8) + 1;
+          height = reader.readBits(8) + 1;
+          if (width === height || width <= 64 && height <= 64) {
+            throw new McoImageV4InvalidPayloadError("Non-canonical v4 extended dimensions");
+          }
+        }
+        break;
+      }
+    }
+    return { width, height };
+  }
+  function readCoordinate(reader, bits, size) {
+    const value = reader.readBits(bits);
+    if (value >= coordinateValueCount(size)) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
+    }
+    return value - coordinateMargin(size);
+  }
+  function readLocalCoordinate(reader, bits, size) {
+    const value = reader.readBits(bits);
+    if (value >= size) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
+    }
+    return value;
+  }
+  function readPoint(reader, width, height, xBits, yBits) {
+    const x = readCoordinate(reader, xBits, width);
+    const y = readCoordinate(reader, yBits, height);
+    return { x, y };
+  }
+  function validatePointInPayload(point, width, height) {
+    if (!isCoordinateInRange(point.x, width) || !isCoordinateInRange(point.y, height)) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
+    }
+  }
+  function validateLocalPointInPayload(point, width, height) {
+    if (point.x < 0 || point.x >= width || point.y < 0 || point.y >= height) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 coordinate is out of range");
+    }
+  }
+  function ellipseThirdFromDepth(first, second, depth) {
+    const dx = second.x - first.x;
+    const dy = second.y - first.y;
+    const lengthSquared = dx * dx + dy * dy;
+    if (lengthSquared === 0) return null;
+    const length = Math.round(Math.sqrt(lengthSquared));
+    if (length * length !== lengthSquared) return null;
+    const numeratorX = (first.x + second.x) * length - 2 * dy * depth;
+    const numeratorY = (first.y + second.y) * length + 2 * dx * depth;
+    const divisor = 2 * length;
+    if (numeratorX % divisor !== 0 || numeratorY % divisor !== 0) return null;
+    return { x: numeratorX / divisor + 0, y: numeratorY / divisor + 0 };
+  }
+
+  // ../meshmonitor-src/src/utils/mcoImage/v4/paths.ts
+  function readPath(opcode, reader, style, d, budget) {
+    const closed = reader.readBit();
+    const shortBits = opcode === OP_PATH_DELTA ? DELTA_WIDTHS[reader.readBits(2)] : null;
+    const minimum = closed ? 3 : 2;
+    const pointCount = reader.readCompactUint() + minimum;
+    const minimumBitsPerPoint = shortBits === null ? d.xBits + d.yBits : 2 * (shortBits + 1);
+    if (pointCount - 1 > Math.floor(reader.remainingBits / Math.max(1, minimumBitsPerPoint))) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 path point count exceeds payload");
+    }
+    budget.charge({ points: pointCount });
+    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
+    while (points.length < pointCount) {
+      const previous = points[points.length - 1];
+      if (shortBits === null) {
+        points.push(readPoint(reader, d.width, d.height, d.xBits, d.yBits));
+      } else {
+        const x = readPathComponent(reader, previous.x, shortBits, d.xBits, d.width);
+        const y = readPathComponent(reader, previous.y, shortBits, d.yBits, d.height);
+        points.push({ x, y });
+      }
+    }
+    return { kind: "path", points, closed, style };
+  }
+  function readPathComponent(reader, previous, shortBits, absoluteBits, axisSize) {
+    const value = reader.readBit() ? readCoordinate(reader, absoluteBits, axisSize) : previous + zigZagDecode(reader.readBits(shortBits));
+    if (!isCoordinateInRange(value, axisSize)) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 path coordinate is out of range");
+    }
+    return value;
+  }
+  function readOrthogonalPath(reader, style, d, budget) {
+    const closed = reader.readBit();
+    const shortBits = DELTA_WIDTHS[reader.readBits(2)];
+    const minimum = closed ? 3 : 2;
+    const pointCount = reader.readCompactUint() + minimum;
+    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
+    budget.charge({ points: pointCount });
+    while (points.length < pointCount) {
+      const previous = points[points.length - 1];
+      const vertical = reader.readBit();
+      const delta = zigZagDecode(reader.readBits(shortBits));
+      const point = vertical ? { x: previous.x, y: previous.y + delta } : { x: previous.x + delta, y: previous.y };
+      validatePointInPayload(point, d.width, d.height);
+      points.push(point);
+    }
+    return { kind: "path", points, closed, style };
+  }
+  function readDotRun(reader, style, d, budget) {
+    const deltaEncoded = reader.readBit();
+    const shortBits = deltaEncoded ? DELTA_WIDTHS[reader.readBits(2)] : null;
+    const pointCount = reader.readCompactUint() + 2;
+    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
+    budget.charge({ figures: pointCount, points: pointCount });
+    while (points.length < pointCount) {
+      if (shortBits === null) {
+        points.push(readPoint(reader, d.width, d.height, d.xBits, d.yBits));
+        continue;
+      }
+      const previous = points[points.length - 1];
+      const point = {
+        x: previous.x + zigZagDecode(reader.readBits(shortBits)),
+        y: previous.y + zigZagDecode(reader.readBits(shortBits))
+      };
+      validatePointInPayload(point, d.width, d.height);
+      points.push(point);
+    }
+    return points.map((point) => ({ kind: "dot", point, style }));
+  }
+  function readBounds(reader, d) {
+    const origin = readPoint(reader, d.width, d.height, d.xBits, d.yBits);
+    const boundsWidth = reader.readBits(d.xBits) + 1;
+    const boundsHeight = reader.readBits(d.yBits) + 1;
+    if (!isCoordinateInRange(origin.x + boundsWidth - 1, d.width) || !isCoordinateInRange(origin.y + boundsHeight - 1, d.height)) {
+      throw new McoImageV4InvalidPayloadError("MCOimg v4 path bounds are outside the coordinate range");
+    }
+    return { origin, boundsWidth, boundsHeight };
+  }
+  function readBoundsPath(reader, style, d, budget) {
+    const closed = reader.readBit();
+    const minimum = closed ? 3 : 2;
+    const pointCount = reader.readCompactUint() + minimum;
+    const { origin, boundsWidth, boundsHeight } = readBounds(reader, d);
+    const localXBits = localCoordinateBits(boundsWidth);
+    const localYBits = localCoordinateBits(boundsHeight);
+    budget.charge({ points: pointCount });
+    const points = [];
+    while (points.length < pointCount) {
+      points.push({
+        x: origin.x + readLocalCoordinate(reader, localXBits, boundsWidth),
+        y: origin.y + readLocalCoordinate(reader, localYBits, boundsHeight)
+      });
+    }
+    return { kind: "path", points, closed, style };
+  }
+  function readBoundsDeltaPath(reader, style, d, budget) {
+    const closed = reader.readBit();
+    const shortBits = DELTA_WIDTHS[reader.readBits(2)];
+    const minimum = closed ? 3 : 2;
+    const pointCount = reader.readCompactUint() + minimum;
+    const { origin, boundsWidth, boundsHeight } = readBounds(reader, d);
+    const localXBits = localCoordinateBits(boundsWidth);
+    const localYBits = localCoordinateBits(boundsHeight);
+    const first = {
+      x: readLocalCoordinate(reader, localXBits, boundsWidth),
+      y: readLocalCoordinate(reader, localYBits, boundsHeight)
+    };
+    budget.charge({ points: pointCount });
+    const localPoints = [first];
+    while (localPoints.length < pointCount) {
+      const previous = localPoints[localPoints.length - 1];
+      const point = {
+        x: previous.x + zigZagDecode(reader.readBits(shortBits)),
+        y: previous.y + zigZagDecode(reader.readBits(shortBits))
+      };
+      validateLocalPointInPayload(point, boundsWidth, boundsHeight);
+      localPoints.push(point);
+    }
+    const points = localPoints.map((point) => ({ x: origin.x + point.x, y: origin.y + point.y }));
+    return { kind: "path", points, closed, style };
+  }
+  function readPointDeltaSequence(reader, count, d) {
+    const shortBits = DELTA_WIDTHS[reader.readBits(2)];
+    const points = [readPoint(reader, d.width, d.height, d.xBits, d.yBits)];
+    while (points.length < count) {
+      const previous = points[points.length - 1];
+      const point = {
+        x: previous.x + zigZagDecode(reader.readBits(shortBits)),
+        y: previous.y + zigZagDecode(reader.readBits(shortBits))
+      };
+      validatePointInPayload(point, d.width, d.height);
+      points.push(point);
+    }
+    return points;
   }
 
   // ../meshmonitor-src/src/utils/mcoImage/v4/raster.ts
@@ -4648,7 +4675,7 @@ var MCOImgV4 = (() => {
       throw new McoImageV4InvalidPayloadError("Invalid v4 palette profile");
     }
     const paletteProfile = profileFromId(profileIndex);
-    const { width, height } = readDimensions(reader);
+    const { width, height } = readDimensions2(reader);
     const colorBits = profileColorBits(paletteProfile);
     const palette = [];
     const paletteIndexByColor = /* @__PURE__ */ new Map();

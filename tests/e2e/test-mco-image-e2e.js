@@ -42,8 +42,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForSelector('.ch-msg', { timeout: 10000 });
     const state = await page.evaluate(() => ({
       helper: typeof window.CSMcoImage,
-      codec: typeof window.MCOImgV3,
-      v4: typeof window.MCOImgV4,
+      codec: typeof window.MCOImg,
+      v4: typeof window.MCOImgMeshMonitor,
       scripts: document.querySelectorAll('script[src*="mcoimg"]').length,
     }));
     assert(state.helper === 'object', 'mco-image.js not loaded');
@@ -137,14 +137,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await step('codecs were loaded once each, from the vendor folder', async () => {
     const srcs = await page.evaluate(() =>
       Array.from(document.querySelectorAll('script[src*="mcoimg"]')).map((s) => s.getAttribute('src')));
-    assert(srcs.length === 3 && srcs.every((s) => /^vendor\/mcoimg-(v4-meshmonitor-)?[0-9a-f]+\//.test(s)), srcs.join(', '));
+    assert(srcs.length === 2 && srcs.every((s) => /^vendor\/mcoimg-(meshmonitor-)?[0-9a-f]+\//.test(s)), srcs.join(', '));
   });
 
   await step('re-rendering keeps images drawn (cache hit, no extra loads)', async () => {
     await page.evaluate(() => window._channelsRefreshMessagesForTest && window._channelsRefreshMessagesForTest());
     await page.waitForFunction(() => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 4);
     const n = await page.evaluate(() => document.querySelectorAll('script[src*="mcoimg"]').length);
-    assert(n === 3, 'scripts after re-render: ' + n);
+    assert(n === 2, 'scripts after re-render: ' + n);
   });
 
   // The live feed sends every packet as a 'packet' frame; a GRP_DATA picture

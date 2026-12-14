@@ -1,6 +1,6 @@
 /**
- * Tests for MCOimg v4 drawings (im4:) — the vendored decoder in
- * public/vendor/mcoimg-v4-meshmonitor-75899c7/ and its use by
+ * Tests for MCOimg v4 drawings (im4:) — the vendored MeshMonitor decoder in
+ * public/vendor/mcoimg-meshmonitor-46a0d4b/ and its use by
  * public/mco-image.js.
  *
  * Runs every entry of the v4 reference and differential fixtures
@@ -25,7 +25,7 @@ function test(name, fn) { queue.push({ name, fn }); }
 function check(cond, msg) { if (!cond) throw new Error(msg); }
 function read(rel) { return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'); }
 
-// One sandbox per call: mco-image.js plus, optionally, the vendored v4 file.
+// One sandbox per call: mco-image.js plus, optionally, the vendored MeshMonitor file.
 function load(opts) {
   opts = opts || {};
   const sandbox = { console, Promise, Map, Uint8Array, Uint8ClampedArray, TextDecoder, Object, Math };
@@ -35,11 +35,11 @@ function load(opts) {
   vm.runInContext(read('public/mco-image.js'), sandbox, { filename: 'mco-image.js' });
   const M = sandbox.CSMcoImage;
   if (opts.v4) {
-    for (const file of M.V4_VENDOR_FILES) {
-      vm.runInContext(read('public/' + M.V4_VENDOR_DIR + file), sandbox, { filename: file });
+    for (const file of M.MM_VENDOR_FILES) {
+      vm.runInContext(read('public/' + M.MM_VENDOR_DIR + file), sandbox, { filename: file });
     }
   }
-  return { M, sandbox, V4: sandbox.MCOImgV4 };
+  return { M, sandbox, V4: sandbox.MCOImgMeshMonitor };
 }
 
 const real = load({ v4: true });
@@ -56,10 +56,10 @@ const plain = v => JSON.parse(JSON.stringify(v));
 
 // ── Vendored file ───────────────────────────────────────────────────────────
 
-test('vendored v4 file matches the checksum in its README', () => {
-  const dir = 'public/' + real.M.V4_VENDOR_DIR;
+test('vendored MeshMonitor file matches the checksum in its README', () => {
+  const dir = 'public/' + real.M.MM_VENDOR_DIR;
   const readme = read(dir + 'README.md');
-  for (const file of real.M.V4_VENDOR_FILES) {
+  for (const file of real.M.MM_VENDOR_FILES) {
     const sum = crypto.createHash('sha256').update(fs.readFileSync(path.join(REPO_ROOT, dir, file))).digest('hex');
     check(readme.includes(sum + '  ' + file), file + ' checksum ' + sum + ' not listed in README');
   }
@@ -67,12 +67,13 @@ test('vendored v4 file matches the checksum in its README', () => {
     'both licences shipped');
 });
 
-test('vendored v4 file defines only window.MCOImgV4 with the expected API', () => {
+test('vendored MeshMonitor file defines only window.MCOImgMeshMonitor with the expected API', () => {
   const before = new Set(Object.keys(load().sandbox));
   const { sandbox } = load({ v4: true });
   const added = Object.keys(sandbox).filter(k => !before.has(k));
-  check(added.join() === 'MCOImgV4', 'globals added: ' + added.join());
-  for (const fn of ['decodeV4Text', 'collectV4Captions', 'paintMcoImageV4', 'dumpV4']) {
+  check(added.join() === 'MCOImgMeshMonitor', 'globals added: ' + added.join());
+  for (const fn of ['decodeV3Text', 'v3ToRgba', 'decodeV4Text', 'collectV4Captions', 'paintMcoImageV4', 'dumpV4',
+    'McoImageV4CodecError', 'McoImageV4TooLargeError', 'McoImageV3CodecError']) {
     check(typeof V4[fn] === 'function', fn + ' missing');
   }
 });
@@ -113,7 +114,7 @@ test('detect and labels: im4 is an image', () => {
 
 test('decode: im4 gives the document and its captions', () => {
   const { M } = load({ v4: true });
-  const d = M.decode(EVERY_KIND.text, { MCOImgV4: V4 });
+  const d = M.decode(EVERY_KIND.text, { MCOImgMeshMonitor: V4 });
   check(d && d.format === 'im4' && d.width === 128 && d.height === 128, JSON.stringify(d && { f: d.format, w: d.width, h: d.height }));
   check(d.document && Array.isArray(d.document.figures) && d.document.figures.length === EVERY_KIND.dump.figures.length, 'document figures');
   check(plain(d.captions).join('|') === 'Привет, mesh', 'captions ' + plain(d.captions).join('|'));
@@ -121,37 +122,51 @@ test('decode: im4 gives the document and its captions', () => {
 
 test('decode: im4 needs the v4 codec, and damaged im4 is null (cached)', () => {
   const { M } = load({ v4: true });
-  check(M.decode(EVERY_KIND.text, { MCOImg: {}, MCOImgV3: {} }) === null, 'no v4 codec, no decode');
+  check(M.decode(EVERY_KIND.text, { MCOImg: {} }) === null, 'no MeshMonitor codec, no decode');
   check(INVALID, 'an invalid fixture that passes detection');
   let calls = 0;
   const counting = Object.assign({}, V4, { decodeV4Text: (t) => { calls++; return V4.decodeV4Text(t); } });
-  check(M.decode(INVALID.text, { MCOImgV4: counting }) === null, 'invalid → null');
-  check(M.decode(INVALID.text, { MCOImgV4: counting }) === null && calls === 1, 'failure cached, calls ' + calls);
+  check(M.decode(INVALID.text, { MCOImgMeshMonitor: counting }) === null, 'invalid → null');
+  check(M.decode(INVALID.text, { MCOImgMeshMonitor: counting }) === null && calls === 1, 'failure cached, calls ' + calls);
 });
 
 test('decode: documents over 256 px a side are refused even if the codec allows them', () => {
   const { M } = load();
   const fake = { decodeV4Text: () => ({ document: { width: 300, height: 10, figures: [] } }), collectV4Captions: () => [] };
-  check(M.decode('im4:AAAAAAA', { MCOImgV4: fake }) === null, 'oversized accepted');
+  check(M.decode('im4:AAAAAAA', { MCOImgMeshMonitor: fake }) === null, 'oversized accepted');
 });
 
 // ── mco-image.js: drawing ───────────────────────────────────────────────────
+
+// Minimal DOM: elements with children, attributes, listeners, and a
+// textContent that, as in a browser, replaces the children when set.
+function fakeEl(tag) {
+  return {
+    tagName: tag, style: {}, attrs: {}, children: [], listeners: {}, _text: '',
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    appendChild(c) { this.children.push(c); return c; },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    get textContent() { return this.children.length ? this.children.map(c => c.textContent || '').join('') : this._text; },
+    set textContent(v) { this._text = String(v); this.children = []; },
+  };
+}
 
 function fakeDom() {
   const ctxCalls = [];
   const doc = {
     createElement(tag) {
-      const el = { tagName: tag, style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); } };
+      const el = fakeEl(tag);
       if (tag === 'canvas') el.getContext = () => ({ tag: 'ctx2d' });
       return el;
     },
   };
   function span(text) {
-    return {
-      textContent: text, isConnected: true, children: [], attrs: { 'data-mco-state': 'pending' },
-      setAttribute(k, v) { this.attrs[k] = String(v); },
-      appendChild(c) { this.children.push(c); },
-    };
+    const el = fakeEl('span');
+    el.textContent = text;
+    el.isConnected = true;
+    el.attrs['data-mco-state'] = 'pending';
+    return el;
   }
   const container = { spans: [], querySelectorAll() { return this.spans.filter(s => s.attrs['data-mco-state'] === 'pending'); } };
   return { doc, span, container, ctxCalls };
@@ -181,10 +196,10 @@ test('hydrate: im4 loads only the v4 file and paints at device resolution', asyn
   const drawn = await M.hydrate(dom.container, {
     document: dom.doc, window: win,
     loadCodecs: () => { baseLoads++; return Promise.resolve(null); },
-    loadV4Codec: () => Promise.resolve({ MCOImgV4: spy.codec }),
+    loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }),
   });
   check(drawn === 1 && s.attrs['data-mco-state'] === 'drawn', 'drawn ' + drawn);
-  check(baseLoads === 0, 'im:/im3: codecs loaded for an im4 message');
+  check(baseLoads === 0, 'legacy im: codec loaded for an im4 message');
   const canvas = s.children[0];
   // Has text, so the 256 px target: 128 px drawing x2 = 256 css px, x2 dpr = 512 backing px.
   check(canvas.style.width === '256px' && canvas.width === 512 && canvas.height === 512, canvas.style.width + ' ' + canvas.width + 'x' + canvas.height);
@@ -206,7 +221,7 @@ test('hydrate: device scale is capped at 3x; drawings without text use the 192 p
   const spy = paintSpy();
   await M.hydrate(dom.container, {
     document: dom.doc, window: { devicePixelRatio: 5 },
-    loadV4Codec: () => Promise.resolve({ MCOImgV4: spy.codec }),
+    loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }),
   });
   const canvas = s.children[0];
   check(canvas.style.width === '192px' && canvas.width === 576, canvas.style.width + ' / ' + canvas.width);
@@ -220,26 +235,31 @@ test('hydrate: a painter error keeps the message text', async () => {
   const s = dom.span(EVERY_KIND.text);
   dom.container.spans.push(s);
   const spy = paintSpy({ throws: true });
-  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadV4Codec: () => Promise.resolve({ MCOImgV4: spy.codec }) });
+  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }) });
   check(drawn === 0 && s.attrs['data-mco-state'] === 'failed', 'state ' + s.attrs['data-mco-state']);
   check(s.textContent === EVERY_KIND.text, 'text restored');
 });
 
-test('hydrate: im4 and im3 on one page load both codecs once each', async () => {
+test('hydrate: im4 and im3 share one codec; a legacy im: adds the other, each loaded once', async () => {
   const { M } = load();
   const dom = fakeDom();
   const v3 = JSON.parse(read('test-fixtures/mcoimg/v3-js-decoder-fixtures.json')).fixtures[0];
+  const v2 = JSON.parse(read('test-fixtures/mcoimg/v2-js-fixtures.json')).fixtures[0];
   dom.container.spans.push(dom.span(EVERY_KIND.text), dom.span(v3.text));
-  let base = 0, v4 = 0;
-  await M.hydrate(dom.container, {
+  let base = 0, mm = 0;
+  const deps = {
     document: dom.doc,
     loadCodecs: () => { base++; return Promise.resolve(null); },
-    loadV4Codec: () => { v4++; return Promise.resolve(null); },
-  });
-  check(base === 1 && v4 === 1, 'loads base ' + base + ' v4 ' + v4);
+    loadMeshMonitorCodec: () => { mm++; return Promise.resolve(null); },
+  };
+  await M.hydrate(dom.container, deps);
+  check(base === 0 && mm === 1, 'im3+im4: loads legacy ' + base + ' MeshMonitor ' + mm);
+  dom.container.spans.push(dom.span(EVERY_KIND.text), dom.span(v2.text));
+  await M.hydrate(dom.container, deps);
+  check(base === 1 && mm === 2, 'with im:: loads legacy ' + base + ' MeshMonitor ' + mm);
 });
 
-test('loadV4Codec: loads the v4 file once from its vendor folder; failures retry', async () => {
+test('loadMeshMonitorCodec: loads the file once from its vendor folder; failures retry', async () => {
   const { M } = load();
   const win = {};
   const added = [];
@@ -249,22 +269,22 @@ test('loadV4Codec: loads the v4 file once from its vendor folder; failures retry
     head: {
       appendChild(s) {
         added.push(s.src);
-        setTimeout(() => { if (fail) return s.onerror(); win.MCOImgV4 = { ok: 1 }; s.onload(); }, 0);
+        setTimeout(() => { if (fail) return s.onerror(); win.MCOImgMeshMonitor = { ok: 1 }; s.onload(); }, 0);
       },
     },
   };
   const realWarn = console.warn;
   console.warn = () => {};
   try {
-    check(await M.loadV4Codec(doc, win) === null, 'failed load resolves null');
+    check(await M.loadMeshMonitorCodec(doc, win) === null, 'failed load resolves null');
   } finally {
     console.warn = realWarn;
   }
   fail = false;
-  const [a, b] = await Promise.all([M.loadV4Codec(doc, win), M.loadV4Codec(doc, win)]);
-  check(a && a === b && a.MCOImgV4.ok === 1, 'retry succeeds, callers share it');
-  await M.loadV4Codec(doc, win);
-  check(added.length === 2 && added.every(src => src === M.V4_VENDOR_DIR + 'mcoimg-v4.global.js'), added.join());
+  const [a, b] = await Promise.all([M.loadMeshMonitorCodec(doc, win), M.loadMeshMonitorCodec(doc, win)]);
+  check(a && a === b && a.MCOImgMeshMonitor.ok === 1, 'retry succeeds, callers share it');
+  await M.loadMeshMonitorCodec(doc, win);
+  check(added.length === 2 && added.every(src => src === M.MM_VENDOR_DIR + 'mcoimg-meshmonitor.global.js'), added.join());
 });
 
 (async () => {
