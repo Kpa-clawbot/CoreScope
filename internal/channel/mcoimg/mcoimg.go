@@ -36,12 +36,16 @@ const (
 	// LegacyDataType is the MCOimg v1/v2 developer route ("im:" bytes).
 	LegacyDataType = 0xFFF0
 
-	subtypeShift     = 4
-	subtypeMCOimg    = 0x1
-	revisionMask     = 0x0f
-	revisionV4       = 4
-	legacyMaxVersion = 2 // im: header carries the version in its top two bits
-	maxVaruintBytes  = 4 // LEB128 bytes; upstream rejects shift > 28
+	subtypeShift      = 4
+	subtypeMCOimg     = 0x1
+	revisionMask      = 0x0f
+	revisionV4        = 4
+	legacyMaxVersion  = 2 // im: header carries the version in its top two bits
+	maxVaruintBytes   = 5 // the reference decoders accept at most five bytes
+	varuintValueBits  = 7
+	varuintMoreFlag   = 0x80
+	varuintValueMask  = 0x7f
+	maxSenderNameSize = 255 // application_data is at most 165 bytes
 )
 
 // Text converts a decrypted GRP_DATA application_data blob into the sender
@@ -53,7 +57,7 @@ func Text(dataType int, blob []byte) (sender, text string, ok bool) {
 		return "", "", false
 	}
 	nameLen, n, ok := ReadVaruint(blob, maxVaruintBytes)
-	if !ok || nameLen > uint64(len(blob)-n) {
+	if !ok || nameLen > maxSenderNameSize || nameLen > uint64(len(blob)-n) {
 		return "", "", false
 	}
 	nameEnd := n + int(nameLen)
@@ -91,11 +95,17 @@ func MessageText(sender, imageText string) string {
 }
 
 // ReadVaruint reads an unsigned LEB128 value of at most maxBytes bytes and
-// returns it with the number of bytes consumed.
+// returns it with the number of bytes consumed. A truncated value, one
+// longer than maxBytes, or a non-minimal one (a final group of zero after the
+// first byte, which MeshCore One rejects too) is not ok.
 func ReadVaruint(b []byte, maxBytes int) (value uint64, n int, ok bool) {
 	for i := 0; i < len(b) && i < maxBytes; i++ {
-		value |= uint64(b[i]&0x7f) << (7 * uint(i))
-		if b[i]&0x80 == 0 {
+		group := b[i] & varuintValueMask
+		value |= uint64(group) << (varuintValueBits * uint(i))
+		if b[i]&varuintMoreFlag == 0 {
+			if i > 0 && group == 0 {
+				return 0, 0, false
+			}
 			return value, i + 1, true
 		}
 	}

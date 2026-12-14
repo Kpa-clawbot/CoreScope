@@ -25,6 +25,10 @@ func TestReadVaruint(t *testing.T) {
 		{"zero", []byte{0x00}, 0, 1, true},
 		{"one byte", []byte{0x05, 0xff}, 5, 1, true},
 		{"two bytes", []byte{0xc8, 0x01}, 200, 2, true},
+		{"five bytes", []byte{0x81, 0x80, 0x80, 0x80, 0x01}, 1 | 1<<28, 5, true},
+		{"six bytes", []byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x01}, 0, 0, false},
+		{"non-minimal zero", []byte{0x80, 0x00}, 0, 0, false},
+		{"non-minimal five", []byte{0x85, 0x80, 0x80, 0x80, 0x00}, 0, 0, false},
 		{"truncated", []byte{0x80, 0x80}, 0, 0, false},
 		{"empty", nil, 0, 0, false},
 	}
@@ -66,6 +70,7 @@ func TestTextRevisions(t *testing.T) {
 		{"MeshCore Open namespace", 0x0100, envelope("Ann", []byte{0x13, 0x01})},
 		{"legacy MCMP v2", 0xFFF1, envelope("Ann", []byte{0x13, 0x01})},
 		{"legacy header version 3", LegacyDataType, envelope("Ann", []byte{0xc0, 0x01})},
+		{"non-minimal name length", AppDataType, append([]byte{0x80, 0x00}, 0x13, 0x01)},
 	} {
 		if s, text, ok := Text(c.dataType, c.blob); ok {
 			t.Errorf("%s: converted to (%q, %q)", c.name, s, text)

@@ -151,6 +151,8 @@ func TestMcoImageTextEnvelopes(t *testing.T) {
 
 		{"other data type", 0x1234, mcoEnvelope("Alice", v3Payload), false, "", ""},
 		{"MCOtxt subtype", mcoImageAppDataType, mcoEnvelope("Alice", []byte{0x31, 0x00}), false, "", ""},
+		{"six-byte length", mcoImageAppDataType, append([]byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, v3Payload...), false, "", ""},
+		{"non-minimal length", mcoImageAppDataType, append([]byte{0x80, 0x00}, v3Payload...), false, "", ""},
 		{"unknown app subtype", mcoImageAppDataType, mcoEnvelope("Alice", []byte{0x21, 0x00}), false, "", ""},
 		{"v4 with no body", mcoImageAppDataType, mcoEnvelope("Alice", []byte{mcoImageV4Subtype}), false, "", ""},
 		{"no payload", mcoImageAppDataType, mcoEnvelope("Alice", nil), false, "", ""},
