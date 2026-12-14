@@ -157,36 +157,9 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
   ctx.observerSkewSeverity = () => 'ok';
   ctx.renderSkewBadge = () => '';
 
-  // Controllable api: returns observers["fast"] or observers["slow"]
-  // with deferred resolution per URL. We capture the resolvers so we
-  // can control ordering.
-  const deferred = {};
-  let callIndex = 0;
-  ctx.api = function (url) {
-    callIndex++;
-    if (url === '/observers') {
-      let payload;
-      if (callIndex === 1) payload = 'slow';
-      else if (callIndex === 3) payload = 'fast'; // 3rd api call = 2nd observers fetch
-      else payload = 'other';
-      return new Promise((resolve) => {
-        deferred[payload] = () => resolve({ observers: [{ id: payload, last_seen: new Date().toISOString() }] });
-      });
-    }
-    // /observers/clock-skew etc.
-    return Promise.resolve([]);
-  };
-
+  const cachedApi = ctx.api;
   load(ctx, 'public/observers.js');
 
-  // We can't easily call the IIFE-private loadObservers directly. Instead,
-  // invoke it via the registered page's init() — which calls loadObservers()
-  // on mount and again via the refresh button. Since init() is heavy, we
-  // assert behavior through observable side effects: window.ObserversSummary
-  // helper + the visible #obsContent innerHTML. But cleaner: drive the
-  // IIFE through the exposed test seam — we expose loadObservers via a
-  // window seam in observers.js. If it doesn't exist, skip the runtime
-  // test but the source-grep test below still asserts the guard exists.
   await t('source: loadObservers tracks a monotonic request id', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'public', 'observers.js'), 'utf8');
     assert.ok(/_loadObserversReqId|loadObserversReqId/.test(src),
@@ -271,6 +244,124 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
     assert.strictEqual(afterSlow.fetchedAt, fetchedAtAfterFast,
       '_fetchedAt must NOT be updated by stale SLOW resolve (would mislead the "Last updated" pill)');
   });
+
+  // #2683: drive the registered page with controlled timers and requests.
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  function mountedList(initiallyHidden = false) {
+    const events = new EventTarget();
+    const content = { innerHTML: 'untouched' };
+    const app = { addEventListener() {}, querySelector: () => app };
+    const requests = [];
+    const timers = new Set();
+    const subscriptions = new Set();
+    ctx.document.addEventListener = events.addEventListener.bind(events);
+    ctx.document.removeEventListener = events.removeEventListener.bind(events);
+    ctx.document.getElementById = id => id === 'obsContent' ? content : null;
+    ctx.document.hidden = initiallyHidden;
+    ctx.api = url => url === '/observers'
+      ? new Promise((resolve, reject) => requests.push({ resolve, reject }))
+      : Promise.resolve([]);
+    ctx.setInterval = cb => { timers.add(cb); return cb; };
+    ctx.clearInterval = cb => timers.delete(cb);
+    ctx.debouncedOnWS = cb => { subscriptions.add(cb); return cb; };
+    ctx.offWS = cb => subscriptions.delete(cb);
+    const visit = () => ctx.__page.init(app);
+    const registrations = () => [timers.size, subscriptions.size];
+    function capture() {
+      // A cleared timer or a removed WS handler can already have a callback queued.
+      assert.deepStrictEqual(registrations(), [1, 1], 'one active timer and packet subscription');
+      const [tick] = timers;
+      const [packet] = subscriptions;
+      return () => { tick(); packet([{ type: 'packet' }]); };
+    }
+    function hide(hidden) {
+      ctx.document.hidden = hidden;
+      events.dispatchEvent(new Event('visibilitychange'));
+    }
+    return { visit, hide, requests, content, registrations, capture };
+  }
+
+  await t('an initially hidden observer page starts one timer, subscription and load only when shown', () => {
+    const { visit, hide, requests, registrations } = mountedList(true);
+    visit();
+    assert.deepStrictEqual([...registrations(), requests.length], [0, 0, 0]);
+    hide(false);
+    hide(false);
+    assert.deepStrictEqual([...registrations(), requests.length], [1, 1, 1]);
+    hide(true);
+    assert.deepStrictEqual(registrations(), [0, 0]);
+    ctx.__page.destroy();
+    hide(false);
+    assert.deepStrictEqual([...registrations(), requests.length], [0, 0, 1]);
+  });
+
+  await t('observer timer and packets pause while hidden, catch up once and ignore past visits', () => {
+    const { visit, hide, requests, registrations, capture } = mountedList();
+    visit();
+    const queued = capture();
+    hide(true);
+    queued();
+    assert.strictEqual(requests.length, 1, 'only the initial load');
+    hide(false);
+    queued();
+    assert.strictEqual(requests.length, 2, 'only the catch-up, despite both queued callbacks');
+    const current = capture();
+    current();
+    assert.strictEqual(requests.length, 4, 'the new timer and packet handler both refresh');
+    ctx.__page.destroy();
+    visit();
+    current();
+    assert.strictEqual(requests.length, 5, 'callbacks from the old visit are inactive');
+    const revisited = capture();
+    revisited();
+    ctx.__page.destroy();
+    assert.strictEqual(requests.length, 7);
+    assert.deepStrictEqual(registrations(), [0, 0]);
+  });
+
+  await t('resume fetches one fresh observer list despite a warm cache and reuses auxiliary data', async () => {
+    const { visit, hide, content, capture } = mountedList();
+    ctx.api = cachedApi;
+    const network = [];
+    let id = 'cached-list';
+    ctx.window.ObserverAirtime = { badge: () => '' };
+    ctx.fetch = async path => {
+      network.push(path);
+      const data = path === '/api/observers' ? { observers: [{ id }] } : [];
+      return { ok: true, status: 200, json: () => data };
+    };
+    await cachedApi('/observers', { ttl: 120000 });
+    id = 'fresh-list';
+    visit();
+    await settled();
+    assert.match(content.innerHTML, /cached-list/);
+    network.length = 0;
+    hide(true);
+    hide(false);
+    await settled();
+    assert.deepStrictEqual(network, ['/api/observers']);
+    assert.match(content.innerHTML, /fresh-list/);
+    const automatic = capture();
+    automatic();
+    await settled();
+    ctx.__page.destroy();
+    assert.deepStrictEqual(network, ['/api/observers'], 'regular refreshes keep using the cache');
+  });
+
+  for (const result of ['resolve', 'reject']) {
+    for (const when of ['while hidden', 'after teardown']) {
+      await t('a late observer ' + result + ' cannot render ' + when, async () => {
+        const { visit, hide, requests, content } = mountedList();
+        visit();
+        if (when === 'while hidden') hide(true);
+        else ctx.__page.destroy();
+        requests[0][result](result === 'resolve' ? { observers: [] } : new Error('offline'));
+        await settled();
+        assert.strictEqual(content.innerHTML, 'untouched');
+        if (when === 'while hidden') ctx.__page.destroy();
+      });
+    }
+  }
 })().then(() => {
   console.log('\n' + '='.repeat(40));
   console.log('  #1563 round-1: ' + passed + ' passed, ' + failed + ' failed');

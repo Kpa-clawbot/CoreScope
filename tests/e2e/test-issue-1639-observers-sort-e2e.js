@@ -164,6 +164,31 @@ async function run() {
     }
   });
 
+  await test('one observer refresh per action after revisiting the list (#2683)', async () => {
+    await gotoObservers(page);
+    for (let i = 0; i < 2; i++) {
+      await page.evaluate(() => { location.hash = '#/home'; });
+      await page.waitForSelector('#obsContent', { state: 'detached' });
+      await page.evaluate(() => { location.hash = '#/observers'; });
+      await page.waitForSelector('#obsTable tbody tr');
+    }
+    // Count refreshes before the shared API can coalesce concurrent requests.
+    const calls = await page.evaluateHandle(() => {
+      const get = window.api;
+      let count = 0;
+      window.api = (path, options) => {
+        if (path === '/observers' && options?.bust) count++;
+        return get(path, options);
+      };
+      return () => count;
+    });
+    const button = page.locator('button[data-action="obs-refresh"]');
+    await button.click();
+    const clicks = await calls.evaluate(read => read());
+    await button.press('Enter');
+    const keys = await calls.evaluate(read => read()) - clicks;
+    assert(clicks === 1 && keys === 1, `expected one refresh each, got click=${clicks}, Enter=${keys}`);
+  });
   await browser.close();
   console.log('\n✅ all #1639 sort tests passed\n');
 }
