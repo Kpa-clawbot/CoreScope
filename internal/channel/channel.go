@@ -99,3 +99,19 @@ func countNonPrintable(s string) int {
 	}
 	return count
 }
+
+// knownNameCasing maps well-known channel names to their canonical display
+// casing. Custom channel names are left as they are: their intended casing
+// cannot be known.
+var knownNameCasing = map[string]string{
+	"public": "Public",
+}
+
+// CanonicalName fixes the casing of a well-known channel name
+// ("public" → "Public") and returns any other name unchanged.
+func CanonicalName(name string) string {
+	if corrected, ok := knownNameCasing[strings.ToLower(name)]; ok {
+		return corrected
+	}
+	return name
+}
