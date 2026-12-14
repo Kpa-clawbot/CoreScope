@@ -2502,8 +2502,10 @@
         rawBody = rawBody.slice(replyMatch[0].length);
       }
       const mco = window.CSMcoImage;
+      // An im4 reply drawing names its target inside the image; mco-image.js
+      // shows it as "@name" in the same colour as a text reply's.
       let displayText = mco && mco.detect(rawBody)
-        ? mco.placeholderHtml(rawBody, escapeHtml)
+        ? mco.placeholderHtml(rawBody, escapeHtml, { replyColor: senderColor })
         : highlightMentions(rawBody);
       if (replyTarget) {
         displayText = '<span class="ch-reply-target" style="color:' + senderColor + '">@' +

@@ -2033,6 +2033,8 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 /* im4 drawings are painted at device resolution: smooth, not pixelated. */
 .mco-image-canvas.mco-image-vector { image-rendering: auto; }
+/* "@name" of an im4 reply drawing, above it (drawn state has line-height 0). */
+.mco-image-reply { display: block; line-height: 1.5; margin-bottom: 4px; }
 /* A picture that cannot be drawn: "Damaged image" / "Unsupported image format (imN)". */
 .mco-image-note { font-style: italic; color: var(--text-muted); }
 /* "Text" toggle: the original Base91 message, for reading or copying. */

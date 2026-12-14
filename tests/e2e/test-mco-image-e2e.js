@@ -5,14 +5,21 @@
  * #mcoimg-e2e holds a plain message, a 48x22 im3 image, a 16x12 legacy im:
  * image, a damaged im3 that reads "Damaged image", a 128x128 im4 drawing
  * with the text "Привет, mesh", and a 4x4 im3 picture sent as channel data
- * (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it). A live packet adds
- * an unsupported revision (im7:). Also checks the Packets detail pane, which
- * draws pictures and summarises them as "Sender: [Image]".
+ * (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it). Live packets add an
+ * unsupported revision (im7:) and an im4 reply drawing. Also checks the
+ * Packets detail pane, which draws pictures and summarises them as
+ * "Sender: [Image]".
  *
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-mco-image-e2e.js
  */
 'use strict';
 const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+// An im4 drawing that replies to "Bob" (MeshMonitor's v4 reference fixtures).
+const V4_REPLY = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'test-fixtures', 'mcoimg', 'v4-reference-fixtures.json'), 'utf8'))
+  .entries.find((e) => (e.result || 'ok') === 'ok' && e.dump && e.dump.targetName === 'Bob');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const CHANNEL_URL = BASE + '/#/channels/' + encodeURIComponent('#mcoimg-e2e');
@@ -207,10 +214,15 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const el = Array.from(document.querySelectorAll('.ch-msg')).find((m) =>
         (m.querySelector('.ch-msg-sender') || {}).textContent === s);
       const holder = el.querySelector('.mco-image');
+      const reply = holder.querySelector('.mco-image-reply');
+      const canvas = holder.querySelector('canvas');
       return {
         state: holder.getAttribute('data-mco-state'),
         note: (holder.querySelector('.mco-image-note') || {}).textContent,
         raw: (holder.querySelector('.mco-image-raw') || {}).textContent,
+        reply: reply ? reply.textContent : null,
+        replyColor: reply ? reply.style.color : null,
+        label: canvas && canvas.getAttribute('aria-label'),
       };
     }, sender);
   };
@@ -218,6 +230,11 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await step('a picture of an MCOimg revision without a decoder reads "Unsupported image format (im7)"', async () => {
     const r = await liveMessage('mcoimg-live-4', 'Ivan', 'im7:F/ABCDEFGH');
     assert(r.state === 'unsupported' && r.note === 'Unsupported image format (im7)' && r.raw === 'im7:F/ABCDEFGH', JSON.stringify(r));
+  });
+
+  await step('an im4 reply drawing shows "@name" before it', async () => {
+    const r = await liveMessage('mcoimg-live-5', 'Judy', V4_REPLY.text);
+    assert(r.state === 'drawn' && r.reply === '@Bob' && r.replyColor && /reply to Bob/.test(r.label || ''), JSON.stringify(r));
   });
 
   await step('live channel data that is not a picture stays out of the conversation', async () => {

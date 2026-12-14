@@ -5,7 +5,8 @@
  * text:
  *   im:   legacy v0/v1/v2 palette image (version in the top two bits)
  *   im3:  v3 palette image
- *   im4:  v4 drawing (figures, text, raster layers), drawn as vectors
+ *   im4:  v4 drawing (figures, text, raster layers), drawn as vectors; it may
+ *         be a reply, naming the message it answers
  *   imN:  any other MCOimg revision (N = 0..15): shown as an "unsupported
  *         image format" note, as MCO Advanced and MeshCore One do, so a newer
  *         sender's picture does not read as garbage text
@@ -18,9 +19,9 @@
  * Safety: detection is strict (whole message, case-sensitive prefix, Base91
  * characters only, length cap) and runs before any decoding. Decoded images
  * are capped in size and drawn to a <canvas> only; nothing decoded is ever
- * written as HTML (the original text is set as textContent). An image that
- * fails to decode shows "Damaged image"; its original text stays one click
- * away ("Text" button) and in the title.
+ * written as HTML (the reply name and the original text are set as
+ * textContent). An image that fails to decode shows "Damaged image"; its
+ * original text stays one click away ("Text" button) and in the title.
  */
 (function (root) {
   'use strict';
@@ -172,16 +173,22 @@
   }
 
   /**
-   * im4 drawing → { format: 'im4', width, height, document, captions } or
-   * null. The decoder enforces its own complexity limits (figures, path
-   * points, text, raster layers) and throws on anything damaged, newer or
-   * too large.
+   * im4 drawing → { format: 'im4', width, height, document, captions,
+   * targetName } or null. targetName is the name a reply drawing answers
+   * (null otherwise). The decoder enforces its own complexity limits
+   * (figures, path points, text, raster layers) and throws on anything
+   * damaged, newer or too large.
    */
   function decodeV4(text, mm) {
     try {
-      var doc = mm.decodeV4Text(text).document;
+      var body = mm.decodeV4Text(text);
+      var doc = body.document;
       if (!doc || !withinCaps(doc.width, doc.height)) return null;
-      return { format: 'im4', width: doc.width, height: doc.height, document: doc, captions: mm.collectV4Captions(doc) };
+      var target = typeof body.targetName === 'string' && body.targetName ? body.targetName : null;
+      return {
+        format: 'im4', width: doc.width, height: doc.height, document: doc,
+        captions: mm.collectV4Captions(doc), targetName: target,
+      };
     } catch (e) {
       return null;              // damaged, unsupported or too complex
     }
@@ -216,7 +223,7 @@
   /**
    * Decode one message with already-loaded codecs ({ MCOImg } for im:,
    * { MCOImgMeshMonitor } for im3:/im4:). Returns { format, width, height,
-   * rgba } (im4: { format, width, height, document, captions })
+   * rgba } (im4: { format, width, height, document, captions, targetName })
    * or null (not an image, a revision without a decoder, codec missing,
    * damaged, or over the size caps). Results, failures included, are cached
    * by text.
@@ -294,10 +301,13 @@
 
   /**
    * Markup for a message body that is an image. The original text stays as
-   * the fallback content until hydrate() swaps in a canvas.
+   * the fallback content until hydrate() swaps in a canvas. opts.replyColor
+   * colours the "@name" of an im4 reply (channels.js passes the sender
+   * colour it gives text replies).
    */
-  function placeholderHtml(text, escapeHtml) {
-    return '<span class="mco-image" data-mco-state="pending">' + escapeHtml(text) + '</span>';
+  function placeholderHtml(text, escapeHtml, opts) {
+    var color = opts && opts.replyColor ? ' data-mco-reply-color="' + escapeHtml(String(opts.replyColor)) + '"' : '';
+    return '<span class="mco-image" data-mco-state="pending"' + color + '>' + escapeHtml(text) + '</span>';
   }
 
   function captionLabel(captions) {
@@ -351,6 +361,16 @@
     appendOriginalText(el, original, doc);
   }
 
+  // "@name" before an im4 reply drawing, as channels.js shows a text reply.
+  function appendReplyTarget(el, name, doc) {
+    var span = doc.createElement('span');
+    span.className = 'ch-reply-target mco-image-reply';
+    span.textContent = '@' + name;
+    var color = typeof el.getAttribute === 'function' ? el.getAttribute('data-mco-reply-color') : null;
+    if (color) span.style.color = color;
+    el.appendChild(span);
+  }
+
   // im4: vectors drawn at device resolution, fitted to the display size.
   function paintV4(el, decoded, doc, win, mm) {
     var w = decoded.width, h = decoded.height;
@@ -365,10 +385,12 @@
     canvas.className = 'mco-image-canvas mco-image-vector';
     canvas.style.width = size.width + 'px';   // height follows (CSS height: auto)
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Drawing, ' + w + ' by ' + h +
+    var reply = decoded.targetName ? ', reply to ' + decoded.targetName : '';
+    canvas.setAttribute('aria-label', 'Drawing, ' + w + ' by ' + h + reply +
       (hasText ? ', text: ' + captionLabel(decoded.captions) : ''));
     var original = el.textContent;
     el.textContent = '';
+    if (decoded.targetName) appendReplyTarget(el, decoded.targetName, doc);
     el.appendChild(canvas);       // attached first: the font comes from the page
     try {
       var style = win && win.getComputedStyle ? win.getComputedStyle(canvas) : null;
@@ -381,7 +403,7 @@
       el.textContent = original;  // caller shows the damaged-image note
       return false;
     }
-    el.title = titleText('im4 drawing, ' + w + '×' + h, original);
+    el.title = titleText('im4 drawing, ' + w + '×' + h + reply, original);
     appendOriginalText(el, original, doc);
     return true;
   }

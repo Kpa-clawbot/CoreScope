@@ -7,7 +7,8 @@
  * (test-fixtures/mcoimg/, generated from the Dart reference codec) through the
  * vendored file: good documents must decode to the expected dump, bad ones
  * must fail with the expected error class. Then covers detection, decoding,
- * captions, drawing and on-demand loading in mco-image.js with small fakes.
+ * captions, replies, drawing and on-demand loading in mco-image.js with
+ * small fakes.
  */
 'use strict';
 const REPO_ROOT = require('path').resolve(__dirname, '..', '..');
@@ -161,11 +162,11 @@ function fakeDom() {
       return el;
     },
   };
-  function span(text) {
+  function span(text, attrs) {
     const el = fakeEl('span');
     el.textContent = text;
     el.isConnected = true;
-    el.attrs['data-mco-state'] = 'pending';
+    el.attrs = Object.assign({ 'data-mco-state': 'pending' }, attrs || {});
     return el;
   }
   const container = { spans: [], querySelectorAll() { return this.spans.filter(s => s.attrs['data-mco-state'] === 'pending'); } };
@@ -260,6 +261,38 @@ test('hydrate: the Text button shows and hides the original text, accessibly', a
   button.listeners.click();
   check(raw.hidden === true && button.attrs['aria-expanded'] === 'false', 'hidden again');
   check(s.title.indexOf('im4 drawing, 128×128\n' + EVERY_KIND.text.slice(0, 20)) === 0, 'title: ' + s.title);
+});
+
+// ── Replies (the v4 transport tail names the message a drawing answers) ─────
+
+const REPLY = allEntries.find(e => (e.result || 'ok') === 'ok' && e.dump && e.dump.targetName === 'Bob');
+
+test('decode: a reply drawing carries its targetName; others have none', () => {
+  const { M } = load({ v4: true });
+  check(REPLY, 'a fixture replying to Bob');
+  const d = M.decode(REPLY.text, { MCOImgMeshMonitor: V4 });
+  check(d && d.targetName === 'Bob', 'targetName ' + (d && d.targetName));
+  check(M.decode(EVERY_KIND.text, { MCOImgMeshMonitor: V4 }).targetName === null, 'not a reply');
+});
+
+test('hydrate: a reply drawing shows "@name" before it, in the reply colour', async () => {
+  const { M } = load({ v4: true });
+  const dom = fakeDom();
+  const s = dom.span(REPLY.text, { 'data-mco-reply-color': 'hsl(10, 70%, 50%)' });
+  dom.container.spans.push(s);
+  await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: paintSpy().codec }) });
+  check(s.attrs['data-mco-state'] === 'drawn', 'state ' + s.attrs['data-mco-state']);
+  const reply = s.children[0];
+  check(reply.className === 'ch-reply-target mco-image-reply' && reply.textContent === '@Bob', 'reply span ' + reply.textContent);
+  check(reply.style.color === 'hsl(10, 70%, 50%)', 'colour ' + reply.style.color);
+  check(s.children[1].tagName === 'canvas' && /reply to Bob/.test(s.children[1].attrs['aria-label']), s.children[1].attrs['aria-label']);
+});
+
+test('placeholderHtml: the reply colour is an escaped data attribute', () => {
+  const { M } = real;
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const html = M.placeholderHtml('im4:AAAAA', esc, { replyColor: 'red" onclick="x' });
+  check(html === '<span class="mco-image" data-mco-state="pending" data-mco-reply-color="red&quot; onclick=&quot;x">im4:AAAAA</span>', html);
 });
 
 test('hydrate: im4 and im3 share one codec; a legacy im: adds the other, each loaded once', async () => {
