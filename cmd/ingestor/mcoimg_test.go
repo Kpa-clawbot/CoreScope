@@ -144,7 +144,13 @@ func TestMcoImageTextEnvelopes(t *testing.T) {
 		{"legacy v2", mcoImageLegacyDataType, mcoEnvelope("Bob", v2Payload), true, "Bob", v2.Text},
 		{"v4 drops the subtype byte", mcoImageAppDataType, mcoEnvelope("Eve", append([]byte{mcoImageV4Subtype}, v4Body...)), true, "Eve", "im4:" + base91Encode(v4Body)},
 
+		// A revision without a viewer keeps its whole payload as "imN:" text
+		// (placeholder in the frontend), as MeshCore One maps it.
+		{"unknown MCOimg revision", mcoImageAppDataType, mcoEnvelope("Gus", []byte{0x17, 0xaa, 0xbb}), true, "Gus", "im7:" + base91Encode([]byte{0x17, 0xaa, 0xbb})},
+		{"MCOimg revision 15", mcoImageAppDataType, mcoEnvelope("Gus", []byte{0x1f, 0x01}), true, "Gus", "im15:" + base91Encode([]byte{0x1f, 0x01})},
+
 		{"other data type", 0x1234, mcoEnvelope("Alice", v3Payload), false, "", ""},
+		{"MCOtxt subtype", mcoImageAppDataType, mcoEnvelope("Alice", []byte{0x31, 0x00}), false, "", ""},
 		{"unknown app subtype", mcoImageAppDataType, mcoEnvelope("Alice", []byte{0x21, 0x00}), false, "", ""},
 		{"v4 with no body", mcoImageAppDataType, mcoEnvelope("Alice", []byte{mcoImageV4Subtype}), false, "", ""},
 		{"no payload", mcoImageAppDataType, mcoEnvelope("Alice", nil), false, "", ""},

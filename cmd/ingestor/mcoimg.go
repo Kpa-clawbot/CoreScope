@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	mcoImageAppDataType    = mcoimg.AppDataType    // MCO Advanced app data: MCOimg v3 (0x13), v4 (0x14)
+	mcoImageAppDataType    = mcoimg.AppDataType    // MCO Advanced app data: MCOimg 0x1N
 	mcoImageLegacyDataType = mcoimg.LegacyDataType // MCOimg v1/v2 developer route
 	mcoImageV3Subtype      = 0x13                  // subtype 0x1 (MCOimg) << 4 | version 3
 	mcoImageV4Subtype      = 0x14                  // subtype 0x1 (MCOimg) << 4 | version 4

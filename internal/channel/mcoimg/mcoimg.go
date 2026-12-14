@@ -10,14 +10,21 @@
 //
 // and the payload is byte-for-byte the Base91-decoded form of a text image:
 //
-//	data_type 0x0120, payload 0x13|body  ->  "im3:" + Base91(payload)
 //	data_type 0x0120, payload 0x14|body  ->  "im4:" + Base91(body)
+//	data_type 0x0120, payload 0x1N|body  ->  "imN:" + Base91(payload), N != 4
 //	data_type 0xFFF0, legacy v0..v2      ->  "im:"  + Base91(payload)
+//
+// Every MCOimg revision N under 0x0120 maps to text, as MeshCore One's
+// MCOImageCodec.text(fromAppPayload:) does: v3 ("im3:") is drawn, and a
+// revision the viewer does not know keeps its payload as "imN:" text, which
+// the frontend shows as an unsupported-image placeholder instead of dropping
+// the message ("Rules for another implementation" in the same document).
 package mcoimg
 
 import (
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -29,16 +36,18 @@ const (
 	// LegacyDataType is the MCOimg v1/v2 developer route ("im:" bytes).
 	LegacyDataType = 0xFFF0
 
-	v3Subtype        = 0x13 // subtype 0x1 (MCOimg) << 4 | version 3
-	v4Subtype        = 0x14 // subtype 0x1 (MCOimg) << 4 | version 4
-	legacyMaxVersion = 2    // im: header carries the version in its top two bits
-	maxVaruintBytes  = 4    // LEB128 bytes; upstream rejects shift > 28
+	subtypeShift     = 4
+	subtypeMCOimg    = 0x1
+	revisionMask     = 0x0f
+	revisionV4       = 4
+	legacyMaxVersion = 2 // im: header carries the version in its top two bits
+	maxVaruintBytes  = 4 // LEB128 bytes; upstream rejects shift > 28
 )
 
 // Text converts a decrypted GRP_DATA application_data blob into the sender
-// name and the equivalent text message ("im3:…", "im4:…" or "im:…"). ok is
-// false for any other data type, an unknown MCO subtype, or a malformed
-// envelope.
+// name and the equivalent text message ("im3:…", "im4:…", "im:…" or, for a
+// revision without a viewer, "imN:…"). ok is false for any other data type,
+// another MCO Advanced subtype (MCMP, MCOtxt, …), or a malformed envelope.
 func Text(dataType int, blob []byte) (sender, text string, ok bool) {
 	if dataType != AppDataType && dataType != LegacyDataType {
 		return "", "", false
@@ -53,20 +62,23 @@ func Text(dataType int, blob []byte) (sender, text string, ok bool) {
 	if !utf8.Valid(name) || len(payload) == 0 {
 		return "", "", false
 	}
-	switch {
-	case dataType == LegacyDataType:
+	if dataType == LegacyDataType {
 		if int(payload[0]>>6) > legacyMaxVersion {
 			return "", "", false
 		}
-		text = "im:" + Base91Encode(payload)
-	case payload[0] == v3Subtype:
-		text = "im3:" + Base91Encode(payload)
-	case payload[0] == v4Subtype && len(payload) > 1:
-		text = "im4:" + Base91Encode(payload[1:])
-	default:
-		return "", "", false // another MCO Advanced app subtype
+		return string(name), "im:" + Base91Encode(payload), true
 	}
-	return string(name), text, true
+	if payload[0]>>subtypeShift != subtypeMCOimg {
+		return "", "", false // another MCO Advanced subtype
+	}
+	revision := int(payload[0] & revisionMask)
+	if revision == revisionV4 {
+		if len(payload) < 2 {
+			return "", "", false
+		}
+		return string(name), "im4:" + Base91Encode(payload[1:]), true
+	}
+	return string(name), "im" + strconv.Itoa(revision) + ":" + Base91Encode(payload), true
 }
 
 // MessageText is the stored text of a converted picture: "Sender: im3:…",

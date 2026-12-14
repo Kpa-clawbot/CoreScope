@@ -36,18 +36,24 @@ func TestReadVaruint(t *testing.T) {
 	}
 }
 
-func TestText(t *testing.T) {
+// Every MCOimg revision under 0x0120 becomes text, as MeshCore One maps it;
+// only v4 drops its subtype byte.
+func TestTextRevisions(t *testing.T) {
 	body := []byte{0x01, 0x02, 0x03, 0x04, 0x05}
-	v3 := append([]byte{v3Subtype}, body...)
-	if s, text, ok := Text(AppDataType, envelope("Ann", v3)); !ok || s != "Ann" || text != "im3:"+Base91Encode(v3) {
-		t.Errorf("v3: (%q, %q, %v)", s, text, ok)
+	for rev := 0; rev <= 15; rev++ {
+		payload := append([]byte{byte(0x10 | rev)}, body...)
+		sender, text, ok := Text(AppDataType, envelope("Ann", payload))
+		want := "im" + strconv.Itoa(rev) + ":" + Base91Encode(payload)
+		if rev == 4 {
+			want = "im4:" + Base91Encode(body)
+		}
+		if !ok || sender != "Ann" || text != want {
+			t.Errorf("revision %d: (%q, %q, %v), want %q", rev, sender, text, ok, want)
+		}
 	}
-	if s, text, ok := Text(AppDataType, envelope("Ann", append([]byte{v4Subtype}, body...))); !ok || s != "Ann" || text != "im4:"+Base91Encode(body) {
-		t.Errorf("v4: (%q, %q, %v)", s, text, ok)
-	}
-	legacy := []byte{0x40, 0x01, 0x02}
-	if s, text, ok := Text(LegacyDataType, envelope("Ann", legacy)); !ok || s != "Ann" || text != "im:"+Base91Encode(legacy) {
-		t.Errorf("legacy: (%q, %q, %v)", s, text, ok)
+	// A header byte alone is still a (damaged) picture of that revision.
+	if _, text, ok := Text(AppDataType, envelope("Ann", []byte{0x17})); !ok || text != "im7:"+Base91Encode([]byte{0x17}) {
+		t.Errorf("header only: %q %v", text, ok)
 	}
 	for _, c := range []struct {
 		name     string
@@ -60,7 +66,6 @@ func TestText(t *testing.T) {
 		{"MeshCore Open namespace", 0x0100, envelope("Ann", []byte{0x13, 0x01})},
 		{"legacy MCMP v2", 0xFFF1, envelope("Ann", []byte{0x13, 0x01})},
 		{"legacy header version 3", LegacyDataType, envelope("Ann", []byte{0xc0, 0x01})},
-		{"no payload", AppDataType, envelope("Ann", nil)},
 	} {
 		if s, text, ok := Text(c.dataType, c.blob); ok {
 			t.Errorf("%s: converted to (%q, %q)", c.name, s, text)
