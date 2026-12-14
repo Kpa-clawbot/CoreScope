@@ -271,6 +271,9 @@ func TestHandleMessageSkipStatusTopics(t *testing.T) {
 // A packet outside the source's IATA filter stops after JSON decoding and
 // topic routing. Routing should add no allocation, even for a long suffix.
 func TestHandleMessageTopicAllocs(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts are not stable under -race")
+	}
 	payload := []byte(`{"raw":"0A00","SNR":5.5,"RSSI":-100}`)
 	source := MQTTSource{IATAFilter: []string{"ALT"}}
 	cfg := &Config{}
