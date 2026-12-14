@@ -1021,8 +1021,8 @@
       const statusExplanation = si.explanation;
 
       const dupMap = buildDupNameMap(_allNodes);
-      const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
       const dupKeys = n.name && dupMap[n.name.toLowerCase()] ? dupMap[n.name.toLowerCase()].filter(function(k) { return k !== n.public_key; }) : [];
+      const dupBadge = dupNameBadge(n.name, n.public_key, dupMap, dupKeys.length);
       const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
 
       removeDetailMap(body);
@@ -1580,24 +1580,35 @@
     return _fleetSkew;
   }
 
-  // Build a map of lowercased name → count of distinct pubkeys sharing that name
+  const DUP_NAME_PREVIEW_LIMIT = 5;
+
+  // Deduplicate in one pass, preserving first-seen order for previews and links.
   function buildDupNameMap(allNodes) {
-    var map = {};
-    (allNodes || []).forEach(function(n) {
-      if (!n.name) return;
-      var key = n.name.toLowerCase();
-      if (!map[key]) map[key] = [];
-      if (map[key].indexOf(n.public_key) === -1) map[key].push(n.public_key);
-    });
+    const map = Object.create(null);
+    for (const n of allNodes || []) {
+      if (!n.name) continue;
+      const name = n.name.toLowerCase();
+      if (!map[name]) map[name] = new Set();
+      map[name].add(n.public_key);
+    }
+    for (const name of Object.keys(map)) map[name] = Array.from(map[name]);
     return map;
   }
 
-  function dupNameBadge(name, pubkey, dupMap) {
+  function dupNameBadge(name, pubkey, dupMap, peerCount) {
     if (!name || !dupMap) return '';
-    var keys = dupMap[name.toLowerCase()];
+    const keys = dupMap[name.toLowerCase()];
     if (!keys || keys.length <= 1) return '';
-    var others = keys.filter(function(k) { return k !== pubkey; });
-    var title = keys.length + ' nodes share this name (' + others.map(function(k) { return k.slice(0, 8) + '…'; }).join(', ') + ')';
+    const preview = [];
+    for (const key of keys) {
+      if (key !== pubkey) preview.push(key.slice(0, 8) + '…');
+      if (preview.length === DUP_NAME_PREVIEW_LIMIT) break;
+    }
+    // List rows belong to their group. A detail node can be outside the
+    // filtered list, so detail views supply the actual number of peers.
+    const remaining = (peerCount ?? keys.length - 1) - preview.length;
+    if (remaining > 0) preview.push(remaining + ' more');
+    const title = keys.length + ' nodes share this name (' + preview.join(', ') + ')';
     return ' <span class="dup-name-badge" title="' + escapeHtml(title) + '">(' + keys.length + ')</span>';
   }
 
@@ -2137,7 +2148,9 @@
     const totalPackets = nodePacketTotal(stats, n.advert_count);
 
     const dupMap = buildDupNameMap(_allNodes);
-    const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
+    const keys = n.name && dupMap[n.name.toLowerCase()];
+    const peerCount = keys && keys.length - (keys.includes(n.public_key) ? 1 : 0);
+    const dupBadge = dupNameBadge(n.name, n.public_key, dupMap, peerCount);
 
     removeDetailMap(panel);
     window.CSRepeaterInfo?.captureFocus?.(panel, 'node-repeater-info-pane', n.public_key);
