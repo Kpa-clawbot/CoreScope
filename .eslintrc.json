@@ -206,6 +206,7 @@
     "createColoredHexDump": "readonly",
     "currentPage": "readonly",
     "currentSkewValue": "readonly",
+    "createThrottledRefresher": "readonly",
     "debounce": "readonly",
     "debouncedOnWS": "readonly",
     "destroy": "readonly",
