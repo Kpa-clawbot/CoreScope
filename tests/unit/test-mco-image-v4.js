@@ -172,6 +172,8 @@ function fakeDom() {
   return { doc, span, container, ctxCalls };
 }
 
+const byClass = (el, cls) => el.children.find(c => (c.className || '').split(' ').includes(cls));
+
 function paintSpy(opts) {
   const calls = [];
   return {
@@ -229,15 +231,16 @@ test('hydrate: device scale is capped at 3x; drawings without text use the 192 p
   check(spy.calls[0].options.fontFamily === 'sans-serif', 'fallback font');
 });
 
-test('hydrate: a painter error keeps the message text', async () => {
+test('hydrate: a painter error shows "Damaged image" with the original text in the title', async () => {
   const { M } = load();
   const dom = fakeDom();
   const s = dom.span(EVERY_KIND.text);
   dom.container.spans.push(s);
   const spy = paintSpy({ throws: true });
   const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }) });
-  check(drawn === 0 && s.attrs['data-mco-state'] === 'failed', 'state ' + s.attrs['data-mco-state']);
-  check(s.textContent === EVERY_KIND.text, 'text restored');
+  check(drawn === 0 && s.attrs['data-mco-state'] === 'damaged', 'state ' + s.attrs['data-mco-state']);
+  check(!byClass(s, 'mco-image-canvas') && byClass(s, 'mco-image-note').textContent === 'Damaged image', 'note, no canvas');
+  check(s.title === 'Damaged image\n' + EVERY_KIND.text.slice(0, 160) + (EVERY_KIND.text.length > 160 ? '…' : ''), 'title ' + s.title);
 });
 
 test('hydrate: im4 and im3 share one codec; a legacy im: adds the other, each loaded once', async () => {

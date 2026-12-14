@@ -1,11 +1,14 @@
 /**
- * MCOimg chat images (im:, im3:, im4:) — detect, decode, draw.
+ * MCOimg chat images (im:, im3:, im4:, imN:) — detect, decode, draw.
  *
  * MCOimg packs a small image into one chat message as a prefix plus Base91
  * text:
  *   im:   legacy v0/v1/v2 palette image (version in the top two bits)
  *   im3:  v3 palette image
  *   im4:  v4 drawing (figures, text, raster layers), drawn as vectors
+ *   imN:  any other MCOimg revision (N = 0..15): shown as an "unsupported
+ *         image format" note, as MCO Advanced and MeshCore One do, so a newer
+ *         sender's picture does not read as garbage text
  *
  * The decoders are vendored unmodified: vendor/mcoimg-meshmonitor-46a0d4b/
  * (im3:, im4:; BSD-3 and MIT) and vendor/mcoimg-612357d/ (legacy im: and its
@@ -15,7 +18,8 @@
  * Safety: detection is strict (whole message, case-sensitive prefix, Base91
  * characters only, length cap) and runs before any decoding. Decoded images
  * are capped in size and drawn to a <canvas> only; nothing decoded is ever
- * written as HTML. Anything that fails stays as its original text.
+ * written as HTML. An image that fails to decode shows "Damaged image"; its
+ * original text stays in the title.
  */
 (function (root) {
   'use strict';
@@ -27,24 +31,31 @@
 
   var MAX_TEXT_LENGTH = 512;      // whole trimmed message, prefix included
   var MIN_PAYLOAD_CHARS = 5;      // shortest valid payloads are 4–5 bytes
+  var MAX_REVISION = 15;          // the revision is the low nibble of 0x1N
   var MAX_DIMENSION = 256;        // all codecs reject larger, checked again here
   var MAX_PIXELS = 65536;
   var DISPLAY_MAX_PX = 192;       // longest side on screen
   var DISPLAY_TEXT_MAX_PX = 256;  // im4 drawings with text, so captions stay readable
   var MAX_DEVICE_SCALE = 3;       // im4 draws at device resolution, up to 3x
   var ARIA_CAPTION_MAX = 300;
+  var TITLE_TEXT_MAX = 160;       // original text shown in the tooltip
   var CACHE_MAX_ENTRIES = 64;
   var CACHE_MAX_PIXELS = 1048576; // ~4 MB of RGBA across all cached images
   var DYNAMIC_PROFILE_MIN = 9;    // profiles 9..15 index the shared 512-colour table
 
-  // "im:", "im3:" or "im4:".
-  var PREFIX_RE = /^im([34])?:/;
+  var LABEL_UNSUPPORTED = 'Unsupported image format';
+  var LABEL_DAMAGED = 'Damaged image';
+
+  // "im:" or "im<N>:" with N a decimal 0..15 without a leading zero.
+  var PREFIX_RE = /^im(?:([1-9]?[0-9]))?:/;
   // Same alphabet as every codec's BASE91_ALPHABET.
   var BASE91_RE = /^[A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]+$/;
 
   /**
-   * Is this message exactly one MCOimg image this module can draw?
-   * Returns { format: 'im4' | 'im3' | 'im', payload, text } or null. No decoding.
+   * Is this message exactly one MCOimg image? Returns
+   * { format: 'im' | 'im3' | 'im4' | 'imN', revision, supported, payload, text }
+   * (revision null for 'im'; supported false for a revision without a
+   * decoder) or null. No decoding.
    */
   function detect(text) {
     if (typeof text !== 'string') return null;
@@ -52,9 +63,13 @@
     if (t.length > MAX_TEXT_LENGTH || t.charCodeAt(0) !== 105 /* i */) return null;
     var m = PREFIX_RE.exec(t);
     if (!m) return null;
+    var revision = m[1] === undefined ? null : Number(m[1]);
+    if (revision !== null && revision > MAX_REVISION) return null;
     var payload = t.slice(m[0].length);
     if (payload.length < MIN_PAYLOAD_CHARS || !BASE91_RE.test(payload)) return null;
-    return { format: m[1] ? 'im' + m[1] : 'im', payload: payload, text: t };
+    var format = revision === null ? 'im' : 'im' + revision;
+    var supported = revision === null || revision === 3 || revision === 4;
+    return { format: format, revision: revision, supported: supported, payload: payload, text: t };
   }
 
   /**
@@ -193,16 +208,17 @@
 
   /** Is the codec this detected image needs among `codecs`? */
   function hasCodec(hit, codecs) {
-    if (!codecs) return false;
+    if (!codecs || !hit.supported) return false;
     return hit.format === 'im' ? !!codecs.MCOImg : !!codecs.MCOImgMeshMonitor;
   }
 
   /**
    * Decode one message with already-loaded codecs ({ MCOImg } for im:,
    * { MCOImgMeshMonitor } for im3:/im4:). Returns { format, width, height,
-   * rgba } (im4: { format, width, height, document, captions }) or null
-   * (not an image, codec missing, damaged, or over the size caps). Results,
-   * failures included, are cached by text.
+   * rgba } (im4: { format, width, height, document, captions })
+   * or null (not an image, a revision without a decoder, codec missing,
+   * damaged, or over the size caps). Results, failures included, are cached
+   * by text.
    */
   function decode(text, codecs) {
     var hit = detect(text);
@@ -288,6 +304,21 @@
     return text.length > ARIA_CAPTION_MAX ? text.slice(0, ARIA_CAPTION_MAX) + '…' : text;
   }
 
+  function titleText(description, original) {
+    var raw = original.length > TITLE_TEXT_MAX ? original.slice(0, TITLE_TEXT_MAX) + '…' : original;
+    return description + '\n' + raw;
+  }
+
+  // A note in place of an image that cannot be drawn, original text kept.
+  function showNote(el, label, original, doc) {
+    var note = doc.createElement('span');
+    note.className = 'mco-image-note';
+    note.textContent = label;
+    el.textContent = '';
+    el.title = titleText(label, original);
+    el.appendChild(note);
+  }
+
   // im4: vectors drawn at device resolution, fitted to the display size.
   function paintV4(el, decoded, doc, win, mm) {
     var w = decoded.width, h = decoded.height;
@@ -315,7 +346,7 @@
         fontFamily: (style && style.fontFamily) || 'sans-serif',
       });
     } catch (e) {
-      el.textContent = original;  // keep the text, as for any failed image
+      el.textContent = original;  // caller shows the damaged-image note
       return false;
     }
     el.title = 'im4 drawing, ' + w + '×' + h;
@@ -344,8 +375,11 @@
 
   /**
    * Replace every pending .mco-image under `container` with its drawing.
-   * Decoding waits for the codecs; images that fail keep their text.
-   * Resolves with the number of images drawn.
+   * Decoding waits for the codecs. An image that fails to decode shows
+   * "Damaged image", a revision without a decoder "Unsupported image
+   * format (imN)", each with its original text in the title; if a codec
+   * cannot be loaded, the text stays as it is. Resolves with the number of
+   * images drawn. States: drawn, damaged, unsupported, failed (no codec).
    */
   function hydrate(container, deps) {
     deps = deps || {};
@@ -358,7 +392,7 @@
     var needMeshMonitor = false, needLegacy = false;
     for (var j = 0; j < pending.length; j++) {
       var hit = detect(pending[j].textContent);
-      if (!hit) continue;
+      if (!hit || !hit.supported) continue;
       if (hit.format === 'im') needLegacy = true; else needMeshMonitor = true;
     }
     var loadLegacy = deps.loadCodecs || loadCodecs;
@@ -372,15 +406,33 @@
       for (var i = 0; i < pending.length; i++) {
         var el = pending[i];
         if (!el.isConnected) continue;      // re-rendered while loading
-        var decoded = decode(el.textContent, codecs);
-        var ok = false;
-        if (decoded) {
-          ok = decoded.format === 'im4'
-            ? paintV4(el, decoded, doc, win, codecs.MCOImgMeshMonitor)
-            : paint(el, decoded, doc);
+        var original = el.textContent;
+        var found = detect(original);
+        var state;
+        if (!found) {
+          state = 'failed';
+        } else if (!found.supported) {
+          showNote(el, LABEL_UNSUPPORTED + ' (' + found.format + ')', found.text, doc);
+          state = 'unsupported';
+        } else if (!hasCodec(found, codecs)) {
+          state = 'failed';                 // codec unavailable: keep the text
+        } else {
+          var decoded = decode(original, codecs);
+          var ok = false;
+          if (decoded) {
+            ok = decoded.format === 'im4'
+              ? paintV4(el, decoded, doc, win, codecs.MCOImgMeshMonitor)
+              : paint(el, decoded, doc);
+          }
+          if (ok) {
+            state = 'drawn';
+            drawn++;
+          } else {
+            showNote(el, LABEL_DAMAGED, found.text, doc);
+            state = 'damaged';
+          }
         }
-        el.setAttribute('data-mco-state', ok ? 'drawn' : 'failed');
-        if (ok) drawn++;
+        el.setAttribute('data-mco-state', state);
       }
       return drawn;
     });
@@ -403,6 +455,7 @@
     VENDOR_FILES: VENDOR_FILES,
     MM_VENDOR_DIR: MM_VENDOR_DIR,
     MM_VENDOR_FILES: MM_VENDOR_FILES,
+    labels: { UNSUPPORTED: LABEL_UNSUPPORTED, DAMAGED: LABEL_DAMAGED },
     limits: {
       MAX_TEXT_LENGTH: MAX_TEXT_LENGTH,
       MAX_DIMENSION: MAX_DIMENSION,

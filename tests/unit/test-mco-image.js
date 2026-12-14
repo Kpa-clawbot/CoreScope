@@ -1,11 +1,11 @@
 /**
- * Tests for public/mco-image.js — MCOimg chat images (im:, im3:).
+ * Tests for public/mco-image.js — MCOimg chat images (im:, im3:, imN:).
  *
  * Runs the real vendored decoders (public/vendor/mcoimg-*: HDDen's for im:,
  * MeshMonitor's for im3:) against the upstream cross-runtime fixtures in
- * test-fixtures/mcoimg/, then covers detection, size caps, colour mapping,
- * the decode cache, drawing and on-demand loading with small fakes for the
- * DOM.
+ * test-fixtures/mcoimg/, then covers detection, unsupported revisions, size
+ * caps, colour mapping, the decode cache, drawing, the damaged-image note and
+ * on-demand loading with small fakes for the DOM.
  */
 'use strict';
 const REPO_ROOT = require('path').resolve(__dirname, '..', '..');
@@ -144,7 +144,9 @@ test('detect: strict, whole-message, case-sensitive prefixes', () => {
   check(M.detect('im3:' + p + ' nice') === null, 'text after the image (space is not Base91)');
   check(M.detect('im4:' + p).format === 'im4', 'im4 (decoded by the v4 vendor file)');
   check(M.detect('IM4:' + p) === null, 'uppercase im4 prefix');
-  check(M.detect('im1:' + p) === null && M.detect('im2:' + p) === null, 'no im1:/im2: prefixes exist');
+  check(M.detect('im3:' + p).supported && M.detect('im4:' + p).supported && M.detect('im:' + p).supported, 'decodable formats');
+  check(M.detect('IM5:' + p) === null && M.detect('im16:' + p) === null && M.detect('im03:' + p) === null &&
+    M.detect('im-1:' + p) === null && M.detect('im1a:' + p) === null, 'revision must be 0..15 in plain digits');
   check(M.detect('im3:abcd') === null, 'payload under 5 chars');
   check(M.detect("im3:abc-def") === null && M.detect("im3:abc'def") === null && M.detect('im3:abc\\def') === null,
     'characters outside Base91 (- \' \\)');
@@ -152,6 +154,17 @@ test('detect: strict, whole-message, case-sensitive prefixes', () => {
   check(M.detect('im3:' + 'A'.repeat(509)) === null, 'over 512 chars');
   check(M.detect(null) === null && M.detect(undefined) === null && M.detect(42) === null, 'non-strings');
   check(M.detect('hello world') === null && M.detect('') === null, 'ordinary text');
+});
+
+test('detect: any other MCOimg revision imN: (0..15) is an image without a decoder', () => {
+  const { M } = real;
+  const p = SAMPLE.text.slice(4);
+  for (const n of [0, 1, 2, 5, 7, 10, 15]) {
+    const hit = M.detect('im' + n + ':' + p);
+    check(hit && hit.format === 'im' + n && hit.revision === n && hit.supported === false, 'im' + n + ': ' + JSON.stringify(hit));
+  }
+  check(M.labelText('Gus: im7:' + p) === 'Gus: [Image]' && M.previewText('im7:' + p) === '[Image]', 'labels');
+  check(M.decode('im7:' + p, real.codecs) === null, 'nothing to decode it with');
 });
 
 test('previewText: images become [Image], even when the preview was truncated', () => {
@@ -322,6 +335,8 @@ function fakeDom() {
   return { doc, span, container, painted };
 }
 
+const byClass = (el, cls) => el.children.find(c => (c.className || '').split(' ').includes(cls));
+
 test('placeholderHtml: escapes the text and marks it pending', () => {
   const { M } = real;
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -329,7 +344,7 @@ test('placeholderHtml: escapes the text and marks it pending', () => {
   check(html === '<span class="mco-image" data-mco-state="pending">im3:&lt;a&gt;&amp;&quot;</span>', html);
 });
 
-test('hydrate: draws good images, keeps text for bad ones, skips detached nodes', async () => {
+test('hydrate: draws good images, "Damaged image" for bad ones, skips detached nodes', async () => {
   const { M, codecs } = real;
   const dom = fakeDom();
   const good = dom.span(SAMPLE.text);
@@ -345,8 +360,25 @@ test('hydrate: draws good images, keeps text for bad ones, skips detached nodes'
   check(good.children.length === 1 && good.textContent === '', 'fallback text replaced');
   check(good.title === 'im3 image, 4×2', 'title ' + good.title);
   check(dom.painted.length === 1 && dom.painted[0].data.length === 4 * 2 * 4, 'pixels written once');
-  check(bad.attrs['data-mco-state'] === 'failed' && bad.textContent.startsWith('im3:'), 'bad image keeps its text');
+  check(bad.attrs['data-mco-state'] === 'damaged' && bad.textContent === 'Damaged image' &&
+    /^Damaged image\nim3:/.test(bad.title), 'bad image: note, original text in the title');
   check(gone.attrs['data-mco-state'] === 'pending' && gone.children.length === 0, 'detached node untouched');
+});
+
+test('hydrate: an unknown revision shows "Unsupported image format (imN)" and loads no codec', async () => {
+  const { M } = load();
+  const dom = fakeDom();
+  const s = dom.span('im7:' + SAMPLE.text.slice(4));
+  dom.container.spans.push(s);
+  let loads = 0;
+  const drawn = await M.hydrate(dom.container, {
+    document: dom.doc,
+    loadCodecs: () => { loads++; return Promise.resolve(null); },
+    loadMeshMonitorCodec: () => { loads++; return Promise.resolve(null); },
+  });
+  check(drawn === 0 && loads === 0 && s.attrs['data-mco-state'] === 'unsupported', 'state ' + s.attrs['data-mco-state'] + ' loads ' + loads);
+  check(byClass(s, 'mco-image-note').textContent === 'Unsupported image format (im7)', 'note');
+  check(s.title === 'Unsupported image format (im7)\nim7:' + SAMPLE.text.slice(4), 'original text in the title');
 });
 
 test('hydrate: no pending images means no codec load at all', async () => {

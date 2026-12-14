@@ -3,11 +3,11 @@
  *
  * Needs the fixture server with test-fixtures/mcoimg/e2e-seed.sql applied:
  * #mcoimg-e2e holds a plain message, a 48x22 im3 image, a 16x12 legacy im:
- * image, a damaged im3 that must stay text, a 128x128 im4 drawing with the
- * text "Привет, mesh", and a 4x4 im3 picture sent as
- * channel data (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it).
- * Also checks the Packets detail pane, which draws pictures and summarises
- * them as "Sender: [Image]".
+ * image, a damaged im3 that reads "Damaged image", a 128x128 im4 drawing
+ * with the text "Привет, mesh", and a 4x4 im3 picture sent as channel data
+ * (a GRP_DATA row, as cmd/ingestor/mcoimg.go stores it). A live packet adds
+ * an unsupported revision (im7:). Also checks the Packets detail pane, which
+ * draws pictures and summarises them as "Sender: [Image]".
  *
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-mco-image-e2e.js
  */
@@ -53,7 +53,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await page.goto(CHANNEL_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
     () => document.querySelectorAll('.mco-image[data-mco-state="drawn"]').length === 4 &&
-      document.querySelectorAll('.mco-image[data-mco-state="failed"]').length === 1,
+      document.querySelectorAll('.mco-image[data-mco-state="damaged"]').length === 1,
     null, { timeout: 15000 });
 
   const images = await page.evaluate(() => Array.from(document.querySelectorAll('.ch-msg')).map((m) => {
@@ -72,6 +72,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       sender: (m.querySelector('.ch-msg-sender') || {}).textContent,
       state: holder ? holder.getAttribute('data-mco-state') : null,
       text: (m.querySelector('.ch-msg-bubble') || {}).textContent,
+      note: (m.querySelector('.mco-image-note') || {}).textContent,
+      title: holder ? holder.title : null,
       w: canvas && canvas.width, h: canvas && canvas.height,
       cssW: box && Math.round(box.width), cssH: box && Math.round(box.height),
       opaque, colors: colors.size, vector: !!canvas && canvas.classList.contains('mco-image-vector'),
@@ -114,10 +116,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(a.role === 'img' && /48 by 22/.test(a.label || ''), a.role + ' / ' + a.label);
   });
 
-  await step('a damaged image stays as its original text', async () => {
+  await step('a damaged image reads "Damaged image", its original text kept', async () => {
     const c = by('Carol');
-    assert(c.state === 'failed' && c.w == null, JSON.stringify(c));
-    assert(c.text.trim() === 'im3:g/5Wzzzzzzzz', 'text ' + JSON.stringify(c.text));
+    assert(c.state === 'damaged' && c.w == null && c.note === 'Damaged image', JSON.stringify(c));
+    assert(c.title === 'Damaged image\nim3:g/5Wzzzzzzzz', 'title ' + JSON.stringify(c.title));
   });
 
   await step('plain messages are untouched', async () => {
@@ -177,6 +179,35 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     });
   });
 
+  const liveMessage = async (hash, sender, text) => {
+    await page.evaluate(([pkt]) => window._channelsProcessWSBatchForTest([pkt], []),
+      [livePacket(hash, {
+        type: 'GRP_DATA', channel: '#mcoimg-e2e', decryptionStatus: 'decrypted',
+        dataType: 288, sender, text: sender + ': ' + text,
+      })]);
+    await page.waitForFunction((s) => {
+      const el = Array.from(document.querySelectorAll('.ch-msg')).find((m) =>
+        (m.querySelector('.ch-msg-sender') || {}).textContent === s);
+      const holder = el && el.querySelector('.mco-image');
+      return holder && holder.getAttribute('data-mco-state') !== 'pending';
+    }, sender);
+    return page.evaluate((s) => {
+      const el = Array.from(document.querySelectorAll('.ch-msg')).find((m) =>
+        (m.querySelector('.ch-msg-sender') || {}).textContent === s);
+      const holder = el.querySelector('.mco-image');
+      return {
+        state: holder.getAttribute('data-mco-state'),
+        note: (holder.querySelector('.mco-image-note') || {}).textContent,
+        title: holder.title,
+      };
+    }, sender);
+  };
+
+  await step('a picture of an MCOimg revision without a decoder reads "Unsupported image format (im7)"', async () => {
+    const r = await liveMessage('mcoimg-live-4', 'Ivan', 'im7:F/ABCDEFGH');
+    assert(r.state === 'unsupported' && r.note === 'Unsupported image format (im7)' && r.title === 'Unsupported image format (im7)\nim7:F/ABCDEFGH', JSON.stringify(r));
+  });
+
   await step('live channel data that is not a picture stays out of the conversation', async () => {
     const before = await page.evaluate(() => document.querySelectorAll('.ch-msg').length);
     await page.evaluate(([a, b]) => window._channelsProcessWSBatchForTest([a, b], []), [
@@ -200,6 +231,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         state: holder && holder.getAttribute('data-mco-state'),
         w: canvas && canvas.width, h: canvas && canvas.height,
         message: (document.querySelector('.detail-message') || {}).textContent || '',
+        title: holder && holder.title,
         summary: summary ? summary.textContent : null,
       };
     });
@@ -224,10 +256,11 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(d.summary && d.summary.includes('Heidi: [Image]'), 'summary ' + d.summary);
   });
 
-  await step('packet detail keeps a damaged picture as text', async () => {
+  await step('packet detail shows a damaged picture as "Damaged image", its text kept', async () => {
     const d = await packetDetail('09a93fdeede3be70'); // Carol, damaged im3
-    assert(d.state === 'failed' && d.w == null, JSON.stringify(d));
-    assert(d.message.includes('im3:g/5Wzzzzzzzz'), 'message ' + d.message);
+    assert(d.state === 'damaged' && d.w == null, JSON.stringify(d));
+    assert(d.message.includes('Damaged image') && !d.message.includes('im3:'), 'message ' + d.message);
+    assert(d.title === 'Damaged image\nim3:g/5Wzzzzzzzz', 'title ' + d.title);
   });
 
   await step('no page errors', async () => {

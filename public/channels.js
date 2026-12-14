@@ -420,7 +420,7 @@
     return str.length > len ? str.slice(0, len) + '…' : str;
   }
 
-  // MCOimg chat images (im:, im3:): drawn by mco-image.js, '[Image]' in previews.
+  // MCOimg chat images (im:, im3:, im4:, imN:): drawn by mco-image.js, '[Image]' in previews.
   function messagePreview(text) {
     return window.CSMcoImage ? window.CSMcoImage.previewText(text) : text;
   }

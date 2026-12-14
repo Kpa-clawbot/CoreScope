@@ -2033,6 +2033,8 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 }
 /* im4 drawings are painted at device resolution: smooth, not pixelated. */
 .mco-image-canvas.mco-image-vector { image-rendering: auto; }
+/* A picture that cannot be drawn: "Damaged image" / "Unsupported image format (imN)". */
+.mco-image-note { font-style: italic; color: var(--text-muted); }
 .ch-encrypted-text { font-size: 11px; color: var(--text-muted); }
 .ch-msg-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 .ch-analyze-link { color: var(--link-color); text-decoration: none; margin-left: 8px; }
