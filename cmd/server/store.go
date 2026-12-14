@@ -5397,7 +5397,7 @@ func channelPictureCandidates(grpTxt, grpData []*StoreTx) func(yield func(int, *
 			i++
 		}
 		for _, tx := range grpData {
-			if !strings.Contains(tx.DecodedJSON, `"text":`) {
+			if !mayBeChannelPicture(tx) {
 				continue
 			}
 			if !yield(i, tx) {
@@ -5408,7 +5408,14 @@ func channelPictureCandidates(grpTxt, grpData []*StoreTx) func(yield func(int, *
 	}
 }
 
-// GetChannels returns channel list from in-memory packets (payload_type 5, decoded type CHAN).
+// mayBeChannelPicture is the cheap pre-check channelPictureCandidates
+// applies to a GRP_DATA transmission: only a picture's decoded JSON has a text.
+func mayBeChannelPicture(tx *StoreTx) bool {
+	return strings.Contains(tx.DecodedJSON, `"text":`)
+}
+
+// GetChannels returns channel list from in-memory packets: payload_type 5
+// (decoded type CHAN) and MCOimg pictures sent as channel data (payload_type 6).
 func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 	cacheKey := region
 
@@ -5436,9 +5443,19 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		grpTxts := s.byPayloadType[5]
-		snapshots = make([]txSnapshot, 0, len(grpTxts))
-		for _, tx := range grpTxts {
+		grpTxts, grpData := s.byPayloadType[5], s.byPayloadType[6]
+		// Size for the GRP_DATA candidates too, so appending them after
+		// the GRP_TXT rows does not regrow (copy) the whole slice.
+		pictures := 0
+		for _, tx := range grpData {
+			if mayBeChannelPicture(tx) {
+				pictures++
+			}
+		}
+		snapshots = make([]txSnapshot, 0, len(grpTxts)+pictures)
+		// GRP_TXT, then GRP_DATA rows that may be MCOimg pictures (decided
+		// after unmarshal below), so pictures count toward a channel.
+		for _, tx := range channelPictureCandidates(grpTxts, grpData) {
 			inRegion := true
 			if regionObs != nil {
 				inRegion = false
@@ -5467,21 +5484,25 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		LastActivity string
 	}
 	type decodedGrp struct {
-		Type    string `json:"type"`
-		Channel string `json:"channel"`
-		Text    string `json:"text"`
-		Sender  string `json:"sender"`
+		Type             string `json:"type"`
+		Channel          string `json:"channel"`
+		Text             string `json:"text"`
+		Sender           string `json:"sender"`
+		DecryptionStatus string `json:"decryptionStatus"`
 	}
 	channelMap := map[string]*chanInfo{}
+	// One decodedGrp for the whole loop, reset per row: a fresh one escapes to
+	// the heap on every Unmarshal.
+	var decoded decodedGrp
 	for _, snap := range snapshots {
 		if !snap.hasRegion {
 			continue
 		}
-		var decoded decodedGrp
+		decoded = decodedGrp{}
 		if json.Unmarshal([]byte(snap.decodedJSON), &decoded) != nil {
 			continue
 		}
-		if decoded.Type != "CHAN" {
+		if decoded.Type != "CHAN" && !isChannelPicture(decoded.Type, decoded.DecryptionStatus, decoded.Channel, decoded.Text) {
 			continue
 		}
 		if hasGarbageChars(decoded.Channel) || hasGarbageChars(decoded.Text) {

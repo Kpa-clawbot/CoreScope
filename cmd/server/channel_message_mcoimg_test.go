@@ -107,3 +107,93 @@ func TestStoreGetChannelMessagesIncludesMcoImages(t *testing.T) {
 	messages, total := store.GetChannelMessages("#pics", 100, 0)
 	assertChannelMcoImages(t, messages, total)
 }
+
+// /api/channels counts a channel's pictures as messages, and a picture that
+// is the newest row becomes the channel's last message. The GRP_DATA row
+// that is not a picture (channel_hash NULL) is not counted.
+func assertChannelListMcoImages(t *testing.T, channels []map[string]interface{}) {
+	t.Helper()
+	var pics map[string]interface{}
+	for _, ch := range channels {
+		if ch["hash"] == "#pics" {
+			pics = ch
+		}
+	}
+	if pics == nil {
+		t.Fatalf("#pics missing from %v", channels)
+	}
+	if pics["messageCount"] != 2 {
+		t.Errorf("messageCount = %v, want 2 (text message and picture)", pics["messageCount"])
+	}
+	if pics["lastMessage"] != "im3:g/5WjAL`NA" || pics["lastSender"] != "Alice" {
+		t.Errorf("lastMessage = %v, lastSender = %v, want the picture from Alice", pics["lastMessage"], pics["lastSender"])
+	}
+}
+
+func TestDBGetChannelsIncludesMcoImages(t *testing.T) {
+	db := seedChannelMcoImages(t, setupTestDB(t))
+	defer db.Close()
+	channels, err := db.GetChannels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertChannelListMcoImages(t, channels)
+
+	region, err := db.GetChannels("BRU")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertChannelListMcoImages(t, region)
+
+	other, err := db.GetChannels("SJC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other) != 0 {
+		t.Errorf("region SJC: got %v, want no channels", other)
+	}
+}
+
+func TestDBGetChannelsIncludesMcoImagesV2Schema(t *testing.T) {
+	db := seedChannelMcoImages(t, setupTestDBv2(t))
+	defer db.Close()
+	channels, err := db.GetChannels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertChannelListMcoImages(t, channels)
+
+	region, err := db.GetChannels("BRU")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertChannelListMcoImages(t, region)
+}
+
+func TestStoreGetChannelsIncludesMcoImages(t *testing.T) {
+	db := seedChannelMcoImages(t, setupTestDB(t))
+	defer db.Close()
+	store := NewPacketStore(db, nil)
+	if err := store.Load(); err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	assertChannelListMcoImages(t, store.GetChannels(""))
+}
+
+// A text message newer than the picture stays the last message.
+func TestDBGetChannelsNewerTextStaysLastMessage(t *testing.T) {
+	db := seedChannelMcoImages(t, setupTestDB(t))
+	defer db.Close()
+	if _, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, channel_hash)
+		VALUES ('1500AA04', 'eeeeeeeeeeeeee04', ?, 1, 5, '{"type":"CHAN","channel":"#pics","decryptionStatus":"decrypted","text":"Dave: nice","sender":"Dave"}', '#pics')`,
+		time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := db.GetChannels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(channels) != 1 || channels[0]["messageCount"] != 3 || channels[0]["lastMessage"] != "nice" || channels[0]["lastSender"] != "Dave" {
+		t.Errorf("got %v, want 3 messages with Dave's text last", channels)
+	}
+}

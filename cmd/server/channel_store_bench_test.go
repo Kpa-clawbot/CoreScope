@@ -72,3 +72,19 @@ func BenchmarkGetChannelMessages(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkGetChannels builds the channel list (cache cleared every time)
+// from a store of 30K GRP_TXT and 5K GRP_DATA transmissions.
+func BenchmarkGetChannels(b *testing.B) {
+	ps := newChannelBenchStore(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ps.channelsCacheMu.Lock()
+		ps.channelsCacheRes = nil
+		ps.channelsCacheMu.Unlock()
+		if chans := ps.GetChannels(""); len(chans) != benchChannels {
+			b.Fatalf("%d channels", len(chans))
+		}
+	}
+}

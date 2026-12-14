@@ -1898,7 +1898,106 @@ func (db *DB) setEncChannelsCache(key string, res []map[string]interface{}) {
 	db.encChannelsCache[key] = channelsCacheEntry{res: res, exp: time.Now().Add(channelsCacheTTL)}
 }
 
-// GetChannels returns channel list from GRP_TXT packets.
+// channelListRegionBinds is how many times channelListSQL's region filter
+// appears: in each of the two latest-message subqueries (bound first, they
+// sit in the SELECT list) and in the outer WHERE.
+const channelListRegionBinds = 3
+
+// channelListSQL builds the GetChannels statement. A channel's rows are its
+// decrypted GRP_TXT messages (payload_type 5) and the MCOimg pictures sent as
+// channel data (payload_type 6): the ingestor sets channel_hash on a GRP_DATA
+// row only when it is such a picture (cmd/ingestor/mcoimg.go), so
+// "channel_hash IS NOT NULL" selects exactly those, and the scan stays on
+// idx_transmissions_channel_hash_payload (channel_hash, payload_type,
+// first_seen). The latest message is the newer of one LIMIT 1 per payload
+// type, so each lookup reads that index in first_seen order; a single
+// "payload_type IN (5, 6) ORDER BY first_seen" would sort every row of the
+// channel instead. numRegions > 0 adds the region filter (#1899: the
+// latest-message lookups are region-scoped too); bind the codes
+// channelListRegionBinds times.
+func channelListSQL(isV3 bool, numRegions int) string {
+	if numRegions == 0 {
+		latest := func(alias string, payloadType int) string {
+			return fmt.Sprintf(`SELECT %[1]s.decoded_json, %[1]s.first_seen FROM transmissions %[1]s
+				 WHERE %[1]s.channel_hash = t.channel_hash AND %[1]s.payload_type = %[2]d
+				 ORDER BY %[1]s.first_seen DESC LIMIT 1`, alias, payloadType)
+		}
+		return `SELECT channel_hash,
+				COUNT(*) AS msg_count,
+				MAX(first_seen) AS last_activity,
+				` + channelLatestSQL(latest("t2", 5), latest("t3", 6)) + ` AS sample_json
+			FROM transmissions t
+			WHERE payload_type IN (5, 6)
+			AND channel_hash IS NOT NULL
+			AND channel_hash NOT LIKE 'enc_%'
+			GROUP BY channel_hash
+			ORDER BY last_activity DESC`
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", numRegions), ",")
+	if isV3 {
+		latest := func(alias string, payloadType int) string {
+			return fmt.Sprintf(`SELECT %[1]s.decoded_json, %[1]s.first_seen FROM transmissions %[1]s
+				 JOIN observations o_%[1]s ON o_%[1]s.transmission_id = %[1]s.id
+				 LEFT JOIN observers obs_%[1]s ON obs_%[1]s.idx = o_%[1]s.observer_idx
+				 WHERE %[1]s.channel_hash = t.channel_hash AND %[1]s.payload_type = %[2]d
+				 AND obs_%[1]s.idx IS NOT NULL AND UPPER(TRIM(obs_%[1]s.iata)) IN (%[3]s)
+				 ORDER BY %[1]s.first_seen DESC LIMIT 1`, alias, payloadType, placeholders)
+		}
+		return `SELECT t.channel_hash,
+				COUNT(DISTINCT t.id) AS msg_count,
+				MAX(t.first_seen) AS last_activity,
+				` + channelLatestSQL(latest("t2", 5), latest("t3", 6)) + ` AS sample_json
+			FROM transmissions t
+			JOIN observations o ON o.transmission_id = t.id
+			LEFT JOIN observers obs ON obs.idx = o.observer_idx
+			WHERE t.payload_type IN (5, 6)
+			AND t.channel_hash IS NOT NULL
+			AND t.channel_hash NOT LIKE 'enc_%'
+			AND obs.idx IS NOT NULL AND UPPER(TRIM(obs.iata)) IN (` + placeholders + `)
+			GROUP BY t.channel_hash
+			ORDER BY last_activity DESC`
+	}
+	latest := func(alias string, payloadType int) string {
+		return fmt.Sprintf(`SELECT %[1]s.decoded_json, %[1]s.first_seen FROM transmissions %[1]s
+			 JOIN observations o_%[1]s ON o_%[1]s.transmission_id = %[1]s.id
+			 WHERE %[1]s.channel_hash = t.channel_hash AND %[1]s.payload_type = %[2]d
+			 AND EXISTS (
+				SELECT 1 FROM observers obs_%[1]s
+				WHERE obs_%[1]s.id = o_%[1]s.observer_id
+				AND UPPER(TRIM(obs_%[1]s.iata)) IN (%[3]s)
+			 )
+			 ORDER BY %[1]s.first_seen DESC LIMIT 1`, alias, payloadType, placeholders)
+	}
+	return `SELECT t.channel_hash,
+			COUNT(DISTINCT t.id) AS msg_count,
+			MAX(t.first_seen) AS last_activity,
+			` + channelLatestSQL(latest("t2", 5), latest("t3", 6)) + ` AS sample_json
+		FROM transmissions t
+		JOIN observations o ON o.transmission_id = t.id
+		WHERE t.payload_type IN (5, 6)
+		AND t.channel_hash IS NOT NULL
+		AND t.channel_hash NOT LIKE 'enc_%'
+		AND EXISTS (
+			SELECT 1 FROM observers obs
+			WHERE obs.id = o.observer_id
+			AND UPPER(TRIM(obs.iata)) IN (` + placeholders + `)
+		)
+		GROUP BY t.channel_hash
+		ORDER BY last_activity DESC`
+}
+
+// channelLatestSQL is a scalar subquery: decoded_json of the newer of the
+// rows the two LIMIT 1 queries return (each selects decoded_json, first_seen).
+func channelLatestSQL(text, pictures string) string {
+	return `(SELECT decoded_json FROM (
+				SELECT * FROM (` + text + `)
+				UNION ALL
+				SELECT * FROM (` + pictures + `)
+			) ORDER BY first_seen DESC LIMIT 1)`
+}
+
+// GetChannels returns the channel list: decrypted GRP_TXT messages and
+// MCOimg pictures sent as channel data (see channelListSQL).
 // Queries transmissions directly (not a VIEW) to avoid observation-level
 // duplicates that could cause stale lastMessage when an older message has
 // a later re-observation timestamp.
@@ -1925,78 +2024,12 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 
 		regionCodes := normalizeRegionCodes(regionParam)
 
-		var querySQL string
-		args := make([]interface{}, 0, len(regionCodes))
-
-		if len(regionCodes) > 0 {
-			placeholders := make([]string, len(regionCodes))
-			for i, code := range regionCodes {
-				placeholders[i] = "?"
+		querySQL := channelListSQL(db.isV3, len(regionCodes))
+		args := make([]interface{}, 0, len(regionCodes)*channelListRegionBinds)
+		for i := 0; i < channelListRegionBinds; i++ {
+			for _, code := range regionCodes {
 				args = append(args, code)
 			}
-			regionPlaceholder := strings.Join(placeholders, ",")
-			// #1899: the sample_json subquery is region-scoped too, so its placeholders
-			// appear FIRST in the statement (it sits in the SELECT list, ahead of the
-			// WHERE). Bind the codes twice, subquery set first.
-			args = append(append(make([]interface{}, 0, len(regionCodes)*2), args...), args...)
-			if db.isV3 {
-				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(DISTINCT t.id) AS msg_count,
-						MAX(t.first_seen) AS last_activity,
-						(SELECT t2.decoded_json FROM transmissions t2
-						 JOIN observations o2 ON o2.transmission_id = t2.id
-						 LEFT JOIN observers obs2 ON obs2.idx = o2.observer_idx
-						 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
-						 AND obs2.idx IS NOT NULL AND UPPER(TRIM(obs2.iata)) IN (%s)
-						 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
-					FROM transmissions t
-					JOIN observations o ON o.transmission_id = t.id
-					LEFT JOIN observers obs ON obs.idx = o.observer_idx
-					WHERE t.payload_type = 5
-					AND t.channel_hash IS NOT NULL
-					AND t.channel_hash NOT LIKE 'enc_%%'
-					AND obs.idx IS NOT NULL AND UPPER(TRIM(obs.iata)) IN (%s)
-					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, regionPlaceholder, regionPlaceholder)
-			} else {
-				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
-						COUNT(DISTINCT t.id) AS msg_count,
-						MAX(t.first_seen) AS last_activity,
-						(SELECT t2.decoded_json FROM transmissions t2
-						 JOIN observations o2 ON o2.transmission_id = t2.id
-						 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
-						 AND EXISTS (
-							SELECT 1 FROM observers obs2
-							WHERE obs2.id = o2.observer_id
-							AND UPPER(TRIM(obs2.iata)) IN (%s)
-						 )
-						 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
-					FROM transmissions t
-					JOIN observations o ON o.transmission_id = t.id
-					WHERE t.payload_type = 5
-					AND t.channel_hash IS NOT NULL
-					AND t.channel_hash NOT LIKE 'enc_%%'
-					AND EXISTS (
-						SELECT 1 FROM observers obs
-						WHERE obs.id = o.observer_id
-						AND UPPER(TRIM(obs.iata)) IN (%s)
-					)
-					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, regionPlaceholder, regionPlaceholder)
-			}
-		} else {
-			querySQL = `SELECT channel_hash,
-					COUNT(*) AS msg_count,
-					MAX(first_seen) AS last_activity,
-					(SELECT t2.decoded_json FROM transmissions t2
-					 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
-					 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
-				FROM transmissions t
-				WHERE payload_type = 5
-				AND channel_hash IS NOT NULL
-				AND channel_hash NOT LIKE 'enc_%%'
-				GROUP BY channel_hash
-				ORDER BY last_activity DESC`
 		}
 
 		rows, err := db.conn.Query(querySQL, args...)
@@ -2196,6 +2229,26 @@ func (db *DB) setMsgCache(key string, msgs []map[string]interface{}, total int) 
 // This avoids loading every observation row for a channel into Go memory
 // before paginating (issue #1225: 5703 tx × ~50 obs ≈ 275K rows → ~30s
 // for limit=50).
+// channelMessagesSQL builds GetChannelMessages' count and page statements
+// for one channel_hash (the first bind) plus regionFilter's binds; the page
+// statement then takes LIMIT and OFFSET. A channel's messages are its
+// GRP_TXT rows and the MCOimg pictures sent as channel data (GRP_DATA with a
+// channel_hash, cmd/ingestor/mcoimg.go). Both statements seek
+// idx_transmissions_channel_hash_payload (channel_hash, payload_type, ...)
+// once per payload type; the partial idx_tx_channel_hash (payload_type = 5)
+// cannot serve "IN (5, 6)" (TestChannelQueriesUseChannelIndex).
+func channelMessagesSQL(regionFilter string) (countSQL, pageSQL string) {
+	countSQL = `SELECT COUNT(*) FROM transmissions t
+		WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)` + regionFilter
+	pageSQL = `SELECT t.id,
+		COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
+		FROM transmissions t
+		WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)` + regionFilter + `
+		ORDER BY latest_obs_epoch DESC, t.id DESC
+		LIMIT ? OFFSET ?`
+	return countSQL, pageSQL
+}
+
 func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region ...string) ([]map[string]interface{}, int, error) {
 	if limit <= 0 {
 		limit = 100
@@ -2246,8 +2299,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	}
 
 	// 1) Total count (after region filter, before pagination).
-	countSQL := `SELECT COUNT(*) FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)` + regionFilter
+	countSQL, pageSQL := channelMessagesSQL(regionFilter)
 	countArgs := []interface{}{channelHash}
 	countArgs = append(countArgs, regionArgs...)
 	var total int
@@ -2274,20 +2326,6 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	//    The returned page is in newest-LatestSeen-FIRST (DESC) order.
 	//    The Go side re-orders the emitted rows ASC below (fix #3) so the
 	//    contract matches the in-memory path's tail-of-msgOrder convention.
-	pageSQL := `SELECT t.id,
-		COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-		FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)
-		ORDER BY latest_obs_epoch DESC, t.id DESC
-		LIMIT ? OFFSET ?`
-	if len(regionCodes) > 0 {
-		pageSQL = `SELECT t.id,
-			COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-			FROM transmissions t
-			WHERE t.channel_hash = ? AND t.payload_type IN (5, 6)` + regionFilter + `
-			ORDER BY latest_obs_epoch DESC, t.id DESC
-			LIMIT ? OFFSET ?`
-	}
 	pageArgs := []interface{}{channelHash}
 	pageArgs = append(pageArgs, regionArgs...)
 	pageArgs = append(pageArgs, limit, offset)
