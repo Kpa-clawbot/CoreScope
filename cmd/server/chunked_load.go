@@ -623,7 +623,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (in
 				LatestSeen:  nullStrVal(firstSeen),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
-				DecodedJSON: nullStrVal(decodedJSON),
+				DecodedJSON: loadedDecodedJSON(payloadType, decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
 			s.byHash[hashStr] = tx

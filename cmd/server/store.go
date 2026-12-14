@@ -20,6 +20,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/channel"
+	"github.com/meshcore-analyzer/channel/mcoimg"
 	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
@@ -966,7 +968,7 @@ func (s *PacketStore) Load() error {
 				LatestSeen:  nullStrVal(firstSeen),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
-				DecodedJSON: nullStrVal(decodedJSON),
+				DecodedJSON: loadedDecodedJSON(payloadType, decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
 			s.byHash[hashStr] = tx
@@ -1255,7 +1257,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				LatestSeen:  nullStrVal(firstSeen),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
-				DecodedJSON: nullStrVal(decodedJSON),
+				DecodedJSON: loadedDecodedJSON(payloadType, decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
 			localByHash[hashStr] = tx
@@ -3088,7 +3090,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				LatestSeen:  r.firstSeen,
 				RouteType:   r.routeType,
 				PayloadType: r.payloadType,
-				DecodedJSON: r.decodedJSON,
+				DecodedJSON: channelPictureJSON(r.payloadType, r.decodedJSON),
 				ScopeName:   r.scopeName,
 			}
 			s.byHash[r.hash] = tx
@@ -5375,7 +5377,81 @@ func hasGarbageChars(s string) bool {
 	return s != "" && (!utf8.ValidString(s) || countNonPrintable(s) > 2)
 }
 
-// GetChannels returns channel list from in-memory packets (payload_type 5, decoded type CHAN).
+// channelPictureJSON gives a GRP_DATA picture row the channel text it is
+// stored with once the ingestor's grp_data_mcoimg_text_v1 backfill reaches it
+// (mcoimg.FromDecodedJSON). The server reads new rows by id only
+// (ingestNewFromDB), so a row that backfill rewrites after the store loaded
+// it would otherwise stay without text, outside its channel, until restart.
+// Other rows are returned unchanged: every other payload type after one
+// comparison, other GRP_DATA after a substring test.
+func channelPictureJSON(payloadType *int, decodedJSON string) string {
+	if payloadType == nil || *payloadType != 6 {
+		return decodedJSON
+	}
+	return grpDataPictureJSON(decodedJSON)
+}
+
+// loadedDecodedJSON is channelPictureJSON for a row scanned from the DB.
+func loadedDecodedJSON(payloadType sql.NullInt64, decodedJSON sql.NullString) string {
+	if !payloadType.Valid || payloadType.Int64 != 6 {
+		return nullStrVal(decodedJSON)
+	}
+	return grpDataPictureJSON(nullStrVal(decodedJSON))
+}
+
+// grpDataPictureJSON converts a GRP_DATA decoded_json that is a picture still
+// without its text and returns any other unchanged.
+func grpDataPictureJSON(decodedJSON string) string {
+	if !mcoimg.MayNeedText(decodedJSON) {
+		return decodedJSON
+	}
+	if updated, _, ok := mcoimg.FromDecodedJSON(decodedJSON, channel.CanonicalName); ok {
+		return updated
+	}
+	return decodedJSON
+}
+
+// isChannelPicture reports whether a decoded packet is an MCOimg picture
+// sent as channel data: a decrypted GRP_DATA the ingestor gave a channel and
+// a "Sender: im3:…" text (cmd/ingestor/mcoimg.go). Other GRP_DATA has no text.
+func isChannelPicture(typ, decryptionStatus, channel, text string) bool {
+	return typ == "GRP_DATA" && decryptionStatus == "decrypted" && channel != "" && text != ""
+}
+
+// channelPictureCandidates yields the GRP_TXT transmissions and then those
+// GRP_DATA transmissions whose decoded JSON carries a text, without copying
+// either slice. Callers still check isChannelPicture after decoding; the
+// text test only skips unmarshalling the GRP_DATA rows that are not pictures.
+// Caller holds s.mu.
+func channelPictureCandidates(grpTxt, grpData []*StoreTx) func(yield func(int, *StoreTx) bool) {
+	return func(yield func(int, *StoreTx) bool) {
+		i := 0
+		for _, tx := range grpTxt {
+			if !yield(i, tx) {
+				return
+			}
+			i++
+		}
+		for _, tx := range grpData {
+			if !mayBeChannelPicture(tx) {
+				continue
+			}
+			if !yield(i, tx) {
+				return
+			}
+			i++
+		}
+	}
+}
+
+// mayBeChannelPicture is the cheap pre-check channelPictureCandidates
+// applies to a GRP_DATA transmission: only a picture's decoded JSON has a text.
+func mayBeChannelPicture(tx *StoreTx) bool {
+	return strings.Contains(tx.DecodedJSON, `"text":`)
+}
+
+// GetChannels returns channel list from in-memory packets: payload_type 5
+// (decoded type CHAN) and MCOimg pictures sent as channel data (payload_type 6).
 func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 	cacheKey := region
 
@@ -5403,9 +5479,19 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		grpTxts := s.byPayloadType[5]
-		snapshots = make([]txSnapshot, 0, len(grpTxts))
-		for _, tx := range grpTxts {
+		grpTxts, grpData := s.byPayloadType[5], s.byPayloadType[6]
+		// Size for the GRP_DATA candidates too, so appending them after
+		// the GRP_TXT rows does not regrow (copy) the whole slice.
+		pictures := 0
+		for _, tx := range grpData {
+			if mayBeChannelPicture(tx) {
+				pictures++
+			}
+		}
+		snapshots = make([]txSnapshot, 0, len(grpTxts)+pictures)
+		// GRP_TXT, then GRP_DATA rows that may be MCOimg pictures (decided
+		// after unmarshal below), so pictures count toward a channel.
+		for _, tx := range channelPictureCandidates(grpTxts, grpData) {
 			inRegion := true
 			if regionObs != nil {
 				inRegion = false
@@ -5434,21 +5520,25 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		LastActivity string
 	}
 	type decodedGrp struct {
-		Type    string `json:"type"`
-		Channel string `json:"channel"`
-		Text    string `json:"text"`
-		Sender  string `json:"sender"`
+		Type             string `json:"type"`
+		Channel          string `json:"channel"`
+		Text             string `json:"text"`
+		Sender           string `json:"sender"`
+		DecryptionStatus string `json:"decryptionStatus"`
 	}
 	channelMap := map[string]*chanInfo{}
+	// One decodedGrp for the whole loop, reset per row: a fresh one escapes to
+	// the heap on every Unmarshal.
+	var decoded decodedGrp
 	for _, snap := range snapshots {
 		if !snap.hasRegion {
 			continue
 		}
-		var decoded decodedGrp
+		decoded = decodedGrp{}
 		if json.Unmarshal([]byte(snap.decodedJSON), &decoded) != nil {
 			continue
 		}
-		if decoded.Type != "CHAN" {
+		if decoded.Type != "CHAN" && !isChannelPicture(decoded.Type, decoded.DecryptionStatus, decoded.Channel, decoded.Text) {
 			continue
 		}
 		if hasGarbageChars(decoded.Channel) || hasGarbageChars(decoded.Text) {
@@ -5660,10 +5750,14 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		Sender          string      `json:"sender"`
 		SenderTimestamp interface{} `json:"sender_timestamp"`
 		PathLen         int         `json:"path_len"`
+		// GRP_DATA: MCOimg pictures sent as channel data carry the same
+		// channel/text/sender as a CHAN message (ingestor mcoimg.go).
+		DecryptionStatus string `json:"decryptionStatus"`
 	}
 
-	grpTxts := s.byPayloadType[5]
-	for _, tx := range grpTxts {
+	// GRP_TXT, then GRP_DATA (pictures), read in place: the order is settled
+	// by the timestamp sort below.
+	for _, tx := range channelPictureCandidates(s.byPayloadType[5], s.byPayloadType[6]) {
 		if regionObs != nil {
 			match := false
 			for _, obs := range tx.Observations {
@@ -5685,7 +5779,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) != nil {
 			continue
 		}
-		if decoded.Type != "CHAN" {
+		if decoded.Type != "CHAN" && !isChannelPicture(decoded.Type, decoded.DecryptionStatus, decoded.Channel, decoded.Text) {
 			continue
 		}
 		ch := decoded.Channel

@@ -2022,6 +2022,34 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   border: 1px solid var(--border);
 }
 .ch-mention { color: var(--link-color); font-weight: 600; }
+/* MCOimg chat images (mco-image.js). Pending/failed keep their text, and
+   the original text can be shown, so long Base91 payloads must wrap anywhere. */
+.mco-image { overflow-wrap: anywhere; }
+.mco-image[data-mco-state="drawn"] { display: block; line-height: 0; }
+.mco-image-canvas {
+  display: block; max-width: 100%; height: auto;
+  image-rendering: crisp-edges; image-rendering: pixelated;
+  border-radius: 4px;
+}
+/* im4 drawings are painted at device resolution: smooth, not pixelated. */
+.mco-image-canvas.mco-image-vector { image-rendering: auto; }
+/* "@name" of an im4 reply drawing, above it (drawn state has line-height 0). */
+.mco-image-reply { display: block; line-height: 1.5; margin-bottom: 4px; }
+/* A picture that cannot be drawn: "Damaged image" / "Unsupported image format (imN)". */
+.mco-image-note { font-style: italic; color: var(--text-muted); }
+/* "Text" toggle: the original Base91 message, for reading or copying. */
+.mco-image-text-toggle {
+  display: inline-block; margin-top: 4px; padding: 0 6px; line-height: 1.5;
+  font-size: 11px; color: var(--text-muted); background: transparent;
+  border: 1px solid var(--border); border-radius: 4px; cursor: pointer;
+}
+.mco-image-note + .mco-image-text-toggle { margin-left: 6px; }
+.mco-image-text-toggle:hover, .mco-image-text-toggle:focus-visible { color: var(--text); }
+.mco-image-raw {
+  display: block; margin-top: 4px; line-height: 1.4; font-size: 12px;
+  overflow-wrap: anywhere; white-space: pre-wrap; user-select: all;
+}
+.mco-image-raw[hidden] { display: none; }
 .ch-encrypted-text { font-size: 11px; color: var(--text-muted); }
 .ch-msg-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 .ch-analyze-link { color: var(--link-color); text-decoration: none; margin-left: 8px; }
