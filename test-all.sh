@@ -82,6 +82,7 @@ node tests/unit/test-issue-1189-composed-cell.js
 node tests/unit/test-issue-1189-live-iata-badge.js
 node tests/unit/test-issue-1279-p2-code-filter.js
 node tests/unit/test-issue-1293-marker-shapes.js
+node tests/unit/test-role-legend-shapes.js
 node tests/unit/test-issue-1356-map-a11y.js
 node tests/unit/test-issue-1360-pill-letter-count.js
 node tests/unit/test-issue-1361-cb-presets.js

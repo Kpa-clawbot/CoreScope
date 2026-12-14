@@ -455,13 +455,8 @@
     companion: 'End-user devices — map markers, packet detail, node list',
     room: 'Room/chat server nodes — map markers, node list',
     sensor: 'Sensor/telemetry nodes — map markers, node list',
-    observer: 'MQTT observer stations — map markers (purple stars), observer list, packet headers'
+    observer: 'MQTT observer stations — map markers (purple diamonds), observer list, packet headers'
   };
-
-  // #1648 M5: glyph tokens for role/type/step DEFAULTS. Format: 'ph:<name>'
-  // → renders as Phosphor sprite. Legacy emoji strings remain readable via
-  // renderConfigGlyph() for operators with stored config (back-compat).
-  const NODE_EMOJI = { repeater: 'ph:diamond', companion: 'ph:circle-fill', room: 'ph:square-fill', sensor: 'ph:triangle', observer: 'ph:star-fill' };
 
   // PR #1804 r1 item 3 (tufte3): TYPE_LABELS now consumes the canonical
   // PayloadLabels short labels so the customizer matches every other
@@ -875,7 +870,7 @@
       var val = state.nodeColors[key];
       var def = DEFAULTS.nodeColors[key];
       rows += '<div class="cust-color-row">' +
-        '<div><label for="cust-node-' + key + '">' + renderConfigGlyph(NODE_EMOJI[key]) + ' ' + NODE_LABELS[key] + '</label>' +
+        '<div><label for="cust-node-' + key + '"><span class="role-shape-glyph" aria-hidden="true">' + window.makeRoleMarkerSVG(key, null, 14) + '</span> ' + NODE_LABELS[key] + '</label>' +
         '<div class="cust-hint">' + (NODE_HINTS[key] || '') + '</div></div>' +
         '<input type="color" id="cust-node-' + key + '" data-node="' + key + '" value="' + val + '">' +
         '<span class="cust-node-dot" style="background:' + val + '" data-dot="' + key + '"></span>' +
