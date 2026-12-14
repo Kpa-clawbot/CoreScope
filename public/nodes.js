@@ -359,6 +359,12 @@
       : '';
   }
 
+  function renderForeignAdvert(n, table) {
+    return n.foreign === true
+      ? renderNodeMetric('Past foreign advert', 'Reported outside the configured area at least once.', table)
+      : '';
+  }
+
   function nodeMetricNumber(raw) {
     if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null;
     const value = Number(raw);
@@ -1065,6 +1071,7 @@
           <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
+          ${renderForeignAdvert(n, true)}
           ${renderHashPrefix(n, true)}
           ${renderNodeTemperature(n, true)}
           ${rfOn() ? `<tr><td title="LoRa radio settings this node last advertised to the MeshCore map">LoRa</td><td data-testid="node-detail-lora">${RfParams.detailHtml(rfFor(n), _rfParams.presets, Date.now(), rfDev(n))}</td></tr>` : ''}
@@ -2077,6 +2084,7 @@
             renderLastRelayed(n) +
             renderTrafficShare(n) +
             '<dt>Adverts</dt><dd>' + (n.advert_count != null ? formatNodeCount(n.advert_count) : '—') + '</dd>' +
+            renderForeignAdvert(n) +
             renderHashPrefix(n) +
             renderNodeTemperature(n) +
           '</dl>' +
@@ -2167,6 +2175,7 @@
             <dt>Packets Today (UTC)</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
             ${renderNodePathLength(stats)}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
+            ${renderForeignAdvert(n)}
             ${renderHashPrefix(n)}
             ${renderNodeTemperature(n)}
             ${rfOn() ? `<dt title="LoRa radio settings this node last advertised to the MeshCore map">LoRa</dt><dd data-testid="node-detail-lora">${RfParams.detailHtml(rfFor(n), _rfParams.presets, Date.now(), rfDev(n))}</dd>` : ''}

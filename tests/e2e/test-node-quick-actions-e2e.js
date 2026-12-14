@@ -87,6 +87,16 @@ async function test(name, run) {
     }
 
     for (const surface of surfaces) {
+      await test('#2623 ' + surface.name + ' explains a past foreign advert', async () => {
+        const { ctx, host } = await open(surface, { foreign: true });
+        try {
+          const label = host.getByText('Past foreign advert', { exact: true });
+          assert.equal(await label.count(), 1, 'the historical flag appears once');
+          assert.ok(await label.isVisible());
+          assert.match(await label.evaluate(el => el.nextElementSibling.textContent), /outside the configured area/i);
+        } finally { await ctx.close(); }
+      });
+
       for (const destination of ['map', 'packets']) {
         await test(surface.name + ' opens ' + destination, async () => {
           const { ctx, page, host, current } = await open(surface);

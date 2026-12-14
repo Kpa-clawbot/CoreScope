@@ -51,6 +51,14 @@ function test(name, run) {
   catch (error) { failed++; console.error('FAIL ' + name + ': ' + error.message); }
 }
 
+test('node preview shows a past foreign advert only for the stored flag (#2623)', () => {
+  const label = 'Past foreign advert';
+  assert.ok(render({ foreign: true }).includes(label), 'the flag survives missing coordinates');
+  for (const foreign of [false, undefined, null, 1, 'true']) {
+    assert.ok(!render({ foreign, lat: 12.5, lon: 34.5 }).includes(label));
+  }
+});
+
 test('both actions use existing routes without overriding packet preferences', () => {
   const html = render({ lat: 12.5, lon: 34.5 });
   const map = action(html, 'Open in Map');
