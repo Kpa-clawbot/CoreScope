@@ -464,7 +464,8 @@
         <div class="home-stat"><div class="val">${s.totalTransmissions ?? s.totalPackets ?? '—'}</div><div class="lbl" title="Distinct packets the server has loaded">Packets</div></div>
         <div class="home-stat"><div class="val">${s.totalNodes ?? '—'}</div><div class="lbl">Nodes</div></div>
         <div class="home-stat"><div class="val">${s.totalObservers ?? '—'}</div><div class="lbl">Observers</div></div>
-        <div class="home-stat"><div class="val">${s.packetsLast24h ?? '—'}</div><div class="lbl" title="A packet that five observers heard counts five times">Receptions, 24h</div></div>
+        <div class="home-stat"><div class="val">${s.packetsLast24h ?? '—'}</div><div class="lbl">Reports, 24h</div></div>
+        <p class="home-stats-note text-muted text-center">Several observers can report the same packet. Reports include receptions (RX) and transmissions (TX). Repeater firmware may count traffic observers miss.</p>
       `;
     } catch {}
   }

@@ -88,6 +88,19 @@ async function run() {
     assert.ok(svg.includes('10.0') && svg.includes('20.0') && !svg.includes('16.1'), svg);
   });
 
+  await test('Home distinguishes 24-hour reports from loaded packets (#2622)', async () => {
+    await patch('/api/stats', s => ({ ...s, totalTransmissions: 1, packetsLast24h: 3 }));
+    await page.addInitScript(() => {
+      if (location.host) localStorage.setItem('meshcore-user-level', 'experienced');
+    });
+    await open('/#/home');
+    await page.waitForSelector('#homeStats .home-stat');
+    const stats = await page.locator('#homeStats').innerText();
+    assert.match(stats, /1\s+Packets/);
+    assert.match(stats, /3\s+Reports, 24h/);
+    assert.ok(stats.includes('TX') && stats.includes('RX') && /firmware/i.test(stats));
+  });
+
   await test('Home: last packets per hour, and who sent them', async () => {
     const pk = 'ab'.repeat(32);
     const now = new Date().toISOString();
