@@ -5375,6 +5375,39 @@ func hasGarbageChars(s string) bool {
 	return s != "" && (!utf8.ValidString(s) || countNonPrintable(s) > 2)
 }
 
+// isChannelPicture reports whether a decoded packet is an MCOimg picture
+// sent as channel data: a decrypted GRP_DATA the ingestor gave a channel and
+// a "Sender: im3:…" text (cmd/ingestor/mcoimg.go). Other GRP_DATA has no text.
+func isChannelPicture(typ, decryptionStatus, channel, text string) bool {
+	return typ == "GRP_DATA" && decryptionStatus == "decrypted" && channel != "" && text != ""
+}
+
+// channelPictureCandidates yields the GRP_TXT transmissions and then those
+// GRP_DATA transmissions whose decoded JSON carries a text, without copying
+// either slice. Callers still check isChannelPicture after decoding; the
+// text test only skips unmarshalling the GRP_DATA rows that are not pictures.
+// Caller holds s.mu.
+func channelPictureCandidates(grpTxt, grpData []*StoreTx) func(yield func(int, *StoreTx) bool) {
+	return func(yield func(int, *StoreTx) bool) {
+		i := 0
+		for _, tx := range grpTxt {
+			if !yield(i, tx) {
+				return
+			}
+			i++
+		}
+		for _, tx := range grpData {
+			if !strings.Contains(tx.DecodedJSON, `"text":`) {
+				continue
+			}
+			if !yield(i, tx) {
+				return
+			}
+			i++
+		}
+	}
+}
+
 // GetChannels returns channel list from in-memory packets (payload_type 5, decoded type CHAN).
 func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 	cacheKey := region
@@ -5665,12 +5698,9 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		DecryptionStatus string `json:"decryptionStatus"`
 	}
 
-	channelTxs := s.byPayloadType[5]
-	if pics := s.byPayloadType[6]; len(pics) > 0 {
-		// Order is settled by the timestamp sort below.
-		channelTxs = append(append(make([]*StoreTx, 0, len(channelTxs)+len(pics)), channelTxs...), pics...)
-	}
-	for _, tx := range channelTxs {
+	// GRP_TXT, then GRP_DATA (pictures), read in place: the order is settled
+	// by the timestamp sort below.
+	for _, tx := range channelPictureCandidates(s.byPayloadType[5], s.byPayloadType[6]) {
 		if regionObs != nil {
 			match := false
 			for _, obs := range tx.Observations {
@@ -5692,9 +5722,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 		if json.Unmarshal([]byte(tx.DecodedJSON), &decoded) != nil {
 			continue
 		}
-		isPicture := decoded.Type == "GRP_DATA" && decoded.DecryptionStatus == "decrypted" &&
-			decoded.Channel != "" && decoded.Text != ""
-		if decoded.Type != "CHAN" && !isPicture {
+		if decoded.Type != "CHAN" && !isChannelPicture(decoded.Type, decoded.DecryptionStatus, decoded.Channel, decoded.Text) {
 			continue
 		}
 		ch := decoded.Channel
