@@ -1699,19 +1699,6 @@
         return true;
       });
 
-      // Ensure claimed nodes are always present even if not in current page
-      const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
-      const existingKeys = new Set(nodes.map(n => n.public_key));
-      const missing = myNodes.filter(mn => !existingKeys.has(mn.pubkey));
-      if (missing.length) {
-        const fetched = await Promise.allSettled(
-          missing.map(mn => api('/nodes/' + encodeURIComponent(mn.pubkey), { ttl: CLIENT_TTL.nodeDetail }))
-        );
-        fetched.forEach(r => {
-          if (r.status === 'fulfilled' && r.value && r.value.public_key) nodes.push(r.value);
-        });
-      }
-
       // Auto-sync claimed → favorites
       syncClaimedToFavorites();
 
