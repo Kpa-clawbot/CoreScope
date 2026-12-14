@@ -173,6 +173,25 @@
   }
 
   /**
+   * Why a decode failed, as MeshMonitor's decode.ts reports it: 'too
+   * complex', 'unsupported', 'invalid' (damaged), or 'unexpected' (a bug,
+   * not bad input). `lib` is the codec global whose error classes apply.
+   */
+  function failureClass(err, lib) {
+    function is(name) { return !!(lib && typeof lib[name] === 'function' && err instanceof lib[name]); }
+    if (is('McoImageV4TooLargeError') || is('MCOImageTooLargeError')) return 'too complex';
+    if (is('McoImageV4UnsupportedFormatError') || is('MCOImageV3NotImplementedError')) return 'unsupported';
+    if (is('McoImageV4CodecError') || is('McoImageV3CodecError') || is('MCOImageCodecError')) return 'invalid';
+    return 'unexpected';
+  }
+
+  function logFailure(format, reason, err) {
+    if (typeof console === 'undefined' || typeof console.debug !== 'function') return;
+    if (reason === 'unexpected') console.debug('[mco-image] ' + format + ': unexpected decode failure', err);
+    else console.debug('[mco-image] ' + format + ': ' + reason + (err && err.message ? ' (' + err.message + ')' : ''));
+  }
+
+  /**
    * im4 drawing → { format: 'im4', width, height, document, captions,
    * targetName } or null. targetName is the name a reply drawing answers
    * (null otherwise). The decoder enforces its own complexity limits
@@ -183,34 +202,46 @@
     try {
       var body = mm.decodeV4Text(text);
       var doc = body.document;
-      if (!doc || !withinCaps(doc.width, doc.height)) return null;
+      if (!doc || !withinCaps(doc.width, doc.height)) {
+        logFailure('im4', 'too large', null);
+        return null;
+      }
       var target = typeof body.targetName === 'string' && body.targetName ? body.targetName : null;
       return {
         format: 'im4', width: doc.width, height: doc.height, document: doc,
         captions: mm.collectV4Captions(doc), targetName: target,
       };
     } catch (e) {
-      return null;              // damaged, unsupported or too complex
+      logFailure('im4', failureClass(e, mm), e);
+      return null;
     }
   }
 
   function decodeV3(text, mm) {
     try {
       var image = mm.decodeV3Text(text);
-      if (!withinCaps(image.width, image.height) || image.pixels.length !== image.width * image.height) return null;
+      if (!withinCaps(image.width, image.height) || image.pixels.length !== image.width * image.height) {
+        logFailure('im3', 'too large', null);
+        return null;
+      }
       return { format: 'im3', width: image.width, height: image.height, rgba: mm.v3ToRgba(image) };
     } catch (e) {
-      return null;              // damaged or unsupported
+      logFailure('im3', failureClass(e, mm), e);
+      return null;
     }
   }
 
   function decodeLegacy(text, legacy) {
     try {
       var image = new legacy.MCOImageCodec().decode(text);
-      if (!withinCaps(image.width, image.height) || image.pixels.length !== image.width * image.height) return null;
+      if (!withinCaps(image.width, image.height) || image.pixels.length !== image.width * image.height) {
+        logFailure('im', 'too large', null);
+        return null;
+      }
       return { format: 'im', width: image.width, height: image.height, rgba: toRgba(image, legacy) };
     } catch (e) {
-      return null;              // damaged or unsupported
+      logFailure('im', failureClass(e, legacy), e);
+      return null;
     }
   }
 
@@ -400,6 +431,7 @@
         fontFamily: (style && style.fontFamily) || 'sans-serif',
       });
     } catch (e) {
+      logFailure('im4', failureClass(e, mm), e);
       el.textContent = original;  // caller shows the damaged-image note
       return false;
     }

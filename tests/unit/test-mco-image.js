@@ -253,8 +253,14 @@ test('decode cache: repeats are free, failures are cached, size stays bounded', 
   const failing = fakeCodecs(null, counter);
   failing.MCOImgMeshMonitor.decodeV3Text = () => { counter.n++; throw new Error('bad'); };
   counter.n = 0;
-  M.decode('im3:BBBBBB', failing);
-  M.decode('im3:BBBBBB', failing);
+  const realDebug = console.debug;
+  console.debug = () => {};
+  try {
+    M.decode('im3:BBBBBB', failing);
+    M.decode('im3:BBBBBB', failing);
+  } finally {
+    console.debug = realDebug;
+  }
   check(counter.n === 1, 'a failed decode is remembered, not retried on every render');
 });
 
@@ -345,13 +351,21 @@ test('placeholderHtml: escapes the text and marks it pending', () => {
 });
 
 test('hydrate: draws good images, "Damaged image" for bad ones, skips detached nodes', async () => {
-  const { M, codecs } = real;
+  const { M, codecs } = load({ codecs: true });  // fresh decode cache, so the failure is logged
   const dom = fakeDom();
   const good = dom.span(SAMPLE.text);
   const bad = dom.span('im3:' + SAMPLE.text.slice(4, 8) + 'zzzzzzzz');
   const gone = dom.span(SAMPLE.text, false);
   dom.container.spans.push(good, bad, gone);
-  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve(codecs) });
+  let drawn;
+  const realDebug = console.debug;
+  const logged = [];
+  console.debug = (...a) => logged.push(a.join(' '));
+  try {
+    drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve(codecs) });
+  } finally {
+    console.debug = realDebug;
+  }
   check(drawn === 1, 'drawn count ' + drawn);
   check(good.attrs['data-mco-state'] === 'drawn' && good.children[0].tagName === 'canvas', 'good image drawn');
   const canvas = good.children[0];
@@ -364,6 +378,7 @@ test('hydrate: draws good images, "Damaged image" for bad ones, skips detached n
   check(bad.attrs['data-mco-state'] === 'damaged' && byClass(bad, 'mco-image-note').textContent === 'Damaged image' &&
     byClass(bad, 'mco-image-raw').textContent === bad.children[2].textContent && /^im3:/.test(byClass(bad, 'mco-image-raw').textContent),
     'bad image: note, original text kept');
+  check(logged.length === 1 && /^\[mco-image\] im3: invalid/.test(logged[0]), 'failure logged: ' + logged.join(' / '));
   check(gone.attrs['data-mco-state'] === 'pending' && gone.children.length === 0, 'detached node untouched');
 });
 

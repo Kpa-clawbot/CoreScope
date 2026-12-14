@@ -7,8 +7,8 @@
  * (test-fixtures/mcoimg/, generated from the Dart reference codec) through the
  * vendored file: good documents must decode to the expected dump, bad ones
  * must fail with the expected error class. Then covers detection, decoding,
- * captions, replies, drawing and on-demand loading in mco-image.js with
- * small fakes.
+ * captions, replies, failure logging, drawing and on-demand loading in
+ * mco-image.js with small fakes.
  */
 'use strict';
 const REPO_ROOT = require('path').resolve(__dirname, '..', '..');
@@ -175,6 +175,15 @@ function fakeDom() {
 
 const byClass = (el, cls) => el.children.find(c => (c.className || '').split(' ').includes(cls));
 
+// Capture console.debug while fn runs.
+async function captureDebug(fn) {
+  const lines = [];
+  const realDebug = console.debug;
+  console.debug = (...args) => lines.push(args.map(a => (a && a.message) || String(a)).join(' '));
+  try { await fn(); } finally { console.debug = realDebug; }
+  return lines;
+}
+
 function paintSpy(opts) {
   const calls = [];
   return {
@@ -238,10 +247,14 @@ test('hydrate: a painter error shows "Damaged image" with the original text behi
   const s = dom.span(EVERY_KIND.text);
   dom.container.spans.push(s);
   const spy = paintSpy({ throws: true });
-  const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }) });
+  let drawn;
+  const logged = await captureDebug(async () => {
+    drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }) });
+  });
   check(drawn === 0 && s.attrs['data-mco-state'] === 'damaged', 'state ' + s.attrs['data-mco-state']);
   check(!byClass(s, 'mco-image-canvas') && byClass(s, 'mco-image-note').textContent === 'Damaged image', 'note, no canvas');
   check(byClass(s, 'mco-image-raw').textContent === EVERY_KIND.text, 'original text kept');
+  check(logged.length === 1 && /im4: unexpected/.test(logged[0]), 'logged: ' + logged.join(' / '));
 });
 
 test('hydrate: the Text button shows and hides the original text, accessibly', async () => {
@@ -293,6 +306,25 @@ test('placeholderHtml: the reply colour is an escaped data attribute', () => {
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const html = M.placeholderHtml('im4:AAAAA', esc, { replyColor: 'red" onclick="x' });
   check(html === '<span class="mco-image" data-mco-state="pending" data-mco-reply-color="red&quot; onclick=&quot;x">im4:AAAAA</span>', html);
+});
+
+// ── Failure logging, as MeshMonitor's decode.ts ─────────────────────────────
+
+test('decode failures are logged with console.debug by class', async () => {
+  const { M } = load({ v4: true });
+  const unsupported = allEntries.find(e => e.result === 'unsupported' && e.text.length < 512 &&
+    /^im4:[A-Za-z0-9!#$%&()*+,./:;<=>?@[\]^_`{|}~"]{5,}$/.test(e.text));
+  check(unsupported, 'an unsupported fixture that passes detection');
+  const throwing = (err) => Object.assign({}, V4, { decodeV4Text: () => { throw err; } });
+  const logged = await captureDebug(() => {
+    M.decode(INVALID.text, { MCOImgMeshMonitor: V4 });
+    M.decode(unsupported.text, { MCOImgMeshMonitor: V4 });
+    M.decode('im4:AAAAAA1', { MCOImgMeshMonitor: throwing(new V4.McoImageV4TooLargeError('too many figures')) });
+    M.decode('im4:AAAAAA2', { MCOImgMeshMonitor: throwing(new TypeError('bug')) });
+  });
+  check(logged.length === 4, 'lines: ' + logged.join(' / '));
+  check(/im4: invalid/.test(logged[0]) && /im4: unsupported/.test(logged[1]) && /im4: too complex/.test(logged[2]) &&
+    /im4: unexpected/.test(logged[3]), logged.join(' / '));
 });
 
 test('hydrate: im4 and im3 share one codec; a legacy im: adds the other, each loaded once', async () => {
