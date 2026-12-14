@@ -274,5 +274,8 @@ func (d *relayDestination) dispatchJob(ctx context.Context, settings notifySetti
 	if err != nil {
 		log.Printf("[notify] drop push %s job %d: %v", job.Operation, job.ID, err)
 	}
+	if eligible && job.Operation == "deliver" {
+		return st.CompletePushDelivery(job.ID, settings.relayAnalyzerID, err == nil)
+	}
 	return st.CompletePushJob(job.ID)
 }

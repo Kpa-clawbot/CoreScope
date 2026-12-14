@@ -272,3 +272,94 @@ func TestPrunePushState(t *testing.T) {
 		})
 	}
 }
+
+func TestPushSummaryCountsLinksQueueAndSends(t *testing.T) {
+	st, clk := newTestStore(t)
+	if got, err := st.PushSummaryFor("analyzer", clk.Now(), 7*24*time.Hour); err != nil || got != (PushSummary{}) {
+		t.Fatalf("empty: %+v, %v", got, err)
+	}
+	a := activeUser(t, st, "a@example.org", "A")
+	b := activeUser(t, st, "b@example.org", "B")
+	gone := activeUser(t, st, "gone@example.org", "Gone")
+	link := func(u *User, installation, sub string, expires time.Duration) {
+		t.Helper()
+		binding, err := st.StagePushBinding("analyzer", installation, u.ID, "bind-"+installation, "proof-"+installation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ActivatePushBinding(binding, sub, clk.Now().Add(expires)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(a, "phone-a", "sub-a", 30*24*time.Hour)
+	link(a, "tablet-a", "sub-a2", 3*24*time.Hour) // ends within 7 days
+	link(b, "phone-b", "sub-b", 20*24*time.Hour)
+	link(gone, "phone-g", "sub-g", 20*24*time.Hour)
+	if err := st.SetStatus(gone.ID, StatusDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddWatch(a.ID, nPkA, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetNotifyPrefs(a.ID, true, []string{NotifyNodeOffline}); err != nil {
+		t.Fatal(err)
+	}
+	event := func(id string) PushEvent {
+		return PushEvent{UserID: a.ID, Event: NotifyNodeOffline, EventID: id, Kind: "node.not_heard",
+			NodePubkey: nPkA, OccurredAt: clk.Now(), ExpiresAt: clk.Now().Add(time.Hour)}
+	}
+	if err := st.ApplyNotifyChanges(nil, nil, NotifyOutbox{PushAnalyzerID: "analyzer",
+		PushEvents: []PushEvent{event("e1"), event("e2"), event("e3")}}); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := st.DuePushJobs("analyzer", clk.Now(), 10)
+	if err != nil || len(jobs) < 3 {
+		t.Fatalf("jobs: %d, %v", len(jobs), err)
+	}
+	got, err := st.PushSummaryFor("analyzer", clk.Now().Add(-time.Hour), 7*24*time.Hour)
+	if err != nil || got.Users != 2 || got.Devices != 3 || got.ExpiringSoon != 1 || got.Queued != len(jobs) || got.LastSent != nil {
+		t.Fatalf("before sends: %+v, %v", got, err)
+	}
+	if err := st.CompletePushDelivery(jobs[0].ID, "analyzer", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompletePushDelivery(jobs[0].ID, "analyzer", true); err != nil { // already gone: not logged twice
+		t.Fatal(err)
+	}
+	if err := st.CompletePushDelivery(jobs[1].ID, "analyzer", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.PushSummaryFor("analyzer", clk.Now().Add(-time.Hour), 7*24*time.Hour)
+	if err != nil || got.Delivered != 1 || got.Failed != 1 || got.Queued != len(jobs)-2 || got.LastSent == nil || !got.LastSent.Equal(clk.Now().Truncate(time.Second)) {
+		t.Fatalf("after sends: %+v, %v", got, err)
+	}
+	if other, _ := st.PushSummaryFor("other", clk.Now().Add(-time.Hour), 7*24*time.Hour); other != (PushSummary{}) {
+		t.Fatalf("another analyzer sees this one: %+v", other)
+	}
+	if got, _ := st.PushSummaryFor("analyzer", clk.Now().Add(time.Second), 7*24*time.Hour); got.Delivered != 0 || got.LastSent != nil {
+		t.Fatalf("last sent ignores the window: %+v", got)
+	}
+
+	// Startup cleanup removes the log of a retired enrollment and keeps the current one.
+	if err := st.CompletePushDelivery(jobs[2].ID, "retired", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PrunePushState("analyzer"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.PushSummaryFor("retired", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 0 {
+		t.Fatalf("retired log kept: %+v", got)
+	}
+	if got, _ := st.PushSummaryFor("analyzer", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 1 || got.Failed != 1 {
+		t.Fatalf("current log pruned: %+v", got)
+	}
+
+	// The periodic prune drops rows past the retention, with no new delivery.
+	clk.Advance(33 * 24 * time.Hour)
+	if _, err := st.DuePushJobs("analyzer", clk.Now(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.PushSummaryFor("analyzer", time.Unix(0, 0), 7*24*time.Hour); got.Delivered != 0 || got.Failed != 0 || got.LastSent != nil {
+		t.Fatalf("old deliveries not pruned: %+v", got)
+	}
+}
