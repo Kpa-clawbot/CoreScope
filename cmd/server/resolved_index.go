@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"hash/fnv"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -168,8 +169,71 @@ func (s *PacketStore) confirmResolvedPathContains(txID int, pubkey string) bool 
 	return count > 0
 }
 
-// resolvedPathBatchSize bounds the IN list of loadCanonicalResolvedPaths.
+// resolvedPathBatchSize bounds the IN lists for resolved path queries.
 const resolvedPathBatchSize = 500
+
+// readObservationPathBatch visits stored, non-NULL rows from one chunk.
+// A malformed value decodes to nil, as in fetchResolvedPathForObs. Neither
+// the store lock nor the LRU lock may be held while querying SQLite.
+func (s *PacketStore) readObservationPathBatch(ids []int, visit func(int, []*string)) error {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	s.beforeCacheLoad("resolvedPathBatch")
+	rows, err := s.db.conn.Query(`SELECT id, resolved_path FROM observations WHERE id IN (?`+
+		strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var raw sql.NullString
+		if rows.Scan(&id, &raw) == nil && raw.Valid {
+			visit(id, unmarshalResolvedPath(raw.String))
+		}
+	}
+	return rows.Err()
+}
+
+func (s *PacketStore) cachedObservationPath(id int) ([]*string, bool) {
+	s.lruMu.RLock()
+	rp, ok := s.apiResolvedPathLRU[id]
+	s.lruMu.RUnlock()
+	return rp, ok
+}
+
+// applyObservationPathMisses reads the exact reports selected for observer
+// analytics (#2675). Unlike a canonical path, a missing path must never
+// fall back to a sibling observation of the same transmission.
+func (s *PacketStore) applyObservationPathMisses(jobs []rpJob) {
+	for chunk := range slices.Chunk(jobs, resolvedPathBatchSize) {
+		ids := make([]int, len(chunk))
+		for i, job := range chunk {
+			ids[i] = job.obsID
+		}
+		paths := make(map[int][]*string, len(chunk))
+		err := s.readObservationPathBatch(ids, func(id int, rp []*string) { paths[id] = rp })
+		if err != nil {
+			s.applyResolvedPaths(chunk)
+			continue
+		}
+		// Insert in report order. Missing rows and SQL NULL may resolve later.
+		s.lruMu.Lock()
+		for _, id := range ids {
+			if rp, ok := paths[id]; ok {
+				s.lruPut(id, rp)
+			}
+		}
+		s.lruMu.Unlock()
+		for _, job := range chunk {
+			if rp := paths[job.obsID]; rp != nil {
+				job.m["resolved_path"] = rp
+			}
+		}
+	}
+}
 
 // loadCanonicalResolvedPaths returns, per transmission in snapshots, the
 // resolved path bestResolvedPath returns, without bestResolvedPath's one or
@@ -216,13 +280,11 @@ func (s *PacketStore) loadCanonicalResolvedPaths(snapshots map[int][]rpObs) map[
 	sort.Ints(ids)
 	for start := 0; start < len(ids); start += resolvedPathBatchSize {
 		chunk := ids[start:min(start+resolvedPathBatchSize, len(ids))]
-		args := make([]interface{}, len(chunk))
-		for i, id := range chunk {
-			args[i] = id
-		}
-		s.beforeCacheLoad("resolvedPathBatch")
-		rows, err := s.db.conn.Query(`SELECT id, resolved_path FROM observations WHERE id IN (?`+
-			strings.Repeat(",?", len(chunk)-1)+`)`, args...)
+		err := s.readObservationPathBatch(chunk, func(id int, rp []*string) {
+			if rp != nil {
+				out[longestTx[id]] = rp
+			}
+		})
 		if err != nil {
 			for _, id := range chunk {
 				txID := longestTx[id]
@@ -232,17 +294,6 @@ func (s *PacketStore) loadCanonicalResolvedPaths(snapshots map[int][]rpObs) map[
 			}
 			continue
 		}
-		for rows.Next() {
-			var obsID int
-			var raw sql.NullString
-			if rows.Scan(&obsID, &raw) != nil || !raw.Valid {
-				continue
-			}
-			if rp := unmarshalResolvedPath(raw.String); rp != nil {
-				out[longestTx[obsID]] = rp
-			}
-		}
-		rows.Close()
 		for _, id := range chunk {
 			if _, ok := out[longestTx[id]]; !ok {
 				fallback = append(fallback, longestTx[id])
@@ -359,15 +410,9 @@ func (s *PacketStore) fetchResolvedPathForObs(obsID int) []*string {
 		return nil
 	}
 
-	// Check LRU cache first
-	s.lruMu.RLock()
-	if s.apiResolvedPathLRU != nil {
-		if entry, ok := s.apiResolvedPathLRU[obsID]; ok {
-			s.lruMu.RUnlock()
-			return entry
-		}
+	if entry, ok := s.cachedObservationPath(obsID); ok {
+		return entry
 	}
-	s.lruMu.RUnlock()
 
 	s.beforeCacheLoad("resolvedPath")
 	var rpJSON sql.NullString
