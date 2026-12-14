@@ -350,6 +350,79 @@ func TestNodeAnalyticsCertainTimeline(t *testing.T) {
 	t.Fatalf("bucket %s missing from %d buckets", want, len(body.ActivityTimeline))
 }
 
+// Forwarded counts only relays under a hop prefix no other node has: not
+// the node's own advert, not a 1-byte hop a namesake shares.
+func TestNodeAnalyticsForwardedCertain(t *testing.T) {
+	srv, router := setupTestServer(t)
+	const pk = "aabbccdd11223344"
+	srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES ('aa00000000000000', 'Namesake', 'repeater')`)
+	srv.store.InvalidateNodeCache()
+
+	at := time.Now().UTC().Add(-3 * time.Hour)
+	advert := chTx(900011, 1, 4, 2, at)
+	advert.DecodedJSON = fmt.Sprintf(`{"pubKey":%q}`, pk)
+	srv.store.mu.Lock()
+	chIndexResolved(srv.store, chTx(900012, 1, 5, 2, at), []string{pk}, map[string]bool{}, nil)
+	chIndexResolved(srv.store, chTx(900013, 1, 5, 1, at), []string{pk}, map[string]bool{}, nil)
+	chIndexResolved(srv.store, advert, []string{"bbcc000000000000"}, map[string]bool{}, nil)
+	srv.store.addToByNode(advert, pk)
+	srv.store.mu.Unlock()
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes/"+pk+"/analytics?days=1", nil))
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		ComputedStats ComputedNodeStats `json:"computedStats"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	cs := body.ComputedStats
+	if cs.ForwardedCertain != 1 {
+		t.Fatalf("forwardedCertain = %d, want 1 (the 2-byte relay only)", cs.ForwardedCertain)
+	}
+	// The rate follows avgPacketsPerDay: null under minCoveredHours.
+	if (cs.ForwardedPerDay == nil) != (cs.AvgPacketsPerDay == nil) {
+		t.Fatalf("forwardedPerDay %v vs avgPacketsPerDay %v", cs.ForwardedPerDay, cs.AvgPacketsPerDay)
+	}
+	if cs.ForwardedPerDay != nil && (*cs.ForwardedPerDay <= 0 || *cs.ForwardedPerDay > *cs.AvgPacketsPerDay) {
+		t.Fatalf("forwardedPerDay = %v, want above 0 and at most avgPacketsPerDay %v", *cs.ForwardedPerDay, *cs.AvgPacketsPerDay)
+	}
+}
+
+// A 1-byte hop is below the default pathTrust of 2 even when no other node
+// shares the prefix, so it is never a certain forward. The packet is put in
+// byNode directly: the count itself must refuse it, not only the indexer.
+func TestNodeAnalyticsForwardedUniqueOneByteBelowTrust(t *testing.T) {
+	srv, router := setupTestServer(t)
+	const pk = "c7d1e2f300112233"
+	srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES ('` + pk + `', 'Lonely', 'repeater')`)
+	srv.store.InvalidateNodeCache()
+
+	at := time.Now().UTC().Add(-3 * time.Hour)
+	srv.store.mu.Lock()
+	chIndexResolved(srv.store, chTx(900021, 1, 5, 1, at), []string{pk}, map[string]bool{}, nil)
+	chIndexResolved(srv.store, chTx(900022, 1, 5, 2, at), []string{pk}, map[string]bool{}, nil)
+	srv.store.mu.Unlock()
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes/"+pk+"/analytics?days=1", nil))
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		ComputedStats ComputedNodeStats `json:"computedStats"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if got := body.ComputedStats.ForwardedCertain; got != 1 {
+		t.Fatalf("forwardedCertain = %d, want 1 (the 2-byte relay; the unique 1-byte hop is below pathTrust)", got)
+	}
+}
+
 // CertainActivity walks a week of packets per watched node under the read
 // lock, at most once per node per adaptiveRefreshEvery. 50 watched busy
 // repeaters with 6,000 packets each (~840 a day, the #2260 node). Quote in

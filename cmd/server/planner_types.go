@@ -167,7 +167,8 @@ type PlannerRelayParams struct {
 	AntennaAM     float64      `json:"ha"`
 	AntennaBM     float64      `json:"hb"`
 	RelayAntennaM float64      `json:"hr"`
-	// ExistingAntennaM: assumed mast height of existing relay nodes (config).
+	// ExistingAntennaM: assumed mast height of existing relay nodes without a
+	// registered height (config).
 	ExistingAntennaM float64 `json:"he"`
 	RangeKm          float64 `json:"range_km"`
 	FrequencyMHz     float64 `json:"frequency_mhz"`
@@ -259,18 +260,25 @@ type geoBBoxJSON struct {
 // Status: improved | connected (backbone was already one component; sites are
 // redundancy picks) | no_gain (no candidate improves anything).
 type PlannerPlanResponse struct {
-	Area       geoBBoxJSON       `json:"area"`
-	Params     PlannerPlanParams `json:"params"`
-	Source     string            `json:"source"`
-	Status     string            `json:"status"`
-	Baseline   PlannerSummary    `json:"baseline"`
-	Final      PlannerSummary    `json:"final"`
-	Nodes      []PlannerNodeOut  `json:"nodes"`
-	Edges      []PlannerEdgeOut  `json:"edges"`
-	Sites      []PlannerSite     `json:"sites"`
-	Warnings   []string          `json:"warnings"`
-	Truncated  bool              `json:"truncated"`
-	ComputedAt time.Time         `json:"computed_at"`
+	Area     geoBBoxJSON       `json:"area"`
+	Params   PlannerPlanParams `json:"params"`
+	Source   string            `json:"source"`
+	Status   string            `json:"status"`
+	Baseline PlannerSummary    `json:"baseline"`
+	Final    PlannerSummary    `json:"final"`
+	Nodes    []PlannerNodeOut  `json:"nodes"`
+	Edges    []PlannerEdgeOut  `json:"edges"`
+	Sites    []PlannerSite     `json:"sites"`
+	Warnings []string          `json:"warnings"`
+	// Truncated is NodesTruncated || EdgesTruncated.
+	Truncated bool `json:"truncated"`
+	// NodesTruncated: more repeaters/rooms than plannerMaxNodes; the ones
+	// left out and their links are not part of the plan.
+	NodesTruncated bool `json:"nodes_truncated"`
+	// EdgesTruncated: more edges than plannerMaxEdgesOut; the longest of the
+	// last class were left out of Edges (the summaries still count them).
+	EdgesTruncated bool      `json:"edges_truncated"`
+	ComputedAt     time.Time `json:"computed_at"`
 }
 
 type PlannerPlanParams struct {
@@ -289,9 +297,15 @@ type PlannerSummary struct {
 	Repeaters        int `json:"repeaters"` // in-area repeaters/rooms counted
 	Components       int `json:"components"`
 	LargestComponent int `json:"largest_component"`
-	Isolated         int `json:"isolated"`
-	CutVertices      int `json:"cut_vertices"`
-	StaleExcluded    int `json:"stale_excluded"`
+	// Isolated: counted repeaters with no backbone edge (observed, or solid
+	// predicted when Baseline is "predicted"). Not "unreachable": a marginal
+	// or never-measured link does not count.
+	Isolated      int `json:"isolated"`
+	CutVertices   int `json:"cut_vertices"`
+	StaleExcluded int `json:"stale_excluded"`
+	// DecommissionedExcluded: in-area repeaters/rooms whose registered
+	// status is decommissioned, left out of the plan.
+	DecommissionedExcluded int `json:"decommissioned_excluded"`
 }
 
 // PlannerNodeOut — only fields /api/nodes already exposes, so the planner
@@ -305,6 +319,9 @@ type PlannerNodeOut struct {
 	Stale     bool    `json:"stale"`
 	InArea    bool    `json:"in_area"`
 	Component int     `json:"component"` // baseline component id (0 = largest)
+	// AntennaM: the registered antenna height the plan used for this node
+	// (public through /api/repeaters/info); absent when it used params.he.
+	AntennaM float64 `json:"antenna_m,omitempty"`
 }
 
 // PlannerEdgeOut: A/B index Nodes. Class: observed | solid | marginal.

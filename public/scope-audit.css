@@ -77,6 +77,13 @@
    should not shout in colour. */
 .sa-chip-unobserved { background: var(--section-bg, var(--card-bg)); color: var(--text-muted); border: 1px solid var(--border); }
 
+/* No evidence either way: too little traffic for the region or the repeater
+   in this window. Neither observed nor a finding. In the light theme a border
+   alone barely tells it from .sa-chip-unobserved, so it is set apart by italic
+   text, a dashed --text-muted border and the visible "no data" suffix. */
+.sa-chip-noevidence { background: transparent; color: var(--text-muted); border: 1px dashed var(--text-muted); font-style: italic; }
+.sa-chip-noevidence .sa-chip-why { font-size: 0.9em; }
+
 /* Provenance note under the intro. Same muted treatment as .sa-intro; it is
    context, not a finding, and must not compete with the table. */
 .sa-sources { color: var(--text-muted); font-size: 12px; margin: 0 0 10px; line-height: 1.5; }

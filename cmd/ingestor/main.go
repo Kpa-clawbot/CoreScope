@@ -87,6 +87,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
+	store.pathTrust = cfg.GetPathTrust()
 	defer store.Close()
 	log.Printf("SQLite opened: %s", cfg.DBPath)
 
@@ -724,8 +725,7 @@ func main() {
 	// #1784: the neighbor builder is the first real consumer of the
 	// path-trust threshold. Resolved once here so every tick shares the
 	// same operator-configured value.
-	neighborTrust := cfg.GetPathTrust()
-	stopNeighborBuilder := store.StartNeighborEdgesBuilder(NeighborEdgesBuilderInterval, &neighborTrust)
+	stopNeighborBuilder := store.StartNeighborEdgesBuilder(NeighborEdgesBuilderInterval, &store.pathTrust)
 	defer stopNeighborBuilder()
 	log.Printf("[neighbor-build] enabled (interval=%s)", NeighborEdgesBuilderInterval)
 
@@ -1056,9 +1056,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 		// observer.last_seen is "when did the analyzer last hear from this
 		// observer" — fundamentally an ingest-time question. Passing "" makes
-		// UpsertObserverAt use time.Now(), independent of the envelope timestamp
+		// UpsertObserverStatusAt use time.Now(), independent of the envelope timestamp
 		// (which can be stale/skewed even when well-formed). See #1465.
-		if err := store.UpsertObserverAt(observerID, name, iata, meta, ""); err != nil {
+		if err := store.UpsertObserverStatusAt(observerID, name, iata, meta, ""); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
 		}
 		if err := store.RecordObserverRadios(observerID, extractRadioReports(msg), time.Now()); err != nil {
@@ -1583,8 +1583,11 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 			hasData = true
 		}
 	}
+	// 0 is the firmware's noise floor before its first calibration
+	// (RadioLibWrappers.cpp sets _noise_floor = 0 on begin and reset), not a
+	// reading: stored as no value.
 	if v := nestedOrTopLevel(stats, msg, "noise_floor"); v != nil {
-		if f, ok := toFloat64(v); ok {
+		if f, ok := toFloat64(v); ok && f != 0 {
 			meta.NoiseFloor = &f
 			hasData = true
 		}

@@ -21,7 +21,7 @@ func TestCertainGroupRelayLeavesDecodedCacheCold(t *testing.T) {
 					tx.PayloadType = nil
 				}
 				if indexFirst {
-					s.indexColdLoadRelayHops(tx, []string{chC}, pm, obs)
+					s.indexResolvedPathHops(tx, []string{chC}, map[string]bool{}, pm, obs)
 					if s.certainHeard[chC] != tx.FirstSeen {
 						t.Fatal("genuine unique flood relay was not recorded")
 					}
@@ -62,7 +62,7 @@ func TestCertainSignaturePolicyWithoutPayloadMetadata(t *testing.T) {
 				pm := chPM()
 				obs := chObservation(tx, chC)
 				s.indexByNode(tx)
-				s.indexColdLoadRelayHops(tx, []string{chC}, pm, obs)
+				s.indexResolvedPathHops(tx, []string{chC}, map[string]bool{}, pm, obs)
 				for _, pk := range []string{chA, chC} {
 					if got := certainFor(tx, pk, pm); got == c.failed {
 						t.Errorf("certain=%v with failed=%v", got, c.failed)

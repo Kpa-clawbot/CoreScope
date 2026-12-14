@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func newTestStoreWithDB(t testing.TB, db *DB, cfg *Config) *PacketStore {
 		hashCache:          make(map[string]*cachedResult),
 		collisionCache:     make(map[string]*cachedResult),
 		chanCache:          make(map[string]*cachedResult),
-		distCache:          make(map[string]*cachedResult),
+		distCache:          make(map[string]*cachedDistance),
 		subpathCache:       make(map[string]*cachedResult),
 		regionObsCache:     make(map[string]map[string]bool),
 		areaNodeCache:      make(map[string]map[string]bool),
@@ -111,6 +112,91 @@ func TestResolveAreaNodes_UnknownKey(t *testing.T) {
 	result := s.resolveAreaNodes("UNKNOWN")
 	if result != nil {
 		t.Errorf("want nil for unknown area, got %v", result)
+	}
+}
+
+// An area without nodes is an empty set, not nil: nil means "no filter".
+func TestEmptyAreaFiltersEverything(t *testing.T) {
+	srv, router := setupTestServer(t)
+	cfg := &Config{Areas: map[string]AreaEntry{
+		"NONE": {Label: "No nodes", Polygon: [][2]float64{{10, 10}, {11, 10}, {11, 11}}},
+	}}
+	srv.store.config = cfg
+	srv.cfg.Areas = cfg.Areas
+
+	if m := srv.store.resolveAreaNodes("NONE"); m == nil || len(m) != 0 {
+		t.Fatalf("resolveAreaNodes = %v, want an empty set", m)
+	}
+	list := func(area string) int {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes?limit=100&area="+area, nil))
+		var got NodeListResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return len(got.Nodes)
+	}
+	if list("") == 0 || list("NONE") != 0 {
+		t.Errorf("/api/nodes: %d nodes without a filter, %d in an empty area; want some and 0", list(""), list("NONE"))
+	}
+	if n := len(srv.store.GetBulkHealth(100, "", "NONE")); n != 0 {
+		t.Errorf("bulk health of an empty area has %d nodes", n)
+	}
+}
+
+// A failed query keeps the last known set and is tried again on the next call.
+func TestResolveAreaNodes_QueryFails(t *testing.T) {
+	db := setupTestDBv2(t)
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, lat, lon) VALUES ('pk1', 50.85, 4.35)`)
+	bel := AreaEntry{Label: "Belgium", Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}}
+	s := newTestStoreWithDB(t, db, &Config{Areas: map[string]AreaEntry{"BEL": bel}})
+	s.resolveAreaNodes("BEL")
+	read := s.areaNodeCacheTimes["BEL"]
+	mustExecDB(t, db, `ALTER TABLE nodes RENAME TO nodes_gone`)
+	if m := s.loadAreaNodes("BEL", bel); !m["pk1"] {
+		t.Errorf("after a failed query: %v, want the last known set", m)
+	}
+	if s.areaNodeCacheTimes["BEL"] != read {
+		t.Error("a failed query must not count as a refresh")
+	}
+	if m := s.loadAreaNodes("OTHER", bel); m != nil {
+		t.Errorf("never read: %v, want nil", m)
+	}
+	if _, cached := s.areaNodeCacheTimes["OTHER"]; cached {
+		t.Error("a failed query must not be cached")
+	}
+}
+
+// Hash sizes under an area filter count the adverts of area nodes only, and the
+// shared capability snapshot does not depend on the filter.
+func TestAnalyticsHashSizesAreaFilter(t *testing.T) {
+	db := setupTestDBv2(t)
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, role, lat, lon) VALUES ('aa01', 'In', 'repeater', 50.85, 4.35), ('bb01', 'Out', 'repeater', 10, 10)`)
+	s := newTestStoreWithDB(t, db, &Config{Areas: map[string]AreaEntry{
+		"BEL":  {Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}},
+		"NONE": {Polygon: [][2]float64{{70, 70}, {71, 70}, {71, 71}}},
+	}})
+	for i, p := range []struct {
+		typ          int
+		raw, decoded string
+	}{
+		{PayloadADVERT, "1141cc01", `{"pubKey":"aa01","name":"In"}`},
+		{PayloadADVERT, "1141cc01", `{"pubKey":"bb01","name":"Out"}`},
+		{PayloadGRP_TXT, "1541cc01", `{}`}, // sender unknown
+	} {
+		s.packets = append(s.packets, &StoreTx{
+			Hash: fmt.Sprint(i), RawHex: p.raw, PathJSON: `["cc01"]`, PayloadType: &p.typ,
+			DecodedJSON: p.decoded, FirstSeen: "2026-01-01T00:00:00Z",
+		})
+	}
+	for area, want := range map[string]int{"": 3, "BEL": 1, "NONE": 0} {
+		res := s.computeAnalyticsHashSizesWithCapability("", area)
+		if got := res["distribution"].(map[string]int)["2"]; got != want {
+			t.Errorf("area %q: %d packets with 2-byte hops, want %d", area, got, want)
+		}
+		if got := s.mbCapIndex["bb01"].Status; got != "confirmed" {
+			t.Errorf("area %q: snapshot has bb01 as %q, want confirmed", area, got)
+		}
 	}
 }
 
@@ -397,4 +483,67 @@ func TestGetBulkHealth_AreaBypassesCap(t *testing.T) {
 	if len(result) != 510 {
 		t.Errorf("want 510 nodes from area BEL, got %d", len(result))
 	}
+}
+
+// An unknown area key filters nothing, so it is answered as the unfiltered
+// request: no full computation and no cache entry of its own per key.
+func TestUnknownAreaKeyIsTheUnfilteredRequest(t *testing.T) {
+	srv, router := setupTestServer(t)
+	cfg := &Config{Areas: map[string]AreaEntry{
+		"BEL": {Label: "Belgium", Polygon: [][2]float64{{50.0, 2.5}, {51.5, 2.5}, {51.5, 6.4}, {50.0, 6.4}}},
+	}}
+	srv.store.config = cfg
+	srv.cfg.Areas = cfg.Areas
+
+	for key, want := range map[string]string{"": "", "BEL": "BEL", "nope": "", "bel": ""} {
+		r := httptest.NewRequest("GET", "/api/analytics/hash-sizes?area="+key, nil)
+		if got := srv.areaParam(r); got != want {
+			t.Errorf("areaParam(%q) = %q, want %q", key, got, want)
+		}
+	}
+
+	get := func(area string) string {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/hash-sizes?area="+area, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("area %q: status %d", area, w.Code)
+		}
+		return w.Body.String()
+	}
+	if get("nope") != get("") {
+		t.Error("an unknown area key must answer as the unfiltered request")
+	}
+	for _, path := range []string{"rf", "topology", "channels", "distance", "hash-collisions"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/"+path+"?area=nope", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s?area=nope: status %d, the cache check below would prove nothing", path, w.Code)
+		}
+	}
+	srv.store.cacheMu.Lock()
+	defer srv.store.cacheMu.Unlock()
+	for name, keys := range map[string][]string{
+		"hash sizes": cacheKeysOf(srv.store.hashCache), "rf": cacheKeysOf(srv.store.rfCache),
+		"topology": cacheKeysOf(srv.store.topoCache), "channels": cacheKeysOf(srv.store.chanCache),
+		"collisions": cacheKeysOf(srv.store.collisionCache),
+	} {
+		for _, k := range keys {
+			if strings.HasSuffix(k, "nope") {
+				t.Errorf("an unknown area key got a %s cache entry of its own: %q", name, k)
+			}
+		}
+	}
+	for k := range srv.store.distCache {
+		if strings.HasSuffix(k, "nope") {
+			t.Errorf("an unknown area key got a distance cache entry of its own: %q", k)
+		}
+	}
+}
+
+func cacheKeysOf(m map[string]*cachedResult) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

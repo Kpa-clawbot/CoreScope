@@ -63,7 +63,9 @@ func TestNotifyPutPrefs(t *testing.T) {
 		t.Fatalf("after PUT = %+v", got)
 	}
 	entries, err := f.st.AuditList(users.AuditFilter{Actions: []string{"notify.prefs"}})
-	if err != nil || len(entries) != 1 || *entries[0].ActorUserID != pat.me.ID || entries[0].Detail["enabled"] != "false" || entries[0].Detail["events"] != "node.battery" {
+	if err != nil || len(entries) != 1 || *entries[0].ActorUserID != pat.me.ID || entries[0].Detail["enabled"] != "false" || entries[0].Detail["events"] != "node.battery,repeater.claim_request" {
+		// repeater.claim_request is not offered here (claims need no
+		// approval), so the stored default is kept.
 		t.Fatalf("audit = %+v, %v", entries, err)
 	}
 	if w := put(pat, notifyPrefsRequest{Enabled: true, Events: []string{"node.reboot"}}); w.Code != 400 || !strings.Contains(w.Body.String(), "unknown event type") {

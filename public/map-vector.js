@@ -369,6 +369,13 @@
       glMap.on('webglcontextlost', function () {
         if (layer === glLayer) useFallback('context-lost');
       });
+      // Leaflet places markers, overlays and the ducting field in Web
+      // Mercator. MapLibre 5 applies the style's own projection on every
+      // style load, and the VersaTiles styles ask for a globe, which drifts
+      // away from everything Leaflet draws once zoomed out (#2573).
+      function forceMercator() { glMap.setProjection({ type: 'mercator' }); }
+      glMap.on('style.load', forceMercator);
+      if (glMap.isStyleLoaded()) forceMercator();
     }
 
     function mount() {

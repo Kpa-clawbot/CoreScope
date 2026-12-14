@@ -20,19 +20,17 @@ type TrustConfig struct {
 	MinHashBytesForMapping int `json:"minHashBytesForMapping,omitempty"`
 }
 
-// DefaultMinHashBytesForMapping is the backward-compatible default: every
-// prefix length counts as mapping evidence, exactly as before #1784.
+// DefaultMinHashBytesForMapping is 2: a 1-byte hop is not evidence unless the
+// operator says so. A hop names a node only when one known relay has its
+// prefix, and a relay that never sent an advert is unknown, so with 256
+// possible values a "unique" 1-byte prefix can belong to a relay CoreScope has
+// never seen. Until #1784 every prefix length counted; it shipped at 1 so an
+// upgrade changed nothing, and that is reversed now that hops are named only
+// when certain.
 //
-// It is deliberately 1 rather than the stricter 2. There is no UI control for
-// this threshold, it can only be changed in config.json and that needs a
-// restart, so shipping 2 would tighten every instance on upgrade with nothing
-// in the UI explaining why the neighbour graph shrank. Measured on a live
-// network, 56% of path-hop observations carry a 1-byte prefix and 41% of
-// repeaters use a 1-byte hash, so that is not a marginal change. Issue #1784's
-// own first acceptance criterion is that the default stays backward compatible.
-//
-// Operators who want the stricter behaviour set minHashBytesForMapping: 2 or 3.
-const DefaultMinHashBytesForMapping = 1
+// Operators of a small mesh that runs on 1-byte hashes set
+// minHashBytesForMapping: 1, in the server and the ingestor config alike.
+const DefaultMinHashBytesForMapping = 2
 
 const MaxHashBytes = 3
 

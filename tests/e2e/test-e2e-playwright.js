@@ -245,7 +245,9 @@ async function run() {
       ];
       let adverts = routes.map((route, i) => ({ ...route, hash: String(i + 1).repeat(16),
         timestamp: new Date(Date.now() - i * 60000).toISOString(), payload_type: 4,
-        observer_name: `Fixture observer ${i + 1}`, snr: 7 + i, rssi: -80 - i, observation_count: 2 }));
+        observer_name: `Fixture observer ${i + 1}`, snr: 7 + i, rssi: -80 - i, observation_count: 2,
+        // Row 4 was heard through a relay: its signal is the relay's, not shown.
+        path_json: i === 3 ? '["A1B2"]' : '[]' }));
       await fixturePage.route('**/api/nodes**', async route => {
         const path = new URL(route.request().url()).pathname;
         let body;
@@ -288,7 +290,8 @@ async function run() {
               indices.forEach((j, rowIndex) => {
                 const advert = adverts[j];
                 const row = groups[i].rows[rowIndex];
-                assert(row.text.includes(advert.observer_name) && row.text.includes(`SNR ${advert.snr}dB`) && row.text.includes(`RSSI ${advert.rssi}dBm`), `RF/observer metadata changed for ${row.href}`);
+                const direct = advert.path_json === '[]';
+                assert(row.text.includes(advert.observer_name) && row.text.includes(`SNR ${advert.snr}dB`) === direct && row.text.includes(`RSSI ${advert.rssi}dBm`) === direct, `RF/observer metadata changed for ${row.href}`);
               });
             });
             const heading = fullView ? fixturePage.locator('#node-packets h4') : fixturePage.locator('#advertTimeline').locator('..').locator('h4');

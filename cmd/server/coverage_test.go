@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -1894,6 +1895,27 @@ func TestHandleNodeSearch(t *testing.T) {
 		}
 	})
 
+	// exact=1: "Test" is part of three seeded names but the name of none.
+	t.Run("exact", func(t *testing.T) {
+		for q, want := range map[string]int{"Test": 3, "testrepeater": 1} {
+			for _, exact := range []string{"", "1"} {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes/search?exact="+exact+"&q="+q, nil))
+				var body NodeSearchResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				n := want
+				if exact == "1" && q == "Test" {
+					n = 0
+				}
+				if len(body.Nodes) != n {
+					t.Errorf("q=%s exact=%q: %d nodes, want %d", q, exact, len(body.Nodes), n)
+				}
+			}
+		}
+	})
+
 	t.Run("empty query", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/nodes/search?q=", nil)
 		w := httptest.NewRecorder()
@@ -2310,20 +2332,21 @@ func TestStoreGetAnalyticsSubpaths(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	result := store.GetAnalyticsSubpaths("", 2, 8, 100)
+	result := store.GetAnalyticsSubpathsWithWindow("", 2, 8, 100, TimeWindow{})
 	if _, ok := result["subpaths"]; !ok {
 		t.Error("expected subpaths field")
 	}
 
 	t.Run("with region", func(t *testing.T) {
-		r := store.GetAnalyticsSubpaths("SJC", 2, 4, 50)
+		r := store.GetAnalyticsSubpathsWithWindow("SJC", 2, 4, 50, TimeWindow{})
 		_ = r
 	})
 }
 
-func TestSubpathPrecomputedIndex(t *testing.T) {
+func TestSubpathListOfStoredPaths(t *testing.T) {
 	db := setupRichTestDB(t)
 	defer db.Close()
+	seedRepeaters(t, db, "bb", "ccdd", "eeff", "0011", "2233")
 	store := NewPacketStore(db, nil)
 	store.Load()
 	// #1008: indexes built in background goroutine; wait before reading.
@@ -2331,43 +2354,26 @@ func TestSubpathPrecomputedIndex(t *testing.T) {
 		t.Fatal("indexes never became ready")
 	}
 
-	// The rich test DB has paths ["aa","bb"], ["aabb","ccdd"], and
-	// ["eeff","0011","2233"].  That yields 5 unique raw subpaths.
-	expectedRaw := map[string]int{
-		"aa,bb":          1,
-		"aabb,ccdd":      1,
-		"eeff,0011":      1,
-		"0011,2233":      1,
-		"eeff,0011,2233": 1,
-	}
-	for key, want := range expectedRaw {
-		if got := len(store.txsWithSubpath(strings.Split(key, ","))); got != want {
-			t.Errorf("txsWithSubpath(%q) = %d, want %d", key, got, want)
-		}
+	// Of the rich test DB's paths with two or more hops only
+	// ["eeff","0011","2233"] counts: ["aa","bb"] and ["aabb","ccdd"] name the
+	// sender of their own advert.
+	list := store.GetAnalyticsSubpathsWithWindow("", 2, 8, 100, TimeWindow{})
+	counts, total := subpathCounts(t, list)
+	want := map[string]int{"eeff → 0011": 1, "0011 → 2233": 1, "eeff → 0011 → 2233": 1}
+	if !maps.Equal(counts, want) || total != 1 || list["uncertainPaths"] != 2 {
+		t.Errorf("counts %v over %d paths, %v uncertain; want %v over 1, 2 uncertain", counts, total, list["uncertainPaths"], want)
 	}
 
-	// Fast-path (no region) and slow-path (with region) must return the
-	// same shape.
-	fast := store.GetAnalyticsSubpaths("", 2, 8, 100)
-	slow := store.GetAnalyticsSubpaths("SJC", 2, 4, 50)
-	for _, r := range []map[string]interface{}{fast, slow} {
-		if _, ok := r["subpaths"]; !ok {
-			t.Error("missing subpaths in result")
-		}
-		if _, ok := r["totalPaths"]; !ok {
-			t.Error("missing totalPaths in result")
-		}
-	}
-
-	// Three stored paths have two or more hops.
-	if tp, _ := fast["totalPaths"].(int); tp != 3 {
-		t.Errorf("fast totalPaths = %d, want 3", tp)
+	// That path was received in SFO only.
+	if _, total := subpathCounts(t, store.GetAnalyticsSubpathsWithWindow("SJC", 2, 8, 100, TimeWindow{})); total != 0 {
+		t.Errorf("SJC totalPaths = %d, want 0", total)
 	}
 }
 
-func TestSubpathTxIndexPopulated(t *testing.T) {
+func TestSubpathDetailMatchCount(t *testing.T) {
 	db := setupRichTestDB(t)
 	defer db.Close()
+	seedRepeaters(t, db, "bb", "ccdd", "eeff", "0011", "2233")
 	store := NewPacketStore(db, nil)
 	store.Load()
 	// #1008: indexes built in background goroutine; wait before reading.
@@ -2376,7 +2382,7 @@ func TestSubpathTxIndexPopulated(t *testing.T) {
 	}
 
 	// GetSubpathDetail should return the correct match count
-	detail := store.GetSubpathDetail([]string{"eeff", "0011"})
+	detail := store.GetSubpathDetail([]string{"eeff", "0011"}, "", TimeWindow{})
 	if detail == nil {
 		t.Fatal("expected non-nil detail for existing subpath")
 	}
@@ -2386,7 +2392,7 @@ func TestSubpathTxIndexPopulated(t *testing.T) {
 	}
 
 	// Non-existent subpath should return 0 matches
-	detail2 := store.GetSubpathDetail([]string{"zzzz", "yyyy"})
+	detail2 := store.GetSubpathDetail([]string{"zzzz", "yyyy"}, "", TimeWindow{})
 	if detail2 == nil {
 		t.Fatal("expected non-nil result even for non-existent subpath")
 	}
@@ -2399,6 +2405,7 @@ func TestSubpathTxIndexPopulated(t *testing.T) {
 func TestSubpathDetailMixedCaseHops(t *testing.T) {
 	db := setupRichTestDB(t)
 	defer db.Close()
+	seedRepeaters(t, db, "bb", "ccdd", "eeff", "0011", "2233")
 	store := NewPacketStore(db, nil)
 	store.Load()
 	// #1008: indexes built in background goroutine; wait before reading.
@@ -2407,7 +2414,7 @@ func TestSubpathDetailMixedCaseHops(t *testing.T) {
 	}
 
 	// Query with lowercase hops to establish baseline
-	lower := store.GetSubpathDetail([]string{"eeff", "0011"})
+	lower := store.GetSubpathDetail([]string{"eeff", "0011"}, "", TimeWindow{})
 	if lower == nil {
 		t.Fatal("expected non-nil detail for lowercase subpath")
 	}
@@ -2417,7 +2424,7 @@ func TestSubpathDetailMixedCaseHops(t *testing.T) {
 	}
 
 	// Query with mixed-case hops — must return the same results (case-insensitive)
-	mixed := store.GetSubpathDetail([]string{"EEFF", "0011"})
+	mixed := store.GetSubpathDetail([]string{"EEFF", "0011"}, "", TimeWindow{})
 	if mixed == nil {
 		t.Fatal("expected non-nil detail for mixed-case subpath")
 	}
@@ -2427,7 +2434,7 @@ func TestSubpathDetailMixedCaseHops(t *testing.T) {
 	}
 
 	// All-uppercase should also match
-	upper := store.GetSubpathDetail([]string{"EEFF", "0011"})
+	upper := store.GetSubpathDetail([]string{"EEFF", "0011"}, "", TimeWindow{})
 	upperMatches, _ := upper["totalMatches"].(int)
 	if upperMatches != lowerMatches {
 		t.Errorf("uppercase totalMatches = %d, want %d", upperMatches, lowerMatches)
@@ -2605,7 +2612,7 @@ func TestStoreGetSubpathDetail(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	result := store.GetSubpathDetail([]string{"aabb", "ccdd"})
+	result := store.GetSubpathDetail([]string{"aabb", "ccdd"}, "", TimeWindow{})
 	if result == nil {
 		t.Error("expected non-nil result")
 	}
@@ -2728,17 +2735,6 @@ func TestHandleAnalyticsDistanceWithStore(t *testing.T) {
 	srv.store = store
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
-
-	// #1011: lazy distance index — first request returns 202; trigger
-	// the build and wait for it before asserting the 200 shape.
-	store.TriggerDistanceIndexBuild()
-	deadline := time.Now().Add(5 * time.Second)
-	for !store.DistanceIndexBuilt() {
-		if time.Now().After(deadline) {
-			t.Fatal("distance index did not finish building within 5s")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 
 	req := httptest.NewRequest("GET", "/api/analytics/distance", nil)
 	w := httptest.NewRecorder()
@@ -4189,7 +4185,7 @@ func TestDBSearchNodes(t *testing.T) {
 	defer db.Close()
 	seedTestData(t, db)
 
-	nodes, err := db.SearchNodes("Test", 10)
+	nodes, err := db.SearchNodes("Test", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4563,55 +4559,6 @@ func TestBuildTransmissionWhereMultiObserver(t *testing.T) {
 			t.Errorf("expected [obs1], got %v", args)
 		}
 	})
-}
-
-// --- Distance index incremental update (#365, replaces debounce #557) ---
-
-func TestDistanceIncrementalUpdate(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	seedTestData(t, db)
-	store := NewPacketStore(db, nil)
-	store.Load()
-
-	// Record initial distance index size.
-	initialHops := len(store.distHops)
-	initialPaths := len(store.distPaths)
-
-	// Insert a new observation with a different path to trigger an incremental update.
-	maxObsID := db.GetMaxObservationID()
-	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
-		VALUES (1, 2, 5.0, -100, '["xx","yy","zz"]', ?)`, time.Now().Unix())
-
-	store.IngestNewObservations(maxObsID, 500)
-
-	// Distance index should have been updated incrementally (sizes may differ
-	// if the new path resolves differently, but should not panic or corrupt).
-	_ = len(store.distHops)
-	_ = len(store.distPaths)
-
-	// Insert another observation with yet another path.
-	maxObsID = db.GetMaxObservationID()
-	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
-		VALUES (1, 2, 7.0, -95, '["aa","bb","cc","dd"]', ?)`, time.Now().Unix())
-
-	store.IngestNewObservations(maxObsID, 500)
-
-	// Verify the index is still coherent (no duplicates for the same tx).
-	txSeen := make(map[int]int)
-	for _, r := range store.distPaths {
-		if r.tx != nil {
-			txSeen[r.tx.ID]++
-		}
-	}
-	for txID, count := range txSeen {
-		if count > 1 {
-			t.Errorf("distPaths has %d entries for tx %d (expected at most 1)", count, txID)
-		}
-	}
-
-	t.Logf("Distance index: %d→%d hops, %d→%d paths (incremental)",
-		initialHops, len(store.distHops), initialPaths, len(store.distPaths))
 }
 
 func TestHandleBatchObservations(t *testing.T) {

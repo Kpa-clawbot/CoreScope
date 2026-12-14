@@ -11,6 +11,8 @@
 
 // A node of the e2e fixture with a location (also the "my node" of the home map).
 const PK = '988396af0ff369c2178a8c2a303661bf26193257136ed4452b6eadd9547011e9';
+// One with links in its reach report: the page draws no map without any.
+const REACH_PK = '1000009e310d729534b70faa33a1abe5cd5e45d594f72f786febccbb770b7e74';
 
 const HOME_STORAGE = {
   'meshcore-user-level': 'experienced',
@@ -33,7 +35,7 @@ const MAPS = [
       await tilesLoaded(page, '#nodeMap');
     } },
   { name: 'node-reach', small: false, sel: '#nqMap',
-    async open(page, base) { await page.goto(base + '/#/nodes/' + PK + '/reach'); await tilesLoaded(page, '#nqMap'); } },
+    async open(page, base) { await page.goto(base + '/#/nodes/' + REACH_PK + '/reach'); await tilesLoaded(page, '#nqMap'); } },
   { name: 'home-mini', small: true, sel: '#healthMap', storage: HOME_STORAGE,
     async open(page, base) {
       await page.goto(base + '/#/home');

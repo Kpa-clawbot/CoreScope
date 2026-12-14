@@ -86,8 +86,9 @@ try {
   stepPulse(pulse, 1000, false);
   assert.strictEqual(pulse.lastPulse, 1000, "lastPulse should be initialized");
 
-  // 2. Simulate a massive time gap (e.g., 5 seconds)
-  const expectedMaxDtSec = 32 / 1000;
+  // 2. Simulate a massive time gap (e.g., 5 seconds): a tab waking up or a
+  // long stall must not fast-forward the animation. The cap is 100 ms.
+  const expectedMaxDtSec = 100 / 1000;
   const expectedRIncrease = 58 * expectedMaxDtSec;
 
   const initialR = pulse.r;
@@ -102,7 +103,20 @@ try {
     `Regression! Pulse grew by ${actualRIncrease} instead of capped ${expectedRIncrease}`
   );
 
-  console.log("Test passed: dt is correctly capped to 32ms!");
+  // 3. A steady low frame rate is not a stall. At ~11 fps (90 ms frames, a
+  // software-rendered browser) the full step must count, or every animation
+  // crawls: the old 32 ms cap ran them at about a third of real speed there.
+  const beforeSteady = pulse.r;
+  stepPulse(pulse, 6090, false);
+  const steadyIncrease = pulse.r - beforeSteady;
+  const expectedSteady = 58 * 0.09;
+  console.log(`Time elapsed: 90ms. Expected radius increase: ${expectedSteady.toFixed(4)}. Actual: ${steadyIncrease.toFixed(4)}`);
+  assert.ok(
+    Math.abs(steadyIncrease - expectedSteady) < 0.001,
+    `A 90 ms frame advanced ${steadyIncrease} instead of ${expectedSteady}: low frame rates must run at real speed`
+  );
+
+  console.log("Test passed: dt is capped to 100ms and a 90ms frame runs at real speed!");
 } catch (err) {
   console.error("Test failed!");
   console.error(err);

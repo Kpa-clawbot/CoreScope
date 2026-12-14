@@ -287,7 +287,7 @@
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Packets / Day</div>
             <div class="analytics-stat-value">${rateText(s.avgPacketsPerDay)}</div>
-            <div class="analytics-stat-desc">Average daily packet volume in this window</div>
+            <div class="analytics-stat-desc">Packets linked to this node per day: sent, relayed or addressed to it</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Observers</div>
@@ -295,9 +295,9 @@
             <div class="analytics-stat-desc">Fixed observers that heard this node directly</div>
           </div>
           <div class="analytics-stat-card">
-            <div class="analytics-stat-label">Relay %</div>
-            <div class="analytics-stat-value">${s.relayPct}%</div>
-            <div class="analytics-stat-desc">Packets forwarded through repeaters vs direct</div>
+            <div class="analytics-stat-label">Forwarded</div>
+            <div class="analytics-stat-value">${s.forwardedCertain != null ? Number(s.forwardedCertain) : '—'}</div>
+            <div class="analytics-stat-desc">Packets an observer saw this node relay (its hop prefix is unique and at least the pathTrust size), a lower bound${s.forwardedPerDay != null ? ', ' + rateText(s.forwardedPerDay) + ' per day' : ''}</div>
           </div>
           <div class="analytics-stat-card">
             <div class="analytics-stat-label">Longest Silence</div>
@@ -309,7 +309,7 @@
         <div class="analytics-charts">
           <div class="analytics-chart-card full">
             <h4>Activity Timeline</h4>
-            <div class="analytics-chart-desc">Packet count per time bucket. Certain: can only be this node. Uncertain: a hop prefix this node shares with others, so possibly another node.</div>
+            <div class="analytics-chart-desc">Packet count per time bucket. Certain: can only be this node. Uncertain: linked to this node, for example addressed to it, without proof that it transmitted the packet.</div>
             <canvas id="activityChart" role="img" aria-label="Activity timeline chart"></canvas>
           </div>
           <div class="analytics-chart-card full" id="heardByCard">
@@ -319,12 +319,12 @@
           </div>
           <div class="analytics-chart-card">
             <h4>Packet Types</h4>
-            <div class="analytics-chart-desc">Breakdown of advert, position, text, and other packet types</div>
+            <div class="analytics-chart-desc">Types of the packets linked to this node: sent, relayed or addressed to it</div>
             <canvas id="packetTypeChart" role="img" aria-label="Packet types chart"></canvas>
           </div>
           <div class="analytics-chart-card">
             <h4>Hop Distribution</h4>
-            <div class="analytics-chart-desc">How many repeater hops packets take — 0 means direct</div>
+            <div class="analytics-chart-desc">Path length of the packets linked to this node. 0 means direct</div>
             <canvas id="hopChart" role="img" aria-label="Hop distribution chart"></canvas>
           </div>
           <div class="analytics-chart-card full">
@@ -339,22 +339,10 @@
             <div id="batteryEmpty" style="display:none;padding:20px;text-align:center;color:var(--text-muted);font-size:12px">No battery telemetry recorded for this node in this window.</div>
           </div>
           <div class="analytics-chart-card full">
-            <h4>Uptime Heatmap</h4>
+            <h4>Activity Heatmap (UTC)</h4>
             <div class="analytics-chart-desc">Hour-by-hour activity grid — darker = more packets in that slot</div>
             <div id="heatmapGrid" class="analytics-heatmap"></div>
           </div>
-          ${data.peerInteractions.length ? `<div class="analytics-chart-card full">
-            <h4>Peer Interactions</h4>
-            <div class="analytics-chart-desc">Nodes this device has exchanged messages with</div>
-            <div class="analytics-table-scroll"><table class="analytics-peer-table">
-              <thead><tr><th scope="col">Peer</th><th scope="col">Messages</th><th scope="col">Last Contact</th></tr></thead>
-              <tbody>${data.peerInteractions.map(p => `<tr>
-                <td><a href="#/nodes/${encodeURIComponent(p.peer_key)}" style="color:var(--link-color)">${escapeHtml(p.peer_name)}</a></td>
-                <td>${p.messageCount}</td>
-                <td>${renderTimestampHtml(p.lastContact)}</td>
-              </tr>`).join('')}</tbody>
-            </table></div>
-          </div>` : ''}
         </div>
       </div>`;
 

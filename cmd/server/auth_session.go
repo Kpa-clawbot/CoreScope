@@ -19,8 +19,9 @@ const (
 const (
 	// deviceScopeRX is CoreDrive RX: account settings and companion linking.
 	deviceScopeRX = "rx"
-	// deviceScopeRepeaterClaim claims a repeater and removes the caller's own
-	// claim.
+	// deviceScopeRepeaterClaim claims a repeater, removes the caller's own
+	// claim or request, and approves or declines requests to join the
+	// claimers of a repeater the caller may review.
 	deviceScopeRepeaterClaim = "repeater:claim"
 	// deviceScopeRepeaterEdit edits a repeater's details, still only where
 	// CanEditRepeater allows the account to.
@@ -31,18 +32,29 @@ const (
 var deviceScopes = []string{deviceScopeRX, deviceScopeRepeaterClaim, deviceScopeRepeaterEdit}
 
 // repeaterRoute splits /api/repeaters/{pubkey}/{what} and returns what
-// ("info" or "claim"), or "" for any other path. The pubkey segment is only
-// checked to be non-empty; the handler validates it.
+// ("info" or "claim"), "review" for
+// /api/repeaters/{pubkey}/claim-requests/{userId}/approve or /decline, or ""
+// for any other path. The pubkey and userId segments are only checked to be
+// non-empty; the handler validates them.
 func repeaterRoute(path string) string {
 	rest, ok := strings.CutPrefix(path, "/api/repeaters/")
 	if !ok {
 		return ""
 	}
 	pk, what, ok := strings.Cut(rest, "/")
-	if !ok || pk == "" || (what != "info" && what != "claim") {
+	if !ok || pk == "" {
 		return ""
 	}
-	return what
+	if what == "info" || what == "claim" {
+		return what
+	}
+	if req, ok := strings.CutPrefix(what, "claim-requests/"); ok {
+		uid, verb, ok := strings.Cut(req, "/")
+		if ok && uid != "" && (verb == "approve" || verb == "decline") {
+			return "review"
+		}
+	}
+	return ""
 }
 
 // bearerScopesFor returns the scopes that let a device token use method on
@@ -70,6 +82,10 @@ func bearerScopesFor(method, path string) []string {
 	switch repeaterRoute(path) {
 	case "claim":
 		if method == http.MethodPost || method == http.MethodDelete {
+			return []string{deviceScopeRepeaterClaim}
+		}
+	case "review":
+		if method == http.MethodPost {
 			return []string{deviceScopeRepeaterClaim}
 		}
 	case "info":

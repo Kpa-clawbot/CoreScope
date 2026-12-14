@@ -169,12 +169,16 @@
   border-radius: 50%;
   display: inline-block;
   animation: beaconPulse 1.5s ease-in-out infinite;
-  box-shadow: 0 0 8px #ef4444, 0 0 16px rgba(239, 68, 68, 0.4);
+  box-shadow: 0 0 8px var(--status-red), 0 0 16px color-mix(in srgb, var(--status-red) 40%, transparent);
 }
 
+/* Only opacity and transform animate: the compositor runs them without a
+   repaint. Animating box-shadow repainted the beacon, and the blurred header
+   panel behind it, on every frame for as long as the page was open. The glow
+   still dims with the opacity. */
 @keyframes beaconPulse {
-  0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 8px #ef4444, 0 0 16px rgba(239, 68, 68, 0.4); }
-  50% { opacity: 0.6; transform: scale(0.85); box-shadow: 0 0 4px #ef4444; }
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.85); }
 }
 
 .live-stats-row {
@@ -1183,28 +1187,6 @@ input.live-node-filter-input:focus {
   box-shadow: 0 0 4px rgba(248,113,113,0.5);
 }
 
-.vcr-prompt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  font-size: 0.78rem;
-  color: var(--text);
-}
-.vcr-prompt.hidden { display: none; }
-.vcr-prompt-btn {
-  background: rgba(59,130,246,0.15);
-  border: 1px solid rgba(59,130,246,0.25);
-  color: var(--accent);
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 4px 12px;
-  border-radius: 5px;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-.vcr-prompt-btn:hover { background: rgba(59,130,246,0.3); }
-
 /* Adjust feed position to not overlap VCR bar (#1206)
  * --vcr-bar-height is set by JS via ResizeObserver on .vcr-bar so the feed
  * (and other bottom-pinned overlays) always clear the bar regardless of
@@ -1280,7 +1262,6 @@ input.live-node-filter-input:focus {
    * values; desktop M4 typography wins (above this @media block) remain. */
   .vcr-btn { padding: 4px 6px; font-size: 0.7rem; min-height: 32px; min-width: 32px; }
   .vcr-scope-btn { font-size: 0.6rem; padding: 2px 5px; min-height: 32px; min-width: 0; }
-  .vcr-prompt { order: 5; width: 100%; font-size: 0.7rem; }
 }
 
 /* Timeline time tooltip */
@@ -1503,4 +1484,21 @@ input.live-node-filter-input:focus {
 .leaflet-zoom-anim .leaflet-overlay-pane,
 .leaflet-zoom-anim .leaflet-liveAnimPane-pane {
   display: none !important;
+}
+
+/* Software-rendered browsers (html.cs-software-render, set by app.js when
+   there is no GPU): a backdrop blur over the animated map is recomputed on
+   every frame there. These panels are already 92-96% opaque, so they drop
+   the blur and go fully opaque instead. */
+html.cs-software-render .live-header,
+html.cs-software-render .live-node-detail,
+html.cs-software-render .live-feed,
+html.cs-software-render .live-legend,
+html.cs-software-render .vcr-scope-more-menu,
+html.cs-software-render .feed-detail-card,
+html.cs-software-render .feed-show-btn,
+html.cs-software-render .vcr-bar,
+html.cs-software-render .legend-toggle-btn {
+  backdrop-filter: none;
+  background: var(--surface-1);
 }

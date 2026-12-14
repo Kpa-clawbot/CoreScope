@@ -280,8 +280,7 @@ watched node changes state. Admins can also watch the instance.
   (heard is the latest of its last advert and the newest packet that can only be this
   node: its own packets, and relay hops whose prefix no other repeater shares. A 1-byte
   hop shared with other repeaters is not counted, so a silent repeater is not kept
-  online by a namesake prefix; the node page shows such a repeater as *Uncertain*, and
-  its offline mail says that only its shared prefix was still seen). A watched node also reports a
+  online by a namesake prefix). A watched node also reports a
   battery below `batteryThresholds.lowMv`, and recovers at `lowMv + 100` mV. Admins can
   add a new foreign node (once per node) and an observer going offline
   (`observerStaleMinutes`) or back (`observerOnlineMinutes`).
@@ -415,6 +414,11 @@ CoreScope checks every key with Pushover before saving it.
   for several changes, to the notification settings. CoreScope sends Pushover the
   instance's host name as the title and the same lines a mail would contain: node
   names, what changed and when.
+- `title` sets that title instead, for example `"title": "Example Mesh"`. An empty string
+  (`"title": ""`) sends no title, so Pushover shows the application's name from
+  pushover.net; a title of only spaces counts as empty. Leave it out to keep the host
+  name. The title must be one line of at most 250 characters: a longer one, or one with
+  a line break, stops the server at startup with an error naming the setting.
 - Messages wait in `users.db` and are sent within seconds. A message Pushover can't take
   is retried with backoff for up to an hour, then dropped. If Pushover rejects a user's
   key, CoreScope turns Pushover off for that user; saving the key again turns it back on.
@@ -651,7 +655,8 @@ coverage counts as the owner's (*My coverage* on the coverage page). Links are p
 With user management on, a repeater's node page has a *Repeater info* section: antenna height,
 antenna gain, status (active, maintenance, decommissioned), power (mains, battery, solar) and
 free notes (500 characters). There is no separate switch: it is on whenever `userManagement` is
-enabled.
+enabled. The Planner uses the antenna height (above ground) and the status: a repeater is planned
+at its registered height instead of the assumed one, and a decommissioned repeater is left out.
 
 - **Who may edit:** a repeater nobody claimed can be edited by any logged-in active user. Once
   it has claimers, only its active claimers can. Admins can always edit. An unchanged save
@@ -682,6 +687,12 @@ enabled.
   only admins do). Admins also see every pending request at the top of *Admin, Users*, and
   each user's requests in the user's details, where a declined request has *Approve* to
   overrule the decline.
+- **Request mails:** when notifications are enabled, each reviewer gets a mail when someone
+  asks to join (the active claimers, or with `admin` the active admins), linking to the
+  repeater's page. It is the notification event *Someone asks to help maintain a repeater I
+  can approve requests for* (`repeater.claim_request`), chosen by default and offered while
+  `repeaterClaimApproval` is `claimers` or `admin`; untick it under *My account,
+  Notifications* to stop these mails. They count toward the notification mail limits.
 - **Audit log:** edits are recorded as `repeater.edit` (with the old and new value of each
   changed field), claims as `repeater.claim` and `repeater.unclaim`, requests as
   `repeater.claim.request` and `repeater.claim.withdraw`, and reviews as
@@ -698,11 +709,13 @@ enabled.
   this when a claimer left or claimed a repeater that is not theirs.
 - **Mobile apps:** an app logs in at `POST /api/auth/device-token` like CoreDrive RX, but asks
   for the scopes it needs: `repeater:claim` to claim a repeater and remove its own claim (or
-  send and withdraw a request: the claim answers `202` with `claimPending: true`),
+  send and withdraw a request: the claim answers `202` with `claimPending: true`), and to
+  approve or decline requests on repeaters the account may review (the repeater info and
+  *My repeaters* list them as `claimRequests`),
   `repeater:edit` to edit details (still only where the account may edit, as above). Either
   scope also lets the app read the account's own *My repeaters* list
-  (`GET /api/account/repeaters`). The token shows under *My account, Devices*, and its claims and edits are recorded with `via: device`.
-  Admin claim removal and approving or declining requests stay in the browser. There is no separate switch. An admin's
+  (`GET /api/account/repeaters`). The token shows under *My account, Devices*, and its claims, reviews and edits are recorded with `via: device`.
+  Admin claim removal stays in the browser. There is no separate switch. An admin's
   `repeater:edit` token can edit the details of every repeater, as an admin can in the browser,
   for as long as the token lives (90 days, renewed with use); log it out under *Devices* when the
   device is lost or changes hands.

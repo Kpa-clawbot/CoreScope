@@ -221,10 +221,10 @@
 
     var statsHtml = headerHtml(n, nodeName, days) +
       '<div class="nq-body">' +
-      '<div class="nq-group-h">Network position (all-time)</div>' +
+      '<div class="nq-group-h">Network position (neighbour graph)</div>' +
       '<div class="analytics-stats">' +
-      statCard('Neighbours', imp.neighbor_degree, 'All-time distinct neighbours',
-        'Distinct neighbours in the all-time neighbour graph (advert first-hop + observer last-hop, geo-filtered).') +
+      statCard('Neighbours', imp.neighbor_degree, 'Distinct neighbours',
+        'Distinct neighbours in the neighbour graph (advert first-hop + observer last-hop, geo-filtered). The graph drops a link that was not seen for some days (5 unless the server is set otherwise), whatever window this page shows.') +
       statCard('Rank', rankValueHtml(imp, pubkey), 'Rank by neighbour count',
         'Rank by neighbour count among the listed nodes that have edges (hidden and blacklisted nodes are not ranked). #1 = most-connected node in the network.') +
       '</div>' +
@@ -233,7 +233,7 @@
       statCard('Links', d.links.length, 'Neighbours seen this window',
         'Distinct direct neighbours seen in paths this window (any direction).') +
       statCard('Two-way', imp.bidirectional_links, 'Heard both directions',
-        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed all-time Neighbours.') +
+        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed Neighbours.') +
       statCard('Relay obs', imp.relay_observations, 'Times seen in a path',
         'Observations where this node appears anywhere in the path (its relay throughput).') +
       statCard('Direct observers', imp.direct_observers, 'Heard it at 0 hops',
@@ -278,6 +278,8 @@
       qmap = window.NodeReachMap.render('nqMap', n, TIERS);
     }
 
+    var farLeftOut = d.far_links_left_out ? d.far_links_left_out + ' possible neighbour' + (d.far_links_left_out === 1 ? '' : 's') +
+      ' over ' + formatDistance(100) + ' away left out: only a 3-byte hash or a direct reception proves such a link.' : '';
     var lastList = []; // most recent filtered link list (so the coverage toggle can restore lines)
     // Two-way links are always shown; the two checkboxes add the asymmetric ones.
     function paint() {
@@ -298,7 +300,7 @@
         (farthest === null ? '' : ' · Farthest shown: ' + formatDistance(farthest));
       var noGps = list.filter(function (l) { return l.lat == null || l.lon == null; }).length;
       document.getElementById('nqNoGps').textContent =
-        noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map.' : '';
+        (noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map. ' : '') + farLeftOut;
       lastList = list;
       if (qmap) qmap.setLinks(coverageOn ? [] : list);
     }
@@ -313,7 +315,7 @@
     function applyCoverage() {
       if (covLegend) covLegend.classList.toggle('is-hidden', !coverageOn);
       if (coverageOn) {
-        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey);
+        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey, days);
       } else if (covHandle) {
         try { covHandle.off(); } catch (e) {}
         covHandle = null;

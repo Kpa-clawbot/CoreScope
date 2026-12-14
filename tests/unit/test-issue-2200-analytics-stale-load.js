@@ -2,6 +2,7 @@
  * #2200: the Analytics bulk load must only render for the current page visit
  * and the current filter selection. Loads the real public/analytics.js in a
  * vm sandbox with a held api() so every race runs deterministically.
+ * Also: the Prefix Tool's hash-sizes request carries region and area.
  *
  * Usage: node tests/unit/test-issue-2200-analytics-stale-load.js
  */
@@ -42,6 +43,7 @@ function load(hash) {
   const els = {};
   const calls = [];
   const nav = { gen: 0 };
+  const t = { region: '', area: '' };
   const ctx = {
     console, Math, JSON, Date, Number, String, Array, Object, Set, Map, RegExp, URLSearchParams, Promise,
     setTimeout, clearTimeout, requestAnimationFrame: () => 0,
@@ -53,8 +55,8 @@ function load(hash) {
     viewGeneration: () => nav.gen,
     api: (url) => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
     fetchAllNodes: () => ctx.api('/nodes'),
-    RegionFilter: { init() {}, onChange: (fn) => fn, offChange() {}, regionQueryString: () => '' },
-    AreaFilter: { init() {}, onChange: (fn) => fn, offChange() {}, areaQueryString: () => '' },
+    RegionFilter: { init() {}, onChange: (fn) => fn, offChange() {}, regionQueryString: () => t.region },
+    AreaFilter: { init() {}, onChange: (fn) => fn, offChange() {}, areaQueryString: () => t.area },
   };
   let page = null;
   ctx.registerPage = (name, p) => { if (name === 'analytics') page = p; };
@@ -84,7 +86,8 @@ function load(hash) {
     const btn = { dataset: { tab }, classList: { add() {}, remove() {} } };
     els.analyticsTabs.dispatchEvent({ type: 'click', target: { closest: () => btn } });
   }
-  return { page, els, calls, nav, content, batch, answer, fail, changeWindow, clickTab };
+  Object.assign(t, { page, els, calls, nav, content, batch, answer, fail, changeWindow, clickTab });
+  return t;
 }
 
 (async () => {
@@ -227,6 +230,9 @@ function load(hash) {
   {
     const t = load();
     await t.page.init(el());
+    t.region = '&region=BRU';
+    t.els.analyticsTimeWindow.value = '7d';
+    const scope = '&region=BRU&window=7d';
     const content = t.els.analyticsContent;
     content.querySelector = (selector) => selector === '#subpathList' ? t.els.subpathList : null;
     for (const lastHop of ['b001', 'b002', 'b003']) {
@@ -236,9 +242,10 @@ function load(hash) {
       t.clickTab('subpaths');
       const pair = { path: 'Relay A → Relay B', rawHops: ['a001', lastHop], count: 1, pct: 100 };
       const empty = { subpaths: [], totalPaths: 1 };
-      t.calls.at(-1).resolve({ results: [{ subpaths: [pair], totalPaths: 1 }, empty, empty, empty] });
+      t.calls.at(-1).resolve({ results: [{ subpaths: [pair], totalPaths: 1, uncertainPaths: 4321 }, empty, empty, empty] });
       await flush();
       assert(t.content().includes(`data-hops="a001,${lastHop}"`), `rendered the route ending in ${lastHop}`);
+      assert(t.content().includes(`${(4321).toLocaleString()} paths with an uncertain hop are left out`), 'states how many paths it leaves out');
     }
     const row = el();
     row.parentNode = t.els.subpathList;
@@ -246,9 +253,32 @@ function load(hash) {
     row.closest = (selector) => selector === 'tr[data-hops]' ? row : null;
     row.dispatchEvent({ type: 'click', target: row });
     const calls = t.calls.filter((c) => c.url.startsWith('/analytics/subpath-detail?'));
-    assert(calls.length === 1 && calls[0].url.endsWith('hops=a001%2Cb003'),
-      `one click loads the current route exactly once (got ${calls.length} detail calls)`);
+    assert(calls.length === 1 && calls[0].url.endsWith('hops=a001%2Cb003' + scope),
+      `one click loads the current route exactly once, in the list's region and window (got ${calls.map((c) => c.url)})`);
   }
+
+  // The filter strings start with '&' (they are also appended to the node
+  // list query), so the Prefix Tool's hash-sizes path needs its own '?';
+  // /analytics/hash-sizes&region=... is no API route and the configured
+  // counts read 0.
+  console.log('Prefix Tool: hash-sizes request carries region and area as a query');
+  for (const [region, area, want] of [
+    ['&region=BRU', '', '/analytics/hash-sizes?region=BRU'],
+    ['', '&area=BE-ANT', '/analytics/hash-sizes?area=BE-ANT'],
+    ['&region=BRU', '&area=BE-ANT', '/analytics/hash-sizes?region=BRU&area=BE-ANT'],
+    ['', '', '/analytics/hash-sizes'],
+  ]) {
+    const t = load('#/analytics?tab=prefix-tool');
+    t.region = region;
+    t.area = area;
+    await t.page.init(el());
+    await flush();
+    const urls = t.calls.map((c) => c.url).filter((u) => u.indexOf('/analytics/hash-sizes') === 0);
+    assert(urls.length > 0 && urls.every((u) => u === want),
+      JSON.stringify(region + area) + ': every hash-sizes request is ' + want + ' (got ' + JSON.stringify(urls) + ')');
+  }
+  assert(!/requires reflashing/.test(SRC) && /set path\.hash\.mode 1<\/code> for 2-byte/.test(SRC),
+    'the Prefix Tool hash size note names the CLI command and its 2-byte value (firmware docs/cli_commands.md)');
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);

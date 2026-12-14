@@ -108,15 +108,17 @@ function loadInCtx(ctx, file) {
 
 // The real pathHashSize from app.js, for sandboxes that stub app.js piece by
 // piece (loading app.js into them would replace their api/registerPage stubs).
-let _appPathHashSize = null;
-function realPathHashSize() {
-  if (!_appPathHashSize) {
-    const appCtx = makeSandbox();
-    loadInCtx(appCtx, 'public/roles.js');
-    loadInCtx(appCtx, 'public/app.js');
-    _appPathHashSize = appCtx.pathHashSize;
+let _appCtx = null;
+function realAppHelper(name) {
+  if (!_appCtx) {
+    _appCtx = makeSandbox();
+    loadInCtx(_appCtx, 'public/roles.js');
+    loadInCtx(_appCtx, 'public/app.js');
   }
-  return _appPathHashSize;
+  return _appCtx[name];
+}
+function realPathHashSize() {
+  return realAppHelper('pathHashSize');
 }
 
 // ===== APP.JS TESTS =====
@@ -380,6 +382,9 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     /function getStatusTooltip/,
     'window.__nodesExport.getStatusTooltip = getStatusTooltip; function getStatusTooltip'
   ).replace(
+    /function advertSignal/,
+    'window.__nodesExport.advertSignal = advertSignal; function advertSignal'
+  ).replace(
     /function getStatusInfo/,
     'window.__nodesExport.getStatusInfo = getStatusInfo; function getStatusInfo'
   ).replace(
@@ -397,6 +402,9 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
   ).replace(
     /function renderHashInconsistencyWarning/,
     'window.__nodesExport.renderHashInconsistencyWarning = renderHashInconsistencyWarning; function renderHashInconsistencyWarning'
+  ).replace(
+    /function advertHashSizeBadge/,
+    'window.__nodesExport.advertHashSizeBadge = advertHashSizeBadge; function advertHashSizeBadge'
   ).replace(
     /function dupNameBadge/,
     'window.__nodesExport.dupNameBadge = dupNameBadge; function dupNameBadge'
@@ -426,8 +434,28 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
 
   if (ex.getStatusTooltip) {
     const gst = ex.getStatusTooltip;
-    test('active repeater tooltip mentions 72h', () => {
-      assert.ok(gst('repeater', 'active').includes('72h'));
+    test('active repeater tooltip names the firmware flood advert default', () => {
+      assert.ok(gst('repeater', 'active').includes('flood-advertise every 47h by default (3-168h, or off)'));
+    });
+    test('advertSignal: SNR and RSSI only from a reception of the node itself', () => {
+      const sig = ex.advertSignal;
+      const pk = 'AABB';
+      const row = (o) => Object.assign({ observer_name: 'Obs A', observer_id: 'oa', snr: 7.5, rssi: -92 }, o);
+      assert.strictEqual(sig(row({ path_json: '[]' }), pk), ' · SNR 7.5dB · RSSI -92dBm');
+      assert.strictEqual(sig(row({ path_json: '[]', snr: 0, rssi: null }), pk), ' · SNR 0dB');
+      // A hop, a missing or unparsable path: no measurement of this node.
+      for (const path_json of ['["A1B2"]', null, '', 'not json', 'null', undefined]) {
+        assert.strictEqual(sig(row({ path_json }), pk), '', String(path_json));
+      }
+      // Its own logged transmission, or the node observing itself.
+      assert.strictEqual(sig(row({ path_json: '[]', direction: 'tx' }), pk), '');
+      assert.strictEqual(sig(row({ path_json: '[]', observer_id: 'aabb' }), pk), '');
+      // The row has the longest path; a direct reception among its observations is named.
+      const relayed = row({ path_json: '["A1B2"]', observations: [
+        { observer_name: 'Obs A', observer_id: 'oa', path_json: '["A1B2"]', snr: 7.5, rssi: -92 },
+        { observer_name: 'Obs <B>', observer_id: 'ob', path_json: '[]', snr: -3, rssi: -110 },
+      ] });
+      assert.strictEqual(sig(relayed, pk), ' · direct at Obs &lt;B&gt; · SNR -3dB · RSSI -110dBm');
     });
     test('stale companion tooltip mentions normal', () => {
       assert.ok(gst('companion', 'stale').includes('normal'));
@@ -464,14 +492,6 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     });
     // #2260 review: the newest timestamp is shown, not the first present. An
     // older _lastHeard (a cached fetch) must not hide a fresher last_heard.
-    test('getStatusInfo: uncertain repeater says so and why (#2260)', () => {
-      const old = new Date(Date.now() - 84 * 3600000).toISOString();
-      const info = gsi({ role: 'repeater', last_seen: old, last_heard: old, last_relayed: new Date(Date.now() - 240000).toISOString() });
-      assert.strictEqual(info.status, 'uncertain');
-      assert.ok(info.statusLabel.includes('Uncertain'), info.statusLabel);
-      assert.ok(info.explanation.includes('shared hop prefix'), info.explanation);
-      assert.ok(info.statusTooltip.includes('another one'), info.statusTooltip);
-    });
     test('getStatusInfo shows the newest of _lastHeard and last_heard', () => {
       const fresh = new Date(Date.now() - 60000).toISOString();
       const old = new Date(Date.now() - 96 * 3600000).toISOString();
@@ -501,25 +521,15 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     assert.deepStrictEqual(timestampSpans(info.explanation), [['2025-06-10 11:55:00', '5m ago']]);
   });
 
-  test('uncertain status explanation retains separate certain and attributed timestamps (#1154)', () => {
-    const info = statusInfo({ role: 'repeater', last_heard: old, last_relayed: relayed });
-    assert.strictEqual(info.status, 'uncertain');
-    assert.ok(info.statusLabel.includes('Uncertain'));
-    assert.strictEqual(info.lastHeardMs, Date.parse(old));
-    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''),
-      'Last certainly heard 4d ago — its shared hop prefix was last in a path 1m ago, possibly another node');
-    assert.deepStrictEqual(timestampSpans(info.explanation), [
-      ['2025-06-06 12:00:00', '4d ago'], ['2025-06-10 11:59:00', '1m ago'],
-    ]);
-  });
-
-  test('uncertain status without certain activity keeps never and only the attributed timestamp (#1154)', () => {
-    const info = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
-    assert.strictEqual(info.status, 'uncertain');
-    assert.strictEqual(info.lastHeardMs, 0);
-    assert.strictEqual(info.explanation.replace(/<[^>]*>/g, ''),
-      'Last certainly heard never — its shared hop prefix was last in a path 1m ago, possibly another node');
-    assert.deepStrictEqual(timestampSpans(info.explanation), [['2025-06-10 11:59:00', '1m ago']]);
+  test('a relay time does not enter the explanation of a silent or never heard node', () => {
+    const silent = statusInfo({ role: 'repeater', last_heard: old, last_relayed: relayed });
+    assert.strictEqual(silent.status, 'stale');
+    assert.ok(silent.statusLabel.includes('Stale'));
+    assert.strictEqual(silent.lastHeardMs, Date.parse(old));
+    assert.strictEqual(silent.explanation, 'Not heard for 4d — repeaters and rooms flood-advertise every 47h by default (3-168h, or off)');
+    const never = statusInfo({ role: 'room', last_seen: null, last_heard: 'invalid', last_relayed: relayed });
+    assert.strictEqual(never.status, 'stale');
+    assert.strictEqual(never.lastHeardMs, 0);
   });
 
   test('status explanation preserves the future clock warning and original date (#1154)', () => {
@@ -531,6 +541,10 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
   });
 
   if (ex.renderNodeBadges) {
+    test('multibyte badge tooltip names the advert path byte, not Feat1/Feat2', () => {
+      const html = ex.renderNodeBadges({ role: 'repeater', public_key: 'abcdef1234', hash_size: 2, last_heard: new Date().toISOString() }, '#ff0000');
+      assert.ok(html.includes('path byte of its adverts') && !html.includes('Feat'), html);
+    });
     test('renderNodeBadges includes role', () => {
       const html = ex.renderNodeBadges({ role: 'repeater', public_key: 'abcdef1234', last_heard: new Date().toISOString() }, '#ff0000');
       assert.ok(html.includes('repeater'));
@@ -637,6 +651,29 @@ console.log('\n=== nodes.js: getStatusTooltip / getStatusInfo (extracted) ===');
     });
   }
 
+  // --- advertHashSizeBadge: the path byte follows the transport codes ---
+  if (ex.advertHashSizeBadge) {
+    const badge = ex.advertHashSizeBadge;
+    test('advertHashSizeBadge reads the path byte of a flood advert', () => {
+      assert.ok(badge('11' + '42' + 'aaaabbbb' + '00').includes('>2B<'));
+    });
+    test('advertHashSizeBadge skips the transport codes on a transport route', () => {
+      // Header 0x10 = ADVERT on TRANSPORT_FLOOD; codes c1ff 0000 (byte 1 = 0xC1
+      // read as a path byte gave 4-byte hashes, "4B"); path byte 0x81 = one
+      // 3-byte hop.
+      assert.ok(badge('10' + 'c1ff0000' + '81' + 'aabbcc' + '00').includes('>3B<'));
+    });
+    test('advertHashSizeBadge: a zero-hop flood advert carries its size, a direct zero-hop none', () => {
+      assert.ok(badge('11' + '40' + '00').includes('>2B<'));
+      assert.strictEqual(badge('12' + '00' + '00'), '');
+    });
+    test('advertHashSizeBadge is empty without raw_hex', () => {
+      assert.strictEqual(badge(null), '');
+    });
+  } else {
+    test('advertHashSizeBadge is exported', () => { assert.fail('not exported'); });
+  }
+
   // --- renderHashInconsistencyWarning tests (fixes #190) ---
   if (ex.renderHashInconsistencyWarning) {
     const warn = ex.renderHashInconsistencyWarning;
@@ -716,107 +753,105 @@ console.log('\n=== hop-resolver.js ===');
     assert.strictEqual(HR.ready(), true);
   });
 
-  test('resolve single unique prefix', () => {
-    HR.init([
-      { public_key: 'abcdef1234567890', name: 'NodeA', lat: 37.3, lon: -122.0, role: 'repeater' },
-      { public_key: '123456abcdef0000', name: 'NodeB', lat: 37.4, lon: -122.1, role: 'repeater' },
-    ]);
-    const result = HR.resolve(['ab'], null, null, null, null);
-    assert.strictEqual(result['ab'].name, 'NodeA');
+  const A = { public_key: 'abcdef1234567890', name: 'NodeA', lat: 37.3, lon: -122.0, role: 'repeater' };
+  const B = { public_key: '123456abcdef0000', name: 'NodeB', lat: 37.4, lon: -122.1, role: 'repeater' };
+  const A2 = { public_key: 'abcd001234567890', name: 'NodeA2', lat: 38.0, lon: -121.0, role: 'repeater' };
+  const names = (hops, opts) => Array.from(HR.resolvePath(hops, opts), e => e.name);
+
+  test('a prefix of one node is named, case-insensitively', () => {
+    HR.init([A, B]);
+    assert.deepStrictEqual(names(['ab', 'ABCD', '123456']), ['NodeA', null, 'NodeB']);
+    assert.strictEqual(HR.resolvePath(['ABCDEF'])[0].pubkey, A.public_key);
   });
 
-  test('resolve ambiguous prefix', () => {
-    HR.init([
-      { public_key: 'abcdef1234567890', name: 'NodeA', lat: 37.3, lon: -122.0, role: 'repeater' },
-      { public_key: 'abcd001234567890', name: 'NodeC', lat: 38.0, lon: -121.0, role: 'repeater' },
-    ]);
-    const result = HR.resolve(['ab'], null, null, null, null);
-    assert.ok(result['ab'].ambiguous);
-    assert.strictEqual(result['ab'].candidates.length, 2);
+  test('a shared prefix has no name, also next to one of its nodes', () => {
+    HR.init([A, B, A2]);
+    HR.setAffinity({ edges: [{ source: B.public_key, target: A.public_key, score: 1 }] });
+    const e = HR.resolvePath(['12', 'ab'])[1];
+    assert.strictEqual(e.name, null);
+    assert.strictEqual(e.pubkey, null);
+    assert.deepStrictEqual(Array.from(e.candidates, c => c.name), ['NodeA', 'NodeA2']);
+    assert.deepStrictEqual(names(['abcd00']), ['NodeA2']);
+    HR.setAffinity(null);
   });
 
-  test('resolve unknown prefix returns null name', () => {
-    HR.init([{ public_key: 'abcdef1234567890', name: 'NodeA' }]);
-    const result = HR.resolve(['ff'], null, null, null, null);
-    assert.strictEqual(result['ff'].name, null);
+  test('an unknown prefix has no name and no candidates', () => {
+    HR.init([A]);
+    const e = HR.resolvePath(['ff'])[0];
+    assert.strictEqual(e.name, null);
+    assert.strictEqual(e.candidates.length, 0);
+    assert.strictEqual(HR.resolvePath([]).length, 0);
+    assert.strictEqual(HR.resolvePath(null).length, 0);
   });
 
-  test('empty hops returns empty', () => {
-    const result = HR.resolve([], null, null, null, null);
-    assert.strictEqual(Object.keys(result).length, 0);
+  test('only repeaters and rooms are hops', () => {
+    HR.init([A, Object.assign({}, A2, { role: 'companion' }), Object.assign({}, B, { role: 'room_server' })]);
+    assert.deepStrictEqual(names(['ab', '12']), ['NodeA', 'NodeB']);
+    assert.strictEqual(HR.certainNode(A2.public_key).name, 'NodeA2', 'a full pubkey names any node');
   });
 
-  test('geo disambiguation with origin anchor', () => {
-    HR.init([
-      { public_key: 'abcdef1234567890', name: 'NearNode', lat: 37.31, lon: -122.01, role: 'repeater' },
-      { public_key: 'abcd001234567890', name: 'FarNode', lat: 50.0, lon: 10.0, role: 'repeater' },
-    ]);
-    const result = HR.resolve(['ab'], 37.3, -122.0, null, null);
-    // Should prefer the nearer node
-    assert.strictEqual(result['ab'].name, 'NearNode');
+  test('a hop shorter than pathTrust has no name', () => {
+    HR.init([A]);
+    ctx.window.MC_meetsPathTrust = h => h.length >= 4;
+    const e = HR.resolvePath(['ab', 'abcd']);
+    delete ctx.window.MC_meetsPathTrust;
+    assert.strictEqual(e[0].name, null);
+    assert.strictEqual(e[0].candidates.length, 1);
+    assert.strictEqual(e[1].name, 'NodeA');
   });
 
-  test('regional filtering with IATA', () => {
-    HR.init(
-      [
-        { public_key: 'abcdef1234567890', name: 'SFONode', lat: 37.6, lon: -122.4, role: 'repeater' },
-        { public_key: 'abcd001234567890', name: 'LHRNode', lat: 51.5, lon: -0.1, role: 'repeater' },
-      ],
-      {
-        observers: [{ id: 'obs1', iata: 'SFO' }],
-        iataCoords: { SFO: { lat: 37.6, lon: -122.4 } },
-      }
-    );
-    const result = HR.resolve(['ab'], null, null, null, null, 'obs1');
-    assert.strictEqual(result['ab'].name, 'SFONode');
-    assert.ok(!result['ab'].ambiguous);
-  });
-}
-
-// ===== resolveFromServer (hop-resolver.js, M4 #555) =====
-console.log('\n=== resolveFromServer (hop-resolver.js) ===');
-{
-  const ctx = makeSandbox();
-  ctx.IATA_COORDS_GEO = {};
-  loadInCtx(ctx, 'public/hop-resolver.js');
-  const HR = ctx.window.HopResolver;
-
-  test('resolveFromServer works without init (uses pubkey prefix as name)', () => {
-    const pk = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890';
-    const result = HR.resolveFromServer(['AB'], [pk]);
-    assert.strictEqual(result['AB'].name, pk.slice(0, 8));
-    assert.strictEqual(result['AB'].pubkey, pk);
+  test('a node appears once in a path, and never when it sent the packet', () => {
+    HR.init([A, B]);
+    assert.deepStrictEqual(names(['ab', '12', 'ab']), ['NodeA', 'NodeB', null]);
+    assert.deepStrictEqual(names(['12', 'ab'], { from: A.public_key.toUpperCase() }), ['NodeB', null]);
+    assert.deepStrictEqual(names(['ab', '12', 'ab'], { allowRevisit: true }), ['NodeA', 'NodeB', 'NodeA']);
+    assert.deepStrictEqual(names(['ab', 'ab'], { allowRevisit: true }), ['NodeA', null]);
   });
 
-  test('resolveFromServer with matching node', () => {
-    const pubkey = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890';
-    HR.init([{ public_key: pubkey, name: 'NodeA', lat: 37.3, lon: -122.0 }]);
-    const result = HR.resolveFromServer(['AB'], [pubkey]);
-    assert.strictEqual(result['AB'].name, 'NodeA');
-    assert.strictEqual(result['AB'].pubkey, pubkey);
-    assert.ok(!result['AB'].ambiguous);
+  test('with an aligned resolvedPath a hop needs both', () => {
+    HR.init([A, B, A2]);
+    const other = 'cc11111111111111';
+    assert.deepStrictEqual(names(['12', 'cc'], { resolvedPath: [B.public_key.toUpperCase(), other] }), ['NodeB', null], 'it never adds a name');
+    assert.deepStrictEqual(names(['12'], { resolvedPath: [null] }), [null], 'the server knows why it is not certain');
+    assert.deepStrictEqual(names(['ab'], { resolvedPath: [A2.public_key] }), [null], 'a stored guess for a shared prefix');
+    assert.deepStrictEqual(names(['12'], { resolvedPath: [other] }), [null], 'two opinions');
+    assert.deepStrictEqual(names(['ab', '12'], { resolvedPath: [B.public_key] }), [null, 'NodeB'], 'one of another length is ignored');
   });
 
-  test('resolveFromServer with null entry skips it', () => {
-    const pubkey = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890';
-    HR.init([{ public_key: pubkey, name: 'NodeA', lat: 37.3, lon: -122.0 }]);
-    const result = HR.resolveFromServer(['AB', 'CD'], [pubkey, null]);
-    assert.strictEqual(result['AB'].name, 'NodeA');
-    assert.ok(!('CD' in result)); // null entries are skipped
+  test('a name far from every located hop around it is unreliable', () => {
+    const far = { public_key: 'cc00000000000000', name: 'Far', lat: 50, lon: 10, role: 'repeater' };
+    const proof = Object.assign({}, far, { public_key: 'dddddd0000000000' });
+    HR.init([A, B, far, proof]);
+    const flags = hops => Array.from(HR.resolvePath(hops), e => e.unreliable);
+    assert.deepStrictEqual(flags(['ab', 'cc', '12']), [false, true, false]);
+    assert.deepStrictEqual(flags(['ab', 'cc']), [true, true], 'either can be the wrong one');
+    assert.deepStrictEqual(flags(['12', 'ab', 'cc']), [false, false, true]);
+    assert.deepStrictEqual(flags(['cc']), [false], 'nothing to compare with');
+    assert.deepStrictEqual(flags(['ab', 'dddddd', '12']), [true, false, true], 'a 3-byte hash is proof, so the others are the odd ones');
   });
 
-  test('resolveFromServer with unknown pubkey uses prefix', () => {
-    HR.init([{ public_key: 'aaaa0000', name: 'Other' }]);
-    const unknownPk = '1111111111111111111111111111111111111111111111111111111111111111';
-    const result = HR.resolveFromServer(['AB'], [unknownPk]);
-    assert.strictEqual(result['AB'].name, unknownPk.slice(0, 8));
-    assert.strictEqual(result['AB'].pubkey, unknownPk);
+  test('add() indexes a new node once', () => {
+    HR.init([A]);
+    HR.add(A2);
+    HR.add(A2);
+    assert.strictEqual(HR.resolvePath(['ab'])[0].candidates.length, 2);
+    assert.strictEqual(HR.nodeForKey(A2.public_key).name, 'NodeA2');
   });
 
-  test('resolveFromServer mismatched lengths returns empty', () => {
-    HR.init([{ public_key: 'abcdef1234567890', name: 'NodeA' }]);
-    const result = HR.resolveFromServer(['AB', 'CD'], ['abcdef1234567890']);
-    assert.strictEqual(Object.keys(result).length, 0);
+  test('nodeForKey names a short hash only when one node of any role has it', () => {
+    HR.init([A, B, Object.assign({}, A2, { role: 'companion' })]);
+    assert.strictEqual(HR.nodeForKey('12').name, 'NodeB');
+    assert.strictEqual(HR.nodeForKey('ab'), null);
+    assert.strictEqual(HR.nodeForKey('abcd00').name, 'NodeA2');
+  });
+
+  test('getAffinity works both ways, weight when there is no score', () => {
+    HR.setAffinity({ edges: [{ source: 'aaa', target: 'bbb', score: 0.95 }, { source: 'ccc', target: 'ddd', weight: 5 }] });
+    assert.strictEqual(HR.getAffinity('bbb', 'aaa'), 0.95);
+    assert.strictEqual(HR.getAffinity('ccc', 'ddd'), 5);
+    assert.strictEqual(HR.getAffinity('aaa', 'zzz'), 0);
+    HR.setAffinity(undefined);
+    assert.strictEqual(HR.getAffinity('aaa', 'bbb'), 0);
   });
 }
 
@@ -894,88 +929,6 @@ console.log('\n=== haversineKm (hop-resolver.js) ===');
   });
 }
 
-// ===== pickByAffinity — neighbor-graph + centroid scoring (#874) =====
-console.log('\n=== pickByAffinity neighbor-graph scoring (#874) ===');
-{
-  const ctx = makeSandbox();
-  ctx.IATA_COORDS_GEO = {};
-  loadInCtx(ctx, 'public/hop-resolver.js');
-  const HR = ctx.window.HopResolver;
-
-  // Two nodes sharing prefix "ab", hundreds of km apart.
-  // NodeSF is near San Francisco, NodeDEN is near Denver.
-  const nodeSF = { public_key: 'ab11111111111111', name: 'NodeSF', lat: 37.7, lon: -122.4, role: 'repeater' };
-  const nodeDEN = { public_key: 'ab22222222222222', name: 'NodeDEN', lat: 39.7, lon: -104.9, role: 'repeater' };
-  // A known neighbor of NodeSF (in the graph)
-  const nodeNeighbor = { public_key: 'cc33333333333333', name: 'SFNeighbor', lat: 37.8, lon: -122.3, role: 'repeater' };
-  // Another known node near Denver
-  const nodeDenNeighbor = { public_key: 'dd44444444444444', name: 'DENNeighbor', lat: 39.8, lon: -105.0, role: 'repeater' };
-
-  test('#874: graph edge scoring picks correct regional candidate (SF)', () => {
-    HR.init([nodeSF, nodeDEN, nodeNeighbor, nodeDenNeighbor]);
-    HR.setAffinity({ edges: [
-      { source: 'cc33333333333333', target: 'ab11111111111111', weight: 5 },
-      { source: 'dd44444444444444', target: 'ab22222222222222', weight: 5 },
-    ]});
-    // Path: SFNeighbor → [ab??] → DENNeighbor
-    // With graph edges, ab11 (NodeSF) has edge to SFNeighbor, ab22 (NodeDEN) has edge to DENNeighbor
-    // Prev=SFNeighbor, Next=DENNeighbor → both have score 5, but SFNeighbor edge only to ab11
-    const result = HR.resolve(['cc', 'ab', 'dd'],
-      null, null, null, null);
-    assert.strictEqual(result['ab'].name, 'NodeSF',
-      'Should pick NodeSF because it has a graph edge to prev hop SFNeighbor');
-  });
-
-  test('#874: graph edge scoring — next hop breaks tie', () => {
-    HR.init([nodeSF, nodeDEN, nodeNeighbor, nodeDenNeighbor]);
-    HR.setAffinity({ edges: [
-      { source: 'dd44444444444444', target: 'ab22222222222222', weight: 8 },
-      // No edge from SFNeighbor to either ab node
-    ]});
-    // Path: SFNeighbor → [ab??] → DENNeighbor
-    // Only ab22 (NodeDEN) has edge to DENNeighbor (next hop)
-    const result = HR.resolve(['cc', 'ab', 'dd'],
-      null, null, null, null);
-    assert.strictEqual(result['ab'].name, 'NodeDEN',
-      'Should pick NodeDEN because it has graph edge to next hop DENNeighbor');
-  });
-
-  test('#874: centroid fallback when no graph edges exist', () => {
-    HR.init([nodeSF, nodeDEN, nodeNeighbor]);
-    HR.setAffinity({ edges: [] }); // no edges at all
-    // Path: SFNeighbor → [ab??]
-    // SFNeighbor is at (37.8, -122.3), centroid is just that point
-    // NodeSF (37.7, -122.4) is ~14km away, NodeDEN (39.7, -104.9) is ~1500km away
-    const result = HR.resolve(['cc', 'ab'],
-      null, null, null, null);
-    assert.strictEqual(result['ab'].name, 'NodeSF',
-      'Should pick NodeSF via centroid proximity to SFNeighbor');
-  });
-
-  test('#874: centroid uses average of prev+next positions', () => {
-    // Prev near SF, next near Denver → centroid is midpoint (~Nevada)
-    // NodeDEN is closer to Nevada midpoint than NodeSF
-    const nodeMid = { public_key: 'ee55555555555555', name: 'MidNode', lat: 38.5, lon: -114.0, role: 'repeater' };
-    HR.init([nodeSF, nodeDEN, nodeNeighbor, nodeDenNeighbor, nodeMid]);
-    HR.setAffinity({ edges: [] });
-    // Path: SFNeighbor → [ab??] → DENNeighbor
-    // centroid = avg(37.8,-122.3, 39.8,-105.0) = (38.8, -113.65) — closer to Denver
-    const result = HR.resolve(['cc', 'ab', 'dd'],
-      null, null, null, null);
-    assert.strictEqual(result['ab'].name, 'NodeDEN',
-      'Should pick NodeDEN because centroid of SF+Denver neighbors is closer to Denver');
-  });
-
-  test('#874: fallback when no context at all', () => {
-    HR.init([nodeSF, nodeDEN]);
-    HR.setAffinity({ edges: [] });
-    // Single ambiguous hop, no origin/observer, no neighbors
-    const result = HR.resolve(['ab'], null, null, null, null);
-    assert.ok(result['ab'].ambiguous || result['ab'].name != null,
-      'Should resolve to some candidate without crashing');
-  });
-}
-
 // ===== SNR/RSSI Number casting =====
 {
   // These test the pattern used in observer-detail.js, home.js, traces.js, live.js
@@ -1045,32 +998,21 @@ console.log('\n=== roles.js: getNodeStatus (#1598) ===');
     assert.strictEqual(getNodeStatus({
       role: 'repeater', last_seen: iso(100 * H), last_heard: iso(80 * H)
     }), 'stale'));
-  // #2260: last_relayed also counts 1-byte prefix matches of other repeaters.
-  // A repeater silent for days kept showing "Active, last relayed 4m ago".
-  // Without certain evidence but with its shared prefix still in paths it is
-  // 'uncertain': neither proof of life nor of an outage.
-  test('node: last_relayed alone makes a silent repeater uncertain, not active (#2260)', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'repeater', last_seen: iso(84 * H), last_heard: iso(84 * H), last_relayed: iso(4 * 60000)
-    }), 'uncertain'));
-  test('node: last_relayed alone makes a silent room uncertain (#2260)', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'room', last_seen: iso(90 * H), last_relayed: iso(10 * 60000)
-    }), 'uncertain'));
-  test('node: an old last_relayed leaves a silent repeater stale (#2260)', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'repeater', last_seen: iso(90 * H), last_relayed: iso(80 * H)
-    }), 'stale'));
-  test('node: a companion is never uncertain, last_relayed means nothing for it', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'companion', last_seen: iso(30 * H), last_relayed: iso(5 * 60000)
-    }), 'stale'));
-  test('node: certain evidence wins over uncertain', () =>
-    assert.strictEqual(getNodeStatus({
-      role: 'repeater', last_seen: iso(90 * H), last_heard: iso(60000), last_relayed: iso(30000)
-    }), 'active'));
-  test('legacy (role, ms) form never returns uncertain', () =>
-    assert.strictEqual(getNodeStatus('repeater', Date.now() - 80 * H), 'stale'));
+  // The server folds every certain relay into last_heard, so the status reads
+  // only that: a repeater is alive or it is not.
+  test('node: last_relayed does not change the status', () => {
+    for (const role of ['repeater', 'room', 'companion']) {
+      assert.strictEqual(getNodeStatus({
+        role, last_seen: iso(84 * H), last_heard: iso(84 * H), last_relayed: iso(4 * 60000)
+      }), 'stale', role);
+    }
+  });
+  test('a saved status filter the page no longer offers falls back to all', () => {
+    for (const [saved, want] of [['active', 'active'], ['stale', 'stale'], ['all', 'all'], ['uncertain', 'all'], [null, 'all']]) {
+      ctx.localStorage.getItem = () => saved;
+      assert.strictEqual(ctx.window.savedStatusFilter('k'), want, String(saved));
+    }
+  });
   test('node: repeater with only an advert falls back to advert freshness (stale at 80h)', () =>
     assert.strictEqual(getNodeStatus({
       role: 'repeater', last_seen: iso(80 * H)
@@ -1597,6 +1539,7 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 600000, degradedMs: 1800000, silentMs: 86400000 });
   ctx.timeAgo = () => '1m ago';
   ctx.truncate = (s) => s;
@@ -1695,6 +1638,7 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     ctx.ROLE_STYLE = {};
     ctx.TYPE_COLORS = {};
     ctx.getNodeStatus = () => 'active';
+    ctx.window.savedStatusFilter = () => 'all';
     ctx.getHealthThresholds = () => ({ staleMs: 600000, degradedMs: 1800000, silentMs: 86400000 });
     ctx.timeAgo = () => '1m ago';
     ctx.truncate = (s) => s;
@@ -2614,6 +2558,24 @@ console.log('\n=== analytics.js: rfNFColumnChart ===');
     const reboots = [new Date('2024-01-01T00:30:00Z').getTime()];
     const svg = rfNFColumnChart(data, 700, 180, reboots);
     assert.ok(svg.includes('reboot'), 'should render reboot marker');
+  });
+
+  const rfDetailTimeRange = ctx2.window._analyticsRfDetailTimeRange;
+  test('a reboot in the newest hourly bucket is on the shared axis and drawn', () => {
+    // At 1h the metrics carry hour labels, the reboot its raw sample time.
+    const metrics = [{ timestamp: '2024-01-01T10:00:00Z' }, { timestamp: '2024-01-01T11:00:00Z' }];
+    const reboots = [new Date('2024-01-01T11:25:00Z').getTime()];
+    const r = rfDetailTimeRange(metrics, reboots);
+    assert.strictEqual(r.minT, new Date('2024-01-01T10:00:00Z').getTime());
+    assert.strictEqual(r.maxT, reboots[0]);
+    const data = [{ t: '2024-01-01T10:00:00Z', v: -105 }, { t: '2024-01-01T11:00:00Z', v: -95 }];
+    const svg = rfNFColumnChart(data, 700, 180, reboots, r.minT, r.maxT);
+    assert.ok(svg.includes('>reboot<'), 'the 11:25 reboot marker must be drawn');
+  });
+
+  test('without reboots the axis spans the metric timestamps', () => {
+    const r = rfDetailTimeRange([{ timestamp: '2024-01-01T10:00:00Z' }, { timestamp: '2024-01-01T12:00:00Z' }], []);
+    assert.strictEqual(r.maxT - r.minT, 2 * 3600 * 1000);
   });
 }
 
@@ -4605,6 +4567,12 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     assert.match(renderPreview({ traffic_share_score: '0.125' }).value('Traffic share') || '', /12\.5%/);
     assert.match(renderPreview({ traffic_share_score: null, usefulness_score: '0.25' }).value('Traffic share') || '', /25\.0%/);
   });
+  test('traffic share is a lower bound and gets no verdict', () => {
+    for (const s of [0.02, 0.2, 0.5, 0.9]) {
+      const v = renderPreview({ traffic_share_score: s }).value('Traffic share');
+      assert.doesNotMatch(v, /Critical|Valuable|Moderate|Marginal|Redundant/);
+    }
+  });
   test('traffic-share help defines traffic and its Bridge distinction without stale planning claims', () => {
     const { html } = renderPreview({ traffic_share_score: 0.5 });
     assert.match(html, /non-advert mesh traffic/);
@@ -4622,11 +4590,10 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     assert.strictEqual(value('Traffic share'), null);
     assert.match(value('Hash Prefix') || '', /ABCD.*\(2-byte\)/);
   });
-  test('relay attribution does not promote an uncertain node to alive or active', () => {
+  test('a relay time does not promote a silent node to alive or active', () => {
     const { value, status } = renderPreview({ last_relayed: new Date().toISOString(), relay_active: true, relay_count_1h: 0, relay_count_24h: '7' });
-    assert.strictEqual(status, 'uncertain');
-    assert.match(value('Last Relayed') || '', /attributed relay/i);
-    assert.match(value('Last Relayed'), /0 relays\/hr, 7 relays\/24h/);
+    assert.strictEqual(status, 'stale');
+    assert.match(value('Last Relayed') || '', /0 relays\/hr, 7 relays\/24h/);
     assert.doesNotMatch(value('Last Relayed'), /alive|actively relaying/i);
     assert.match(value('Last Relayed'), /class="timestamp-text" title="[^"]+"/);
   });
@@ -4645,7 +4612,7 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
         observers: [{ observer_name: 'Count fixture', packetCount: asInput(34255) }],
       });
       assert.ok(html.includes('</button></dt><dd>' + (12345).toLocaleString() + '</dd>'), 'Total Packets must group the preferred transmission count');
-      assert.strictEqual(value('Packets Today'), (1234).toLocaleString());
+      assert.strictEqual(value('Packets Today \\(UTC\\)'), (1234).toLocaleString());
       assert.ok(html.includes((34255).toLocaleString() + ' pkts'), 'observer packet count must be grouped');
       assert.ok(value('Last Relayed').includes((34255).toLocaleString() + ' relays/hr, ' + (1234567).toLocaleString() + ' relays/24h'));
     }
@@ -4665,7 +4632,7 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     ]) {
       const { value, html } = renderPreview(node, undefined, undefined, { stats });
       assert.ok(html.includes('</button></dt><dd>' + want + '</dd>'), 'existing Total Packets fallback must remain ' + want);
-      assert.strictEqual(value('Packets Today'), '0');
+      assert.strictEqual(value('Packets Today \\(UTC\\)'), '0');
     }
   });
   test('invalid and unsafe relay counts remain missing rather than becoming rounded counts', () => {
@@ -4697,11 +4664,10 @@ console.log('\n=== nodes.js: preview metadata (#2309) ===');
     assert.match(renderPreview({ last_certain_relay: new Date(now - 23 * hour).toISOString() }, undefined, now).value('Last Relayed'), /actively relaying/);
     assert.doesNotMatch(renderPreview({ last_certain_relay: new Date(now - 24 * hour).toISOString() }, undefined, now).value('Last Relayed'), /actively relaying/);
   });
-  test('absent or invalid certainty never falls back to attributed relay activity', () => {
+  test('an absent or invalid certain relay never shows the active mark', () => {
     for (const evidence of [undefined, null, '', 'bad-date', 0, true, {}, '<img src=x onerror="bad()">']) {
       const { value } = renderPreview({ last_certain_relay: evidence, last_relayed: new Date().toISOString(), relay_active: true });
       assert.doesNotMatch(value('Last Relayed'), /alive|idle|actively relaying|<img|onerror=/i, String(evidence));
-      assert.match(value('Last Relayed'), /attributed relay observation/);
     }
   });
   test('hash size strings format consistently, missing and malformed sizes stay unknown', () => {
@@ -6152,6 +6118,7 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
   ftCtx.getPathLenOffset = (rt) => ftCtx.isTransportRoute(rt) ? 5 : 1;
   ftCtx.window.getPathLenOffset = ftCtx.getPathLenOffset;
   ftCtx.pathHashSize = ftCtx.window.pathHashSize = realPathHashSize();
+  ftCtx.packetAnomaly = ftCtx.window.packetAnomaly = realAppHelper('packetAnomaly');
   loadInCtx(ftCtx, 'public/packets.js');
   const { buildFieldTable, fieldRow } = ftCtx.window._packetsTestAPI;
 
@@ -6167,26 +6134,26 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     assert.ok(html.includes('>1<') || html.includes('data-offset="1"'),
       'FLOOD: Path Length row should reference byte offset 1');
     // Should NOT contain transport codes
-    assert.ok(!html.includes('Next Hop'), 'FLOOD: should not show Next Hop transport');
-    assert.ok(!html.includes('Last Hop'), 'FLOOD: should not show Last Hop transport');
+    assert.ok(!html.includes('Scope Code'), 'FLOOD: should not show Scope Code');
+    assert.ok(!html.includes('Code 2'), 'FLOOD: should not show Code 2');
   });
 
   test('TRANSPORT_FLOOD (route_type=0): transport codes at bytes 1-4, path_length at byte 5', () => {
-    // header=0x04 (route_type=0, payload=1), next_hop=1122, last_hop=3344, path_length=0x41
+    // header=0x04 (route_type=0, payload=1), scope code=1122, code 2=3344, path_length=0x41
     const raw = makeHex([0x04, 0x11, 0x22, 0x33, 0x44, 0x41, 0xAA, 0xBB]);
     const pkt = { raw_hex: raw, route_type: 0, payload_type: 1 };
     const html = buildFieldTable(pkt, {}, [], {});
     // Transport codes should appear
-    assert.ok(html.includes('Next Hop'), 'TRANSPORT_FLOOD: should show Next Hop');
-    assert.ok(html.includes('Last Hop'), 'TRANSPORT_FLOOD: should show Last Hop');
+    assert.ok(html.includes('Scope Code'), 'TRANSPORT_FLOOD: should show Scope Code');
+    assert.ok(html.includes('Code 2'), 'TRANSPORT_FLOOD: should show Code 2');
     // Path Length should be at offset 5, not 1
     // Check that Path Length row does NOT show offset 1
     const pathLenMatch = html.match(/Path Length/);
     assert.ok(pathLenMatch, 'TRANSPORT_FLOOD: should have Path Length row');
     // The field table renders offset in first <td>. Check transport codes come before path length
-    const nextHopIdx = html.indexOf('Next Hop');
+    const scopeIdx = html.indexOf('Scope Code');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(nextHopIdx < pathLenIdx,
+    assert.ok(scopeIdx < pathLenIdx,
       'TRANSPORT_FLOOD: transport codes should appear before Path Length in table order');
   });
 
@@ -6194,11 +6161,11 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const raw = makeHex([0x0F, 0x11, 0x22, 0x33, 0x44, 0x41]);
     const pkt = { raw_hex: raw, route_type: 3, payload_type: 3 };
     const html = buildFieldTable(pkt, {}, [], {});
-    assert.ok(html.includes('Next Hop'), 'TRANSPORT_DIRECT: should show Next Hop');
-    assert.ok(html.includes('Last Hop'), 'TRANSPORT_DIRECT: should show Last Hop');
-    const nextHopIdx = html.indexOf('Next Hop');
+    assert.ok(html.includes('Scope Code'), 'TRANSPORT_DIRECT: should show Scope Code');
+    assert.ok(html.includes('Code 2'), 'TRANSPORT_DIRECT: should show Code 2');
+    const scopeIdx = html.indexOf('Scope Code');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(nextHopIdx < pathLenIdx,
+    assert.ok(scopeIdx < pathLenIdx,
       'TRANSPORT_DIRECT: transport codes should appear before Path Length');
   });
 
@@ -6206,14 +6173,14 @@ console.log('\n=== packets.js: buildFieldTable transport offsets (#765) ===');
     const raw = makeHex([0x04, 0x11, 0x22, 0x33, 0x44, 0x41, 0xAA, 0xBB]);
     const pkt = { raw_hex: raw, route_type: 0, payload_type: 1 };
     const html = buildFieldTable(pkt, {}, [], {});
-    // Order: Header (0) → Next Hop (1) → Last Hop (3) → Path Length (5)
+    // Order: Header (0) → Scope Code (1) → Code 2 (3) → Path Length (5)
     const headerIdx = html.indexOf('Header Byte');
-    const nextHopIdx = html.indexOf('Next Hop');
-    const lastHopIdx = html.indexOf('Last Hop');
+    const scopeIdx = html.indexOf('Scope Code');
+    const code2Idx = html.indexOf('Code 2');
     const pathLenIdx = html.indexOf('Path Length');
-    assert.ok(headerIdx < nextHopIdx, 'Header should come before Next Hop');
-    assert.ok(nextHopIdx < lastHopIdx, 'Next Hop should come before Last Hop');
-    assert.ok(lastHopIdx < pathLenIdx, 'Last Hop should come before Path Length');
+    assert.ok(headerIdx < scopeIdx, 'Header should come before Scope Code');
+    assert.ok(scopeIdx < code2Idx, 'Scope Code should come before Code 2');
+    assert.ok(code2Idx < pathLenIdx, 'Code 2 should come before Path Length');
   });
 }
 
@@ -6243,6 +6210,7 @@ console.log('\n=== packets.js: buildFieldTable hop count from path_len (#844) ==
   ftCtx.getPathLenOffset = (rt) => ftCtx.isTransportRoute(rt) ? 5 : 1;
   ftCtx.window.getPathLenOffset = ftCtx.getPathLenOffset;
   ftCtx.pathHashSize = ftCtx.window.pathHashSize = realPathHashSize();
+  ftCtx.packetAnomaly = ftCtx.window.packetAnomaly = realAppHelper('packetAnomaly');
   loadInCtx(ftCtx, 'public/packets.js');
   const { buildFieldTable } = ftCtx.window._packetsTestAPI;
 
@@ -6825,6 +6793,7 @@ console.log('\n=== analytics.js: renderCollisionsFromServer collision table ==='
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 600000, degradedMs: 1800000, silentMs: 86400000 });
   ctx.timeAgo = () => '1m ago';
   ctx.truncate = (s) => s;
@@ -7012,7 +6981,6 @@ console.log('\n=== analytics.js: renderCollisionsFromServer collision table ==='
   test('#872: unreliable hop renders warning badge, not strikethrough', () => {
     const html = hopCtx.window.HopDisplay.renderHop('AABB', {
       name: 'TestNode', pubkey: 'pk123', unreliable: true,
-      ambiguous: false, conflicts: [], globalFallback: false,
     }, {});
     // Must contain unreliable warning badge button
     assert.ok(html.includes('hop-unreliable-btn'), 'should have unreliable badge button');
@@ -7027,7 +6995,6 @@ console.log('\n=== analytics.js: renderCollisionsFromServer collision table ==='
   test('#872: reliable hop does NOT render unreliable badge', () => {
     const html = hopCtx.window.HopDisplay.renderHop('CCDD', {
       name: 'GoodNode', pubkey: 'pk456', unreliable: false,
-      ambiguous: false, conflicts: [], globalFallback: false,
     }, {});
     assert.ok(!html.includes('hop-unreliable-btn'), 'should not have unreliable badge');
   });

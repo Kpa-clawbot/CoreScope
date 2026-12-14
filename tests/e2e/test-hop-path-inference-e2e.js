@@ -1,10 +1,11 @@
 /**
- * E2E: the packet detail pane infers an observation's hops by position, and
- * the map route view draws the same hops.
+ * E2E: the packet detail pane names the certain hops of an observation and
+ * ranks the candidates of the others, and the map route view draws the same
+ * hops.
  *
- * Fixture: packet 57224a4a01c9c682, observation 147 — a 22-hop flood whose
- * path carries the 1-byte prefix "10" three times and "D6" twice, so a
- * per-prefix resolution would give each repeat the same answer.
+ * Fixture: packet 57224a4a01c9c682, observation 147 — a 22-hop flood with
+ * 1-byte prefixes, "10" three times and "D6" twice. Its stored resolved_path
+ * names shared prefixes: rows like it must not show those names.
  *
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-hop-path-inference-e2e.js
  */
@@ -52,41 +53,35 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(detailHops.length === 22, 'expected 22 hops, got ' + detailHops.length);
   });
 
-  await step('every hop is an inferred entry: a likelihood or an unlisted reason', async () => {
-    const bad = detailHops.filter(h => !/% likely|no listed node|no known node|no GPS/.test(h.title));
-    assert(!bad.length, 'hops without an inferred title: ' + JSON.stringify(bad.slice(0, 3)));
+  await step('a hop is a name with a link, or a prefix that says why it has none', async () => {
+    const bad = detailHops.filter(h => /hop-link/.test(h.cls) ? /^[0-9A-F]{2}$/i.test(h.text)
+      : h.text !== h.title.slice(0, 2) || !/ — (\d+ known nodes share|one known node has|no known node has) this prefix/.test(h.title));
+    assert(!bad.length, 'unexpected hops: ' + JSON.stringify(bad.slice(0, 3)));
+    assert(detailHops.some(h => /hop-link/.test(h.cls)) && detailHops.some(h => /hop-unlisted/.test(h.cls)),
+      'the fixture path should have both kinds');
   });
 
-  await step('the repeated "10" prefix is resolved per position', async () => {
-    const tens = detailHops.filter(h => /^10 — /.test(h.title));
-    assert(tens.length === 3, 'expected three "10" hops, got ' + tens.length);
-    // Not every repeat collapses onto one answer: a node forwards a packet
-    // once, so at most one of them can be any given node.
-    const named = tens.filter(h => !/hop-unlisted/.test(h.cls)).map(h => h.text);
+  await step('a node is named once', async () => {
+    const named = detailHops.filter(h => /hop-link/.test(h.cls)).map(h => h.text);
     assert(new Set(named).size === named.length, 'a node appears twice: ' + named.join(', '));
   });
 
-  await step('a candidate badge opens a popover with likelihoods', async () => {
+  await step('a candidate badge opens a popover that ranks the nodes', async () => {
     const btn = page.locator('.detail-meta .hop-conflict-btn').first();
     await btn.click();
     await page.waitForSelector('.hop-conflict-popover', { timeout: 5000 });
-    const header = await page.locator('.hop-conflict-popover .hop-conflict-header').textContent();
-    assert(/\(\d+%\)/.test(header), 'popover header has no likelihood: ' + header);
+    const fits = await page.locator('.hop-conflict-popover .hop-conflict-dist').allTextContents();
+    const pct = fits.filter(t => /^\d+%$/.test(t)).map(t => parseInt(t, 10));
+    assert(pct.length > 0 && pct.every((v, i) => !i || v <= pct[i - 1]), 'not ranked: ' + fits.join(', '));
   });
 
-  await step('the map route view draws the same hops, unlisted ones as placeholders', async () => {
+  await step('the map route view shows the same hops', async () => {
     await page.goto(`${BASE}/#/map?packet=${HASH}&obs=${OBS_ID}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.querySelectorAll('.mc-rt-row').length >= 22, null, { timeout: 15000 });
     const rows = await page.evaluate(() => [...document.querySelectorAll('.mc-rt-row')].map(r => r.innerText));
     for (let i = 0; i < detailHops.length; i++) {
-      const hop = detailHops[i];
-      const row = rows[i] || '';
-      if (/hop-unlisted/.test(hop.cls) && !/no GPS/.test(hop.title)) {
-        assert(/unlisted/.test(row), `hop ${i} (${hop.text}) is unlisted in the detail but not on the map: ${row}`);
-      } else {
-        const name = hop.text.replace(/ \(no GPS\)$/, '');
-        assert(row.includes(name), `hop ${i}: detail "${name}" vs map "${row.replace(/\s+/g, ' ')}"`);
-      }
+      const row = (rows[i] || '').replace(/\s+/g, ' ');
+      assert(row.includes(detailHops[i].text), `hop ${i}: detail "${detailHops[i].text}" vs map "${row}"`);
     }
   });
 

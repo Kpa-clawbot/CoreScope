@@ -131,14 +131,8 @@ async function effectiveBgFor(page, selector) {
       pubkey: hopPubkey.slice(0, -2) + i.toString(16).padStart(2, '0'),
       prefix: 'a1', name: 'Relay ' + (i + 1),
     }));
-    hops[8] = { pubkey: targetHopKey, prefix: targetHopKey.slice(0, 2), name: targetName, unreliable: true, ambiguous: true };
-    hops[9] = {
-      pubkey: siblingKey, prefix: targetHopKey.slice(0, 2), name: 'Same-prefix sibling', ambiguous: true,
-      conflicts: [
-        { pubkey: targetHopKey, name: targetName, regional: true },
-        { pubkey: siblingKey, name: 'Same-prefix sibling', regional: true },
-      ],
-    };
+    hops[8] = { pubkey: targetHopKey, prefix: targetHopKey.slice(0, 2), name: targetName };
+    hops[9] = { pubkey: siblingKey, prefix: targetHopKey.slice(0, 2), name: 'Same-prefix sibling' };
     hops[10] = { prefix: targetHopKey.slice(0, 2), name: 'Unresolved prefix' };
     return route.fulfill({
       status: 200,
@@ -213,15 +207,13 @@ async function effectiveBgFor(page, selector) {
       return {
         marked: Array.from(chain.querySelectorAll('.hop-current')).map(el => el.getAttribute('href')),
         ring: outline || border, ringColor: outline ? style.outlineColor : style.borderTopColor,
-        outline, dashedBottom: style.borderBottomStyle === 'dashed' && parseFloat(style.borderBottomWidth) >= 1,
+        outline,
         textColor: style.color, padding: parseFloat(style.paddingLeft),
         text: target.textContent, injectedElements: target.childElementCount,
         siblingMarked: sibling.classList.contains('hop-current'),
         fits: rect.left >= chainRect.left - 1 && rect.right <= chainRect.right + 1,
         fragments: target.getClientRects().length,
-        warning: !!chain.querySelector('.hop-unreliable-btn'),
-        conflict: !!chain.querySelector('.hop-conflict-btn'),
-        siblingAmbiguous: sibling.classList.contains('hop-ambiguous'),
+        badges: chain.querySelectorAll('button').length,
         hopCount: chain.children.length - chain.querySelectorAll(':scope > button').length,
       };
     }, { selector, targetHopKey, siblingKey });
@@ -237,10 +229,8 @@ async function effectiveBgFor(page, selector) {
     assert(contrast(parseRgb(result.ringColor), bg) >= 3, 'Selected hop ring must contrast with the active theme');
     assert(contrast(parseRgb(result.textColor), bg) >= 4.5, 'Selected hop text must remain readable');
     if (hasHopDisplay) {
-      assert(result.warning && result.conflict && result.siblingAmbiguous,
-        'Shared hop rendering must preserve unreliable and ambiguous indicators');
-      assert(result.outline && result.dashedBottom,
-        'The selected ambiguous hop must keep its dashed bottom border alongside the enclosing outline');
+      assert(result.badges === 0, 'A hop the server named carries no warning');
+      assert(result.outline, 'The ring must be an outline');
     }
     if (SCREENSHOT_DIR) {
       const theme = await page.locator('html').getAttribute('data-theme');

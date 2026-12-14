@@ -205,7 +205,7 @@ func (s *Server) repeaterInfoFor(pk string, u *users.User) (repeaterInfoJSON, er
 // request (policy claimers or admin). An admin's claim never does: admins
 // may approve any request and edit any repeater anyway.
 func (a *authService) claimNeedsApproval(u *users.User) bool {
-	return a.set != nil && a.set.claimApproval != "" && a.set.claimApproval != claimApprovalOpen && u.Role != users.RoleAdmin
+	return a.claimApprovalOn() && u.Role != users.RoleAdmin
 }
 
 // claimReviewAdminOnly: only admins approve or decline requests. Under the
@@ -467,6 +467,7 @@ func (s *Server) handleRepeaterClaim(w http.ResponseWriter, r *http.Request, u *
 		s.auth.auditAsync(idPtr(u.ID), "repeater.claim", idPtr(u.ID), withVia(map[string]string{"pubkey": pk}, sess))
 	case users.ClaimRequested:
 		s.auth.auditAsync(idPtr(u.ID), "repeater.claim.request", idPtr(u.ID), withVia(map[string]string{"pubkey": pk}, sess))
+		s.auth.mailClaimRequestAsync(pk, *u)
 		s.writeRepeaterInfoStatus(w, http.StatusAccepted, pk, u)
 		return
 	case users.ClaimRequestPending:
@@ -512,9 +513,9 @@ func (s *Server) handleRepeaterUnclaim(w http.ResponseWriter, r *http.Request, u
 
 // handleClaimRequestReview approves or declines one pending request. The
 // repeater's active claimers may, unless the policy is admin; admins always
-// may. Browser sessions only: no device scope covers it.
+// may. Browser sessions and device tokens with repeater:claim may call it.
 func (s *Server) handleClaimRequestReview(approve bool) func(http.ResponseWriter, *http.Request, *users.User, *users.Session) {
-	return func(w http.ResponseWriter, r *http.Request, u *users.User, _ *users.Session) {
+	return func(w http.ResponseWriter, r *http.Request, u *users.User, sess *users.Session) {
 		pk, ok := s.repeaterTarget(w, r, u, false)
 		if !ok {
 			return
@@ -550,7 +551,7 @@ func (s *Server) handleClaimRequestReview(approve bool) func(http.ResponseWriter
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		s.auth.auditAsync(idPtr(u.ID), action, idPtr(uid), map[string]string{"pubkey": pk})
+		s.auth.auditAsync(idPtr(u.ID), action, idPtr(uid), withVia(map[string]string{"pubkey": pk}, sess))
 		s.writeRepeaterInfo(w, pk, u)
 	}
 }

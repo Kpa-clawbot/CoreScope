@@ -244,7 +244,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,       // requests > 100ms since the last reset (same as /api/perf slowQueriesTotal)
     "recentSlow": [            // last 5
       {
         "path":   string,
@@ -285,9 +285,10 @@ Detailed performance metrics per endpoint.
       "path":   string,
       "ms":     number,
       "time":   string,             // ISO timestamp
-      "status": number
+      "status": number              // HTTP status the handler wrote
     }
   ],
+  "slowQueriesTotal": number,       // all queries > 100ms since the last reset
   "cache": {
     "size":       number,
     "hits":       number,
@@ -318,7 +319,6 @@ Detailed performance metrics per endpoint.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -391,7 +391,7 @@ Paginated node list with filtering.
       "hash_sizes_seen": [number] | undefined, // present only if >1 unique size seen
       "last_heard":    string (ISO) | undefined, // from in-memory packets or path relay
       "default_scope": string | null | undefined, // Most recently observed transport scope for this node. null = never observed transport-scoped, "" = observed scoped but no configured region matched, "#name" = matched region. Only present when ingestor has applied the nodes_default_scope_v1 migration.
-      "scope_config_state": string | undefined, // Repeater/room only. How this node's region config reads: "full" | "no-unscoped" | "no-scopes" | "no-flood" from its own declared-regions answer, "observed" when it never answered but has been seen forwarding scoped traffic, "none" when it never answered and nothing scoped was observed. Absent for other roles and when the declared-regions lookup failed.
+      "scope_config_state": string | undefined, // Repeater/room only. How this node's region config reads: "full" | "no-unscoped" | "no-scopes" | "empty" from its own declared-regions answer, "observed" when it never answered but has been seen forwarding scoped traffic, "none" when it never answered and nothing scoped was observed. Absent for other roles and when the declared-regions lookup failed.
       "declared_regions": [string] | undefined, // Repeater/room only. Named regions from this node's newest declared-regions answer, spelled like GET /api/scope-audit `declaredRegions` (leading "#" stripped, "*" excluded). [] = answered with no named region. Absent = never answered, other roles, no declared-regions source, or the declared-regions lookup failed.
       "declared_regions_truncated": true | undefined // Repeater/room only. Present, and true, only when the answer behind declared_regions was flagged as truncated: the list is partial. Same flag as GET /api/scope-audit `truncated`.
     }
@@ -447,7 +447,7 @@ A bad value returns `400`. `503` when the degree snapshot is unavailable.
 ```
 
 **Rank rules:**
-- `neighbors` is the all-time count of distinct `neighbor_edges` rows touching the node. It is a historical neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
+- `neighbors` is the count of distinct `neighbor_edges` rows touching the node. The ingestor deletes an edge that was not seen for `neighborEdgesMaxAgeDays` (default 5). It is a neighbour count, not a measure of radio quality or current reachability. A node's count includes edges to hidden neighbours.
 - Population: nodes that have a row in the node cache and at least one edge and are visible by the same rule `/api/nodes` uses (blacklist, hidden name prefixes, geo_filter). A pubkey with no nodes row is never ranked (its name cannot be checked against the hidden prefixes). Only edges whose both ends are valid 64-hex pubkeys count toward `neighbors`; rows with an empty or short key are ignored. Hidden nodes are neither listed nor counted in `ranked`.
 - Order: neighbours descending, then pubkey ascending. Ties share a rank (competition ranking: 1, 1, 3).
 - `q` and `role` narrow the list but never renumber it: each entry keeps its rank in the whole population.
@@ -464,6 +464,7 @@ Quick node search for autocomplete/typeahead.
 | Param | Type   | Required | Description                          |
 |-------|--------|----------|--------------------------------------|
 | `q`   | string | yes      | Search term (name substring or pubkey prefix) |
+| `exact` | string | no     | `1`: only nodes whose name equals `q` (ASCII case-insensitive), newest first, at most 10 |
 
 ### Response `200`
 
@@ -824,6 +825,13 @@ Per-node analytics over a time range.
                                       // counts once; 0 when there is none
     "snrStdDev":          number,     // spread of those medians
     "relayPct":           number,     // % of packets with >1 hop
+    "forwardedCertain":   number,     // packets an observer saw this node
+                                      // relay: its hop prefix in an observed
+                                      // path is one no other node has, at the
+                                      // pathTrust hash size or more; a lower
+                                      // bound
+    "forwardedPerDay":    number | null, // forwardedCertain per day; null like
+                                      // avgPacketsPerDay
     "totalPackets":       number,
     "uniqueObservers":    number,     // fixed observers in heardBy
     "uniquePeers":        number,
@@ -848,8 +856,13 @@ A reception counts when its heard key is this node's full key, its 8-byte
 discover prefix, or a 2- or 3-byte prefix that no other known node and no
 retired repeater shares. These receptions do not enter `computedStats`.
 
-`hopDistribution`, `peerInteractions` and `computedStats.relayPct` are
-deprecated: the analytics page will stop showing them.
+`hopDistribution`, `peerInteractions`, `computedStats.relayPct` and
+`computedStats.uniquePeers` are deprecated. The analytics page no longer
+shows the last three; Hop Distribution is still shown until it gets its
+replacement. `peerInteractions` is always empty: it reads sender and
+recipient keys no decoder writes, and a message names its peer only by a
+1-byte hash. `relayPct` is the share of linked packets with more than one
+hop, which says nothing about this node; `forwardedCertain` replaces it.
 
 ### Response `404`
 
@@ -875,15 +888,13 @@ the observer.
 - Every observation of every flood packet in the window is read, not only the
   packet's longest path, so a relay on a shorter branch of the flood counts too.
 - A packet is attributed when the node's path prefix sits at exactly one index
-  across its observations, and either no other relay-capable node shares that
-  prefix, or the hop resolves to the node under the ingestor's strict rule
-  (every earlier hop identified without a tiebreak, and exactly one candidate
-  is a `neighbor_edges` neighbor of the previous hop, or of the originator for
-  an advert) in at least one observation and to another node in none. The
-  server's resolved-path pick (affinity, GPS distance, advert count) is not
-  used, so the result is the same before and after a restart. Everything else
-  with the node's prefix is counted in `ambiguous` and left out; in practice
-  that is most packets with a colliding 1-byte path hash.
+  across its observations and certainly names the node: at least
+  `pathTrust.minHashBytesForMapping` bytes, no other known relay with the same
+  prefix, and none that was retired in the last 14 days. Everything else with the
+  node's prefix is counted in `ambiguous` and left out; in practice that is most
+  packets with a colliding 1-byte path hash.
+- A TRACE, a frame that could not be decoded and an advert with a bad signature are
+  skipped.
 - Size: for a busy repeater on a 1,669-node mesh over 7 days (2026-09-13)
   the response held 23,068 entries, 2.3 MB of JSON, 375 KB gzipped. `hash`
   and `timestamp` are 61% of the raw and 91% of the gzipped bytes; they stay
@@ -930,9 +941,11 @@ Per-node RF reach report (two-way link quality). Computes **directional** link c
 path adjacency (a flood path is recorded origin→observer, so in `[A,B]` B received
 A directly). A link is **bidirectional** when both directions have observations;
 the **bottleneck** (weaker direction) rates two-way stability. Read-only; bounded
-to a recent window. A 1-, 2- or 3-byte path prefix counts when it resolves uniquely
-to the node among relay-capable nodes. Prefixes shared by multiple candidates
-do not identify an individual relay.
+to a recent window. A path prefix counts when it certainly names one relay: at least
+`pathTrust.minHashBytesForMapping` bytes, no other known relay with the same prefix, and
+none that was retired in the last 14 days. Prefixes shared by multiple candidates
+do not identify an individual relay. A neighbour over 100 km away counts only when a
+path with 3-byte prefixes shows it or one of the two heard an advert of the other directly; `far_links_left_out` counts the others.
 
 The windowed links, relay counts and direct-observer signal averages exclude
 observations whose direction is `tx` before the scan cap. Other observers can
@@ -961,7 +974,7 @@ for the selected directions and window.
   "window": { "days": number, "since": string (ISO) },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
-    "neighbor_degree":    number,        // all-time, from neighbor_edges
+    "neighbor_degree":    number,        // from neighbor_edges, whatever the window
     "degree_rank":        number,        // 1-based rank among visible nodes with edges (0 = not ranked); ties share a rank
     "nodes_with_edges":   number,        // size of that visible population
     "relay_observations": number,        // windowed obs with this node anywhere in path
@@ -979,7 +992,8 @@ for the selected directions and window.
       "we_hear": number, "they_hear": number,
       "bottleneck": number, "bidir": boolean,
       "distance_km": number | null }
-  ]
+  ],
+  "far_links_left_out": number
 }
 ```
 
@@ -1260,7 +1274,7 @@ List all observers with packet counts.
       "radio":           string | null,
       "battery_mv":      number | null,      // millivolts
       "uptime_secs":     number | null,
-      "noise_floor":     number | null,      // dBm
+      "noise_floor":     number | null,      // dBm; null also when the observer reported 0 (no calibrated reading)
       "packetsLastHour": number,             // computed, not from DB
       "lat":             number | null,      // from matched node
       "lon":             number | null,      // from matched node
@@ -1293,7 +1307,7 @@ Single observer detail.
   "radio":           string | null,
   "battery_mv":      number | null,
   "uptime_secs":     number | null,
-  "noise_floor":     number | null,
+  "noise_floor":     number | null,      // null also when the observer reported 0 (no calibrated reading)
   "packetsLastHour": number
 }
 ```
@@ -1323,14 +1337,14 @@ marked `tx`. Reports without a recorded direction remain eligible for both chart
 ```jsonc
 {
   "timeline": [
-    { "label": string, "count": number }    // bucketed by hours/days
+    { "label": string, "bucket": string, "count": number }  // bucketed by hours/days; label in UTC, bucket = start (RFC3339 UTC); zero buckets fill from the first one with data up to now
   ],
   "packetTypes": {
     "4": number,                             // keyed by payload_type number
     "5": number
   },
   "nodesTimeline": [
-    { "label": string, "count": number }    // unique nodes per time bucket
+    { "label": string, "bucket": string, "count": number }  // nodes heard directly per time bucket, by the Heard By rule: the last relay of a flood path when its hop is at least 2 bytes and names one node, or the sender of an advert with no hops; never the observer itself. Filled the same way from its own first bucket
   ],
   "snrDistribution": [
     { "range": string, "count": number }    // e.g. "6 to 8"
@@ -1400,15 +1414,18 @@ Messages for a specific channel.
       "packetId":         number,
       "packetHash":       string,
       "repeats":          number,           // dedup count
-      "observers":        [string],         // observer names
-      "hops":             number,
-      "snr":              number | null,
+      "observers":        [string],         // every observer that heard it (in the region, if one is set)
+      "observer":         string | null,    // the reception hops and snr are from: the longest path (in the region, if one is set)
+      "hops":             number,           // path length at `observer`
+      "snr":              number | null,    // SNR at `observer`
       "scope_name":       string | null     // region scope, see below
     }
   ],
   "total": number                           // total deduplicated messages
 }
 ```
+
+The Channels page shows `hops` and `snr` with `observer` ("3 hops · SNR -4 dB at Obs B"). A message that arrives over the WebSocket shows its own reception there until the next load; a channel decrypted in the browser shows the reception of its `/api/packets` row.
 
 `scope_name` is the transmission's region scope (`transmissions.scope_name`), the same field `/api/packets` returns:
 
@@ -1812,7 +1829,7 @@ Per-leg `error` codes (the request still returns `200`):
 
 Best relay for a link from point A to point B. The server analyses the direct path, then ranks candidate relay sites in two lists:
 
-- `existing`: known repeaters and rooms from the node store, with an assumed mast height (`planner.existingAntennaM`).
+- `existing`: known repeaters and rooms from the node store, at their registered antenna height (see [`/api/planner/coverage`](#get-apiplannercoverage)), else an assumed mast height (`planner.existingAntennaM`). Each option carries the height used in `antenna_m`.
 - `open`: sites picked from the terrain, with the new-relay height `hr`.
 
 Each candidate is checked as two legs, A to relay and relay to B. Common rules and the job protocol are described under [`/api/planner/profile`](#get-apiplannerprofile).
@@ -1828,7 +1845,7 @@ Each candidate is checked as two legs, A to relay and relay to B. Common rules a
 | `hr`    | number | `planner.newAntennaM` (10)    | Height of a new relay at an open site, metres. Same limits as `ha` |
 | `range` | number | `planner.defaultRangeKm` (30) | Largest distance in km from the relay to each end. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` (the client config's `rangesKm`) |
 
-The A to B distance is limited to `planner.maxLegKm` (100 km by default). The existing-relay height comes from `planner.existingAntennaM` and is echoed in `params.he`. It is not a query parameter.
+The A to B distance is limited to `planner.maxLegKm` (100 km by default). The existing-relay height for nodes without a registered antenna height comes from `planner.existingAntennaM` and is echoed in `params.he`. It is not a query parameter.
 
 ### Response `200`
 
@@ -1904,7 +1921,7 @@ Abbreviated: the `elev_m` arrays in `direct`, `leg_a` and `leg_b` are truncated 
 | `name` | Node name. Present only for `existing`, when the node has one |
 | `lat`, `lon` | Site position |
 | `elev_m` | Terrain height at the site, metres |
-| `antenna_m` | Mast height used at the site: `he` for existing, `hr` for open |
+| `antenna_m` | Mast height used at the site: for existing, the node's registered antenna height, else `he`; `hr` for open |
 | `leg_a`, `leg_b` | Link objects for A to site and site to B. Each carries its own `elev_m` profile |
 | `bottleneck_pct` | The weaker of `leg_a.clearance_pct` and `leg_b.clearance_pct` |
 
@@ -1956,7 +1973,7 @@ Theoretical reach of one candidate repeater site, for the planner's Coverage tab
 |---------|--------|---------------------------------|-------------|
 | `site`  | string | -                               | **Required.** The site as `lat,lon`. Must be within 50 km of a known node |
 | `h`     | number | `planner.newAntennaM` (10)      | Antenna height at the site, metres. Rounded to 1 m and clamped to 1 to 100 |
-| `rx`    | number | `planner.existingAntennaM` (5)  | Antenna height of the other repeater, for the Repeaters class and the links. Same limits as `h` |
+| `rx`    | number | `planner.existingAntennaM` (5)  | Antenna height of the other repeater, for the Repeaters class, and for the links to repeaters without a registered antenna height. Same limits as `h` |
 | `range` | number | `planner.defaultRangeKm` (30)   | Radius in km of the grid and of the link list. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` |
 
 ### Response `200`
@@ -2001,8 +2018,8 @@ Abbreviated: `cells` is truncated for readability.
 | `bbox` | `[s, w, n, e]` of the grid in degrees: the site ± `range_km` |
 | `rows`, `cols` | Grid size. Cell (r, c) is centred in the r-th of `rows` equal latitude bands from the north and the c-th of `cols` equal longitude bands from the west |
 | `cell_km` | Nominal cell size: 0.2 km, or `range_km / 150` above 30 km |
-| `cells` | Base64 of `rows × cols` bytes, row 0 north, row-major. Low nibble: Users class 1 to 5 from the handheld reach curve `P(d) = 1 / (1 + exp((ln d - ln d50) / slope))` (1: P below 0.10, 2: below 0.25, 3: below 0.50, 4: below 0.75, 5: 0.75 or more), two classes lower (at least 1) where a 1.5 m receiver is in deep terrain shadow. High nibble: Repeaters class for a receiver at `rx`, from the first-Fresnel clearance of the site-to-cell path: 1 blocked (below -20%), 2 slightly blocked (-20% to 0%), 3 line of sight (0% or more). These bounds differ from the link `verdict` on purpose: checked against one repeater's heard links, every link heard within 16 km had a clearance between 2% and 54%. A nibble of 0 means no data: outside `range_km`, or no terrain at the cell, the site or the path between |
-| `links` | Known repeaters within `range_km` (rooms and stale repeaters excluded, as in `/api/planner/relay`, and repeaters within 100 m of the site, which are the site itself), nearest first. Each carries `pubkey`, `name`, `lat`, `lon` and a `link` object (see [`/api/planner/relay`](#get-apiplannerrelay)) for the site at `h` to the repeater at `rx`. The `link` has no `elev_m` profile. Always an array |
+| `cells` | Base64 of `rows × cols` bytes, row 0 north, row-major. Low nibble: Users class 1 to 5 from the handheld reach curve `P(d) = 1 / (1 + exp((ln d - ln d50) / slope))` (1: P below 0.10, 2: below 0.25, 3: below 0.50, 4: below 0.75, 5: 0.75 or more), two classes lower (at least 1) where a 1.5 m receiver is in deep terrain shadow. High nibble: Repeaters class for a receiver at `rx`, from the first-Fresnel clearance of the site-to-cell path: 1 blocked (below -20%), 2 slightly blocked (-20% to 0%), 3 line of sight (0% or more). These bounds differ from the link `verdict` on purpose. A nibble of 0 means no data: outside `range_km`, or no terrain at the cell, the site or the path between |
+| `links` | Known repeaters within `range_km` (rooms and stale repeaters excluded, as in `/api/planner/relay`, and repeaters within 100 m of the site, which are the site itself), nearest first. Each carries `pubkey`, `name`, `lat`, `lon` and a `link` object (see [`/api/planner/relay`](#get-apiplannerrelay)) for the site at `h` to the repeater at its registered antenna height, else `rx`. The `link` has no `elev_m` profile. Always an array |
 | `warnings` | Human-readable notes, for example missing terrain tiles. Always an array |
 | `truncated` | `true` when the grid holds more repeaters and rooms than the planner reads for one job (300) and the farthest one kept is still within `range_km`, so a repeater in range may be missing from `links`. `false` when the cut only dropped nodes beyond `range_km` (the corners of the square grid) |
 
@@ -2047,11 +2064,13 @@ Each pick is the candidate that gives the best gain under this order, comparing 
 | `sites`    | int    | 3                              | Number of suggested sites, 1 to 10 |
 | `range`    | number | `planner.defaultRangeKm` (30)  | Largest link distance in km considered. One of `10,15,20,30,40,50,60`, up to `planner.maxLegKm` |
 | `hr`       | number | `planner.newAntennaM` (10)     | Height of a new site, metres. Rounded to 1 m and clamped to 1 to 100 |
-| `he`       | number | `planner.existingAntennaM` (5) | Assumed mast height of existing repeaters and rooms, metres. Same limits as `hr` |
+| `he`       | number | `planner.existingAntennaM` (5) | Assumed mast height of existing repeaters and rooms without a registered antenna height, metres. Same limits as `hr` |
 | `baseline` | string | `predicted`                    | `predicted`: the backbone is every pair in range that terrain says is clear enough, plus observed links. `observed`: only links seen in real neighbour data (score × confidence of at least 0.1) |
 | `stale`    | string | `0`                            | `1` includes repeaters the node store marks as stale. `0` leaves them out and counts them in `stale_excluded` |
 
 The area must hold at least one repeater or room within 10 km of the box. Nodes are read from up to `planner.nodeMarginKm` (30 km by default) outside the box, at most 300 of them.
+
+With user management on, the repeater details registered on a repeater's page apply to the coverage, relay and viewshed endpoints: a repeater with a registered antenna height above 0 m is checked at that height (rounded to whole metres, 1 to 100 m) instead of `he` (`rx` for the viewshed links, `planner.existingAntennaM` for relay options); a registered 0 m counts as not set. A repeater whose status is `decommissioned` is left out, does not count as a repeater near the area for `no_nodes_in_area`, and is counted in `decommissioned_excluded`. Without user management every existing repeater uses the assumed height.
 
 ### Response `200`
 
@@ -2071,8 +2090,8 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
   },
   "source": "SRTM (AWS Open Data)",
   "status": "improved",
-  "baseline": {"repeaters": 9, "components": 3, "largest_component": 5, "isolated": 1, "cut_vertices": 2, "stale_excluded": 0},
-  "final": {"repeaters": 9, "components": 1, "largest_component": 9, "isolated": 0, "cut_vertices": 0, "stale_excluded": 0},
+  "baseline": {"repeaters": 9, "components": 3, "largest_component": 5, "isolated": 1, "cut_vertices": 2, "stale_excluded": 0, "decommissioned_excluded": 0},
+  "final": {"repeaters": 9, "components": 1, "largest_component": 9, "isolated": 0, "cut_vertices": 0, "stale_excluded": 0, "decommissioned_excluded": 0},
   "nodes": [
     {"pubkey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "name": "Example Hilltop", "role": "repeater", "lat": 30.12, "lon": -97.74, "stale": false, "in_area": true, "component": 0}
   ],
@@ -2088,7 +2107,7 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
       "antenna_m": 10,
       "reason": "joins",
       "gain": {"components_joined": 2, "cut_vertices_removed": 0, "repeaters_reached": 1},
-      "after": {"repeaters": 9, "components": 2, "largest_component": 6, "isolated": 0, "cut_vertices": 2, "stale_excluded": 0},
+      "after": {"repeaters": 9, "components": 2, "largest_component": 6, "isolated": 0, "cut_vertices": 2, "stale_excluded": 0, "decommissioned_excluded": 0},
       "links": [
         {"node": 4, "distance_km": 9.7, "clearance_pct": 64.2, "class": "solid"},
         {"node": -1, "peer_step": 0, "distance_km": 6.1, "clearance_pct": 71.0, "class": "solid"}
@@ -2098,6 +2117,8 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
   ],
   "warnings": [],
   "truncated": false,
+  "nodes_truncated": false,
+  "edges_truncated": false,
   "computed_at": "2026-11-11T12:00:00Z"
 }
 ```
@@ -2110,11 +2131,13 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
 | `status` | `improved`: at least one site was picked and the backbone changed. `connected`: the baseline backbone was already a single component, so the sites added redundancy. `no_gain`: no candidate improved anything |
 | `baseline` | Backbone summary before any site is added |
 | `final` | Backbone summary after the last site |
-| `nodes[]` | Repeaters and rooms considered. Fields come from the same data `/api/nodes` shows. `component` is the baseline component id, `0` being the largest |
+| `nodes[]` | Repeaters and rooms considered. Fields come from the same data `/api/nodes` shows. `component` is the baseline component id, `0` being the largest. `antenna_m` is the registered antenna height the plan used for that node, absent when it used `he` |
 | `edges[]` | Backbone links. `a` and `b` are indexes into `nodes`. Capped at 2000 edges |
 | `sites[]` | Greedy picks in order. See the site object below |
 | `warnings` | Human-readable notes, for example `Area has no candidate high ground with a usable link`. Always an array |
-| `truncated` | `true` when the node or candidate set was capped (300 nodes, 500 candidates) |
+| `truncated` | `nodes_truncated` or `edges_truncated` |
+| `nodes_truncated` | `true` when the area held more than 300 repeaters and rooms: the nearest were kept, and links to the ones left out are not part of the plan |
+| `edges_truncated` | `true` when the backbone had more than 2000 edges: `edges[]` holds the first 2000 (observed, solid, marginal, each shortest first). The summaries count all of them |
 | `computed_at` | When the plan was computed (UTC) |
 
 **Summary object** (`baseline`, `final`, `sites[].after`):
@@ -2124,9 +2147,10 @@ The area must hold at least one repeater or room within 10 km of the box. Nodes 
 | `repeaters` | In-area repeaters and rooms counted |
 | `components` | Number of backbone components. An isolated repeater counts as one |
 | `largest_component` | Size of the largest component |
-| `isolated` | Repeaters with no backbone link |
+| `isolated` | Repeaters with no backbone link: no observed link and, with `baseline` `predicted`, no solid predicted one. A marginal or never-measured link does not count, so it does not mean out of reach. The page labels it "No observed link" or "No observed or predicted solid link" |
 | `cut_vertices` | Single points of failure |
 | `stale_excluded` | Stale repeaters left out of the plan |
+| `decommissioned_excluded` | In-area repeaters and rooms whose registered status is `decommissioned`, left out of the plan |
 
 **Edge class** (`edges[].class`):
 
@@ -2410,13 +2434,17 @@ Channel analytics.
 
 ## GET /api/analytics/distance
 
-Hop distance analytics.
+Hop distance analytics: the links between consecutive nodes in flood paths of
+which every hop names one known relay, where both ends have a position. The
+sender of an advert is the first node of its path. A link over 100 km counts
+only when a packet with 3-byte prefixes in the same selection took it. Answers
+`503` with `Retry-After` while the server loads its packets after a start.
 
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | —       | Comma-separated IATA codes          |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
 | `area`   | string | —       | Area key — restricts distance calculations to paths where the transmitter GPS falls in the area |
 
 ### Response `200`
@@ -2426,6 +2454,7 @@ Hop distance analytics.
   "summary": {
     "totalHops":  number,
     "totalPaths": number,
+    "uncertainPaths": number,  // left out: an uncertain hop, a node twice, or an unproven link over 100 km
     "avgDist":    number,      // km, 2 decimal places
     "maxDist":    number       // km
   },
@@ -2437,8 +2466,8 @@ Hop distance analytics.
       "toPk":     string,
       "dist":     number,      // km
       "type":     string,      // "R↔R" | "C↔R" | "C↔C"
-      "obsCount": number,      // observations of this node pair
-      "hash":     string,
+      "obsCount": number,      // packets that took this link, either way
+      "hash":     string,      // one of them
       "timestamp": string (ISO)
     }
   ],
@@ -2464,7 +2493,7 @@ Hop distance analytics.
     "C↔R": { "count": number, "avg": number, "median": number, "min": number, "max": number },
     "C↔C": { "count": number, "avg": number, "median": number, "min": number, "max": number }
   },
-  "distHistogram": Histogram | [],   // empty array if no data
+  "distHistogram": Histogram,        // empty bins if no data
   "distOverTime": [
     { "hour": string, "avg": number, "count": number }
   ]
@@ -2577,7 +2606,7 @@ Returns a JSON array (not wrapped in an object):
     "nodeRole":       string | null,
     "skewMs":         number | null,          // current estimated clock offset (ms)
     "driftPerDaySec": number | null,          // drift rate (seconds/day)
-    "severity":       string,                 // "good" | "warning" | "critical"
+    "severity":       string,                 // "ok" | "warning" | "critical" (1 h - 30 d) | "absurd" (30 d - 365 d) | "no_clock" (over 365 d) | "bimodal_clock"
     "samples":        null                    // always null in fleet response (too large)
   }
 ]
@@ -2598,7 +2627,13 @@ Subpath frequency analysis.
 | `minLen` | number | `2`     | Minimum subpath length (≥2)            |
 | `maxLen` | number | `8`     | Maximum subpath length                 |
 | `limit`  | number | `100`   | Max results                            |
-| `region` | string | —       | Comma-separated IATA codes             |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
+| `window` | string | —       | `1h`, `24h`, `3d`, `7d` or `30d`; or `from` / `to` (RFC 3339) |
+
+Counts flood paths of which every hop names one known relay. A path with an
+uncertain hop is left out as a whole and counted in `uncertainPaths`. So is a path that
+passes a node twice or passes the sender of its own advert: one of its hops must
+be another node.
 
 ### Response `200`
 
@@ -2607,13 +2642,14 @@ Subpath frequency analysis.
   "subpaths": [
     {
       "path":    string,        // "Node A → Node B → Node C"
-      "rawHops": [string],      // ["aa", "bb", "cc"]
+      "rawHops": [string],      // ["aa", "bb", "cc"], the longest prefix seen of each node
       "count":   number,
       "hops":    number,        // length of subpath
       "pct":     number         // percentage of totalPaths (0–100)
     }
   ],
-  "totalPaths": number
+  "totalPaths": number,         // counted paths with 2+ hops
+  "uncertainPaths": number      // paths with 2+ hops left out
 }
 ```
 
@@ -2621,13 +2657,16 @@ Subpath frequency analysis.
 
 ## GET /api/analytics/subpath-detail
 
-Detailed stats for a specific subpath.
+Detailed stats for a specific subpath, over the paths `/api/analytics/subpaths`
+counts for the same `region` and `window`: those that pass the same nodes in
+that order, whatever hash size they were sent with.
 
 ### Query Parameters
 
 | Param  | Type   | Required | Description                         |
 |--------|--------|----------|-------------------------------------|
 | `hops` | string | yes      | Comma-separated raw hex hop prefixes |
+| `region`, `window`, `from`, `to` | string | no | As for `/api/analytics/subpaths` |
 
 ### Response `200`
 
@@ -2697,16 +2736,18 @@ not being the same as "declared nothing"), which apply here identically.
       "role":             string,      // "" if unknown
       "declaredRegions":  [string],    // '*' excluded — see declaredWildcard
       "declaredWildcard": boolean,     // '*' present in the raw declared list
-      "configState":      string,      // "full" | "no-scopes" | "no-unscoped" | "no-flood" — see note below
+      "configState":      string,      // "full" | "no-scopes" | "no-unscoped" | "empty" — see note below
       "declaredAt":       string (ISO),// age of the DECLARED answer, not bounded by window
       "truncated":        boolean,     // declared list may have had entries silently dropped
 
-      "notObserved":            [string],            // declared regions with zero matched-forwarding observed this window
+      "notObserved":            [string],            // declared regions not seen forwarded although the window holds evidence; see note below
+      "noEvidence":             [string],            // declared regions this window can say nothing about; see note below
+      "attributedPackets":      number,              // packets credited to this repeater this window (named + unscoped + unmatched)
       "undeclaredObserved":     [
         { "scope": string, "packets": number, "firstSeen": string (ISO), "lastSeen": string (ISO) }
       ],
       "observedUnscopedPackets": number,               // plain-FLOOD packets forwarded this window
-      "wildcardContradiction":   boolean,               // observed unscoped forwarding but '*' not declared
+      "wildcardContradiction":   boolean,               // at least 2 unscoped packets forwarded but '*' not declared
       "ambiguousHops":            number,                // forwarder hops this window that could not be attributed — see note below
       "observedUnmatchedPackets": number,                // forwarded packets whose scope this instance holds no key for — see note below
       "observedUnmatchedSampled": number,                // how many of those verification could examine — see note below
@@ -2733,6 +2774,19 @@ or, for an unknown `mode`:
   repeater that was never successfully asked is absent, not shown as a row that declares
   nothing — those are different facts (see `GET /api/nodes/:pubkey/scopes`'s "never asked"
   note).
+- A declared region the repeater was not seen forwarding by name (and that verification
+  did not establish) lands in exactly one of two lists:
+  - `notObserved`: the window holds evidence about the region (at least **2**
+    transmissions carried it, by name or by verification, as heard by the selected
+    observers, counted once per transmission however many hops it has) **and** about
+    this repeater (`attributedPackets >= 2`). That is a finding.
+  - `noEvidence`: one of the two is short, so the absence says nothing. Either fewer
+    than 2 transmissions carried the region in the window, or this repeater was credited
+    with fewer than 2 packets (quiet, or only on 1-byte path hashes, which are never
+    attributed and are no region evidence either). One packet is not enough for the same
+    reason as `wildcardContradiction` below.
+  A row with `attributedPackets` below 2 has no evidence either way; a client must not
+  show it as agreeing or as missing anything.
 - `window` bounds `notObserved` / `undeclaredObserved` / `observedUnscopedPackets` only —
   `declaredAt` is always the latest declared reading regardless of age, exactly like
   `declared.observedAt` on the per-node endpoint. **A "declared but not observed" result
@@ -2808,12 +2862,15 @@ or, for an unknown `mode`:
   - `"no-unscoped"` — named regions declared, `'*'` absent: this repeater does **not**
     forward plain unscoped floods. This reading is exact — `'*'` absent from the export
     always means the wildcard denies flooding.
-  - `"no-flood"` — neither named regions nor `'*'`: the repeater answered, but nothing at
-    all is flood-allowed, not even plain unscoped traffic. The "no unscoped forwarding"
-    half of this is exact for the same reason as `"no-unscoped"`; the "no named regions"
-    half carries the same caveat as `"no-scopes"` below.
+  - `"empty"` — neither named regions nor `'*'`: the repeater answered with an empty list.
+    Firmware sends that only when every region and the wildcard deny flooding, but such
+    answers have come back from repeaters observed forwarding hundreds of unscoped and
+    scoped floods, so the value names what was received and a client MUST NOT present it
+    as "nothing is flood-allowed". `wildcardContradiction` and `undeclaredObserved` on the
+    same row say whether the traffic disagrees. Before this value existed the same case
+    was sent as `"no-flood"`.
 
-  **Caveat on `"no-scopes"` and `"no-flood"`:** the firmware exports the FLOOD-*allowed*
+  **Caveat on `"no-scopes"`:** the firmware exports the FLOOD-*allowed*
   set (`region_map.exportNamesTo(..., REGION_DENY_FLOOD)` in
   `examples/simple_repeater/MyMesh.cpp`), not "every region this repeater has configured".
   A repeater with regions defined but every one of them marked deny-flood exports exactly
@@ -2821,13 +2878,17 @@ or, for an unknown `mode`:
   from this data alone. In practice `"no-scopes"` is almost always "no scopes configured",
   but a client MUST NOT present it as proven absence of configuration; word it as "no
   region is flood-allowed" rather than "no regions exist".
-- `wildcardContradiction` is `true` when the repeater was observed forwarding unscoped
-  (plain-`FLOOD`) traffic this window but its declared list omits `'*'` — it declares it
-  will NOT forward those packets, and the traffic says otherwise.
+- `wildcardContradiction` is `true` when the repeater was observed forwarding at least
+  **2** unscoped (plain-`FLOOD`) packets this window but its declared list omits `'*'`: it
+  declares it will NOT forward those packets, and the traffic says otherwise. One packet
+  is not enough: a hop is attributed by its truncated prefix against the declared
+  repeaters only, so a single packet relayed by another repeater sharing a 2-byte prefix
+  is credited here.
 - Rows are sorted with the interesting cases first: most `notObserved` entries first, then
   `wildcardContradiction`, then most `undeclaredObserved` entries, then alphabetically by
   name. A repeater in full agreement (no `notObserved`, no `wildcardContradiction`, no
-  `undeclaredObserved`) sorts to the bottom.
+  `undeclaredObserved`) sorts to the bottom. A row with no evidence (`attributedPackets`
+  below 2) has none of those either, so it sorts among the agreeing rows, by name.
 - Cached 30 seconds per window, mirroring `/api/scope-stats`.
 - Blacklisted nodes and nodes matching an operator-configured hidden-name prefix are
   excluded, same as other multi-node endpoints.
@@ -2871,7 +2932,8 @@ separately where it exists. Cached per window with the same TTLs as the declared
       "declaredWildcard": boolean,
       "configState":      string | undefined, // as in the declared view; only when asked
       "declaredAt":       string | undefined, // only when asked
-      "notObserved":      [string] | null,    // declared regions not seen carried; null when not asked
+      "notObserved":      [string] | null,    // declared regions not seen carried although the window holds evidence; null when not asked
+      "noEvidence":       [string] | null,    // declared regions without evidence this window; null when not asked
       "carriesScope":     boolean | undefined // only with scope
     }
   ]
@@ -2880,6 +2942,11 @@ separately where it exists. Cached per window with the same TTLs as the declared
 
 A repeater with no attributed forwarding in the window (only ambiguous hops, or no traffic)
 is not listed. Rows are sorted by name, then public key.
+
+`notObserved` / `noEvidence` follow the declared view's evidence rule (2 transmissions
+for the region, 2 packets credited to the repeater), with one difference: the transport
+view runs no declared-region verification, so a region evidenced only by verification is
+`noEvidence` here while the declared view may report it as observed or `notObserved`.
 
 ## GET /api/scope-stats
 
@@ -2904,7 +2971,9 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
     "unscopedTransport": number,     // transport route (0, 3) with Code1 = 0000
     "unscopedFlood":     number,     // FLOOD (route 1): no transport code, unscoped by protocol
     "unscopedDirect":    number,     // DIRECT (route 2): no transport code, never floods
-    "unknownScope":      number      // scoped but no configured region matched (subset of scoped)
+    "unknownScope":      number,     // scoped but no configured region matched (subset of scoped)
+    "floodTotal":        number,     // flood routes: TRANSPORT_FLOOD (0) + FLOOD (1)
+    "scopedFlood":       number      // TRANSPORT_FLOOD (0) with a scope; scopedFlood / floodTotal is the flood share
   },
   "byRegion": [
     { "name": string, "count": number }  // region name and packet count
@@ -2933,7 +3002,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
   non-transport routes 1 and 2, so it can exceed `transportTotal`; compute shares against `total` (#2364).
 - `unscopedFlood` is the figure to watch for region rollout: DIRECT traffic (`unscopedDirect`) is not
   subject to flood-region filtering, which repeaters apply to flood routes only.
-- `timeSeries` counts transport routes (0, 3) only; its `unscoped` corresponds to `unscopedTransport`.
+- `timeSeries` uses the same definitions as the summary: summed over the buckets, `scoped` and `unscoped` equal
+  the summary's `scoped` and `unscoped` (all routes).
 - `unknownScope` = scoped packets that did not match any configured region name
 - Time-series bucket size depends on window:
   - `1h` window → 5-minute buckets
@@ -2968,16 +3038,17 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ## GET /api/resolve-hops
 
-Resolve path hop hex prefixes to node names with regional disambiguation.
+The nodes behind path hop hex prefixes. A hop has a name only when its node is
+certain: one relay has the prefix, no relay retired in the last 14 days shares
+it, and the prefix has at least `pathTrust.minHashBytesForMapping` bytes. Each
+prefix is looked up on its own: that a path visits a node once is not used. Nodes
+that are blacklisted or have a hidden name are left out.
 
 ### Query Parameters
 
-| Param       | Type   | Required | Description                              |
-|-------------|--------|----------|------------------------------------------|
-| `hops`      | string | yes      | Comma-separated hex hop prefixes         |
-| `observer`  | string | no       | Observer ID for regional context         |
-| `originLat` | number | no       | Origin latitude for distance-based disambiguation |
-| `originLon` | number | no       | Origin longitude                         |
+| Param  | Type   | Required | Description                      |
+|--------|--------|----------|----------------------------------|
+| `hops` | string | yes      | Comma-separated hex hop prefixes |
 
 ### Response `200`
 
@@ -2985,35 +3056,15 @@ Resolve path hop hex prefixes to node names with regional disambiguation.
 {
   "resolved": {
     "<hop>": {
-      "name":         string | null,
-      "pubkey":       string | null,
-      "ambiguous":    boolean | undefined,   // true if multiple candidates
-      "unreliable":   boolean | undefined,   // true if failed sanity check
-      "candidates":   [Candidate],
-      "conflicts":    [Candidate],
-      "globalFallback": boolean | undefined,
-      "filterMethod": string | undefined,    // "geo" | "observer"
-      "hopBytes":     number | undefined,    // for ambiguous entries
-      "totalGlobal":  number | undefined,
-      "totalRegional": number | undefined,
-      "filterMethods": [string] | undefined
+      "name":       string | null,        // null unless certain
+      "pubkey":     string | undefined,   // absent unless certain
+      "ambiguous":  boolean | undefined,  // true when known relays have the prefix but none is certain
+      "confidence": string,               // "unique_prefix" | "ambiguous" | "no_match"
+      "candidates": [                     // the known relays with this prefix
+        { "name": string, "pubkey": string, "lat": number | null, "lon": number | null }
+      ]
     }
-  },
-  "region": string | null
-}
-```
-
-**Candidate shape:**
-
-```jsonc
-{
-  "name":         string,
-  "pubkey":       string,
-  "lat":          number | null,
-  "lon":          number | null,
-  "regional":     boolean,
-  "filterMethod": string,
-  "distKm":       number | null
+  }
 }
 ```
 
@@ -3198,6 +3249,7 @@ Client-side configuration values.
   "cacheInvalidateMs":  number | null,
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
+  "packetRetentionHours": number,        // packetStore.retentionHours: how far back packet statistics can go at most; omitted when the server keeps everything
   "clientRfSamples":    boolean,         // opt-in flag; gates /api/rf-noise
   "los":                object,          // omitted unless los.enabled is true: frequencyMhz, antennaHeightM, kFactor, maxPoints, maxLegKm. frequencyMhz 910.525 is the US default; use 869.618 for EU/UK meshes (set los.frequencyMhz to your mesh's frequency). The planner reads frequencyMhz and kFactor from the los block even when los.enabled is false.
   "planner":            object,          // omitted unless planner.enabled is true: defaultRangeKm, rangesKm (only those up to maxLegKm), newAntennaM, existingAntennaM, frequencyMhz, kFactor, maxPoints, maxLegKm, maxAreaKm, nodeMarginKm, maxSites, minClearance
@@ -3347,6 +3399,7 @@ Broadcast on every new packet ingestion.
     "hash":              string | null,
     "observer":          string | null,    // observer_id
     "observer_name":     string | null,
+    "observed_at":       string (ISO) | null, // time of this reception (also in data.packet); compare as a time
     "path_json":         string | null,    // JSON-stringified hops array
     "packet":            Packet | undefined, // full packet object (when available)
     "observation_count": number | undefined
@@ -3409,6 +3462,7 @@ A transmission/packet as stored in memory and returned by most endpoints:
   "hash":              string,              // content hash (dedup key)
   "first_seen":        string (ISO),        // when first observed
   "timestamp":         string (ISO),        // display timestamp (= first_seen)
+  "latest_seen":       string (ISO) | undefined, // newest observation (in-memory store rows); compare as a time, the format can differ from first_seen
   "route_type":        number,              // 0=TRANSPORT_FLOOD, 1=FLOOD, 2=DIRECT, 3=TRANSPORT_DIRECT
   "payload_type":      number,              // 0=REQ, 1=RESPONSE, 2=TXT_MSG, 3=ACK, 4=ADVERT, 5=GRP_TXT, 7=ANON_REQ, 8=PATH, 9=TRACE, 11=CONTROL
   "payload_version":   number | null,
@@ -3536,7 +3590,11 @@ When `?area=` is active, **only ADVERT packets** (and nodes derived from them) a
 
 ### GPS staleness
 
-Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (typically 12–24 hours for repeaters). The area node set is cached for 30 seconds server-side.
+Node GPS coordinates are read from the `nodes` table, which is updated on ADVERT ingest. A node that moves between areas will not be re-attributed until its next ADVERT (repeaters and rooms flood-advertise every 47 hours by default, configurable 3-168 hours or off). The area node set is cached for 30 seconds server-side.
+
+An area without nodes gives an empty result; only counts that always cover the whole mesh stay (`uniqueNodes` of `/api/analytics/topology`, `multiByteCapability` of `/api/analytics/hash-sizes`, `counts` of `/api/nodes`). An area key that is not in the config is ignored: the result is not filtered.
+
+`GET /api/nodes` filters each page after the row limit, so a page can be empty while later pages hold nodes of the area. Page until `has_more` is false.
 
 ### Endpoints supporting `?area=`
 

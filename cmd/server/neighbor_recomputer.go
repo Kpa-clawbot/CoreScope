@@ -75,10 +75,10 @@ func (s *PacketStore) StartNeighborGraphRecomputer(interval time.Duration) func(
 
 // refreshNeighborGraphFromSnapshot re-reads neighbor_edges through
 // the read-only DB handle and atomic-swaps a freshly built graph.
-// Panics are swallowed defensively — the previous snapshot remains
+// Panics are recovered and logged; the previous snapshot remains
 // valid if a read fails.
 func (s *PacketStore) refreshNeighborGraphFromSnapshot() {
-	defer func() { _ = recover() }()
+	defer logRecoveredPanic("[neighbor-recompute]")
 	if s.db == nil || s.db.conn == nil {
 		return
 	}

@@ -76,7 +76,8 @@ func TestDecodeGrpDataDecryptedInner(t *testing.T) {
 	inner = append(inner, blob...)
 	ctHex, macHex := buildChannelEncrypted(key, inner)
 
-	buf := []byte{0xAB}
+	hb, _ := channelKeyHashByte(key)
+	buf := []byte{hb}
 	mb, _ := hex.DecodeString(macHex)
 	buf = append(buf, mb...)
 	cb, _ := hex.DecodeString(ctHex)

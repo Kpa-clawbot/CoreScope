@@ -59,7 +59,8 @@ function makeLeafletSandbox() {
   const L = w.L;
   // Mirrors leaflet-maplibre-gl's shape: a plain L.Layer, not a GridLayer.
   const FakeGL = L.Layer.extend({
-    onAdd() { this._glMap = makeEvented({ remove() {} }); },
+    // The MapLibre 5 map methods map-vector.js calls on mount (#2573).
+    onAdd() { this._glMap = makeEvented({ remove() {}, isStyleLoaded() { return false; }, setProjection() {} }); },
     onRemove() { this._glMap = null; },
     getMaplibreMap() { return this._glMap; },
   });

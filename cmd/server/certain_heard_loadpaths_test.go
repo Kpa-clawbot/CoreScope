@@ -22,7 +22,7 @@ const lpRelay = "4f2a" + "555555555555555555555555555555555555555555555555555555
 // case).
 func lpFixture(t *testing.T, withResolved, hopInFirstObs bool) (*DB, *sql.DB, string) {
 	t.Helper()
-	path := createTestDBWithResolvedPath(t, 1, []string{lpRelay})
+	path := createTestDBWithRelays(t, 1, []string{lpRelay})
 	w, err := sql.Open("sqlite3", path+"?_journal_mode=WAL")
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,6 @@ func lpFixture(t *testing.T, withResolved, hopInFirstObs bool) (*DB, *sql.DB, st
 		{`ALTER TABLE transmissions ADD COLUMN from_pubkey TEXT`, nil},
 		{`UPDATE transmissions SET raw_hex=?, route_type=1, payload_type=5, first_seen=?`, []interface{}{raw, at}},
 		{`UPDATE observations SET raw_hex=?, timestamp=?, path_json=?, resolved_path=?`, []interface{}{raw, at, pathJSON, resolved}},
-		{`INSERT INTO nodes (public_key, name, role) VALUES (?, 'Relay', 'repeater')`, []interface{}{lpRelay}},
 	} {
 		if _, err := w.Exec(q.sql, q.args...); err != nil {
 			t.Fatalf("%s: %v", q.sql, err)

@@ -171,6 +171,15 @@ function makeLiveSandbox({ withAppJs = false } = {}) {
   return ctx;
 }
 
+// The real HopResolver with these nodes, in a live sandbox.
+function withHopNodes(ctx, nodes) {
+  loadInCtx(ctx, 'public/hop-resolver.js');
+  ctx.window.HopResolver.init(nodes.map(([public_key, name, role]) => ({ public_key, name, role: role || 'repeater' })));
+}
+const NODE_A = 'abcdef12' + 'a'.repeat(56);
+const NODE_A2 = 'abcdef99' + 'b'.repeat(56); // shares the 3-byte prefix of NODE_A
+const NODE_C = 'c0ffee12' + 'c'.repeat(56);
+
 // ===== dbPacketToLive =====
 console.log('\n=== live.js: dbPacketToLive ===');
 {
@@ -550,16 +559,15 @@ console.log('\n=== live.js: packetInvolvesFavorite ===');
     assert.strictEqual(involves(pkt), true);
   });
 
-  test('matches hop prefix', () => {
-    ctx.localStorage.setItem('meshcore-favorites', '["abcdef1234567890"]');
-    const pkt = { decoded: { header: {}, payload: {}, path: { hops: ['abcd'] } } };
-    assert.strictEqual(involves(pkt), true);
-  });
-
-  test('does not match unrelated hop', () => {
-    ctx.localStorage.setItem('meshcore-favorites', '["abcdef1234567890"]');
-    const pkt = { decoded: { header: {}, payload: {}, path: { hops: ['ffff'] } } };
-    assert.strictEqual(involves(pkt), false);
+  test('a relayed packet matches on the path its observer reported, when the hop is certain', () => {
+    withHopNodes(ctx, [[NODE_A, 'A'], [NODE_A2, 'A2'], [NODE_C, 'C']]);
+    ctx.localStorage.setItem('meshcore-favorites', JSON.stringify([NODE_C]));
+    assert.strictEqual(involves({ path_json: '["abcdef","c0ffee"]', decoded: { payload: {} } }), true);
+    assert.strictEqual(involves({ decoded: { payload: {}, path: { hops: ['c0ffee'] } } }), true);
+    assert.strictEqual(involves({ path_json: '["abcdef"]', decoded: { payload: {} } }), false);
+    ctx.localStorage.setItem('meshcore-favorites', JSON.stringify([NODE_A]));
+    assert.strictEqual(involves({ path_json: '["abcdef"]', decoded: { payload: {} } }), false,
+      'two repeaters share this prefix');
   });
 
   test('handles missing decoded fields gracefully', () => {
@@ -700,14 +708,9 @@ console.log('\n=== live.js: resolveHopPositions ===');
     const mockResolver = {
       init() {},
       ready() { return true; },
-      resolve(hops) {
-        const map = {};
-        for (const h of hops) {
-          if (h === 'nodeA') map[h] = { name: 'NodeA', pubkey: 'nodeA_pubkey' };
-          else if (h === 'nodeB') map[h] = { name: 'NodeB', pubkey: 'nodeB_pubkey' };
-          else map[h] = { name: null, pubkey: null };
-        }
-        return map;
+      resolvePath(hops) {
+        const known = { nodeA: { name: 'NodeA', pubkey: 'nodeA_pubkey' }, nodeB: { name: 'NodeB', pubkey: 'nodeB_pubkey' } };
+        return hops.map(h => known[h] || { name: null, pubkey: null });
       },
     };
     ctx.HopResolver = mockResolver;
@@ -731,14 +734,9 @@ console.log('\n=== live.js: resolveHopPositions ===');
     const mockResolver = {
       init() {},
       ready() { return true; },
-      resolve(hops) {
-        const map = {};
-        for (const h of hops) {
-          if (h === 'h1') map[h] = { name: 'N1', pubkey: 'n1' };
-          else if (h === 'h3') map[h] = { name: 'N2', pubkey: 'n2' };
-          else map[h] = { name: null, pubkey: null };
-        }
-        return map;
+      resolvePath(hops) {
+        const known = { h1: { name: 'N1', pubkey: 'n1' }, h3: { name: 'N2', pubkey: 'n2' } };
+        return hops.map(h => known[h] || { name: null, pubkey: null });
       },
     };
     ctx.HopResolver = mockResolver;
@@ -752,6 +750,174 @@ console.log('\n=== live.js: resolveHopPositions ===');
     assert.ok(ghost.pos[1] > -122.0 && ghost.pos[1] < -121.0, 'ghost lon should be interpolated');
     delete nodeData['n1'];
     delete nodeData['n2'];
+  });
+}
+
+// ===== gaps in a drawn path =====
+console.log('\n=== live.js: splitAtGaps ===');
+{
+  const ctx = makeLiveSandbox();
+  withHopNodes(ctx, [[NODE_A, 'A'], [NODE_C, 'C'], ['dd00ff' + 'd'.repeat(58), 'D']]);
+  const nodeData = ctx.window._liveNodeData();
+  for (const [i, pk] of [NODE_A, NODE_C, 'dd00ff' + 'd'.repeat(58)].entries()) {
+    nodeData[pk] = { public_key: pk, lat: 51 + i / 10, lon: 5 };
+  }
+  const runs = (hops) => ctx.window._liveSplitAtGaps(ctx.window._liveResolveHopPositions(hops, {}))
+    .map(run => run.map(h => h.key.slice(0, 6)).join('>')).join(' | ');
+
+  test('without inferred hops no line crosses a hop that has no place', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(false);
+    assert.strictEqual(runs(['abcdef', 'c0ffee', 'dd00ff']), 'abcdef>c0ffee>dd00ff');
+    assert.strictEqual(runs(['abcdef', '1111', 'c0ffee', 'dd00ff']), 'abcdef | c0ffee>dd00ff');
+  });
+
+  test('a TRACE is split at the hop it got to, also with a hop missing', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(false);
+    const path = (hops) => ctx.window._liveResolveHopPositions(hops, { type: 'TRACE' });
+    const split = (hops, n) => {
+      const p = ctx.window._liveSplitTrace(path(hops), n);
+      return [p.done, p.rest].map(x => x.map(h => h.key.slice(0, 2)).join('>')).join(' / ');
+    };
+    assert.strictEqual(split(['abcdef', 'c0ffee', 'dd00ff'], 1), 'ab>c0 / c0>dd');
+    assert.strictEqual(split(['abcdef', 'c0ffee', 'dd00ff'], 3), 'ab>c0>dd / ');
+    assert.strictEqual(split(['abcdef', '1111', 'c0ffee', 'dd00ff'], 2), 'ab>c0 / c0>dd', 'the missing hop counts');
+  });
+
+  test('with inferred hops the path stays whole', () => {
+    ctx.window._liveTestSeams.setShowGhostHops(true);
+    assert.strictEqual(runs(['abcdef', '1111', 'c0ffee']), 'abcdef>hop-11>c0ffee');
+  });
+}
+
+// ===== packet counting =====
+console.log('\n=== live.js: seenOnce ===');
+{
+  const ctx = makeLiveSandbox();
+  test('a packet counts once, and only the last hashes are remembered', () => {
+    const seen = ctx.window._liveSeenOnce(2);
+    assert.deepStrictEqual(['a', 'a', 'b', 'a', 'c', 'a'].map(seen.first), [true, false, true, false, true, true]);
+    assert.strictEqual(seen.first(undefined) && seen.first(undefined), true, 'no hash: every call is a packet');
+  });
+}
+
+// ===== replay =====
+console.log('\n=== live.js: replay pages ===');
+{
+  // A server with one packet a minute from T0 on, read in pages of `limit`.
+  function replayCtx(total, pageSize) {
+    const ctx = makeLiveSandbox();
+    const now = Date.now();
+    const packets = Array.from({ length: total }, (_, i) => ({
+      id: i, hash: 'h' + i, path_json: '[]', decoded_json: '{}',
+      timestamp: new Date(now - (total - i) * 60000).toISOString(),
+    }));
+    const calls = [];
+    ctx.CSApi = ctx.window.CSApi = { fetch(url) {
+      const q = new URLSearchParams(url.split('?')[1]);
+      if (!q.has('since') || q.get('order') !== 'asc') return Promise.resolve({ ok: false, json: async () => ({}) });
+      calls.push(q);
+      const from = packets.filter(p => p.timestamp > q.get('since'));
+      return Promise.resolve({ ok: true, json: async () => ({ packets: from.slice(+q.get('offset'), +q.get('offset') + pageSize) }) });
+    } };
+    const timers = [];
+    ctx.setTimeout = ctx.window.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+    ctx.clearTimeout = ctx.window.clearTimeout = (id) => { timers[id - 1] = null; };
+    const settle = () => new Promise(r => setImmediate(() => setImmediate(r)));
+    async function runTimers(max) {
+      for (let i = 0; i < max; i++) {
+        await settle();
+        const fn = timers.find(Boolean);
+        if (!fn) return;
+        timers[timers.indexOf(fn)] = null;
+        fn();
+      }
+    }
+    return { ctx, calls, settle, runTimers, VCR: ctx.window._liveVCR, now };
+  }
+
+  test('rewind plays from the start of the span, page after page, then goes live', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'REPLAY');
+    assert.strictEqual(t.VCR().buffer[0].pkt.hash, 'h0', 'the replay starts at the oldest packet');
+    await t.runTimers(200);
+    assert.deepStrictEqual(t.calls.map(q => q.get('offset')), ['0', '10', '20', '25']);
+    assert.strictEqual(new Set(t.calls.map(q => q.get('since'))).size, 1);
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 0, 'the live buffer does not keep the replayed page');
+  });
+
+  test('a replay holds one page at a time', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    for (let i = 0; i < 40; i++) {
+      await t.runTimers(1);
+      assert.ok(t.VCR().buffer.length <= 10, 'buffer ' + t.VCR().buffer.length);
+    }
+  });
+
+  test('a packet that arrives during a replay stays out of its page', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.settle();
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 10);
+  });
+
+  test('going live while a page loads drops that page', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    t.ctx.window._liveVcrResumeLive();
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 0);
+  });
+
+  test('pause and play go on from the same packet', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.runTimers(4);
+    const at = t.VCR().replayTs;
+    t.ctx.window._liveVcrTogglePause();
+    assert.strictEqual(t.VCR().mode, 'PAUSED');
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 10, 'a live packet stays out of the page');
+    t.ctx.window._liveVcrTogglePause();
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'REPLAY');
+    assert.strictEqual(Date.parse(t.calls[t.calls.length - 1].get('since')), at);
+    assert.strictEqual(t.VCR().replayTs, at + 60000);
+  });
+
+  test('a live packet does not shorten a paused replay page', async () => {
+    const t = replayCtx(2500, 2500);
+    t.ctx.window._liveVcrRewind(2500.5 * 60000);
+    for (let i = 0; i < 20; i++) await t.settle();
+    await t.runTimers(30);
+    assert.strictEqual(t.VCR().buffer.length, 2500);
+    t.ctx.window._liveVcrTogglePause();
+    t.ctx.window._liveBufferPacket({ hash: 'new', decoded: { payload: {} } });
+    assert.strictEqual(t.VCR().buffer.length, 2500);
+  });
+
+  test('a rewind that fails goes live and keeps the live packets', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveBufferPacket({ hash: 'kept', decoded: { payload: {} } });
+    t.ctx.CSApi.fetch = t.ctx.window.CSApi.fetch = () => Promise.resolve({ ok: false, status: 429, json: async () => ({}) });
+    t.ctx.window._liveVcrRewind(60000);
+    await t.settle();
+    assert.strictEqual(t.VCR().mode, 'LIVE');
+    assert.strictEqual(t.VCR().buffer.length, 1);
+  });
+
+  test('a speed change goes on from the same packet', async () => {
+    const t = replayCtx(25, 10);
+    t.ctx.window._liveVcrRewind(25.5 * 60000);
+    await t.runTimers(4);
+    const at = t.VCR().replayTs;
+    t.ctx.window._liveVcrSpeedCycle();
+    assert.strictEqual(t.VCR().replayTs, at + 60000);
   });
 }
 
@@ -779,6 +945,31 @@ console.log('\n=== live.js: bufferPacket / VCR buffer ===');
     bufferPacket(pkt);
     const after = Date.now();
     assert.ok(pkt._ts >= before && pkt._ts <= after, `_ts should be between ${before} and ${after}, got ${pkt._ts}`);
+  });
+
+  test('converted database packets keep what the multibyte filter reads', () => {
+    const p = ctx.window._liveDbPacketToLive({ raw_hex: '15aa', route_type: 1 });
+    assert.strictEqual(p.raw_hex, '15aa');
+    assert.strictEqual(p.route_type, 1);
+  });
+
+  test('bufferPacket counts a packet once, live and paused', () => {
+    const el = { textContent: '' };
+    const realGet = ctx.document.getElementById;
+    ctx.document.getElementById = (id) => id === 'livePktCount' ? el : realGet(id);
+    const pkt = (hash) => ({ hash, decoded: { header: {}, payload: {} } });
+    bufferPacket(pkt('count1'));
+    const n = el.textContent;
+    bufferPacket(pkt('count1'));
+    bufferPacket(pkt('count2'));
+    assert.strictEqual(el.textContent, n + 1);
+    ctx.window._liveVcrSetMode('PAUSED');
+    VCR().missedCount = 0;
+    ['count2', 'count3', 'count3'].forEach(h => bufferPacket(pkt(h)));
+    assert.strictEqual(VCR().missedCount, 1, 'a late observation of a packet already counted is not missed');
+    assert.strictEqual(el.textContent, n + 2);
+    ctx.window._liveVcrSetMode('LIVE');
+    ctx.document.getElementById = realGet;
   });
 
   test('VCR buffer caps at ~2000 entries', () => {
@@ -860,7 +1051,7 @@ console.log('\n=== live.js: source-level safety checks ===');
   });
 
   test('animatePath guards MAX_CONCURRENT_ANIMS', () => {
-    assert.ok(src.includes('if (activeAnims >= MAX_CONCURRENT_ANIMS) return;'),
+    assert.ok(src.includes('if (activeAnims >= MAX_CONCURRENT_ANIMS) { animStats.pathsDropped++; return; }'),
       'animatePath must respect concurrent animation limit');
   });
 
@@ -945,9 +1136,11 @@ console.log('\n=== live.js: source-level safety checks ===');
       'ghost hops toggle should persist to localStorage');
   });
 
-  test('clearNodeMarkers resets HopResolver', () => {
-    assert.ok(src.includes('if (window.HopResolver) HopResolver.init([])'),
-      'clearNodeMarkers should reset HopResolver');
+  test('Live fills HopResolver with every node, not with its own list', () => {
+    // The live list can be one region and holds nodes with a position only:
+    // in it, a prefix that others share looks unique.
+    assert.ok(/ensureHopResolver\(\);/.test(src), 'loadNodes should call ensureHopResolver');
+    assert.ok(!/HopResolver\.init\(/.test(src), 'live.js should not rebuild the shared index');
   });
 
   test('rescaleMarkers reads zoom from map', () => {
@@ -963,11 +1156,6 @@ console.log('\n=== live.js: source-level safety checks ===');
   test('orientation change retries resize with delays', () => {
     assert.ok(src.includes('[50, 200, 500, 1000, 2000].forEach'),
       'orientation change handler should retry resize at multiple intervals');
-  });
-
-  test('VCR rewind deduplicates buffer entries by ID', () => {
-    assert.ok(src.includes('const existingIds = new Set(VCR.buffer.map(b => b.pkt.id)'),
-      'vcrRewind should dedup by packet ID');
   });
 
   test('feed items include transport badge', () => {
@@ -989,30 +1177,36 @@ console.log('\n=== live.js: node filter ===');
   const pktInvolvesFilter = ctx.window._livePacketInvolvesFilterNode;
   assert.ok(pktInvolvesFilter, '_livePacketInvolvesFilterNode must be exposed');
 
-  const makePkt = (hops) => ({ decoded: { path: { hops }, payload: {} } });
+  withHopNodes(ctx, [[NODE_A, 'Alpha'], [NODE_A2, 'Alpha Two'], [NODE_C, 'Coffee Hill']]);
+  const makePkt = (hops, payload) => ({ path_json: JSON.stringify(hops), decoded: { payload: payload || {} } });
 
   test('packetInvolvesFilterNode returns true when filter is empty', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['abcd1234']), []), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0ffee']), []), true);
   });
 
-  test('packetInvolvesFilterNode matches hop by prefix', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['abcd1234', 'ef012345']), ['abcd1234567890ab']), true);
+  test('a picked node matches a hop that can only be that node', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff', 'c0ffee']), [NODE_C]), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0']), [NODE_C]), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff']), [NODE_C]), false);
+    assert.strictEqual(pktInvolvesFilter(makePkt([]), [NODE_C]), false);
   });
 
-  test('packetInvolvesFilterNode matches full key against short hop', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['abcd']), ['abcd1234567890ab']), true);
+  test('a picked node does not match a prefix it shares', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt(['abcdef']), [NODE_A]), false);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ab']), [NODE_A]), false);
   });
 
-  test('packetInvolvesFilterNode returns false when no hop matches', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff1234', '00001111']), ['abcd1234567890ab']), false);
+  test('a packet matches on its sender', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt([], { pubKey: NODE_A }), [NODE_A]), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt([], { pubKey: NODE_A, name: 'Alpha' }), ['alph']), true);
   });
 
-  test('packetInvolvesFilterNode matches any of multiple filter keys (OR logic)', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff0000']), ['abcd1234', 'ffff0000']), true);
-  });
-
-  test('packetInvolvesFilterNode returns false for packet with no hops', () => {
-    assert.strictEqual(pktInvolvesFilter(makePkt([]), ['abcd1234']), false);
+  test('typed text searches names, pubkeys and raw hops', () => {
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0ffee']), ['coffee']), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['c0ffee']), ['C0FFEE12']), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['abcdef']), ['abcd']), true);
+    assert.strictEqual(pktInvolvesFilter(makePkt(['abcdef']), ['alpha']), false, 'the name of a shared prefix is not known');
+    assert.strictEqual(pktInvolvesFilter(makePkt(['ffff']), ['0000', 'ffff']), true);
   });
 
   const getNodeFilterKeys = ctx.window._liveGetNodeFilterKeys;
@@ -1155,6 +1349,150 @@ console.log('\n=== live.js: clickable paths ===');
     // FIFO: the 2 oldest (addedAt now-5100 and now-5000) were shifted off; now-4900 is oldest remaining
     assert.strictEqual(clickablePaths[0].addedAt, now - 49 * 100, 'oldest remaining should have addedAt = now-4900');
   });
+}
+
+// ===== Drawn-path index: each segment of a packet is animated once =====
+// A packet heard by dozens of observers arrives as dozens of WS messages,
+// most of them sharing the first hops of their paths. The live map must only
+// animate what a new observation adds.
+console.log('\n=== live.js: drawn-path index (one animation per segment per packet) ===');
+{
+  const ctx = makeLiveSandbox();
+  const createIndex = ctx.window._liveCreateDrawnPathIndex;
+  const claimSegmentsRaw = ctx.window._liveClaimSegments;
+  // Copy into this realm: arrays made inside the vm sandbox have another
+  // Array prototype, which deepStrictEqual rejects.
+  const claimSegments = claimSegmentsRaw && ((rec, path) => Array.from(claimSegmentsRaw(rec, path)));
+  const claimNode = ctx.window._liveClaimNode;
+  const finishedLeadRaw = ctx.window._liveFinishedLead;
+  const markDrawn = ctx.window._liveMarkSegmentDrawn;
+  const hp = (...keys) => keys.map((k) => ({ key: k, pos: [0, 0] }));
+  const node = (key) => ({ key, pos: [0, 0] });
+  // An unresolved hop placed between its path's known neighbours.
+  const ghost = (key, lat, lon) => ({ key, pos: [lat, lon], ghost: true });
+
+  test('drawn-path helpers are exposed', () => {
+    assert.strictEqual(typeof createIndex, 'function', '_liveCreateDrawnPathIndex must be exposed');
+    assert.strictEqual(typeof claimSegmentsRaw, 'function', '_liveClaimSegments must be exposed');
+    assert.strictEqual(typeof claimNode, 'function', '_liveClaimNode must be exposed');
+    assert.strictEqual(typeof finishedLeadRaw, 'function', '_liveFinishedLead must be exposed');
+    assert.strictEqual(typeof markDrawn, 'function', '_liveMarkSegmentDrawn must be exposed');
+  });
+
+  if (createIndex && claimSegments && claimNode) {
+    test('same path twice: the second observation adds no segment', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'C')), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'C')), [false, false]);
+    });
+
+    test('a path sharing the first hops only adds its tail', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      claimSegments(rec, hp('A', 'B', 'C'));
+      assert.deepStrictEqual(claimSegments(rec, hp('A', 'B', 'D', 'E')), [false, true, true]);
+    });
+
+    test('segments are directed: B>A is not A>B', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      claimSegments(rec, hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(rec, hp('B', 'A')), [true]);
+    });
+
+    test('different packets keep separate records', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(idx.get('h2', 1000), hp('A', 'B')), [true]);
+    });
+
+    test('claimNode is true once per node per packet', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.strictEqual(claimNode(rec, node('A')), true);
+      assert.strictEqual(claimNode(rec, node('A')), false);
+      assert.strictEqual(claimNode(rec, node('B')), true);
+    });
+
+    // A ghost hop's position is interpolated between its own path's known
+    // neighbours, so the same unresolved prefix sits in a different place on
+    // each path. Each placement is its own segment end and its own marker.
+    test('a ghost hop between different neighbours is a different segment end', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      const A = node('A'), C = node('C'), D = node('D');
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 1), C]), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 2), D]), [true, true]);
+      assert.deepStrictEqual(claimSegments(rec, [A, ghost('hop-xx', 1, 1), C]), [false, false]);
+    });
+
+    test('a ghost hop in a new place gets its own marker', () => {
+      const rec = createIndex(30000, 10).get('h1', 1000);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), true);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 2)), true);
+      assert.strictEqual(claimNode(rec, ghost('hop-xx', 1, 1)), false);
+    });
+
+    // A later observation whose first segments were already drawn, and have
+    // finished drawing, starts at its first new segment; while the earlier
+    // drawing is still running it waits, so the paths stay in step.
+    if (finishedLeadRaw && markDrawn) {
+      const finishedLead = (rec, path) => finishedLeadRaw(rec, path, claimSegmentsRaw(rec, path));
+      test('finishedLead counts the leading segments already drawn to the end', () => {
+        const rec = createIndex(30000, 10).get('h1', 1000);
+        const first = hp('A', 'B', 'C');
+        claimSegments(rec, first);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'D')), 0, 'nothing finished yet');
+        markDrawn(rec, first, 0);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'E')), 1, 'A>B finished, B>C still drawing');
+        markDrawn(rec, first, 1);
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'C', 'F')), 2);
+      });
+
+      test('finishedLead stops at the first new segment', () => {
+        const rec = createIndex(30000, 10).get('h1', 1000);
+        const first = hp('A', 'B', 'C');
+        claimSegments(rec, first);
+        markDrawn(rec, first, 0); markDrawn(rec, first, 1);
+        assert.strictEqual(finishedLead(rec, hp('X', 'B', 'C')), 0, 'X>B is new');
+        assert.strictEqual(finishedLead(rec, hp('A', 'B', 'Y', 'C')), 1, 'B>Y is new');
+      });
+    }
+
+    test('a packet without a hash has no record (not deduplicated)', () => {
+      const idx = createIndex(30000, 10);
+      assert.strictEqual(idx.get(null, 1000), null);
+      assert.strictEqual(idx.get('', 1000), null);
+      assert.strictEqual(idx.size(), 0);
+    });
+
+    test('a record expires after the window', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1000 + 29999), hp('A', 'B')), [false]);
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1000 + 30000), hp('A', 'B')), [true]);
+    });
+
+    test('expired records are evicted when new ones arrive', () => {
+      const idx = createIndex(30000, 10);
+      idx.get('old1', 0); idx.get('old2', 10);
+      idx.get('new', 40000);
+      assert.strictEqual(idx.size(), 1);
+    });
+
+    test('the index holds at most maxPackets records, evicting the oldest', () => {
+      const idx = createIndex(30000, 3);
+      for (let i = 0; i < 5; i++) claimSegments(idx.get('h' + i, 1000 + i), hp('A', 'B'));
+      assert.strictEqual(idx.size(), 3);
+      // h0 was evicted, so its segment is new again; h4 is still remembered.
+      assert.deepStrictEqual(claimSegments(idx.get('h4', 1010), hp('A', 'B')), [false]);
+      assert.deepStrictEqual(claimSegments(idx.get('h0', 1010), hp('A', 'B')), [true]);
+    });
+
+    test('clear() forgets every packet', () => {
+      const idx = createIndex(30000, 10);
+      claimSegments(idx.get('h1', 1000), hp('A', 'B'));
+      idx.clear();
+      assert.strictEqual(idx.size(), 0);
+      assert.deepStrictEqual(claimSegments(idx.get('h1', 1001), hp('A', 'B')), [true]);
+    });
+  }
 }
 
 // ===== SUMMARY =====

@@ -9,8 +9,39 @@ function routeTypeName(n) { return ROUTE_TYPES[n] || 'UNKNOWN'; }
 function payloadTypeName(n) { return window.PayloadLabels.api.shortById(n) || 'UNKNOWN'; }
 function payloadTypeColor(n) { return PAYLOAD_COLORS[n] || 'unknown'; }
 function isTransportRoute(rt) { return rt === 0 || rt === 3; }
-/** Byte offset of path_len in raw_hex: 5 for transport routes (4 bytes of next/last hop codes precede it), 1 otherwise. */
+/** Byte offset of path_len in raw_hex: 5 for transport routes (the 4 bytes of transport codes precede it), 1 otherwise. */
 function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
+/**
+ * The server decoder's anomaly for a packet (cmd/server/decoder.go,
+ * DecodedPacket.anomaly, same rule): decoded_json holds only the payload, so
+ * pages that show a stored packet derive it here. A TRACE with a route that is
+ * not sent DIRECT: the firmware handles a TRACE only on a direct route
+ * (Mesh.cpp onRecvPacket).
+ */
+function packetAnomaly(payloadType, routeType, decoded) {
+  if (payloadType === 9 && decoded && decoded.pathData && routeType != null && routeType !== 2 && routeType !== 3) {
+    return 'TRACE packet with non-DIRECT routing (expected DIRECT or TRANSPORT_DIRECT)';
+  }
+  return '';
+}
+/**
+ * A spread between receive times as text. Observation times are whole
+ * seconds, each from its observer's clock or the ingest time
+ * (cmd/ingestor/main.go resolveRxTimeCore), so nothing finer is shown.
+ */
+function formatReceiveSpread(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 1) return 'same second';
+  if (s < 60) return s + ' s';
+  if (s < 3600) return (s / 60).toFixed(1) + ' min';
+  return (s / 3600).toFixed(1) + ' h';
+}
+
+/** Route type from raw_hex's header byte (firmware Packet.h: bits 0-1), or null without one. */
+function rawHexRouteType(rawHex) {
+  if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return null;
+  return parseInt(rawHex.slice(0, 2), 16) & 0x03;
+}
 /**
  * Path hash size (1-3 bytes) the originator chose, from raw_hex's path byte, or
  * 0 when the packet carries none. Same rule as packetpath.HashSize on the
@@ -25,7 +56,7 @@ function pathHashSize(rawHex) {
   if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return 0;
   const header = parseInt(rawHex.slice(0, 2), 16);
   if (((header >> 2) & 0x0F) === PAYLOAD_TRACE) return 0;
-  const routeType = header & 0x03;
+  const routeType = rawHexRouteType(rawHex);
   const off = getPathLenOffset(routeType) * 2;
   const pathHex = rawHex.slice(off, off + 2);
   if (!/^[0-9a-f]{2}$/i.test(pathHex)) return 0;
@@ -190,7 +221,8 @@ async function api(path, { ttl = 0, bust = false } = {}) {
   const promise = (async () => {
     // Issue #1659: 503 with Retry-After indicates server-side warm-up
     // (analytics recomputer first-pass, index build, etc.). Retry with
-    // exponential backoff capped at 30s, up to 6 attempts (~63s total),
+    // exponential backoff capped at 30s: the server's own warm-up answer
+    // (JSON) for up to 10 minutes of waiting, any other 503 up to 6 attempts,
     // so the analytics cards never display the stale post-restart slice.
     //
     // PR #1688 r1 (adv #1 + munger #4): use a single `notified` flag
@@ -204,6 +236,12 @@ async function api(path, { ttl = 0, bust = false } = {}) {
     let attempt = 0;
     let delay = 1000;
     const maxAttempts = 6;
+    // The server's own warm-up 503 (JSON with Retry-After) lasts until its
+    // startup load is done, which can take minutes on a large mesh: retry it
+    // for this much waiting instead of maxAttempts. Any other 503 (a proxy
+    // error page) keeps the attempt cap.
+    const warmupBudgetMs = 10 * 60 * 1000;
+    let waited = 0;
     let notified = false;
     try {
       while (true) {
@@ -214,11 +252,13 @@ async function api(path, { ttl = 0, bust = false } = {}) {
         // proxy's HTML 503 is retried below, and the server's SPA fallback for
         // an unknown /api path fails to parse.
         if (!CSApi.embedded) rejectHtmlResponse(res, path);
-        if (res.status === 503 && attempt < maxAttempts) {
-          const ra = parseInt(res.headers.get('Retry-After'), 10);
-          const wait = isFinite(ra) && ra > 0 ? ra * 1000 : delay;
+        const ra = res.status === 503 ? parseInt(res.headers.get('Retry-After'), 10) : NaN;
+        const serverWarmup = isFinite(ra) && ra > 0 && /json/i.test(res.headers.get('Content-Type') || '');
+        if (res.status === 503 && (serverWarmup ? waited < warmupBudgetMs : attempt < maxAttempts)) {
+          const wait = Math.min(isFinite(ra) && ra > 0 ? ra * 1000 : delay, 30000);
           if (!notified) { _warmupNotify_1659(true); notified = true; }
-          await new Promise(r => setTimeout(r, Math.min(wait, 30000)));
+          await new Promise(r => setTimeout(r, wait));
+          waited += wait;
           delay = Math.min(delay * 2, 30000);
           attempt++;
           continue;
@@ -320,10 +360,8 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // where nothing is ever filtered; elsewhere one filtered node in page 1
     // stranded every node behind it. `has_more` is computed server-side before
     // those filters run.
-    // An empty page always ends it: there is nothing here, and OFFSET means
-    // nothing behind it either. Checked first so a server reporting has_more
-    // against a concurrently-shrinking table cannot spin us to safetyCap.
-    if (page.length === 0) break;
+    // An empty page is no end either: with an area filter every row of a page
+    // can be dropped. safetyCap bounds the loop.
     if (data && typeof data.has_more === 'boolean') {
       if (!data.has_more) break;
       continue;
@@ -331,6 +369,7 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // Server predates `has_more`: fall back to a zero-length page, the only
     // remaining end-of-data signal that filtering cannot fake. Costs one extra
     // request per load against an old server; a short page no longer stops us.
+    if (page.length === 0) break;
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
@@ -629,6 +668,44 @@ function formatChartAxisLabel(d, shortForm) {
   var month = useUtc ? d.getUTCMonth() + 1 : d.getMonth() + 1;
   var day = useUtc ? d.getUTCDate() : d.getDate();
   return pad2(month) + '-' + pad2(day) + ' ' + timeStr;
+}
+
+// Browsers that render without a GPU (no WebGL, or WebGL on a software
+// rasterizer such as SwiftShader or llvmpipe) pay for every backdrop blur on
+// every frame. gl is a WebGL context or null; a context that hides its
+// renderer counts as a GPU, so the default look stays.
+function isSoftwareRenderer(gl) {
+  if (!gl) return true;
+  var ext = gl.getExtension('WEBGL_debug_renderer_info');
+  var renderer = String((ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '');
+  return /swiftshader|llvmpipe|softpipe|basic render driver/i.test(renderer);
+}
+
+// Sets html.cs-software-render when the browser renders in software, so
+// stylesheets can drop costly effects there. Probes WebGL once and frees the
+// probe context. Records the result in html[data-render-probe] ('software' or
+// 'gpu') so tests can wait for the probe. Returns whether the class was set.
+function markSoftwareRendering(doc) {
+  var gl = null;
+  try { gl = doc.createElement('canvas').getContext('webgl'); } catch (e) { gl = null; }
+  var soft = isSoftwareRenderer(gl);
+  if (gl) {
+    var lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+  }
+  doc.documentElement.classList.toggle('cs-software-render', soft);
+  doc.documentElement.setAttribute('data-render-probe', soft ? 'software' : 'gpu');
+  return soft;
+}
+
+// Runs the probe when the page is idle, but no later than 2 s after load: a
+// busy page (the Live map animating every frame) may never be idle. The probe
+// only picks a cheaper look, so a failure keeps the default look and nothing
+// else.
+function scheduleSoftwareRenderProbe(win, doc) {
+  var run = function () { try { markSoftwareRendering(doc); } catch (e) { /* keep the default look */ } };
+  if (win.requestIdleCallback) win.requestIdleCallback(run, { timeout: 2000 });
+  else setTimeout(run, 200);
 }
 
 function truncate(str, len) {
@@ -2049,6 +2126,10 @@ window.addEventListener('DOMContentLoaded', () => {
   // Navigate immediately — don't gate data-fetching pages on cosmetic theme fetch
   if (!location.hash || location.hash === '#/') location.hash = '#/home';
   else navigate();
+
+  // Cosmetic and last: a WebGL probe of a few ms that picks a cheaper look
+  // on browsers without a GPU (see markSoftwareRendering).
+  scheduleSoftwareRenderProbe(window, document);
 });
 
 /**

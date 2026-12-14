@@ -185,8 +185,8 @@
 
   // How a claimed repeater sounds on the mesh, with the rule the node pages
   // use (getNodeStatus from roles.js: silent past the repeater threshold is
-  // stale; a silent one whose prefix still relays is uncertain). fns carries
-  // getNodeStatus and timeAgo so tests can pass the real ones in.
+  // stale). fns carries getNodeStatus and timeAgo so tests can pass the real
+  // ones in.
   // An inactive repeater (retention dropped it from the node list, which is
   // also why its row has no node page to link to) says so in every state.
   function repeaterHealth(r, fns) {
@@ -197,15 +197,14 @@
   function repeaterHealthBase(r, fns) {
     if (!r.known) return { state: 'gone', rank: 0, text: 'no longer in the database' };
     if (!r.lastHeard) return { state: 'stale', rank: 1, text: 'never heard' };
-    var node = { role: r.role || 'repeater', last_heard: r.lastHeard, last_relayed: r.lastRelayed || null };
+    var node = { role: r.role || 'repeater', last_heard: r.lastHeard };
     var state = fns.getNodeStatus(node);
     var when = fns.timeAgo(r.lastHeard);
-    if (state === 'active') return { state: state, rank: 3, text: 'heard ' + when };
-    if (state === 'uncertain') return { state: state, rank: 2, text: 'last heard ' + when + ', its prefix still relays' };
+    if (state === 'active') return { state: state, rank: 2, text: 'heard ' + when };
     return { state: 'stale', rank: 1, text: 'silent, last heard ' + when };
   }
 
-  var HEALTH_CHIP = { active: 'um-status-active', uncertain: 'um-status-pending', stale: 'um-status-disabled', gone: 'um-chip-unsubscribed' };
+  var HEALTH_CHIP = { active: 'um-status-active', stale: 'um-status-disabled', gone: 'um-chip-unsubscribed' };
 
   // The repeaters this account claimed, silent ones first, each with its
   // saved status, the other maintainers, an Unclaim button and the pending

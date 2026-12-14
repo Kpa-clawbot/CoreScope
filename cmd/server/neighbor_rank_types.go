@@ -4,7 +4,7 @@ package main
 // listed by neighbour count, the same rank the Reach page's Rank card shows.
 //
 // Rank rules (shared with the Reach card through one rank view):
-//   - Neighbour count: all-time distinct neighbor_edges rows per pubkey, the
+//   - Neighbour count: distinct neighbor_edges rows per pubkey, the
 //     degree snapshot in node_reach.go.
 //   - Population: pubkeys with at least one edge that pass nodeVisibility
 //     (blacklist, hidden name prefixes, geo_filter), the rule /api/nodes uses.
@@ -23,7 +23,7 @@ type NeighborRankEntry struct {
 	Pubkey    string `json:"pubkey"`    // lowercase hex
 	Name      string `json:"name"`      // "" when the node has no nodes row
 	Role      string `json:"role"`      // "" when unknown
-	Neighbors int    `json:"neighbors"` // all-time distinct neighbours
+	Neighbors int    `json:"neighbors"` // distinct neighbours in the neighbour graph
 }
 
 // NeighborRankResponse is one page of the leaderboard.

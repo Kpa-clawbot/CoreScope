@@ -54,6 +54,7 @@ const HOME = [
 ].join('\n');
 const ANALYTICS = [
   extractIfPresent('analytics.js', /function removeSubpathMap\s*\(\)\s*\{/),
+  extract('analytics.js', /function subpathSignalHtml\s*\(signal\)\s*\{/),
   extract('analytics.js', /function renderSubpathDetail\s*\(panel, data\)\s*\{/),
   extract('analytics.js', /async function loadSubpathDetail\s*\([^)]*\)\s*\{/),
   extract('analytics.js', /function destroy\s*\(\)\s*\{/),

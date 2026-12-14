@@ -1,12 +1,17 @@
 /**
- * Client-side hop resolver — eliminates /api/resolve-hops HTTP requests.
- * Mirrors the server's disambiguateHops() logic from server.js.
+ * Client-side hop resolver. A hop gets a name only when that is certain, the
+ * rule of certainHopNode and packetpath.ResolveHops on the server: one relay
+ * has the prefix, the prefix is long enough (pathTrust) and the path does not
+ * list the node earlier. Other hops keep their candidates and no name. The
+ * server also knows recently retired relays, so with the resolved_path of a
+ * packet a hop needs both: rows stored before the server had this rule can
+ * hold a guess.
  */
 window.HopResolver = (function() {
   'use strict';
 
-  const MAX_HOP_DIST = 1.8; // ~200km in degrees
-  const REGION_RADIUS_KM = 300;
+  const MAX_HOP_KM = 200;
+  const FAR_PROOF_HEX = 6; // a 3-byte hash proves a hop of any length
 
   // Only repeaters and room servers can appear as path hops per protocol.
   // Companions/sensors originate but never relay packets.
@@ -23,10 +28,6 @@ window.HopResolver = (function() {
   let iataCoords = {};  // iata → {lat, lon}
   let affinityMap = {}; // pubkey → { neighborPubkey → score }
 
-  function dist(lat1, lon1, lat2, lon2) {
-    return Math.sqrt((lat1 - lat2) ** 2 + (lon1 - lon2) ** 2);
-  }
-
   function haversineKm(lat1, lon1, lat2, lon2) {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -37,32 +38,36 @@ window.HopResolver = (function() {
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
+  /** Index one node; a node that is already there is left as it is. */
+  function add(n) {
+    const pk = n.public_key ? n.public_key.toLowerCase() : '';
+    if (!pk || pubkeyIdx[pk]) return;
+    nodesList.push(n);
+    // pubkeyIdx includes ALL nodes, for lookups by full pubkey.
+    pubkeyIdx[pk] = n;
+    const p8 = pk.slice(0, 16);
+    pubkeyPrefix8Idx[p8] = (p8 in pubkeyPrefix8Idx) ? null : n;
+    // prefixIdx only includes nodes that can appear as path hops.
+    if (!canAppearInPath(n.role)) return;
+    for (let len = 1; len <= 3; len++) {
+      const p = pk.slice(0, len * 2);
+      if (!prefixIdx[p]) prefixIdx[p] = [];
+      prefixIdx[p].push(n);
+    }
+  }
+
   /**
    * Initialize (or rebuild) the prefix index from the full nodes list.
-   * @param {Array} nodes - Array of {public_key, name, lat, lon, ...}
+   * @param {Array} nodes - every known node {public_key, name, lat, lon, ...}:
+   *   with a filtered list a shared prefix looks unique
    * @param {Object} [opts] - Optional: { observers: [{id, iata}], iataCoords: {code: {lat,lon}} }
    */
   function init(nodes, opts) {
-    nodesList = nodes || [];
+    nodesList = [];
     prefixIdx = {};
     pubkeyIdx = {};
     pubkeyPrefix8Idx = {};
-    for (const n of nodesList) {
-      if (!n.public_key) continue;
-      const pk = n.public_key.toLowerCase();
-      // pubkeyIdx includes ALL nodes — used by resolveFromServer for
-      // server-confirmed full-pubkey lookups (any node type).
-      pubkeyIdx[pk] = n;
-      const p8 = pk.slice(0, 16);
-      pubkeyPrefix8Idx[p8] = (p8 in pubkeyPrefix8Idx) ? null : n;
-      // prefixIdx only includes nodes that can appear as path hops.
-      if (!canAppearInPath(n.role)) continue;
-      for (let len = 1; len <= 3; len++) {
-        const p = pk.slice(0, len * 2);
-        if (!prefixIdx[p]) prefixIdx[p] = [];
-        prefixIdx[p].push(n);
-      }
-    }
+    (nodes || []).forEach(add);
     // Store observer IATA mapping and coords if provided
     observerIataMap = {};
     if (opts && opts.observers) {
@@ -73,263 +78,82 @@ window.HopResolver = (function() {
     iataCoords = (opts && opts.iataCoords) || (window.IATA_COORDS_GEO) || {};
   }
 
-  /**
-   * Check if a node is near an IATA region center.
-   * Returns { near, method, distKm } or null.
-   */
-  function nodeInRegion(candidate, iata) {
-    const center = iataCoords[iata];
-    if (!center) return null;
-    if (candidate.lat && candidate.lon && !(candidate.lat === 0 && candidate.lon === 0)) {
-      const d = haversineKm(candidate.lat, candidate.lon, center.lat, center.lon);
-      return { near: d <= REGION_RADIUS_KM, method: 'geo', distKm: Math.round(d) };
-    }
-    return null; // no GPS — can't geo-filter client-side
+  /** The node a hop certainly names, null without one. A full pubkey names itself. */
+  function certainNode(hop) {
+    const h = String(hop).toLowerCase();
+    if (pubkeyIdx[h]) return pubkeyIdx[h];
+    const c = prefixIdx[h] || [];
+    return c.length === 1 && trusted(h) ? c[0] : null;
+  }
+
+  function trusted(h) {
+    return !window.MC_meetsPathTrust || window.MC_meetsPathTrust(h);
+  }
+
+  // The certain node of every hop, null where there is none. Options as in
+  // resolvePath.
+  function certainNodes(hops, opts) {
+    const rp = Array.isArray(opts.resolvedPath) && opts.resolvedPath.length === hops.length ? opts.resolvedPath : null;
+    const out = [];
+    const from = opts.from ? String(opts.from).toLowerCase() : '';
+    hops.forEach((hop, i) => {
+      let n = certainNode(hop);
+      if (rp && n && String(rp[i]).toLowerCase() !== n.public_key.toLowerCase()) n = null;
+      const earlier = opts.allowRevisit ? out.slice(Math.max(0, i - 1)) : out;
+      const visited = n && (earlier.indexOf(n) !== -1 ||
+        ((!opts.allowRevisit || i === 0) && n.public_key.toLowerCase() === from));
+      out.push(visited ? null : n);
+    });
+    return out;
+  }
+
+  // The entry of one hop: node is its certain node, or null.
+  function hopEntry(hop, node) {
+    const nodes = node ? [node] : (prefixIdx[String(hop).toLowerCase()] || []);
+    return {
+      hop, name: node ? node.name : null, pubkey: node ? node.public_key : null, role: node ? node.role : null,
+      lat: node ? node.lat : null, lon: node ? node.lon : null, located: isLocated(node), unreliable: false,
+      candidates: nodes.map(n => ({ name: n.name, pubkey: n.public_key, lat: n.lat, lon: n.lon, located: isLocated(n) })),
+    };
   }
 
   /**
-   * Pick the best candidate by scoring against BOTH prev and next resolved hops.
+   * Resolve the hops of one path.
    *
-   * Strategy (in priority order):
-   * 1. Neighbor-graph edge weight: sum of edge scores to prevPubkey + nextPubkey. Pick max.
-   * 2. Geographic centroid: if no candidate has graph edges, compute centroid of
-   *    prev+next positions and pick closest candidate by haversine distance.
-   * 3. Single-anchor geo fallback: if only one neighbor is resolved, use it as anchor.
-   * 4. Original heuristic: first candidate (when no context at all).
-   *
-   * @param {Array} candidates - candidates with lat/lon/pubkey/name
-   * @param {string|null} prevPubkey - pubkey of previous resolved hop
-   * @param {string|null} nextPubkey - pubkey of next resolved hop
-   * @param {Object|null} prevPos - {lat, lon} of previous resolved hop or origin
-   * @param {Object|null} nextPos - {lat, lon} of next resolved hop or observer
-   * @returns {Object} best candidate
+   * @param {string[]} hops - hex prefixes or full pubkeys, in path order
+   * @param {Object} [opts]
+   * @param {Array<string|null>} [opts.resolvedPath] - the server's pubkeys,
+   *   aligned with hops; null where it knows no certain node. It can take a
+   *   name away, never add one
+   * @param {string} [opts.from] - the sender's full pubkey, when known
+   * @param {boolean} [opts.allowRevisit] - the path is a TRACE route, which
+   *   may come back to a node (never at the next hop)
+   * @returns {Array} one entry per hop: { hop, name, pubkey, role, lat, lon,
+   *   located, unreliable, candidates }. name and pubkey are null unless
+   *   certain; unreliable marks a name that does not fit the hops around it.
    */
-  function pickByAffinity(candidates, prevPubkey, nextPubkey, prevPos, nextPos) {
-    const hasGraph = Object.keys(affinityMap).length > 0;
-    const hasAdj = prevPubkey || nextPubkey;
-
-    // Strategy 1: neighbor-graph edge weights (sum of prev + next)
-    if (hasGraph && hasAdj) {
-      const scored = candidates.map(function(c) {
-        let s = 0;
-        if (prevPubkey) s += getAffinity(prevPubkey, c.pubkey);
-        if (nextPubkey) s += getAffinity(nextPubkey, c.pubkey);
-        return { candidate: c, edgeScore: s };
-      });
-      const withEdges = scored.filter(function(s) { return s.edgeScore > 0; });
-      if (withEdges.length > 0) {
-        withEdges.sort(function(a, b) { return b.edgeScore - a.edgeScore; });
-        _traceMultiCandidate(candidates, scored, withEdges[0].candidate, 'graph');
-        return withEdges[0].candidate;
-      }
-    }
-
-    // Strategy 2/3: geographic — centroid of prev+next, or single anchor
-    let anchorLat = null, anchorLon = null, anchorCount = 0;
-    if (prevPos && prevPos.lat != null && prevPos.lon != null) {
-      anchorLat = (anchorLat || 0) + prevPos.lat;
-      anchorLon = (anchorLon || 0) + prevPos.lon;
-      anchorCount++;
-    }
-    if (nextPos && nextPos.lat != null && nextPos.lon != null) {
-      anchorLat = (anchorLat || 0) + nextPos.lat;
-      anchorLon = (anchorLon || 0) + nextPos.lon;
-      anchorCount++;
-    }
-    if (anchorCount > 0) {
-      anchorLat /= anchorCount;
-      anchorLon /= anchorCount;
-      const geoScored = candidates.map(function(c) {
-        const d = (c.lat != null && c.lon != null && !(c.lat === 0 && c.lon === 0))
-          ? haversineKm(c.lat, c.lon, anchorLat, anchorLon) : 999999;
-        return { candidate: c, distKm: d };
-      });
-      geoScored.sort(function(a, b) { return a.distKm - b.distKm; });
-      _traceMultiCandidate(candidates, geoScored, geoScored[0].candidate, 'centroid');
-      return geoScored[0].candidate;
-    }
-
-    // Strategy 4: no context — return first candidate
-    _traceMultiCandidate(candidates, null, candidates[0], 'fallback');
-    return candidates[0];
-  }
-
-  /** Dev-mode console trace for multi-candidate picks */
-  function _traceMultiCandidate(candidates, scored, chosen, method) {
-    if (typeof console === 'undefined' || !console.debug) return;
-    if (candidates.length < 2) return;
-    try {
-      const prefix = candidates[0].pubkey ? candidates[0].pubkey.slice(0, 2) : '??';
-      const scoreSummary = scored ? scored.map(function(s) {
-        const pk = (s.candidate || s).pubkey || '?';
-        const val = s.edgeScore != null ? s.edgeScore : (s.distKm != null ? s.distKm + 'km' : '?');
-        return pk.slice(0, 8) + ':' + val;
-      }) : [];
-      console.debug('[hop-resolver] hash=' + prefix + ' candidates=' + candidates.length +
-        ' scored=[' + scoreSummary.join(',') + '] chose=' + (chosen.pubkey || '?').slice(0, 8) +
-        ' method=' + method);
-    } catch(e) { /* trace is best-effort */ }
-  }
-
-  /**
-   * Resolve an array of hex hop prefixes to node info.
-   * Returns a map: { hop: {name, pubkey, lat, lon, ambiguous, unreliable} }
-   *
-   * @param {string[]} hops - Hex prefixes
-   * @param {number|null} originLat - Sender latitude (forward anchor)
-   * @param {number|null} originLon - Sender longitude (forward anchor)
-   * @param {number|null} observerLat - Observer latitude (backward anchor)
-   * @param {number|null} observerLon - Observer longitude (backward anchor)
-   * @param {string|null} observerId - Observer that heard the packet
-   * @param {Object} [opts] - { directHops: hop prefixes the observer heard directly }.
-   *   Without it, hops is one path and its last hop is the direct one.
-   * @returns {Object} resolved map keyed by hop prefix
-   */
-  function resolve(hops, originLat, originLon, observerLat, observerLon, observerId, opts) {
-    if (!hops || !hops.length) return {};
-
-    // Determine observer's IATA for regional filtering
-    const packetIata = observerId ? observerIataMap[observerId] : null;
-    // #2098 — only a hop the observer heard directly has to be within its
-    // region. Earlier hops can be anywhere the mesh reaches, so the region
-    // says nothing about them.
-    const direct = new Set(((opts && opts.directHops) || [hops[hops.length - 1]]).map(h => String(h).toLowerCase()));
-
-    const resolved = {};
-    const hopPositions = {};
-
-    // First pass: find candidates with regional filtering
-    for (const hop of hops) {
-      const h = hop.toLowerCase();
-      const allCandidates = prefixIdx[h] || [];
-      if (allCandidates.length === 0) {
-        resolved[hop] = { name: null, candidates: [], conflicts: [] };
-      } else if (allCandidates.length === 1) {
-        const c = allCandidates[0];
-        const regionCheck = packetIata && direct.has(h) ? nodeInRegion(c, packetIata) : null;
-        resolved[hop] = { name: c.name, pubkey: c.public_key,
-          candidates: [{ name: c.name, pubkey: c.public_key, lat: c.lat, lon: c.lon, regional: regionCheck ? regionCheck.near : false, filterMethod: regionCheck ? regionCheck.method : 'none', distKm: regionCheck ? regionCheck.distKm : undefined }],
-          conflicts: [] };
-      } else {
-        // Multiple candidates — apply geo regional filtering
-        const checked = allCandidates.map(c => {
-          const r = packetIata && direct.has(h) ? nodeInRegion(c, packetIata) : null;
-          return { ...c, regional: r ? r.near : false, filterMethod: r ? r.method : 'none', distKm: r ? r.distKm : undefined };
-        });
-        const regional = checked.filter(c => c.regional);
-        regional.sort((a, b) => (a.distKm || 9999) - (b.distKm || 9999));
-        const candidates = regional.length > 0 ? regional : checked;
-        // A global fallback is a hop checked against the region with no candidate
-        // in it. An earlier hop was not checked at all (#2098): regionSkipped
-        // keeps its badge counting every candidate without the fallback label.
-        const globalFallback = regional.length === 0 && checked.length > 0 && packetIata != null && direct.has(h);
-        const regionSkipped = packetIata != null && !direct.has(h);
-
-        const conflicts = candidates.map(c => ({
-          name: c.name, pubkey: c.public_key, lat: c.lat, lon: c.lon,
-          regional: c.regional, filterMethod: c.filterMethod, distKm: c.distKm
-        }));
-
-        if (candidates.length === 1) {
-          resolved[hop] = { name: candidates[0].name, pubkey: candidates[0].public_key,
-            candidates: conflicts, conflicts, globalFallback, regionSkipped };
-        } else {
-          resolved[hop] = { name: candidates[0].name, pubkey: candidates[0].public_key,
-            ambiguous: true, candidates: conflicts, conflicts, globalFallback, regionSkipped,
-            hopBytes: Math.ceil(hop.length / 2), totalGlobal: allCandidates.length, totalRegional: regional.length };
-        }
-      }
-    }
-
-    // Build initial positions for unambiguous hops
-    for (const hop of hops) {
-      const r = resolved[hop];
-      if (r && !r.ambiguous && r.pubkey) {
-        const node = nodesList.find(n => n.public_key === r.pubkey);
-        if (node && node.lat && node.lon && !(node.lat === 0 && node.lon === 0)) {
-          hopPositions[hop] = { lat: node.lat, lon: node.lon };
-        }
-      }
-    }
-
-    // Combined disambiguation: resolve ambiguous hops using both neighbors.
-    // We iterate until no more hops can be resolved (handles cascading dependencies).
-    const originPos = (originLat != null && originLon != null) ? { lat: originLat, lon: originLon } : null;
-    const observerPos = (observerLat != null && observerLon != null) ? { lat: observerLat, lon: observerLon } : null;
-
-    let changed = true;
-    let maxIter = hops.length + 1; // prevent infinite loops
-    while (changed && maxIter-- > 0) {
-      changed = false;
-      for (let i = 0; i < hops.length; i++) {
-        const hop = hops[i];
-        if (hopPositions[hop]) continue; // already resolved
-        const r = resolved[hop];
-        if (!r || !r.ambiguous) continue;
-        const withLoc = r.candidates.filter(c => c.lat != null && c.lon != null && !(c.lat === 0 && c.lon === 0));
-        if (!withLoc.length) continue;
-
-        // Find prev resolved neighbor
-        let prevPubkey = null, prevPos = null;
-        for (let j = i - 1; j >= 0; j--) {
-          if (hopPositions[hops[j]]) {
-            prevPos = hopPositions[hops[j]];
-            prevPubkey = resolved[hops[j]] ? resolved[hops[j]].pubkey : null;
-            break;
-          }
-        }
-        if (!prevPos && originPos) prevPos = originPos;
-
-        // Find next resolved neighbor
-        let nextPubkey = null, nextPos = null;
-        for (let j = i + 1; j < hops.length; j++) {
-          if (hopPositions[hops[j]]) {
-            nextPos = hopPositions[hops[j]];
-            nextPubkey = resolved[hops[j]] ? resolved[hops[j]].pubkey : null;
-            break;
-          }
-        }
-        if (!nextPos && observerPos) nextPos = observerPos;
-
-        // Skip if we have zero context (wait for a later iteration or neighbor resolution)
-        if (!prevPubkey && !nextPubkey && !prevPos && !nextPos) continue;
-
-        const picked = pickByAffinity(withLoc, prevPubkey, nextPubkey, prevPos, nextPos);
-        r.name = picked.name;
-        r.pubkey = picked.pubkey;
-        hopPositions[hop] = { lat: picked.lat, lon: picked.lon };
-        changed = true;
-      }
-    }
-
-    // Sanity check: drop hops impossibly far from neighbors
-    for (let i = 0; i < hops.length; i++) {
-      const pos = hopPositions[hops[i]];
-      if (!pos) continue;
-      const prev = i > 0 ? hopPositions[hops[i - 1]] : null;
-      const next = i < hops.length - 1 ? hopPositions[hops[i + 1]] : null;
-      if (!prev && !next) continue;
-      const dPrev = prev ? dist(pos.lat, pos.lon, prev.lat, prev.lon) : 0;
-      const dNext = next ? dist(pos.lat, pos.lon, next.lat, next.lon) : 0;
-      const tooFarPrev = prev && dPrev > MAX_HOP_DIST;
-      const tooFarNext = next && dNext > MAX_HOP_DIST;
-      if ((tooFarPrev && tooFarNext) || (tooFarPrev && !next) || (tooFarNext && !prev)) {
-        const r = resolved[hops[i]];
-        if (r) r.unreliable = true;
-        delete hopPositions[hops[i]];
-      }
-    }
-
-    return resolved;
+  function resolvePath(hops, opts) {
+    if (!hops || !hops.length) return [];
+    const nodes = certainNodes(hops, opts || {});
+    const entries = hops.map((hop, i) => hopEntry(hop, nodes[i]));
+    // A hop far from every located hop next to it is probably a node we do not
+    // know. One between two others is judged first: it, not they, is the odd one.
+    const around = i => [entries[i - 1], entries[i + 1]].filter(n => n && n.located && !n.unreliable);
+    const odd = min => entries.filter((e, i) => {
+      if (!e.located || e.unreliable || String(e.hop).length >= FAR_PROOF_HEX) return false;
+      const near = around(i);
+      return near.length >= min && near.every(n => haversineKm(e.lat, e.lon, n.lat, n.lon) > MAX_HOP_KM);
+    });
+    [2, 1].forEach(min => odd(min).forEach(e => { e.unreliable = true; }));
+    return entries;
   }
 
   // ── Whole-path inference for one observation ──
   //
-  // resolve() picks each hop greedily and keys its result by prefix, so a
-  // prefix seen twice in one path gets one node, and nothing checks that the
-  // chosen hops form a path a packet could have taken. inferPath() scores the
-  // path as a whole instead, using two firmware facts (Mesh::routeRecvPacket,
-  // wasSeen): a relayer appends its own hash, so the last hop is the one the
+  // resolvePath() plus, for the detail view, how likely each candidate of an
+  // unnamed hop is. That likelihood orders the candidate list; it never names
+  // a hop. inferPath() scores the path as a whole, using two firmware facts
+  // (Mesh::routeRecvPacket, wasSeen): a relayer appends its own hash, so the last hop is the one the
   // observer heard directly; and a node forwards a packet once, so it appears
   // at most once in a path. A TRACE is the exception (opts.allowRevisit):
   // Packet::calculatePacketHash mixes path_len into its hash, so its route can
@@ -539,29 +363,23 @@ window.HopResolver = (function() {
   }
 
   /**
-   * Infer the most likely node behind every hop of one observation's path.
+   * resolvePath() for one observation, with the candidates of an unnamed hop
+   * ranked by how well they fit the path.
    *
    * @param {string[]} hops - hex prefixes, in path order (last = heard by observer)
-   * @param {Object} [opts]
+   * @param {Object} [opts] - those of resolvePath, and:
    * @param {{lat,lon}} [opts.observer] - the observer's position
    * @param {string} [opts.observerId] - falls back to its IATA centre when the
    *   observer reports no position (or 0,0)
    * @param {{lat,lon}} [opts.origin] - the sender's position, when known
-   * @param {Array<string|null>} [opts.resolvedPath] - server-resolved pubkeys
-   *   aligned with hops; a non-null entry restricts that hop to that node
-   * @param {boolean} [opts.allowRevisit] - the path is a TRACE route, which
-   *   may list a node at more than one hop (never at two adjacent hops)
-   * @returns {Array} one entry per hop: { hop, name, pubkey, lat, lon,
-   *   located, unlisted, unreliable, ambiguous, confidence, candidates,
-   *   conflicts } — candidates sorted by confidence, located first; one the
-   *   path uses at another hop carries usedAt (that hop's index)
+   * @returns {Array} the entries of resolvePath. The candidates of an unnamed
+   *   hop carry a confidence (null without GPS) and are sorted by it; one the
+   *   path names at another hop carries usedAt (that hop's index)
    */
   function inferPath(hops, opts) {
     if (!hops || !hops.length) return [];
     opts = opts || {};
     const L = hops.length;
-    const rp = Array.isArray(opts.resolvedPath) && opts.resolvedPath.length === L ? opts.resolvedPath : null;
-
     let end = null;
     if (isLocated(opts.observer)) {
       end = pathPoint(opts.observer.lat, opts.observer.lon);
@@ -571,18 +389,23 @@ window.HopResolver = (function() {
     }
     const start = isLocated(opts.origin) ? pathPoint(opts.origin.lat, opts.origin.lon) : null;
 
+    // A TRACE route may revisit a node, so a node named at one hop stays a
+    // candidate at another, and the bans below are skipped.
+    const revisit = opts.allowRevisit === true;
+    const entries = resolvePath(hops, opts);
+    const namedAt = new Map();
+    if (!revisit) entries.forEach((e, i) => { if (e.pubkey) namedAt.set(e.pubkey, i); });
     const C = [], unplaced = [];
-    for (let i = 0; i < L; i++) {
-      const hinted = rp && rp[i] ? pubkeyIdx[String(rp[i]).toLowerCase()] : null;
-      const nodes = hinted ? [hinted] : (prefixIdx[String(hops[i]).toLowerCase()] || []);
-      C.push(nodes.filter(isLocated).map(n => pathPoint(n.lat, n.lon, n)));
-      unplaced.push(nodes.filter(n => !isLocated(n)));
-    }
+    entries.forEach(e => {
+      const nodes = e.pubkey ? [] : (prefixIdx[String(e.hop).toLowerCase()] || []);
+      const free = n => isLocated(n) && !namedAt.has(n.public_key);
+      C.push(e.pubkey && e.located && !e.unreliable ? [pathPoint(e.lat, e.lon, { public_key: e.pubkey })]
+        : nodes.filter(free).map(n => pathPoint(n.lat, n.lon, n)));
+      unplaced.push(nodes.filter(n => !free(n)));
+    });
 
     // Keep each node to one position: when the best path uses a node twice,
-    // ban it from whichever of the two positions costs less to give up. A
-    // TRACE route may revisit a node, so it skips this and the bans below.
-    const revisit = opts.allowRevisit === true;
+    // ban it from whichever of the two positions costs less to give up.
     const bans = C.map(() => null);
     const banned = (i, pubkey) => bans.map((s, j) => j === i ? new Set([...(s || []), pubkey]) : s);
     const steps = buildSteps(C, revisit);
@@ -619,7 +442,8 @@ window.HopResolver = (function() {
     sol = solvePath(C, steps, start, end, confidenceBans);
     const mu = unlistedMarginals(C, steps, start, end, sol.F, sol.B);
     const T = PATH_MODEL.temperature;
-    return hops.map((hop, i) => {
+    return entries.map((entry, i) => {
+      if (entry.pubkey) return entry;
       const costs = Array.from(C[i], (_, k) => sol.F[i][k] + sol.B[i][k]);
       const lowest = Math.min(mu[i], ...costs);
       const weights = costs.map(c => c === Infinity ? 0 : Math.exp(-(c - lowest) / T));
@@ -627,36 +451,16 @@ window.HopResolver = (function() {
       const sum = weights.reduce((s, w) => s + w, wUnlisted) || 1;
 
       const candidates = C[i].map((pt, k) => {
-        const c = { name: pt.node.name, pubkey: pt.pubkey, lat: pt.node.lat, lon: pt.node.lon,
+        return { name: pt.node.name, pubkey: pt.pubkey, lat: pt.node.lat, lon: pt.node.lon,
           located: true, confidence: weights[k] / sum };
-        const j = usedAt.get(pt.pubkey);
-        if (j !== undefined && j !== i) c.usedAt = j; // the path has it at hop j
-        return c;
       }).sort((a, b) => b.confidence - a.confidence);
       for (const n of unplaced[i]) {
-        candidates.push({ name: n.name, pubkey: n.public_key, lat: null, lon: null, located: false, confidence: null });
+        const c = { name: n.name, pubkey: n.public_key, lat: n.lat, lon: n.lon, located: isLocated(n), confidence: null };
+        if (namedAt.has(n.public_key)) c.usedAt = namedAt.get(n.public_key);
+        candidates.push(c);
       }
 
-      const k = sol.assign[i];
-      const entry = {
-        hop, name: null, pubkey: null, lat: null, lon: null,
-        located: false, unlisted: k < 0, unreliable: false,
-        ambiguous: C[i].length > 1,
-        confidence: k < 0 ? wUnlisted / sum : weights[k] / sum,
-        candidates, conflicts: candidates,
-      };
-      if (k >= 0) {
-        const n = C[i][k].node;
-        Object.assign(entry, { name: n.name, pubkey: n.public_key, lat: n.lat, lon: n.lon, located: true });
-      } else if (C[i].length) {
-        // Located nodes share this prefix, but none fits where the hop is.
-        entry.unreliable = true;
-      } else if (unplaced[i].length === 1) {
-        // The one known node with this prefix has no position to check.
-        entry.name = unplaced[i][0].name;
-        entry.pubkey = unplaced[i][0].public_key;
-      }
-      return entry;
+      return Object.assign(entry, { candidates });
     });
   }
 
@@ -701,38 +505,17 @@ window.HopResolver = (function() {
 
   // #1868: O(1) node lookup by FULL pubkey (64 hex) or by the 8-byte prefix
   // (16 hex) a CONTROL DISCOVER_RESP carries when the request set prefix_only.
-  // Returns the node, or null when unknown or when the prefix is ambiguous.
+  // A shorter hash (src/dest of a message) names the one node of any role that
+  // has it, under pathTrust as a hop. Returns null when unknown or ambiguous.
   function nodeForKey(key) {
     if (!key) return null;
     const k = String(key).toLowerCase();
     if (k.length === 16) return pubkeyPrefix8Idx[k] || null;
-    return pubkeyIdx[k] || null;
+    if (k.length > 16 || pubkeyIdx[k]) return pubkeyIdx[k] || null;
+    if (!trusted(k)) return null;
+    const c = nodesList.filter(n => n.public_key.toLowerCase().startsWith(k));
+    return c.length === 1 ? c[0] : null;
   }
 
-  /**
-   * Resolve hops using server-provided resolved_path (full pubkeys).
-   * Returns the same format as resolve() — { [hop]: { name, pubkey, ... } }.
-   * resolved_path is an array aligned with path_json: each element is a
-   * 64-char lowercase hex pubkey or null. Skips entries that are null.
-   */
-  function resolveFromServer(hops, resolvedPath) {
-    if (!hops || !resolvedPath || hops.length !== resolvedPath.length) return {};
-    const result = {};
-    for (let i = 0; i < hops.length; i++) {
-      const hop = hops[i];
-      const pubkey = resolvedPath[i];
-      if (!pubkey) continue; // null = unresolved, leave for client-side fallback
-      // O(1) lookup via pubkeyIdx built during init()
-      const node = pubkeyIdx[pubkey.toLowerCase()] || null;
-      result[hop] = {
-        name: node ? node.name : pubkey.slice(0, 8),
-        pubkey: pubkey,
-        candidates: node ? [{ name: node.name, pubkey: pubkey, lat: node.lat, lon: node.lon }] : [],
-        conflicts: []
-      };
-    }
-    return result;
-  }
-
-  return { init: init, resolve: resolve, inferPath: inferPath, resolveFromServer: resolveFromServer, ready: ready, haversineKm: haversineKm, setAffinity: setAffinity, getAffinity: getAffinity, nameForKey: nameForKey, nodeForKey: nodeForKey };
+  return { init, add, certainNode, resolvePath, inferPath, ready, haversineKm, setAffinity, getAffinity, nameForKey, nodeForKey };
 })();

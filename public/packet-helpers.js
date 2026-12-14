@@ -63,27 +63,73 @@ window.getParsedDecoded = function getParsedDecoded(p) {
 // Firmware PAYLOAD_TYPE_TRACE; same value as PayloadLabels.enums.TRACE.enumId.
 // Not read from PayloadLabels: unit tests load this file without it.
 var TRACE_PAYLOAD_TYPE = 9;
+var ADVERT_PAYLOAD_TYPE = 4;
+
+// HopResolver options that follow from the packet: its payload type and, for
+// an advert, its sender.
+function packetPathOpts(pkt) {
+  var decoded = Number(pkt.payload_type) === ADVERT_PAYLOAD_TYPE ? window.getParsedDecoded(pkt) : null;
+  return { from: decoded ? decoded.pubKey : null, allowRevisit: Number(pkt.payload_type) === TRACE_PAYLOAD_TYPE };
+}
 
 /**
- * One observation's hops, inferred as a whole path (HopResolver.inferPath).
- * Shared by the packet detail pane and the map route view so both show the
- * same nodes. The observation's own resolved_path is the server hint.
+ * The hops of a packet row, one HopResolver.resolvePath entry each. Empty
+ * until ensureHopResolver() has the nodes: the hops then show their prefixes.
+ */
+window.packetHopEntries = function packetHopEntries(p) {
+  if (!window.HopResolver || !window.HopResolver.ready()) return [];
+  return window.HopResolver.resolvePath(window.getParsedPath(p),
+    Object.assign(packetPathOpts(p), { resolvedPath: window.getResolvedPath(p) }));
+};
+
+/**
+ * One observation's hops with their candidates ranked (HopResolver.inferPath).
+ * Names are those of packetHopEntries().
  *
  * @param {Object} obs - an observation (path_json, observer_id, resolved_path)
  * @param {{lat,lon}|null} observer - where its observer is, when known
  * @param {{lat,lon}|null} origin - where the sender is, when known
- * @param {number} [payloadType] - the packet's payload_type; a TRACE (9) route
+ * @param {Object} pkt - its packet (payload_type, decoded_json); a TRACE route
  *   may come back through a node (#2520), no other path visits one twice
  * @returns {Array} one inferPath entry per hop
  */
-window.inferObservationPath = function inferObservationPath(obs, observer, origin, payloadType) {
-  return window.HopResolver.inferPath(window.getParsedPath(obs), {
+window.inferObservationPath = function inferObservationPath(obs, observer, origin, pkt) {
+  return window.HopResolver.inferPath(window.getParsedPath(obs), Object.assign(packetPathOpts(pkt), {
     observer: observer,
     observerId: obs.observer_id,
     origin: origin,
     resolvedPath: window.getResolvedPath(obs),
-    allowRevisit: Number(payloadType) === TRACE_PAYLOAD_TYPE,
-  });
+  }));
+};
+
+/**
+ * Fill HopResolver with every node, and again in the background when that list
+ * is over 10 minutes old: a new relay can share a prefix that was unique. A
+ * page must not fill it with its own filtered list, for the same reason.
+ *
+ * @returns {Promise<void>} settles either way; without nodes the hops stay hex
+ */
+var hopResolverLoad = null;
+var hopResolverAt = 0;
+var HOP_NODES_MAX_AGE_MS = 10 * 60 * 1000;
+window.ensureHopResolver = function ensureHopResolver() {
+  var ready = window.HopResolver.ready();
+  if (ready && (!hopResolverAt || Date.now() - hopResolverAt < HOP_NODES_MAX_AGE_MS)) return Promise.resolve();
+  if (!hopResolverLoad) {
+    hopResolverLoad = Promise.all([
+      fetchAllNodes('', { ttl: 60000 }),
+      api('/observers', { ttl: 60000 }),
+      api('/iata-coords', { ttl: 300000 }).catch(function () { return {}; }),
+    ]).then(function (r) {
+      window.HopResolver.init(r[0].nodes || [], { observers: r[1].observers || r[1] || [], iataCoords: r[2].coords || {} });
+    }).catch(function (e) {
+      console.warn('[hops] loading the nodes failed:', e);
+    }).then(function () {
+      hopResolverLoad = null;
+      hopResolverAt = Date.now(); // also after a failed reload: the old list stays for another round
+    });
+  }
+  return ready ? Promise.resolve() : hopResolverLoad;
 };
 
 /**
@@ -124,18 +170,15 @@ window.hasHopAffinity = function hasHopAffinity() {
 };
 
 /**
- * A route-view hop for one inferPath entry. An unlisted hop becomes a
- * placeholder rather than the nearest node that happens to share its prefix.
+ * A route-view hop for one HopResolver entry. Only a certain node gets a place
+ * on the map; another hop becomes a placeholder.
  *
- * @param {string} hop - the hop's prefix
- * @param {Object} entry - its inferPath entry
- * @param {string} [role] - the node's role, for its glyph
+ * @param {Object} entry - the entry
  */
-window.routeHopFromInferred = function routeHopFromInferred(hop, entry, role) {
-  var e = entry || {};
-  if (e.located) {
-    return { lat: e.lat, lon: e.lon, name: e.name, pubkey: e.pubkey, role: role || null, resolved: true, confidence: e.confidence };
-  }
-  if (e.pubkey) return { name: e.name, pubkey: e.pubkey, role: role || null, resolved: false, gpsless: true };
-  return { name: String(hop).slice(0, 8), pubkey: hop, resolved: false, unlisted: true };
+window.routeHopFromInferred = function routeHopFromInferred(entry) {
+  var e = entry;
+  if (!e.pubkey) return { name: String(e.hop).slice(0, 8), pubkey: e.hop, resolved: false, candidateCount: e.candidates.length };
+  var hop = { name: e.name || String(e.pubkey).slice(0, 8), pubkey: e.pubkey, role: e.role || null, resolved: e.located && !e.unreliable };
+  if (hop.resolved) return Object.assign(hop, { lat: Number(e.lat), lon: Number(e.lon) });
+  return Object.assign(hop, e.unreliable ? { unreliable: true } : { gpsless: true });
 };

@@ -298,6 +298,11 @@
      to palette-gray-600 (#4b5563) so #fff text reads 7.56:1 on both
      themes (light: 7.56:1, dark: 7.56:1). */
   --skew-badge-no-clock-bg: var(--palette-gray-600, #4b5563);
+  /* Absurd clocks (> 30d): #fff on --status-purple is 3.95:1, so the badge
+     uses purple-700 (#fff 6.98:1) and the count text a purple that reads
+     on the page (light 6.98:1 on #fff, dark 7.14:1 on #0f0f23). */
+  --skew-badge-absurd-bg: #7e22ce;
+  --skew-absurd-text: #7e22ce;
   /* #1648 M6 (M4 CDP carry-forward): named token for the neutral/info
      accent used as the unrolled-route hop fallback color (was #3b82f6
      baked in route-render.js). Themes via dark-mode block below. */
@@ -422,6 +427,7 @@
     --beta-badge-text: #1c1917;
     /* #1719 — keep --skew-badge-no-clock-bg dark enough for #fff text. */
     --skew-badge-no-clock-bg: var(--palette-gray-600, #4b5563);
+    --skew-absurd-text: #c084fc;
     --status-yellow-text: #eab308;
     --status-red-text: var(--palette-red-400, #f87171);
     --status-yellow: #eab308;
@@ -502,6 +508,7 @@
   --beta-badge-bg: #eab308;
   --beta-badge-text: #1c1917;
   --skew-badge-no-clock-bg: var(--palette-gray-600, #4b5563);
+  --skew-absurd-text: #c084fc;
   --status-yellow-text: #eab308;
   --status-red-text: var(--palette-red-400, #f87171);
   --status-yellow: #eab308;
@@ -2890,6 +2897,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   line-height: 44px !important;
   font-size: 20px !important;
 }
+/* No blur without a GPU (see html.cs-software-render in live.css). Matrix
+   mode keeps its own opaque button colours. */
+html.cs-software-render .leaflet-control-zoom a { backdrop-filter: none; }
+html.cs-software-render .leaflet-container:not(.matrix-theme) .leaflet-control-zoom a:not(:hover) {
+  background: var(--surface-1) !important;
+}
 .leaflet-control-zoom a:hover {
   background: rgba(59, 130, 246, 0.2) !important;
 }
@@ -3119,6 +3132,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .badge-hash-2 { background: var(--palette-green-700, #15803d); color: var(--palette-gray-50, #f9fafb); }
 .badge-success { background: var(--palette-green-700, #15803d); color: var(--palette-gray-50, #f9fafb); }
 .badge-danger { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); }
+.malformed-banner { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); padding: 8px 12px; border-radius: 4px; margin-bottom: 8px; font-weight: 600; }
 .badge-hash-3 { background: var(--palette-blue-700, #1d4ed8); color: var(--palette-gray-50, #f9fafb); }
 .timeline-legend { display: flex; gap: 16px; justify-content: center; margin-top: 8px; font-size: 12px; }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
@@ -3288,9 +3302,8 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 
 /* Ambiguous hop indicator */
 .hop-ambiguous { border-bottom: 1px dashed var(--status-yellow, #f59e0b); }
-/* Unlisted hop: no known node with its prefix fits that point in the path */
+/* A hop without a certain node shows its prefix */
 .hop-unlisted { font-family: var(--mono); color: var(--text-muted); }
-.hop-nogps { font-size: 0.85em; color: var(--text-muted); }
 .hop-warn { font-size: 0.7em; margin-left: 2px; vertical-align: super; color: var(--status-yellow, #f59e0b); }
 .hop-conflict-btn { background: var(--status-yellow, #f59e0b); color: #000; border: none; border-radius: 4px; font-size: 11px;
   font-weight: 700; padding: 1px 5px; cursor: pointer; vertical-align: middle; margin-left: 3px; line-height: 1.2; }
@@ -3303,12 +3316,6 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .hop-group .hop-conflict-btn,
 .hop-group .hop-unreliable-btn { margin-left: 2px; }
 
-/* One indicator for a whole path, used by the packets list. The detail pane
-   keeps a badge per hop, because that is where the candidates get read. */
-.hop-path-warn { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; flex: 0 0 auto;
-  background: var(--status-yellow, #f59e0b); color: #000; border-radius: 4px;
-  font-size: 11px; font-weight: 700; padding: 1px 5px; line-height: 1.2;
-  vertical-align: middle; white-space: nowrap; }
 .hop-conflict-popover { position: absolute; z-index: var(--z-popover); background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); width: 260px; max-height: 300px; overflow-y: auto; }
 .hop-conflict-header { padding: 10px 12px; font-size: 12px; font-weight: 700; border-bottom: 1px solid var(--border);
@@ -3329,20 +3336,14 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .hop-unreliable { font-style: italic; }
 .hop-unreliable-btn { background: none; border: none; color: var(--status-yellow, #f59e0b); font-size: 13px;
   cursor: help; vertical-align: middle; margin-left: 2px; padding: 0 2px; line-height: 1; }
-.hop-global-fallback { border-bottom: 1px dashed var(--status-red); }
 .hop-current {
   display: inline-block;
   padding: 0 4px;
-  /* Outline preserves the shared renderer's dashed ambiguity border. */
   outline: 1px solid var(--link-color);
   border-radius: 4px;
   font-weight: 700 !important;
   color: var(--link-color) !important;
 }
-
-/* Self-loop subpath rows */
-.subpath-selfloop { opacity: 0.6; }
-.subpath-selfloop td:first-child::after { content: ''; }
 
 /* Hop prefix in subpath routes */
 .hop-prefix { color: var(--text-muted); font-size: 0.8em; }
@@ -3504,7 +3505,6 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 /* #206 — Analytics/Compare tables scroll wrappers on mobile */
 .analytics-table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .analytics-table-scroll .analytics-table,
-.analytics-table-scroll .analytics-peer-table,
 .analytics-table-scroll .compare-table { min-width: 480px; }
 @media (max-width: 640px) {
   .spark-bar { min-width: 60px; width: auto; }
@@ -3707,9 +3707,6 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .analytics-time-range button { padding: 4px 12px; border-radius: 4px; border: 1px solid var(--border); background: var(--card-bg); color: var(--text); cursor: pointer; font-size: 12px; }
 /* .analytics-time-range button.active — #1719 round-1 polish: bg/color
    consolidated into the .btn-active-accent rule. */
-.analytics-peer-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.analytics-peer-table th { text-align: left; padding: 6px 8px; border-bottom: 2px solid var(--border); color: var(--text-muted); font-size: 11px; text-transform: uppercase; }
-.analytics-peer-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .na-heard-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .na-heard-table th { text-align: left; padding: 6px 8px; border-bottom: 2px solid var(--border); color: var(--text-muted); font-size: 11px; font-weight: normal; }
 .na-heard-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); }
@@ -3735,7 +3732,6 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .na-snr th:last-child { text-align: right; }
 .na-snr-count { display: grid; grid-template-columns: minmax(0, 1fr) 3ch; align-items: center; gap: .5rem; text-align: right; }
 .na-snr-count span { height: .65em; background: var(--accent); }
-.analytics-peer-table tr:hover td { background: var(--card-bg); }
 @media (max-width: 768px) { .analytics-stats { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .analytics-stats { grid-template-columns: 1fr; } }
 
@@ -4803,7 +4799,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
 .skew-badge--ok { background: var(--status-green); color: #fff; }
 .skew-badge--warning { background: var(--status-yellow); color: #000; }
 .skew-badge--critical { background: var(--status-orange); color: #fff; }
-.skew-badge--absurd { background: var(--status-purple); color: #fff; }
+.skew-badge--absurd { background: var(--skew-badge-absurd-bg); color: #fff; }
 .skew-badge--no_clock { background: var(--skew-badge-no-clock-bg); color: #fff; }
 .skew-badge--bimodal_clock { background: var(--status-amber-light); color: var(--status-amber-text); border: 1px solid var(--status-amber); }
 
@@ -4947,7 +4943,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
  *
  * --mc-scope-observed means "carries scoped traffic, but never told us its
  * config", a weaker claim than 'full', so it reads as a lighter version of the
- * same colour rather than a different one. --mc-scope-no-flood does NOT derive:
+ * same colour rather than a different one. --mc-scope-empty does NOT derive:
  * every role colour is operator-customisable and the default --mc-role-room is
  * #009E73, a green, which put the rarest state in the same hue as 'full' on a
  * live instance. --mc-scope-none is a fixed neutral: absence of information is
@@ -4958,7 +4954,7 @@ body {
   --mc-scope-observed:    color-mix(in srgb, var(--mc-mb-confirmed) 55%, #ffffff);
   --mc-scope-no-unscoped: var(--mc-mb-suspected);
   --mc-scope-no-scopes:   var(--mc-mb-unknown);
-  --mc-scope-no-flood:    #B197FC;
+  --mc-scope-empty:       #B197FC;
   --mc-scope-none:        #9aa3ad;
 }
 
@@ -5054,11 +5050,11 @@ body[data-cb-preset="achromat"] {
   --mc-mb-unknown:     #595959;
   /* #2001 — the six scope states, spread across this preset's own luminance
      ramp. Four of them derive from the --mc-mb-* values above and would come
-     out at 70/50/35%, but the two literals (no-flood, none) do not derive and
+     out at 70/50/35%, but the two literals (empty, none) do not derive and
      landed at L 0.385 and L 0.361 next to full's 0.451: 1.15:1 and 1.06:1,
-     which on a monochrome preset is one colour. Ordered by how closed the
-     state is, so the ramp itself carries meaning: observed lightest, no-flood
-     darkest, no-data between observed and full.
+     which on a monochrome preset is one colour. Observed is lightest
+     and no-data sits between observed and full; empty takes the darkest
+     remaining slot.
 
      This does not make the six distinguishable. Six levels cannot be spread
      across a greyscale at 3:1 steps — the worst pair here is observed vs
@@ -5070,7 +5066,7 @@ body[data-cb-preset="achromat"] {
   --mc-scope-full:        #b3b3b3;
   --mc-scope-no-unscoped: #808080;
   --mc-scope-no-scopes:   #595959;
-  --mc-scope-no-flood:    #333333;
+  --mc-scope-empty:       #333333;
   --mc-scope-none:        #cfcfcf;
 }
 
@@ -5160,7 +5156,7 @@ body[data-cb-preset="achromat"] {
 .mc-mb-label.scope-observed    { border-left-color: var(--mc-scope-observed);    }
 .mc-mb-label.scope-no-unscoped { border-left-color: var(--mc-scope-no-unscoped); }
 .mc-mb-label.scope-no-scopes   { border-left-color: var(--mc-scope-no-scopes);   }
-.mc-mb-label.scope-no-flood    { border-left-color: var(--mc-scope-no-flood);    }
+.mc-mb-label.scope-empty       { border-left-color: var(--mc-scope-empty);       }
 .mc-mb-label.scope-none        { border-left-color: var(--mc-scope-none);        }
 /* #2001 — swatch inside a filter button: small enough to sit on the text
  * baseline without stretching the button, round so it does not read as a
