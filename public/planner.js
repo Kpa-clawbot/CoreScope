@@ -1345,7 +1345,13 @@
     closePanel({ restoreFocus: false });
     S.mode = mode;
     if (opts.initial) setParams({ mode: mode });
-    else replaceHash(BASE_HASH + buildQuery(MODULES[mode] ? Object.assign({ mode: mode }, S.modeParams[mode] || {}) : { mode: mode }));
+    else {
+      // Ducting belongs to the map, across all planner modes.
+      var shared = params();
+      var next = Object.assign({ mode: mode }, MODULES[mode] && S.modeParams[mode],
+        { overlays: shared.overlays, duct_t: shared.duct_t });
+      replaceHash(BASE_HASH + buildQuery(next));
+    }
     MODES.forEach(function (m, i) {
       var on = m === mode;
       var tab = S.els.tabs[i];
