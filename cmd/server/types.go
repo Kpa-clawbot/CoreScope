@@ -1054,12 +1054,22 @@ type SnrDistributionEntry struct {
 	Count int    `json:"count"`
 }
 
+// ObserverDirectionCounts counts retained reports, including distinct paths
+// for the same transmission. Missing and unrecognized directions stay unknown.
+type ObserverDirectionCounts struct {
+	RX      int `json:"rx"`
+	TX      int `json:"tx"`
+	Unknown int `json:"unknown"`
+}
+
 type ObserverAnalyticsResponse struct {
 	Timeline        []TimeBucket             `json:"timeline"`
 	PacketTypes     map[string]int           `json:"packetTypes"`
 	NodesTimeline   []TimeBucket             `json:"nodesTimeline"`
 	SnrDistribution []SnrDistributionEntry   `json:"snrDistribution"`
 	RecentPackets   []map[string]interface{} `json:"recentPackets"`
+
+	ReportsByDirection ObserverDirectionCounts `json:"reportsByDirection"`
 }
 
 // ─── Traces ────────────────────────────────────────────────────────────────────

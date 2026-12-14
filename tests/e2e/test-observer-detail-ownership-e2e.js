@@ -23,6 +23,13 @@ async function setup(browser, viewport, theme, options) {
   const visits = { A: 0, B: 0 };
   const network = [];
   let holdClock = false;
+  if (options.packetRetentionHours) {
+    await page.route('**/api/config/client', async route => {
+      const response = await route.fetch();
+      const config = await response.json();
+      await route.fulfill({ response, json: { ...config, packetRetentionHours: options.packetRetentionHours } });
+    });
+  }
   function observer(letter, visit = 0) {
     const suffix = options.longMetadata && letter === 'B' ? ' with a long comparison label' : '';
     return { id: IDS[letter], name: 'Observer ' + letter + suffix + (visit ? ' visit ' + visit : ''),
@@ -189,6 +196,29 @@ for (const first of ['analytics', 'clock']) test('progressive-' + first + '-firs
     'one list calibration request plus one detail request');
   if (ARTIFACTS) await h.page.screenshot({ path: path.join(ARTIFACTS, h.label + '-complete.png'), fullPage: true });
 }, { holdClock: true });
+
+test('window-direction-counts', async h => {
+  await h.page.evaluate(() => window.MeshConfigReady);
+  await h.open('A');
+  const counts = h.page.locator('#obsDirectionCounts');
+  const range = h.page.locator('#obsDaysSelect');
+  for (const [days, label, rx, tx, unknown] of [
+    [7, '7 Days', 22, 1, 2],
+    [1, '24 Hours', 0, 1, 0],
+    [30, 'All data (up to 14 days)', 41, 5, 3],
+  ]) {
+    if (days !== 7) await range.selectOption(String(days));
+    await h.release('A', days, 200, {
+      timeline: [{ label, count: rx + tx + unknown }], reportsByDirection: { rx, tx, unknown },
+    });
+    assert.strictEqual(await range.inputValue(), String(days));
+    assert.strictEqual(await range.locator('option:checked').textContent(), label);
+    assert.strictEqual(await counts.count(), 1, 'show the full window direction counts');
+    assert.strictEqual(await counts.innerText(),
+      `Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}`);
+  }
+  assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 3, 'one analytics request per selection');
+}, { packetRetentionHours: 336 });
 
 test('analytics-error-keeps-identity', async h => {
   await h.open('B');

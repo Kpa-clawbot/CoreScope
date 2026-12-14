@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +11,50 @@ import (
 
 	"github.com/meshcore-analyzer/packetpath"
 )
+
+func TestObserverWindowDirectionCounts(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.conn.Close()
+	now := time.Now().UTC().Add(-time.Hour)
+	mustExec(t, db, "INSERT INTO observers (idx, id) VALUES (1, 'sample'), (2, 'other')")
+	mustExec(t, db, "INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type, route_type) VALUES (1, '00', 'sample', ?, 4, 1)", now.Format(time.RFC3339))
+	// One transmission heard over more paths than the recent list can show.
+	for i := 1; i <= 21; i++ {
+		mustExec(t, db, "INSERT INTO observations (transmission_id, observer_idx, direction, path_json, timestamp) VALUES (1, 1, 'rx', ?, ?)",
+			fmt.Sprintf(`["%02x"]`, i), now.Unix()+int64(i))
+	}
+	mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, path_json, timestamp) VALUES
+		(1, 1, 'tx', '[]', ?1), (1, 1, NULL, '["aa"]', ?1),
+		(1, 1, 'other', '["bb"]', ?1), (1, 2, 'tx', '[]', ?1),
+		(1, 1, 'rx', '["cc"]', ?2)`, now.Unix(), now.Add(-48*time.Hour).Unix())
+	srv := NewServer(db, &Config{}, NewHub())
+	srv.store = phdLoadedStore(t, db)
+	router := setupTestRouter(srv)
+	check := func(query string, rx, tx, unknown int) {
+		t.Helper()
+		var got struct {
+			Reports       map[string]int `json:"reportsByDirection"`
+			Timeline      []TimeBucket
+			RecentPackets []any
+		}
+		getJSON(t, router, "/api/observers/"+query, &got)
+		want := map[string]int{"rx": rx, "tx": tx, "unknown": unknown}
+		if !maps.Equal(got.Reports, want) {
+			t.Errorf("%s reportsByDirection = %v, want %v", query, got.Reports, want)
+		}
+		total := 0
+		for _, bucket := range got.Timeline {
+			total += bucket.Count
+		}
+		if total != rx+tx+unknown || len(got.RecentPackets) != min(total, 20) {
+			t.Errorf("%s timeline total %d, recent length %d", query, total, len(got.RecentPackets))
+		}
+	}
+	check("sample/analytics?days=1", 21, 1, 2)
+	check("sample/analytics?days=7", 22, 1, 2)
+	check("other/analytics?days=1", 0, 1, 0)
+	check("empty/analytics?days=1", 0, 0, 0)
+}
 
 func TestObserverAnalyticsReceptionCharts(t *testing.T) {
 	db := setupTestDB(t)

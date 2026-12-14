@@ -415,6 +415,16 @@ window.ObserverDetailNaiveBanner = {
     el.setAttribute('aria-busy', 'false');
   }
 
+  function renderDirectionCounts(reports) {
+    // Older servers have no breakdown. Never infer totals from the 20 recent rows.
+    if (!reports) return '';
+    const counts = [reports.rx, reports.tx, reports.unknown].map(value =>
+      typeof value === 'string' && value.trim() ? Number(value) : value);
+    if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return '';
+    const [rx, tx, unknown] = counts.map(n => n.toLocaleString());
+    return `<div class="text-muted" id="obsDirectionCounts" style="font-size:12px;margin-bottom:8px">Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}</div>`;
+  }
+
   function renderAnalytics(analytics) {
     const el = document.getElementById('obsAnalytics');
     if (!el) return;
@@ -422,8 +432,9 @@ window.ObserverDetailNaiveBanner = {
     el.innerHTML = `
       <div class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
         <div class="chart-card" style="padding:12px">
-          <h3 style="margin:0 0 8px;font-size:0.95em">Packets Over Time</h3>
-          <canvas id="obsTimeChart" role="img" aria-label="Packets over time chart"></canvas>
+          <h3 style="margin:0 0 8px;font-size:0.95em">Reports Over Time</h3>
+          ${renderDirectionCounts(analytics.reportsByDirection)}
+          <canvas id="obsTimeChart" role="img" aria-label="Reports over time chart"></canvas>
         </div>
         <div class="chart-card" style="padding:12px">
           <h3 style="margin:0 0 8px;font-size:0.95em">Packet Types</h3>
@@ -470,7 +481,7 @@ window.ObserverDetailNaiveBanner = {
       data: {
         labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
-          label: 'Packets',
+          label: 'Reports',
           data: timeline.map(t => t.count),
           backgroundColor: CHART_COLORS[0] + '80',
           borderColor: CHART_COLORS[0],
