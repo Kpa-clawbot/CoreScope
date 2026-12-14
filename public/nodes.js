@@ -371,9 +371,19 @@
     return Number.isFinite(value) && value >= 0 ? value : null;
   }
 
-  function formatNodeCount(raw) {
+  function parseNodeCount(raw) {
     const value = nodeMetricNumber(raw);
-    return Number.isSafeInteger(value) ? (value || 0).toLocaleString() : '—';
+    return Number.isSafeInteger(value) ? value : null;
+  }
+
+  function formatNodeCount(raw) {
+    const value = parseNodeCount(raw);
+    return value === null ? '—' : (value || 0).toLocaleString();
+  }
+
+  function nodePacketTotal(stats, advertCount) {
+    // Only missing counts fall back. Zero is valid and malformed counts stay unknown.
+    return parseNodeCount(stats.totalTransmissions ?? stats.totalPackets ?? advertCount ?? 0);
   }
 
   function renderLastRelayed(n, table) {
@@ -999,6 +1009,8 @@
       // Health stats
       const h = healthData || {};
       const stats = h.stats || {};
+      const totalPackets = nodePacketTotal(stats, n.advert_count);
+      const totalObservations = parseNodeCount(stats.totalObservations);
       const observers = h.observers || [];
       const relayObserverCount = Number(h.relayObserverCount) || 0;
       const recent = h.recentPackets || [];
@@ -1067,7 +1079,7 @@
           ${(n.role === 'repeater' || n.role === 'room') && Array.isArray(n.transported_scopes) && n.transported_scopes.length ? `<tr id="row-transported-scopes"><td title="Distinct region scopes (transmissions.scope_name) of the non-advert packets whose path names this repeater by its full pubkey. Shows which regions' traffic it has carried (#1751). Packets that only carry a 1-byte hop are excluded: that byte is shared by every node with the same pubkey prefix, so it cannot say which of them relayed (#1902).">Transported scopes</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:3px;vertical-align:middle">${n.transported_scopes.map(sc => '<span class="badge">' + escapeHtml(String(sc)) + '</span>').join('')}</span></td></tr>` : ''}
           ${'configured_scope' in n && n.configured_scope !== null ? `<tr id="row-configured-scope"><td title="Region scopes this node has CONFIGURED, confirmed via an observer /neighbors report (status=responded) — concrete evidence, distinct from observed default scope and transported scopes (#1865).${n.configured_scope_at ? ' Last confirmed ' + escapeHtml(String(n.configured_scope_at)) + '.' : ''}">Configured scope <span style="color:var(--status-green-text)" role="img" aria-label="confirmed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg></span></td><td>${n.configured_scope === '' ? '<span style="color:var(--text-muted)">none configured</span>' : `<code style="color:var(--link-color)">${escapeHtml(n.configured_scope)}</code>`}</td></tr>` : ''}
           <tr><td>First Seen</td><td>${renderNodeTimestampHtml(n.first_seen)}</td></tr>
-          <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(stats.totalTransmissions || stats.totalPackets || n.advert_count || 0)}${stats.totalObservations && stats.totalObservations !== (stats.totalTransmissions || stats.totalPackets) ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(stats.totalObservations) + '×)</span>' : ''}</td></tr>
+          <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(totalPackets)}${totalObservations !== null && totalObservations !== totalPackets ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(totalObservations) + '×)</span>' : ''}</td></tr>
           <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
@@ -2135,7 +2147,7 @@
     const lastHeard = effectiveLastHeardIso(n, stats);
     const si = getStatusInfo(n);
     const roleColor = si.roleColor;
-    const totalPackets = stats.totalTransmissions || stats.totalPackets || n.advert_count || 0;
+    const totalPackets = nodePacketTotal(stats, n.advert_count);
 
     const dupMap = buildDupNameMap(_allNodes);
     const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);

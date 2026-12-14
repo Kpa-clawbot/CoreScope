@@ -47,6 +47,35 @@ async function gotoPackets(page) {
   await page.waitForSelector('table tbody tr[data-hash]', { timeout: 15000 });
 }
 
+async function openPacketCountView(fixturePage, full, stats, recentAdverts = []) {
+  await fixturePage.addInitScript(() => {
+    window.addEventListener('theme-refresh', () => { window.__packetCountThemeReady = true; }, { once: true });
+  });
+  const pubkey = 'b'.repeat(64);
+  const node = { public_key: pubkey, name: 'Packet count fixture', role: 'repeater',
+    last_seen: new Date().toISOString(), advert_count: 900,
+    traffic_share_score: 0.25, bridge_score: 0.2 };
+  await fixturePage.route('**/api/nodes**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let body;
+    if (path === '/api/nodes') body = { nodes: [node], total: 1 };
+    else if (path === '/api/nodes/' + pubkey) body = { node, recentAdverts };
+    else if (path === '/api/nodes/' + pubkey + '/health') body = { stats };
+    else return route.continue();
+    await route.fulfill({ json: body });
+  });
+  // Initial theme refresh rebuilds node details; finish it before testing focus.
+  await fixturePage.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+  await fixturePage.waitForFunction(() => window.__packetCountThemeReady);
+  await fixturePage.goto(`${BASE}/#/nodes${full ? '/' + pubkey : ''}`, { waitUntil: 'domcontentloaded' });
+  if (!full) await fixturePage.locator(`tr[data-key="${pubkey}"]`).click();
+  const label = fixturePage.locator(full ? '#nodeFullBody td:first-child' : '#nodesRight dt')
+    .filter({ hasText: 'Total Packets' });
+  await label.waitFor();
+  const count = await label.evaluate(el => el.nextElementSibling.innerText.trim());
+  return { label, count };
+}
+
 async function run() {
   console.log('Launching Chromium...');
   const browser = await chromium.launch({
@@ -66,6 +95,25 @@ async function run() {
 
   console.log(`\nRunning E2E tests against ${BASE}\n`);
 
+  const zeroCounts = { totalTransmissions: 0, totalPackets: 0, totalObservations: 0 };
+  for (const [scenario, full, stats, expected] of [
+    ['preview keeps zero despite historical adverts', false, zeroCounts, '0'],
+    ['full view keeps zero despite historical adverts', true, zeroCounts, '0'],
+    ['full view compares numeric strings by value', true, { totalTransmissions: '7', totalObservations: 7 }, '7'],
+    ['full view compares observations with the advert fallback', true, { totalObservations: '900' }, '900'],
+    ['full view shows distinct zero observations', true, { totalPackets: 7, totalObservations: 0 }, '7 (seen 0×)'],
+  ]) {
+    await test(`#2688 Total Packets ${scenario}`, async () => {
+      const fixturePage = await browser.newPage({ locale: 'en-US' });
+      try {
+        const { count } = await openPacketCountView(fixturePage, full, stats);
+        assert(count === expected, `Expected ${expected}, got ${count}`);
+      } finally {
+        await fixturePage.close();
+      }
+    });
+  }
+
   for (const [view, width, full, interaction] of [
     ['desktop side pane', 1280, false],
     ['desktop full view', 1280, true],
@@ -79,37 +127,13 @@ async function run() {
         viewport: { width, height }, hasTouch: width < 640, locale: 'en-US',
       });
       const fixturePage = await fixtureContext.newPage();
-      await fixturePage.addInitScript(() => {
-        window.addEventListener('theme-refresh', () => { window.__packetCountThemeReady = true; }, { once: true });
-      });
-      const pubkey = 'b'.repeat(64);
-      const node = { public_key: pubkey, name: 'Packet count fixture', role: 'repeater',
-        last_seen: new Date().toISOString(), advert_count: 900,
-        traffic_share_score: 0.25, bridge_score: 0.2 };
       const stats = { totalTransmissions: 233, totalPackets: 500, totalObservations: 12278 };
       // Score rows above Total Packets and adverts below it make both scroll
       // edges reachable without depending on relay wording or platform fonts.
       const recentAdverts = Array.from({ length: 12 }, (_, i) => ({ hash: i.toString(16).padStart(64, '0'),
         timestamp: new Date(Date.now() - i * 60000).toISOString(), payload_type: 4, route_type: 1 }));
-      await fixturePage.route('**/api/nodes**', async route => {
-        const path = new URL(route.request().url()).pathname;
-        let body;
-        if (path === '/api/nodes') body = { nodes: [node], total: 1 };
-        else if (path === '/api/nodes/' + pubkey) body = { node, recentAdverts };
-        else if (path === '/api/nodes/' + pubkey + '/health') body = { stats };
-        else return route.continue();
-        await route.fulfill({ json: body });
-      });
       try {
-        // Initial theme refresh rebuilds node details; finish it before testing focus.
-        await fixturePage.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
-        await fixturePage.waitForFunction(() => window.__packetCountThemeReady);
-        await fixturePage.goto(`${BASE}/#/nodes${full ? '/' + pubkey : ''}`, { waitUntil: 'domcontentloaded' });
-        if (!full) await fixturePage.locator(`tr[data-key="${pubkey}"]`).click();
-        const label = fixturePage.locator(full ? '#nodeFullBody td:first-child' : '#nodesRight dt')
-          .filter({ hasText: 'Total Packets' });
-        await label.waitFor();
-        const count = await label.evaluate(el => el.nextElementSibling.innerText.trim());
+        const { label, count } = await openPacketCountView(fixturePage, full, stats, recentAdverts);
         assert(count === (full ? '233 (seen 12,278×)' : '233'), `Packet counts changed: ${count}`);
 
         const help = label.getByRole('button', { name: 'Total Packets help', exact: true });
