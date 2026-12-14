@@ -18,8 +18,9 @@
  * Safety: detection is strict (whole message, case-sensitive prefix, Base91
  * characters only, length cap) and runs before any decoding. Decoded images
  * are capped in size and drawn to a <canvas> only; nothing decoded is ever
- * written as HTML. An image that fails to decode shows "Damaged image"; its
- * original text stays in the title.
+ * written as HTML (the original text is set as textContent). An image that
+ * fails to decode shows "Damaged image"; its original text stays one click
+ * away ("Text" button) and in the title.
  */
 (function (root) {
   'use strict';
@@ -309,6 +310,36 @@
     return description + '\n' + raw;
   }
 
+  var rawIds = 0;
+
+  // A "Text" button that shows and hides the message's original text, set
+  // as textContent in a <code> element, so it can be read and copied.
+  function appendOriginalText(el, original, doc) {
+    var id = 'mco-image-raw-' + (++rawIds);
+    var button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'mco-image-text-toggle';
+    button.textContent = 'Text';
+    button.setAttribute('aria-expanded', 'false');
+    button.setAttribute('aria-controls', id);
+    button.setAttribute('aria-label', 'Show the original message text');
+    var raw = doc.createElement('code');
+    raw.className = 'mco-image-raw';
+    raw.id = id;
+    raw.hidden = true;
+    raw.textContent = original;
+    if (typeof button.addEventListener === 'function') {
+      button.addEventListener('click', function (ev) {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        raw.hidden = !raw.hidden;
+        button.setAttribute('aria-expanded', raw.hidden ? 'false' : 'true');
+        button.setAttribute('aria-label', (raw.hidden ? 'Show' : 'Hide') + ' the original message text');
+      });
+    }
+    el.appendChild(button);
+    el.appendChild(raw);
+  }
+
   // A note in place of an image that cannot be drawn, original text kept.
   function showNote(el, label, original, doc) {
     var note = doc.createElement('span');
@@ -317,6 +348,7 @@
     el.textContent = '';
     el.title = titleText(label, original);
     el.appendChild(note);
+    appendOriginalText(el, original, doc);
   }
 
   // im4: vectors drawn at device resolution, fitted to the display size.
@@ -349,7 +381,8 @@
       el.textContent = original;  // caller shows the damaged-image note
       return false;
     }
-    el.title = 'im4 drawing, ' + w + '×' + h;
+    el.title = titleText('im4 drawing, ' + w + '×' + h, original);
+    appendOriginalText(el, original, doc);
     return true;
   }
 
@@ -367,9 +400,11 @@
     canvas.style.width = size.width + 'px';   // height follows (CSS height: auto)
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', 'Image, ' + decoded.width + ' by ' + decoded.height + ' pixels');
-    el.title = decoded.format + ' image, ' + decoded.width + '×' + decoded.height;
+    var original = el.textContent;
+    el.title = titleText(decoded.format + ' image, ' + decoded.width + '×' + decoded.height, original);
     el.textContent = '';
     el.appendChild(canvas);
+    appendOriginalText(el, original, doc);
     return true;
   }
 
@@ -377,7 +412,7 @@
    * Replace every pending .mco-image under `container` with its drawing.
    * Decoding waits for the codecs. An image that fails to decode shows
    * "Damaged image", a revision without a decoder "Unsupported image
-   * format (imN)", each with its original text in the title; if a codec
+   * format (imN)", each with its original text one click away; if a codec
    * cannot be loaded, the text stays as it is. Resolves with the number of
    * images drawn. States: drawn, damaged, unsupported, failed (no codec).
    */

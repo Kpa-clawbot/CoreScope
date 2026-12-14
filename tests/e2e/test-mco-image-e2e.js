@@ -73,7 +73,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       state: holder ? holder.getAttribute('data-mco-state') : null,
       text: (m.querySelector('.ch-msg-bubble') || {}).textContent,
       note: (m.querySelector('.mco-image-note') || {}).textContent,
-      title: holder ? holder.title : null,
+      raw: (m.querySelector('.mco-image-raw') || {}).textContent,
       w: canvas && canvas.width, h: canvas && canvas.height,
       cssW: box && Math.round(box.width), cssH: box && Math.round(box.height),
       opaque, colors: colors.size, vector: !!canvas && canvas.classList.contains('mco-image-vector'),
@@ -119,7 +119,19 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await step('a damaged image reads "Damaged image", its original text kept', async () => {
     const c = by('Carol');
     assert(c.state === 'damaged' && c.w == null && c.note === 'Damaged image', JSON.stringify(c));
-    assert(c.title === 'Damaged image\nim3:g/5Wzzzzzzzz', 'title ' + JSON.stringify(c.title));
+    assert(c.raw === 'im3:g/5Wzzzzzzzz', 'raw ' + JSON.stringify(c.raw));
+  });
+
+  await step('the Text button shows and hides a drawn image\'s original text', async () => {
+    const msg = page.locator('.ch-msg', { has: page.locator('.ch-msg-sender', { hasText: 'Alice' }) });
+    const button = msg.locator('.mco-image-text-toggle');
+    const raw = msg.locator('.mco-image-raw');
+    assert(await raw.isHidden(), 'raw text visible before the click');
+    await button.click();
+    assert(await raw.isVisible() && (await button.getAttribute('aria-expanded')) === 'true', 'not shown after click');
+    assert(/^im3:/.test(await raw.textContent()), 'raw text ' + await raw.textContent());
+    await button.click();
+    assert(await raw.isHidden(), 'not hidden after second click');
   });
 
   await step('plain messages are untouched', async () => {
@@ -198,14 +210,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       return {
         state: holder.getAttribute('data-mco-state'),
         note: (holder.querySelector('.mco-image-note') || {}).textContent,
-        title: holder.title,
+        raw: (holder.querySelector('.mco-image-raw') || {}).textContent,
       };
     }, sender);
   };
 
   await step('a picture of an MCOimg revision without a decoder reads "Unsupported image format (im7)"', async () => {
     const r = await liveMessage('mcoimg-live-4', 'Ivan', 'im7:F/ABCDEFGH');
-    assert(r.state === 'unsupported' && r.note === 'Unsupported image format (im7)' && r.title === 'Unsupported image format (im7)\nim7:F/ABCDEFGH', JSON.stringify(r));
+    assert(r.state === 'unsupported' && r.note === 'Unsupported image format (im7)' && r.raw === 'im7:F/ABCDEFGH', JSON.stringify(r));
   });
 
   await step('live channel data that is not a picture stays out of the conversation', async () => {
@@ -230,8 +242,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       return {
         state: holder && holder.getAttribute('data-mco-state'),
         w: canvas && canvas.width, h: canvas && canvas.height,
-        message: (document.querySelector('.detail-message') || {}).textContent || '',
-        title: holder && holder.title,
+        // innerText: what is shown (the original text stays hidden behind "Text").
+        message: (document.querySelector('.detail-message') || {}).innerText || '',
+        raw: (document.querySelector('.detail-message .mco-image-raw') || {}).textContent || null,
         summary: summary ? summary.textContent : null,
       };
     });
@@ -260,7 +273,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const d = await packetDetail('09a93fdeede3be70'); // Carol, damaged im3
     assert(d.state === 'damaged' && d.w == null, JSON.stringify(d));
     assert(d.message.includes('Damaged image') && !d.message.includes('im3:'), 'message ' + d.message);
-    assert(d.title === 'Damaged image\nim3:g/5Wzzzzzzzz', 'title ' + d.title);
+    assert(d.raw === 'im3:g/5Wzzzzzzzz', 'raw ' + d.raw);
   });
 
   await step('no page errors', async () => {

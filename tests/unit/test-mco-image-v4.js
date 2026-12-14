@@ -231,7 +231,7 @@ test('hydrate: device scale is capped at 3x; drawings without text use the 192 p
   check(spy.calls[0].options.fontFamily === 'sans-serif', 'fallback font');
 });
 
-test('hydrate: a painter error shows "Damaged image" with the original text in the title', async () => {
+test('hydrate: a painter error shows "Damaged image" with the original text behind a toggle', async () => {
   const { M } = load();
   const dom = fakeDom();
   const s = dom.span(EVERY_KIND.text);
@@ -240,7 +240,26 @@ test('hydrate: a painter error shows "Damaged image" with the original text in t
   const drawn = await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: spy.codec }) });
   check(drawn === 0 && s.attrs['data-mco-state'] === 'damaged', 'state ' + s.attrs['data-mco-state']);
   check(!byClass(s, 'mco-image-canvas') && byClass(s, 'mco-image-note').textContent === 'Damaged image', 'note, no canvas');
-  check(s.title === 'Damaged image\n' + EVERY_KIND.text.slice(0, 160) + (EVERY_KIND.text.length > 160 ? '…' : ''), 'title ' + s.title);
+  check(byClass(s, 'mco-image-raw').textContent === EVERY_KIND.text, 'original text kept');
+});
+
+test('hydrate: the Text button shows and hides the original text, accessibly', async () => {
+  const { M } = load();
+  const dom = fakeDom();
+  const s = dom.span(EVERY_KIND.text);
+  dom.container.spans.push(s);
+  await M.hydrate(dom.container, { document: dom.doc, loadMeshMonitorCodec: () => Promise.resolve({ MCOImgMeshMonitor: paintSpy().codec }) });
+  const button = byClass(s, 'mco-image-text-toggle');
+  const raw = byClass(s, 'mco-image-raw');
+  check(button && button.tagName === 'button' && button.type === 'button' && button.textContent === 'Text', 'button');
+  check(raw.tagName === 'code' && raw.hidden === true && raw.textContent === EVERY_KIND.text, 'raw text hidden at first');
+  check(button.attrs['aria-controls'] === raw.id && button.attrs['aria-expanded'] === 'false', 'aria wiring');
+  let stopped = false;
+  button.listeners.click({ stopPropagation() { stopped = true; } });
+  check(raw.hidden === false && button.attrs['aria-expanded'] === 'true' && stopped, 'shown on click, click not passed on');
+  button.listeners.click();
+  check(raw.hidden === true && button.attrs['aria-expanded'] === 'false', 'hidden again');
+  check(s.title.indexOf('im4 drawing, 128×128\n' + EVERY_KIND.text.slice(0, 20)) === 0, 'title: ' + s.title);
 });
 
 test('hydrate: im4 and im3 share one codec; a legacy im: adds the other, each loaded once', async () => {

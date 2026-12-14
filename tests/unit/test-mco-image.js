@@ -357,11 +357,13 @@ test('hydrate: draws good images, "Damaged image" for bad ones, skips detached n
   const canvas = good.children[0];
   check(canvas.width === 4 && canvas.height === 2 && canvas.style.width === '192px', 'canvas sized from the image');
   check(canvas.attrs.role === 'img' && /4 by 2/.test(canvas.attrs['aria-label']), 'canvas has an accessible label');
-  check(good.children.length === 1 && good.textContent === '', 'fallback text replaced');
-  check(good.title === 'im3 image, 4×2', 'title ' + good.title);
+  check(good.children.length === 3 && byClass(good, 'mco-image-raw').textContent === SAMPLE.text &&
+    byClass(good, 'mco-image-raw').hidden === true, 'fallback text replaced; original behind the Text button');
+  check(good.title.indexOf('im3 image, 4×2\n') === 0, 'title ' + good.title);
   check(dom.painted.length === 1 && dom.painted[0].data.length === 4 * 2 * 4, 'pixels written once');
-  check(bad.attrs['data-mco-state'] === 'damaged' && bad.textContent === 'Damaged image' &&
-    /^Damaged image\nim3:/.test(bad.title), 'bad image: note, original text in the title');
+  check(bad.attrs['data-mco-state'] === 'damaged' && byClass(bad, 'mco-image-note').textContent === 'Damaged image' &&
+    byClass(bad, 'mco-image-raw').textContent === bad.children[2].textContent && /^im3:/.test(byClass(bad, 'mco-image-raw').textContent),
+    'bad image: note, original text kept');
   check(gone.attrs['data-mco-state'] === 'pending' && gone.children.length === 0, 'detached node untouched');
 });
 
@@ -378,7 +380,8 @@ test('hydrate: an unknown revision shows "Unsupported image format (imN)" and lo
   });
   check(drawn === 0 && loads === 0 && s.attrs['data-mco-state'] === 'unsupported', 'state ' + s.attrs['data-mco-state'] + ' loads ' + loads);
   check(byClass(s, 'mco-image-note').textContent === 'Unsupported image format (im7)', 'note');
-  check(s.title === 'Unsupported image format (im7)\nim7:' + SAMPLE.text.slice(4), 'original text in the title');
+  check(byClass(s, 'mco-image-raw').textContent === 'im7:' + SAMPLE.text.slice(4), 'original text kept');
+  check(byClass(s, 'mco-image-text-toggle').attrs['aria-expanded'] === 'false', 'toggle');
 });
 
 test('hydrate: no pending images means no codec load at all', async () => {
