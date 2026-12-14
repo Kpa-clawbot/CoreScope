@@ -112,6 +112,17 @@ async function run() {
     assert.strictEqual(await first(1), 'Sender, relay or recipient');
   });
 
+  await test('Analytics distinguishes observer reports from packet hashes and firmware counters', async () => {
+    await patch('/api/analytics/rf', d => Object.assign(d, { totalTransmissions: 0, totalAllPackets: 4, totalPackets: 3 }));
+    await open('/#/analytics?tab=overview');
+    await page.waitForSelector('#analyticsContent .stat-card');
+    assert.deepStrictEqual((await texts('#analyticsContent .stat-value')).slice(0, 2), ['0', '3']);
+    assert.deepStrictEqual((await texts('#analyticsContent .stat-label')).slice(0, 2), ['Distinct packet hashes', 'Reports with SNR']);
+    const overview = await page.innerText('#analyticsContent');
+    assert.match(overview, /observer reports/i);
+    assert.match(overview, /firmware counters/i);
+  });
+
   await test('no page errors', async () => assert.deepStrictEqual(errors, []));
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
