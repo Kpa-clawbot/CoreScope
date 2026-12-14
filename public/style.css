@@ -1847,6 +1847,9 @@ body.scroll-locked { overflow: hidden; }
 .mc-section { margin-bottom: 10px; }
 .mc-label { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; color: var(--text-muted); margin-bottom: 4px; }
 .mc-section label { display: block; padding: 2px 0; cursor: pointer; }
+/* Role legend glyph: the marker SVG from makeRoleMarkerSVG (roles.js), so the
+ * legend shows the same shape as the map. */
+.role-shape-glyph { display: inline-block; line-height: 0; vertical-align: middle; }
 .mc-section select { width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 .mc-jumps { display: flex; flex-wrap: wrap; gap: 4px; }
 .mc-jump-btn {
