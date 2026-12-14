@@ -71,6 +71,35 @@ console.log('\n=== traces.js: dedupePrefixPaths ===');
   loadTracesJs(ctx);
   const { dedupePrefixPaths } = ctx.TracesHelpers;
 
+  test('prefix filtering reads a bounded number of hops per input hop (#2625)', () => {
+    let reads = 0, hopCount = 0;
+    const paths = Array.from({ length: 128 }, (_, i) => {
+      const hops = [i.toString(16).padStart(2, '0'), 'AB', 'CD'];
+      if (i % 2) hops.push('EF');
+      hopCount += hops.length;
+      // Distinct first hops keep every path and force a pairwise scan to run to completion.
+      const first = hops[0];
+      Object.defineProperty(hops, 0, { get() { reads++; return first; } });
+      return { hops };
+    });
+    const kept = dedupePrefixPaths(paths);
+    assert.strictEqual(kept.length, paths.length);
+    kept.forEach((path, i) => assert.strictEqual(path, paths[i]));
+    assert.ok(reads <= 4 * hopCount, `${reads} first-hop reads for ${hopCount} input hops`);
+  });
+
+  test('strict prefixes respect hop boundaries, types and branches in either order', () => {
+    const short = { hops: ['AB', 'CD'] };
+    const wide = { hops: ['ABCD'] };
+    const left = { hops: ['AB', 'CD', '00'] };
+    const right = { hops: ['AB', 'CD', 'FF'] };
+    const zero = { hops: [0] };
+    const text = { hops: ['0', 'FF'] };
+    const paths = [left, short, wide, right, zero, text];
+    assert.deepStrictEqual(dedupePrefixPaths(paths), [left, wide, right, zero, text]);
+    assert.deepStrictEqual(dedupePrefixPaths(paths.reverse()), [text, zero, right, wide, left]);
+  });
+
   test('two strict-prefix observations: only longer kept', () => {
     const a = { hops: ['x', 'y'], observer: 'A' };
     const b = { hops: ['x', 'y', 'z'], observer: 'B' };
