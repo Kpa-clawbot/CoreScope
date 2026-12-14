@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -162,7 +163,8 @@ func TestMcoImageTextEnvelopes(t *testing.T) {
 	}
 }
 
-// grpDataPacketHex builds a flood GRP_DATA packet (header 0x19, empty path)
+// grpDataPacketHex builds a flood GRP_DATA packet (header 0x19, empty path,
+// key's channel hash byte)
 // carrying data_type|data_len|blob encrypted with key.
 func grpDataPacketHex(t *testing.T, key string, dataType int, blob []byte) string {
 	t.Helper()
@@ -171,7 +173,12 @@ func grpDataPacketHex(t *testing.T, key string, dataType int, blob []byte) strin
 	}
 	inner := append([]byte{byte(dataType), byte(dataType >> 8), byte(len(blob))}, blob...)
 	ctHex, macHex := buildChannelEncrypted(key, inner)
-	return "1900AB" + macHex + ctHex
+	// The decoder only tries keys whose hash byte fits the packet (#2641).
+	hb, ok := channelKeyHashByte(key)
+	if !ok {
+		t.Fatal("bad test key")
+	}
+	return fmt.Sprintf("1900%02X", hb) + macHex + ctHex
 }
 
 const mcoTestKey = "2cc3d22840e086105ad73443da2cacb8"
