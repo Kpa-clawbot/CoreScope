@@ -83,6 +83,9 @@ func TestFromDecodedJSON(t *testing.T) {
 	blob := envelope("Alice", payload)
 	stored := `{"type":"GRP_DATA","channel":"public","channelHash":17,"decryptionStatus":"decrypted","dataType":288,"dataLen":` +
 		strconv.Itoa(len(blob)) + `,"decryptedBlob":"` + hex.EncodeToString(blob) + `","mac":"abcd"}`
+	if !MayNeedText(stored) {
+		t.Fatal("MayNeedText = false for a picture without text")
+	}
 	updated, channel, ok := FromDecodedJSON(stored, func(string) string { return "Public" })
 	if !ok || channel != "Public" {
 		t.Fatalf("(%q, %v)", channel, ok)
@@ -106,6 +109,21 @@ func TestFromDecodedJSON(t *testing.T) {
 	}
 
 	// Already converted, not a picture, not decrypted, or not JSON: unchanged.
+	if MayNeedText(updated) {
+		t.Error("MayNeedText = true once the text is set")
+	}
+	for name, in := range map[string]string{
+		"other data type":   strings.Replace(stored, `"dataType":288`, `"dataType":4660`, 1),
+		"longer number":     strings.Replace(stored, `"dataType":288`, `"dataType":2880`, 1),
+		"no decrypted blob": `{"type":"GRP_DATA","decryptionStatus":"no_key","dataType":288}`,
+	} {
+		if MayNeedText(in) {
+			t.Errorf("MayNeedText(%s) = true", name)
+		}
+	}
+	if legacy := strings.Replace(stored, `"dataType":288`, `"dataType":65520`, 1); !MayNeedText(legacy) {
+		t.Error("MayNeedText = false for a legacy picture")
+	}
 	for name, in := range map[string]string{
 		"converted":  updated,
 		"other data": strings.Replace(stored, `"dataType":288`, `"dataType":4660`, 1),

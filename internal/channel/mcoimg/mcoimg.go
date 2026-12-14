@@ -1,6 +1,7 @@
 // Package mcoimg turns MCOimg chat images sent as channel data (GRP_DATA)
-// into the text form a GRP_TXT chat image has, so that every reader of a
-// stored picture converts it the same way.
+// into the text form a GRP_TXT chat image has, so that the ingestor (at
+// decode and in its backfill) and the server (for rows it loads before that
+// backfill reached them) store and show them the same way.
 //
 // An app such as MeshCore One's Pixel Paint or MCO Advanced sends a channel
 // picture as a GRP_DATA datagram. Its decrypted application_data is the MCO
@@ -164,6 +165,27 @@ func FromDecodedJSON(decodedJSON string, normalize func(string) string) (updated
 		return "", "", false
 	}
 	return string(out), channel, true
+}
+
+// MayNeedText is a cheap pre-check for FromDecodedJSON: false means the
+// decoded JSON (as encoding/json writes it) cannot be a GRP_DATA picture
+// still waiting for its text, so a caller loading many rows can skip the
+// JSON parse. Only a decrypted blob of an MCOimg data type passes.
+func MayNeedText(decodedJSON string) bool {
+	return strings.Contains(decodedJSON, `"decryptedBlob"`) && !strings.Contains(decodedJSON, `"text":`) &&
+		(hasDataType(decodedJSON, appDataTypeJSON) || hasDataType(decodedJSON, legacyDataTypeJSON))
+}
+
+// The dataType members MayNeedText looks for, as encoding/json writes them.
+var (
+	appDataTypeJSON    = `"dataType":` + strconv.Itoa(AppDataType)
+	legacyDataTypeJSON = `"dataType":` + strconv.Itoa(LegacyDataType)
+)
+
+// hasDataType reports whether member ("dataType":288) occurs in decodedJSON
+// as a whole value, not as the prefix of a longer number.
+func hasDataType(decodedJSON, member string) bool {
+	return strings.Contains(decodedJSON, member+",") || strings.Contains(decodedJSON, member+"}")
 }
 
 const base91Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" +

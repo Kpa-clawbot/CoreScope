@@ -20,6 +20,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/channel"
+	"github.com/meshcore-analyzer/channel/mcoimg"
 	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
@@ -966,7 +968,7 @@ func (s *PacketStore) Load() error {
 				LatestSeen:  nullStrVal(firstSeen),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
-				DecodedJSON: nullStrVal(decodedJSON),
+				DecodedJSON: loadedDecodedJSON(payloadType, decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
 			s.byHash[hashStr] = tx
@@ -1255,7 +1257,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				LatestSeen:  nullStrVal(firstSeen),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
-				DecodedJSON: nullStrVal(decodedJSON),
+				DecodedJSON: loadedDecodedJSON(payloadType, decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
 			localByHash[hashStr] = tx
@@ -3088,7 +3090,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				LatestSeen:  r.firstSeen,
 				RouteType:   r.routeType,
 				PayloadType: r.payloadType,
-				DecodedJSON: r.decodedJSON,
+				DecodedJSON: channelPictureJSON(r.payloadType, r.decodedJSON),
 				ScopeName:   r.scopeName,
 			}
 			s.byHash[r.hash] = tx
@@ -5373,6 +5375,40 @@ func countNonPrintable(s string) int {
 // hasGarbageChars returns true if the string contains garbage (non-printable) data.
 func hasGarbageChars(s string) bool {
 	return s != "" && (!utf8.ValidString(s) || countNonPrintable(s) > 2)
+}
+
+// channelPictureJSON gives a GRP_DATA picture row the channel text it is
+// stored with once the ingestor's grp_data_mcoimg_text_v1 backfill reaches it
+// (mcoimg.FromDecodedJSON). The server reads new rows by id only
+// (ingestNewFromDB), so a row that backfill rewrites after the store loaded
+// it would otherwise stay without text, outside its channel, until restart.
+// Other rows are returned unchanged: every other payload type after one
+// comparison, other GRP_DATA after a substring test.
+func channelPictureJSON(payloadType *int, decodedJSON string) string {
+	if payloadType == nil || *payloadType != 6 {
+		return decodedJSON
+	}
+	return grpDataPictureJSON(decodedJSON)
+}
+
+// loadedDecodedJSON is channelPictureJSON for a row scanned from the DB.
+func loadedDecodedJSON(payloadType sql.NullInt64, decodedJSON sql.NullString) string {
+	if !payloadType.Valid || payloadType.Int64 != 6 {
+		return nullStrVal(decodedJSON)
+	}
+	return grpDataPictureJSON(nullStrVal(decodedJSON))
+}
+
+// grpDataPictureJSON converts a GRP_DATA decoded_json that is a picture still
+// without its text and returns any other unchanged.
+func grpDataPictureJSON(decodedJSON string) string {
+	if !mcoimg.MayNeedText(decodedJSON) {
+		return decodedJSON
+	}
+	if updated, _, ok := mcoimg.FromDecodedJSON(decodedJSON, channel.CanonicalName); ok {
+		return updated
+	}
+	return decodedJSON
 }
 
 // isChannelPicture reports whether a decoded packet is an MCOimg picture

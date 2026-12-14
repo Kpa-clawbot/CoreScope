@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/hex"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/channel/mcoimg"
 )
 
 // MCOimg pictures sent as channel data are GRP_DATA (payload type 6) rows that
@@ -195,5 +199,43 @@ func TestDBGetChannelsNewerTextStaysLastMessage(t *testing.T) {
 	}
 	if len(channels) != 1 || channels[0]["messageCount"] != 3 || channels[0]["lastMessage"] != "nice" || channels[0]["lastSender"] != "Dave" {
 		t.Errorf("got %v, want 3 messages with Dave's text last", channels)
+	}
+}
+
+// A GRP_DATA picture the ingestor stored before it converted pictures (its
+// grp_data_mcoimg_text_v1 backfill not yet run): decoded_json without text,
+// lower-case channel, channel_hash NULL. The store gives it its text as it
+// loads it, so the running server does not wait for a restart once the
+// backfill rewrites the row.
+func TestStoreLoadConvertsPictureWithoutText(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	payload := []byte{0x13, 0x01, 0x02, 0x03, 0x04}
+	blob := append(append([]byte{0x05}, "Alice"...), payload...)
+	decoded := fmt.Sprintf(`{"type":"GRP_DATA","channel":"public","decryptionStatus":"decrypted","dataType":288,"dataLen":%d,"decryptedBlob":"%s"}`,
+		len(blob), hex.EncodeToString(blob))
+	other := `{"type":"GRP_DATA","channel":"public","decryptionStatus":"decrypted","dataType":4660,"dataLen":2,"decryptedBlob":"0102"}`
+	ts := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	for i, d := range []string{decoded, other} {
+		if _, err := db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
+			VALUES ('19', ?, ?, 1, 6, ?)`, fmt.Sprintf("ffffffffffffff0%d", i), ts, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewPacketStore(db, nil)
+	if err := store.Load(); err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	wantText := "im3:" + mcoimg.Base91Encode(payload)
+	messages, total := store.GetChannelMessages("Public", 100, 0)
+	if total != 1 || len(messages) != 1 || messages[0]["sender"] != "Alice" || messages[0]["text"] != wantText {
+		t.Fatalf("got %v (total %d), want Alice's picture %q", messages, total, wantText)
+	}
+	channels := store.GetChannels("")
+	if len(channels) != 1 || channels[0]["hash"] != "Public" || channels[0]["messageCount"] != 1 {
+		t.Errorf("channels = %v, want Public with the picture", channels)
+	}
+	if got := store.byHash["ffffffffffffff01"].DecodedJSON; got != other {
+		t.Errorf("other channel data changed: %s", got)
 	}
 }
