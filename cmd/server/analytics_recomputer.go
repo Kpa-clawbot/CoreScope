@@ -352,7 +352,7 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	)
 	s.recompRF = newAnalyticsRecomputer(
 		"rf", pickInterval(ov.RF, defaultInterval),
-		func() interface{} { return s.computeAnalyticsRF("", "", TimeWindow{}) },
+		func() interface{} { return s.computeAnalyticsRF(nil, "", TimeWindow{}) },
 	)
 	s.recompDistance = newAnalyticsRecomputer(
 		"distance", pickInterval(ov.Distance, defaultInterval),
