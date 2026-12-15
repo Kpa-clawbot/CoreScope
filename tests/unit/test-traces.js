@@ -71,6 +71,35 @@ console.log('\n=== traces.js: dedupePrefixPaths ===');
   loadTracesJs(ctx);
   const { dedupePrefixPaths } = ctx.TracesHelpers;
 
+  test('prefix filtering reads a bounded number of hops per input hop (#2625)', () => {
+    let reads = 0, hopCount = 0;
+    const paths = Array.from({ length: 128 }, (_, i) => {
+      const hops = [i.toString(16).padStart(2, '0'), 'AB', 'CD'];
+      if (i % 2) hops.push('EF');
+      hopCount += hops.length;
+      // Distinct first hops keep every path and force a pairwise scan to run to completion.
+      const first = hops[0];
+      Object.defineProperty(hops, 0, { get() { reads++; return first; } });
+      return { hops };
+    });
+    const kept = dedupePrefixPaths(paths);
+    assert.strictEqual(kept.length, paths.length);
+    kept.forEach((path, i) => assert.strictEqual(path, paths[i]));
+    assert.ok(reads <= 4 * hopCount, `${reads} first-hop reads for ${hopCount} input hops`);
+  });
+
+  test('strict prefixes respect hop boundaries, types and branches in either order', () => {
+    const short = { hops: ['AB', 'CD'] };
+    const wide = { hops: ['ABCD'] };
+    const left = { hops: ['AB', 'CD', '00'] };
+    const right = { hops: ['AB', 'CD', 'FF'] };
+    const zero = { hops: [0] };
+    const text = { hops: ['0', 'FF'] };
+    const paths = [left, short, wide, right, zero, text];
+    assert.deepStrictEqual(dedupePrefixPaths(paths), [left, wide, right, zero, text]);
+    assert.deepStrictEqual(dedupePrefixPaths(paths.reverse()), [text, zero, right, wide, left]);
+  });
+
   test('two strict-prefix observations: only longer kept', () => {
     const a = { hops: ['x', 'y'], observer: 'A' };
     const b = { hops: ['x', 'y', 'z'], observer: 'B' };
@@ -158,8 +187,56 @@ console.log('\n=== traces.js: renderPathGraph hop-SNR overlay ===');
   });
 }
 
-// ===== SUMMARY =====
-console.log(`\n${'═'.repeat(40)}`);
-console.log(`  traces.js: ${passed} passed, ${failed} failed`);
-console.log(`${'═'.repeat(40)}\n`);
-if (failed > 0) process.exit(1);
+// #2624: dispatch the registered click handler and settle replies out of order.
+async function checkTraceOwnership() {
+  const ctx = makeSandbox();
+  let page, submit, pathReads = 0;
+  const input = { addEventListener() {} };
+  const results = {};
+  const button = { addEventListener(_, fn) { submit = fn; } };
+  ctx.document.getElementById = id => ({ traceHashInput: input, traceBtn: button, traceResults: results })[id];
+  ctx.history = { replaceState() {} };
+  ctx.registerPage = (_, handlers) => { page = handlers; };
+  loadTracesJs(ctx);
+  page.init({});
+
+  function search(hash, response) {
+    input.value = hash;
+    ctx.api = path => path.startsWith('/traces/') ? response : { packets: [] };
+    return submit();
+  }
+
+  // The first and last searches can share the same in-flight response.
+  let release, reject;
+  const shared = new Promise(resolve => { release = resolve; });
+  const first = search('aa', shared);
+  const middle = search('bb', new Promise((_, fail) => { reject = fail; }));
+  const latest = search('aa', shared);
+  release({ traces: [{
+    time: '2026-01-01T00:00:00Z', observer: 'current',
+    get path_json() { pathReads++; return '[]'; },
+  }] });
+  await Promise.all([first, latest]);
+  reject(new Error('old error'));
+  await middle;
+  test('a repeated hash processes its shared path just once', () => assert.strictEqual(pathReads, 1));
+  test('a stale error leaves the latest timeline intact', () => assert.match(results.innerHTML, /current/));
+
+  const leaving = search('cc', new Promise(resolve => { release = resolve; }));
+  page.destroy();
+  const before = results.innerHTML;
+  release({ traces: [] });
+  await leaving;
+  test('a response after destroy leaves the old view alone', () => assert.strictEqual(results.innerHTML, before));
+  page.init({});
+  ctx.escapeHtml = value => value === '<error>' ? '&lt;error&gt;' : value;
+  await search('dd', Promise.reject(new Error('<error>')));
+  test('a current failure renders as text', () => assert.match(results.innerHTML, /&lt;error&gt;/));
+}
+
+checkTraceOwnership().then(() => {
+  console.log(`\n${'═'.repeat(40)}`);
+  console.log(`  traces.js: ${passed} passed, ${failed} failed`);
+  console.log(`${'═'.repeat(40)}\n`);
+  if (failed > 0) process.exitCode = 1;
+}).catch(err => { console.error(err); process.exitCode = 1; });

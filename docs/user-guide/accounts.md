@@ -280,8 +280,7 @@ watched node changes state. Admins can also watch the instance.
   (heard is the latest of its last advert and the newest packet that can only be this
   node: its own packets, and relay hops whose prefix no other repeater shares. A 1-byte
   hop shared with other repeaters is not counted, so a silent repeater is not kept
-  online by a namesake prefix; the node page shows such a repeater as *Uncertain*, and
-  its offline mail says that only its shared prefix was still seen). A watched node also reports a
+  online by a namesake prefix). A watched node also reports a
   battery below `batteryThresholds.lowMv`, and recovers at `lowMv + 100` mV. Admins can
   add a new foreign node (once per node) and an observer going offline
   (`observerStaleMinutes`) or back (`observerOnlineMinutes`).
@@ -582,6 +581,19 @@ notifier check. Remove the override and restart when testing is finished.
 }
 ```
 
+**See how push is used**
+
+While connected, the Mobile push card shows how many users have a device
+linked for alerts and how many devices that is, the deliveries sent to the
+relay in the last 30 days (and any that failed), the deliveries waiting, and
+when the last delivery was sent. Each alert goes to every device its user linked,
+one delivery per device, so an alert to a user with a phone and a tablet
+counts as two deliveries. A device link lasts 30 days, and the mobile app
+renews it when its user opens their account in the app; the card notes links
+that end within 7 days. More than 10% failed deliveries (refused by the relay
+or failed after retries) points to a relay problem: look for `drop push
+deliver` in the server log.
+
 **Pause or resume delivery**
 
 Open **Admin → Notifications → Mobile push** and click **Pause delivery**.
@@ -656,7 +668,8 @@ coverage counts as the owner's (*My coverage* on the coverage page). Links are p
 With user management on, a repeater's node page has a *Repeater info* section: antenna height,
 antenna gain, status (active, maintenance, decommissioned), power (mains, battery, solar) and
 free notes (500 characters). There is no separate switch: it is on whenever `userManagement` is
-enabled.
+enabled. The Planner uses the antenna height (above ground) and the status: a repeater is planned
+at its registered height instead of the assumed one, and a decommissioned repeater is left out.
 
 - **Who may edit:** a repeater nobody claimed can be edited by any logged-in active user. Once
   it has claimers, only its active claimers can. Admins can always edit. An unchanged save
@@ -698,13 +711,16 @@ enabled.
   `repeater.claim.request` and `repeater.claim.withdraw`, and reviews as
   `repeater.claim.approve` and `repeater.claim.decline` (actor: the reviewer, target: the
   requester).
-- **My repeaters:** *My account, My repeaters* lists the repeaters you claimed, silent ones
+- **My repeaters:** *My account, My nodes* lists the repeaters you claimed, silent ones
   first: when each was last heard (by the same rule as the node pages), its saved status, who
-  else maintains it, pending requests to join its maintainers, and an *Unclaim* button. Your
+  else maintains it, pending requests to join its maintainers, and an *Unclaim* button. With
+  node notifications on, each repeater in the node list also has *Watch*, which adds it to your
+  watched nodes (it then reads *Watching*; click again to stop). Your
   own pending requests follow, each with *Withdraw*. A repeater silent longer than
   `retention.nodeDays`, which the analyzer moves to its inactive nodes, stays listed by name as
   silent with its last advert. A repeater the analyzer has no record of at all is listed as no
-  longer in the database until you unclaim it. Deep link: `#/account?section=repeaters`.
+  longer in the database until you unclaim it. Deep link: `#/account?tab=nodes`
+  (`#/account?section=repeaters` still works).
 - **Removing a claim:** *Admin, Users*, open the user, *Remove* next to the claim. Admins use
   this when a claimer left or claimed a repeater that is not theirs.
 - **Mobile apps:** an app logs in at `POST /api/auth/device-token` like CoreDrive RX, but asks
@@ -834,7 +850,15 @@ version N is newer than this binary supports"): run that version or newer. Delet
 - **My account:** change your display name, password or address, see your logged-in
   devices, or delete your account. A new address is confirmed from a link sent to it, and
   your old address gets a notice. Changing your password logs out your other devices.
-- **Download my data:** *My account, My data, Download my data* saves one JSON file with
+  The page is grouped into tabs: *Profile* (display name, password, address), *Devices*
+  (logged-in devices, companions), *My nodes* (claimed repeaters, observer MQTT login),
+  *Notifications*, *Proposals* and *Data* (settings sync, download my data, delete
+  account). *Notifications* and *Proposals* show only when the operator turned them on.
+  Each tab has its own address, `#/account?tab=profile` (or `devices`, `nodes`,
+  `notifications`, `proposals`, `data`); the older `#/account?section=…` links in mails
+  and apps open the tab that holds the section. Switching tabs, also with Back and Forward,
+  keeps what you typed in the other tabs.
+- **Download my data:** *My account, Data, Download my data* saves one JSON file with
   your profile (including when and by whom the account was activated), logged-in devices,
   synced settings, proposals, notification settings and watched nodes, and the history of
   your account and of the mail sent to you (including the address each mail went to).
@@ -855,9 +879,12 @@ version N is newer than this binary supports"): run that version or newer. Delet
   shows the status and the admin's note. Approved channels are readable for every
   visitor of the instance.
 - **Node notifications** (when the operator turned them on): *Notify me* on a node's
-  page watches it; *My account, Notifications* lists your watched nodes, turns mails on
-  or off, chooses the events, and *Watch my nodes* copies your synced My nodes. You get
-  at most one mail per check, and every mail has a link that turns the mails off.
+  page watches it, as does *Watch* on a repeater you claimed (*My account, My nodes*).
+  *My account, Notifications* has three groups: *Mail* turns mails on or off and chooses
+  the events, *Pushover* (when offered) connects the Pushover app, and *Watched nodes*
+  lists your watched nodes, marks the repeaters you claimed as *yours*, and *Watch my
+  nodes* copies your synced My nodes. You get at most one mail per check, and every mail
+  has a link that turns the mails off.
 - **Companions:** log in from the CoreDrive RX app while it is connected to your
   companion, and it is linked to your account: it shows under *My account, Companions*
   (name, short key, linked since, last seen). It is not added to My nodes: a companion is
@@ -878,7 +905,7 @@ version N is newer than this binary supports"): run that version or newer. Delet
   removed. An automatic logout (expired session) keeps everything on the device. On a
   shared computer choose *Remove my settings from this device*: settings kept on the
   device are added to the account of the next person who logs in there.
-- **My account, Settings sync** shows when your settings were last synced, has *Sync now*,
+- **My account, Data, Settings sync** shows when your settings were last synced, has *Sync now*,
   and *Delete synced settings from my account*, which removes the account's copy only.
   The settings on your devices stay, and your next change starts a new copy.
 

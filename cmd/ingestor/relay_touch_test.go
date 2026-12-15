@@ -200,13 +200,13 @@ func TestInsertTransmission_TouchesOnlyFloodRelays(t *testing.T) {
 	}
 }
 
-// Adjacency can select a useful displayed path through a prefix collision,
-// but only unique prefixes prove which relay should have its liveness touched.
-func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T) {
+// A hop shared by two relays names neither of them: resolved_path stores
+// null for it and neither relay's liveness is touched.
+func TestInsertTransmission_CollidingHopNamesNobody(t *testing.T) {
 	store := newTestStore(t)
-	unique := "aa" + strings.Repeat("11", 31)
-	adjacent := "bb" + strings.Repeat("22", 31)
-	other := "bb" + strings.Repeat("33", 31)
+	unique := "aa11" + strings.Repeat("11", 30)
+	adjacent := "bb22" + strings.Repeat("22", 30)
+	other := "bb22" + strings.Repeat("33", 30)
 	const before = "2026-07-01T00:00:00Z"
 	const rxTime = "2026-07-10T12:00:00Z"
 	for _, pubkey := range []string{unique, adjacent, other} {
@@ -215,17 +215,14 @@ func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T)
 	if err := store.RefreshPrefixIndex(); err != nil {
 		t.Fatal(err)
 	}
-	graph := NewNeighborGraph()
-	graph.AddEdge(unique, adjacent)
-	store.neighborGraph.store(graph)
 	if err := store.UpsertObserver("fixture-observer", "Fixture observer", "", nil); err != nil {
 		t.Fatal(err)
 	}
 
-	// FLOOD ACK: header 0x0d, two 1-byte hops, then the 4-byte ACK payload.
+	// FLOOD ACK: header 0x0d, two 2-byte hops (0x42), then the 4-byte ACK.
 	data := &PacketData{
 		Hash: "relay-certainty", RouteType: 1, PayloadType: 3,
-		RawHex: "0d02aabb11223344", PathJSON: `["aa","bb"]`,
+		RawHex: "0d42aa11bb2211223344", PathJSON: `["aa11","bb22"]`,
 		ObserverID: "fixture-observer", Timestamp: rxTime,
 	}
 	if _, err := store.InsertTransmission(data); err != nil {
@@ -237,8 +234,8 @@ func TestInsertTransmission_AdjacencyDoesNotRefreshCollidingRelays(t *testing.T)
 		t.Fatal(err)
 	}
 	resolved := unmarshalResolvedPathLocal(stored)
-	if len(resolved) != 2 || deref(resolved[0]) != unique || deref(resolved[1]) != adjacent {
-		t.Fatalf("resolved_path = %s, want unique hop followed by adjacent collision candidate", stored)
+	if len(resolved) != 2 || deref(resolved[0]) != unique || resolved[1] != nil {
+		t.Fatalf("resolved_path = %s, want the unique hop, then null for the shared prefix", stored)
 	}
 	if got := nodeLastSeen(t, store, unique); got != rxTime {
 		t.Errorf("unique relay last_seen = %q, want %q", got, rxTime)

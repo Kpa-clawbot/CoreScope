@@ -14,7 +14,7 @@ func newTestStore(t *testing.T) *PacketStore {
 		hashCache:      make(map[string]*cachedResult),
 		collisionCache: make(map[string]*cachedResult),
 		chanCache:      make(map[string]*cachedResult),
-		distCache:      make(map[string]*cachedResult),
+		distCache:      make(map[string]*cachedDistance),
 		subpathCache:   make(map[string]*cachedResult),
 		rfCacheTTL:     15 * time.Second,
 		invCooldown:    10 * time.Second,
@@ -32,7 +32,7 @@ func populateAllCaches(s *PacketStore) {
 	s.hashCache["global"] = dummy
 	s.collisionCache["global"] = dummy
 	s.chanCache["global"] = dummy
-	s.distCache["global"] = dummy
+	s.distCache["global"] = &cachedDistance{expiresAt: dummy.expiresAt}
 	s.subpathCache["global"] = dummy
 }
 
@@ -298,7 +298,7 @@ func BenchmarkCacheHitDuringIngestion(b *testing.B) {
 		topoCache:    make(map[string]*cachedResult),
 		hashCache:    make(map[string]*cachedResult),
 		chanCache:    make(map[string]*cachedResult),
-		distCache:    make(map[string]*cachedResult),
+		distCache:    make(map[string]*cachedDistance),
 		subpathCache: make(map[string]*cachedResult),
 		rfCacheTTL:   15 * time.Second,
 		invCooldown:  50 * time.Millisecond,
@@ -464,7 +464,7 @@ func BenchmarkAnalyticsLatencyCacheHitVsMiss(b *testing.B) {
 		hashCache:      make(map[string]*cachedResult),
 		collisionCache: make(map[string]*cachedResult),
 		chanCache:      make(map[string]*cachedResult),
-		distCache:      make(map[string]*cachedResult),
+		distCache:      make(map[string]*cachedDistance),
 		subpathCache:   make(map[string]*cachedResult),
 		rfCacheTTL:     1800 * time.Second,
 		invCooldown:    300 * time.Second,

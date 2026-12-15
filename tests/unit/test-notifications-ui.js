@@ -181,7 +181,48 @@ test('nodes.js mounts the toggle on both views; roles.js and index.html wire the
   assert(src('public/index.html').indexOf('<script src="notifications.js?v=__BUST__"></script>') !== -1);
 });
 
+test('toggle: the account page draws Watch / Watching with the node name; the node page keeps Notify me', () => {
+  const N = load().N;
+  const data = STATE({ watches: [{ pubkey: PK, name: 'Roof', known: true }] });
+  const off = N.toggleHtml('off', data, { watch: true, name: '<b>Roof</b>' });
+  assert(off.indexOf('class="account-btn account-btn-secondary account-watch-btn node-notify-btn"') !== -1, off);
+  assert(off.indexOf('aria-label="Watch &lt;b&gt;Roof&lt;/b&gt;"') !== -1 && off.indexOf('#ph-eye"') !== -1 && /> Watch<\/button>/.test(off), off);
+  const on = N.toggleHtml('on', data, { watch: true, name: 'Roof' });
+  assert(on.indexOf('aria-pressed="true"') !== -1 && on.indexOf('aria-label="Watching Roof"') !== -1 && /> Watching<\/button>/.test(on), on);
+  const page = N.toggleHtml('off', data);
+  assert(page.indexOf('class="btn-primary node-notify-btn"') !== -1 && /> Notify me<\/button>/.test(page), page);
+  const full = N.toggleHtml('full', data, { watch: true, name: 'Roof' });
+  assert(full.indexOf(' disabled') !== -1 && full.indexOf('maximum') === -1, 'the account page repeats the limit on every row: ' + full);
+  assert(N.toggleHtml('full', data).indexOf('maximum') !== -1, 'the node page lost its limit hint');
+});
+
 console.log('notifications.js: account section');
+
+test('section groups Mail, Pushover and Watched nodes, each a labelled box, in that order', () => {
+  const N = load().N;
+  const groups = (html) => (html.match(/<section class="notify-group" aria-labelledby="(\w+)"><h4 id="\1">([^<]*)<\/h4>/g) || [])
+    .map((g) => g.replace(/.*>([^<]*)<\/h4>$/, '$1'));
+  const opens = (html) => (html.match(/<section/g) || []).length, closes = (html) => (html.match(/<\/section>/g) || []).length;
+  const plain = N.sectionHtml(STATE());
+  assert.deepStrictEqual(groups(plain), ['Mail', 'Watched nodes (0 of 50)']);
+  assert.strictEqual(opens(plain), closes(plain));
+  for (const po of [{ subscribe: true, configured: false, enabled: false }, { configured: true, enabled: true, keyHint: 'ABCD' }]) {
+    const html = N.sectionHtml(STATE({ pushover: po }));
+    assert.deepStrictEqual(groups(html), ['Mail', 'Pushover', 'Watched nodes (0 of 50)'], html);
+    assert.strictEqual(opens(html), closes(html), 'unbalanced sections');
+  }
+});
+
+test('section marks the watched nodes the account claimed as yours, linking to My nodes', () => {
+  const N = load().N;
+  const other = 'cd'.repeat(32);
+  const data = STATE({ watches: [{ pubkey: PK, name: 'Roof', known: true }, { pubkey: other, name: 'Hill', known: true }] });
+  const html = N.sectionHtml(data, { isOwned: (pk) => pk === PK });
+  assert.strictEqual((html.match(/>yours</g) || []).length, 1, html);
+  const mine = html.slice(html.indexOf('data-pubkey="' + PK + '"'), html.indexOf('data-pubkey="' + other + '"'));
+  assert(mine.indexOf('href="#/account?tab=nodes" data-tab="nodes"') !== -1, mine);
+  assert.strictEqual(N.sectionHtml(data).indexOf('yours'), -1, 'marked without isOwned');
+});
 
 test('section escapes names and shows events, watches and limits', () => {
   const N = load().N;
@@ -204,6 +245,21 @@ test('node.external is labelled with the instance label and escaped', () => {
   const html = N.sectionHtml(STATE({ availableEvents: ['node.offline', 'node.external'], events: ['node.external'],
     externalLabel: '<b>Coverage</b>' }));
   assert(html.indexOf('data-notify-event="node.external" checked> A watched node gets a &lt;b&gt;Coverage&lt;/b&gt; alert or it clears') !== -1, html);
+});
+
+test('refreshWatches redraws only the watched list and count, from the cache, and keeps the form', async () => {
+  const env = load();
+  await env.N.mountSection(env.document.getElementById('notifySection'), 'notifyMsg');
+  const section = env.els.notifySection.innerHTML;
+  env.N.store(STATE({ watches: [{ pubkey: PK, name: '<b>Roof</b>', known: true }] }));
+  const drawn = await env.N.refreshWatches({ isOwned: (pk) => pk === PK });
+  assert.strictEqual(drawn, true);
+  assert.strictEqual(env.calls.length, 1, 'refreshWatches sent a request');
+  assert.strictEqual(env.els.notifySection.innerHTML, section, 'the form was redrawn (unsaved input lost)');
+  const list = env.els.notifyWatches.innerHTML;
+  assert(list.indexOf('&lt;b&gt;Roof&lt;/b&gt;') !== -1 && list.indexOf('<b>') === -1, list);
+  assert(list.indexOf('account-owned') !== -1, 'no yours chip: ' + list);
+  assert.strictEqual(env.els.notifyGroupWatches.textContent, 'Watched nodes (1 of 50)');
 });
 
 test('Save sends enabled and the checked events; the answer redraws', async () => {

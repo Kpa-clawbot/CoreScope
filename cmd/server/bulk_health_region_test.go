@@ -51,6 +51,7 @@ func TestGetBulkHealthRegionKeepsNodesHeardThere(t *testing.T) {
 	exec(`INSERT INTO observations (id, transmission_id, observer_idx, snr, rssi, path_json, timestamp, resolved_path) VALUES (4, 40, 1, 5, -90, '["cc"]', ?, ?)`, epoch, `["`+c+`"]`)
 
 	store := NewPacketStore(db, nil)
+	trustOneByteHops(store)
 	if err := store.Load(); err != nil {
 		t.Fatalf("Load: %v", err)
 	}

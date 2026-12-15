@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"math/rand"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // The subpath index used to hold every contiguous run of 2-8 hops of every
@@ -17,8 +21,9 @@ import (
 //
 // subpathFixture builds transmissions with that shape from synthetic data: path
 // lengths follow the production hop-count histogram, and hops are random walks
-// over a 400-node graph with 3-byte (6 hex) prefixes, which gives the same
-// key-reuse profile (about 80% of keys seen once).
+// that visit no node twice over a 400-node graph with 3-byte (6 hex)
+// prefixes, which gives the same key-reuse profile (about 80% of keys seen
+// once).
 func subpathFixture(numTx int, seed int64) []*StoreTx {
 	rng := rand.New(rand.NewSource(seed))
 	const nodes = 400
@@ -30,12 +35,18 @@ func subpathFixture(numTx int, seed int64) []*StoreTx {
 		n := weightedHopCount(rng, weights)
 		at := rng.Intn(nodes)
 		hops := make([]string, n)
+		visited := map[int]bool{}
 		for h := 0; h < n; h++ {
 			hops[h] = prefixes[at]
+			visited[at] = true
 			at = neighbours[at][rng.Intn(len(neighbours[at]))]
+			for visited[at] { // dead end or revisit: go on elsewhere
+				at = rng.Intn(nodes)
+			}
 		}
 		pj, _ := json.Marshal(hops)
-		txs[i] = &StoreTx{ID: i + 1, PathJSON: string(pj)}
+		flood, txtMsg := packetpath.RouteFlood, 2
+		txs[i] = &StoreTx{ID: i + 1, PathJSON: string(pj), RouteType: &flood, PayloadType: &txtMsg}
 	}
 	return txs
 }
@@ -114,9 +125,8 @@ func TestSubpathFixtureShape(t *testing.T) {
 // to count the production-shaped fixture's subpaths. Counting with a map from
 // each named key string to a heap-allocated accumulator allocated about
 // 336 MB for its 1.5M keys: on a small instance that is a spike the size of
-// the whole store, every time the cache expires. Pointer-free tallies under
-// a hash of the name allocate about 110 MB, nearly all of it the one map's
-// growth.
+// the whole store, every time the cache expires. Pointer-free tallies keyed by
+// node numbers allocate about 85 MB, nearly all of it the one map's growth.
 func TestSubpathRequestAllocations(t *testing.T) {
 	if testing.Short() {
 		t.Skip("counts 1.5M subpaths")
@@ -127,11 +137,17 @@ func TestSubpathRequestAllocations(t *testing.T) {
 	}
 	s := &PacketStore{packets: txs}
 	groups := []subpathGroup{{2, 2, 50}, {3, 3, 50}, {4, 4, 50}, {5, 8, 50}}
-	identity := func(h string) string { return h }
+	prefixes, _ := subpathGraph(rand.New(rand.NewSource(1)), 400)
+	infos := make([]nodeInfo, len(prefixes))
+	for i, p := range prefixes {
+		infos[i] = nodeInfo{PublicKey: strings.ToLower(p) + "00112233445566", Name: p, Role: "repeater"}
+	}
+	nodes := newRouteNodes(buildPrefixMap(infos))
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	res, _ := s.topNamedSubpaths(groups, identity)
+	tallies, counted, _ := s.tallyRoutes(pathScope{}, groups, nodes)
+	res := topRoutes(tallies, groups[0])
 	runtime.ReadMemStats(&after)
 	runtime.KeepAlive(res)
 	mb := float64(after.TotalAlloc-before.TotalAlloc) / (1 << 20)
@@ -140,7 +156,59 @@ func TestSubpathRequestAllocations(t *testing.T) {
 	if mb > limitMB {
 		t.Fatalf("one subpaths request allocates %.1f MB, limit %d MB", mb, limitMB)
 	}
-	if got := len(res[0]); got != 50 {
+	if counted != len(txs) {
+		t.Fatalf("%d of %d paths counted: the fixture is no longer certain", counted, len(txs))
+	}
+	if got := len(res); got != 50 {
 		t.Fatalf("group 2-2 returned %d subpaths, want 50", got)
+	}
+}
+
+// routeBenchStore is subpathFixture as a store of which every path is certain,
+// the worst case: an uncertain path stops at its first uncertain hop. Each
+// packet has three observations, two by the region's observers, and the
+// packet's own path comes from outside the region.
+func routeBenchStore(numTx int) *PacketStore {
+	txs := subpathFixture(numTx, 1)
+	for _, tx := range txs {
+		hops := txGetParsedPath(tx)
+		region, _ := json.Marshal(hops[:len(hops)-1])
+		tx.Observations = []*StoreObs{
+			{ObserverID: "other", PathJSON: tx.PathJSON},
+			{ObserverID: "r1", ObserverName: "R1", PathJSON: string(region)},
+			{ObserverID: "r2", ObserverName: "R2", PathJSON: "[]"},
+		}
+	}
+	prefixes, _ := subpathGraph(rand.New(rand.NewSource(1)), 400)
+	infos := make([]nodeInfo, len(prefixes))
+	for i, p := range prefixes {
+		infos[i] = nodeInfo{PublicKey: strings.ToLower(p) + "00112233445566", Name: p, Role: "repeater"}
+	}
+	return &PacketStore{
+		packets: txs, nodeCache: infos, nodePM: buildPrefixMap(infos), nodeCacheTime: time.Now().Add(time.Hour),
+		regionObsCache:     map[string]map[string]bool{"REG": {"r1": true, "r2": true}},
+		regionObsCacheTime: time.Now().Add(time.Hour),
+	}
+}
+
+func BenchmarkRoutePatterns(b *testing.B) {
+	s := routeBenchStore(41000)
+	groups := []subpathGroup{{2, 2, 50}, {3, 3, 50}, {4, 4, 50}, {5, 8, 50}}
+	hops := txGetParsedPath(s.packets[0])[:2]
+	for _, region := range []string{"", "REG"} {
+		b.Run("list/region="+region, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				s.computeAnalyticsSubpaths(region, groups, TimeWindow{})
+			}
+		})
+		b.Run("detail/region="+region, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if s.GetSubpathDetail(hops, region, TimeWindow{})["totalMatches"].(int) == 0 {
+					b.Fatal("no match")
+				}
+			}
+		})
 	}
 }

@@ -57,6 +57,12 @@ func addTestPacket(store *PacketStore, tx *StoreTx) {
 	addTxToPathHopIndex(store.byPathHop, tx)
 }
 
+// testHeaderHex returns the 2-char hex header byte for a payload type and
+// route type (firmware src/Packet.h: PH_TYPE_SHIFT 2, PH_ROUTE_MASK 0x03).
+func testHeaderHex(payloadType, routeType int) string {
+	return fmt.Sprintf("%02x", byte(payloadType<<2|routeType))
+}
+
 // buildPathByte returns a 2-char hex string for the path byte with given
 // hashSize (1-3) and hopCount.
 func buildPathByte(hashSize, hopCount int) string {
@@ -219,10 +225,26 @@ func TestMultiByteCapability_PrefixCollision(t *testing.T) {
 	}
 }
 
-// TestMultiByteCapability_TraceExcluded tests that TRACE packets (payload_type 8)
-// do NOT contribute to "suspected" multi-byte capability. TRACE packets carry
-// hash size in their own flags, so pre-1.14 repeaters can forward multi-byte
-// TRACEs without actually supporting multi-byte hashes. See #714.
+// Decode the actual wire layout so the stored type and hop list match the
+// header. Legacy rows may have only raw_hex and path_json (#2606).
+func capabilityPacket(t *testing.T, rawHex string) *StoreTx {
+	t.Helper()
+	p, err := DecodePacket(rawHex, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Payload.Error != "" || len(p.Path.Hops) != 1 || !strings.EqualFold(p.Path.Hops[0], "aabb") {
+		t.Fatalf("invalid capability fixture: %+v", p)
+	}
+	hops, err := json.Marshal(p.Path.Hops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &StoreTx{RawHex: rawHex, PayloadType: &p.Header.PayloadType, PathJSON: string(hops), FirstSeen: recentTS(48)}
+}
+
+// TestMultiByteCapability_TraceExcluded guards #714. A TRACE requests hops
+// in the payload. Its header path records signal readings, not hop hashes.
 func TestMultiByteCapability_TraceExcluded(t *testing.T) {
 	db := setupCapabilityTestDB(t)
 	defer db.conn.Close()
@@ -230,26 +252,30 @@ func TestMultiByteCapability_TraceExcluded(t *testing.T) {
 	db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
 		"aabbccdd11223344", "RepTrace", "repeater", recentTS(48))
 
-	store := NewPacketStore(db, nil)
-
-	// TRACE packet (payload_type 8) with 2-byte hash in path
-	pathByte := buildPathByte(2, 1)
-	rawHex := "01" + pathByte + "aabb"
-	pt := 8
-	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   recentTS(48),
-	}
-	addTestPacket(store, pkt)
-
-	caps := store.computeMultiByteCapability(nil)
-	if len(caps) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(caps))
-	}
-	if caps[0].Status != "unknown" {
-		t.Errorf("expected unknown (TRACE excluded), got %s", caps[0].Status)
+	header := testHeaderHex(PayloadTRACE, RouteDirect)
+	const payload = "010000000000000001aabb" // tag, auth, two-byte flag, requested hop
+	for _, tc := range []struct {
+		name, path string
+		legacy     bool
+	}{
+		{"one SNR", "010c", false},
+		// Even a malformed path byte that looks like a two-byte hash must
+		// not turn the requested hop into evidence.
+		{"two-byte path field", "410c0d", false},
+		{"missing type", "410c0d", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewPacketStore(db, nil)
+			pkt := capabilityPacket(t, header+tc.path+payload)
+			if tc.legacy {
+				pkt.PayloadType = nil
+			}
+			addTestPacket(store, pkt)
+			caps := store.computeMultiByteCapability(nil)
+			if len(caps) != 1 || caps[0].Status != "unknown" {
+				t.Errorf("expected unknown (TRACE excluded), got %+v", caps)
+			}
+		})
 	}
 }
 
@@ -264,10 +290,10 @@ func TestMultiByteCapability_NonTraceStillSuspected(t *testing.T) {
 
 	store := NewPacketStore(db, nil)
 
-	// GRP_TXT packet (payload_type 1) with 2-byte hash in path
+	// GRP_TXT packet with a two-byte hop.
 	pathByte := buildPathByte(2, 1)
-	rawHex := "01" + pathByte + "aabb"
-	pt := 1
+	rawHex := testHeaderHex(PayloadGRP_TXT, RouteFlood) + pathByte + "aabb"
+	pt := PayloadGRP_TXT
 	pkt := &StoreTx{
 		RawHex:      rawHex,
 		PayloadType: &pt,
@@ -285,6 +311,31 @@ func TestMultiByteCapability_NonTraceStillSuspected(t *testing.T) {
 	}
 }
 
+// A flooded PATH (type 8) carries ordinary hop hashes, unlike TRACE (type 9).
+func TestMultiByteCapability_PathPacketCounts(t *testing.T) {
+	db := setupCapabilityTestDB(t)
+	defer db.conn.Close()
+
+	db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
+		"aabbccdd11223344", "RepPath", "repeater", recentTS(48))
+
+	// One two-byte hop, followed by destination, source, MAC and ciphertext.
+	rawHex := testHeaderHex(PayloadPATH, RouteFlood) + buildPathByte(2, 1) + "aabb" +
+		"11223344" + strings.Repeat("00", 16)
+	for _, legacy := range []bool{false, true} {
+		store := NewPacketStore(db, nil)
+		pkt := capabilityPacket(t, rawHex)
+		if legacy {
+			pkt.PayloadType = nil
+		}
+		addTestPacket(store, pkt)
+		caps := store.computeMultiByteCapability(nil)
+		if len(caps) != 1 || caps[0].Status != "suspected" || caps[0].Evidence != "path" || caps[0].MaxHashSize != 2 {
+			t.Errorf("PATH packet (missing type=%t): got %+v, want suspected/path/2", legacy, caps)
+		}
+	}
+}
+
 // TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion verifies that
 // "confirmed" status from adverts is not affected by the TRACE exclusion.
 func TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion(t *testing.T) {
@@ -299,17 +350,8 @@ func TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion(t *testing.T) {
 	// Advert with 2-byte hash (confirms capability)
 	addTestPacket(store, makeTestAdvert("aabbccdd11223344", 2))
 
-	// TRACE packet also present — should not downgrade confirmed status
-	pathByte := buildPathByte(2, 1)
-	rawHex := "01" + pathByte + "aabb"
-	pt := 8
-	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   recentTS(48),
-	}
-	addTestPacket(store, pkt)
+	// TRACE packet also present — should not downgrade confirmed status.
+	addTestPacket(store, capabilityPacket(t, testHeaderHex(PayloadTRACE, RouteDirect)+"010c010000000000000001aabb"))
 
 	caps := store.computeMultiByteCapability(nil)
 	if len(caps) != 1 {
@@ -431,6 +473,47 @@ func TestMultiByteCapability_AdopterEvidenceTakesPrecedence(t *testing.T) {
 	}
 	if capByName["RepAdopter"].Evidence != "advert" {
 		t.Errorf("with adopter data: expected advert evidence, got %s", capByName["RepAdopter"].Evidence)
+	}
+}
+
+// TestMultiByteCapability_AdopterWithoutNodesRow: an adopter whose nodes row
+// is gone (moved to inactive_nodes after retention.nodeDays) while its
+// multi-byte adverts are still in the packet store must still get a
+// capability entry, or the Hash Stats adopter table shows it as Unknown.
+func TestMultiByteCapability_AdopterWithoutNodesRow(t *testing.T) {
+	db := setupCapabilityTestDB(t)
+	defer db.conn.Close()
+
+	db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
+		"aabbccdd11223344", "RepListed", "repeater", recentTS(24))
+
+	store := NewPacketStore(db, nil)
+	addTestPacket(store, makeTestAdvert("aabbccdd11223344", 2))
+	addTestPacket(store, makeTestAdvert("eeff001122334455", 3)) // no nodes row
+
+	result := store.computeAnalyticsHashSizesWithCapability("", "")
+	adopters, _ := result["multiByteNodes"].([]map[string]interface{})
+	caps, _ := result["multiByteCapability"].([]MultiByteCapEntry)
+	capByPK := map[string]MultiByteCapEntry{}
+	for _, c := range caps {
+		capByPK[c.PublicKey] = c
+	}
+	if len(adopters) != 2 {
+		t.Fatalf("expected 2 adopters, got %d", len(adopters))
+	}
+	for _, a := range adopters {
+		pk, _ := a["pubkey"].(string)
+		c, ok := capByPK[pk]
+		if !ok {
+			t.Errorf("adopter %s has no capability entry", pk)
+			continue
+		}
+		if c.Status != "confirmed" || c.Evidence != "advert" {
+			t.Errorf("adopter %s: expected confirmed/advert, got %s/%s", pk, c.Status, c.Evidence)
+		}
+	}
+	if got := capByPK["eeff001122334455"].MaxHashSize; got != 3 {
+		t.Errorf("adopter without nodes row: expected max hash size 3, got %d", got)
 	}
 }
 

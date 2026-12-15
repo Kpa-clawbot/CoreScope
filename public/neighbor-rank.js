@@ -1,4 +1,4 @@
-/* Neighbor Rank tab (#2100): every ranked node ordered by all-time neighbour count.
+/* Neighbor Rank tab (#2100): every ranked node ordered by neighbour count.
    Pure helpers (buildQuery, parseHashState, rowHtml, pagerText) have no DOM
    dependency; render(el) wires the tab. Deep link:
    #/analytics?tab=neighbor-rank&q=<q>&role=<role>&page=<n>&focus=<pubkey> */
@@ -110,7 +110,7 @@
 
     el.innerHTML =
       '<div class="nr-wrap">' +
-      '<p class="nr-explain text-muted">Ranked by all-time neighbour count — a historical count, not a measure of radio quality or range.</p>' +
+      '<p class="nr-explain text-muted">Ranked by the number of neighbours in the neighbour graph. The graph drops a link that was not seen for some days (5 unless the server is set otherwise). The count is not a measure of radio quality or range.</p>' +
       '<div class="nr-controls">' +
       '<label class="nr-search-label" for="nrSearch">Search</label>' +
       '<input id="nrSearch" class="nr-search" type="search" placeholder="Name or public key" autocomplete="off" value="' + esc(state.q) + '">' +

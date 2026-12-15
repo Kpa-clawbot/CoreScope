@@ -35,6 +35,48 @@ window.ObserverDetailRadioHistory = {
 };
 
 // Issue #1478 — naive-clock banner for observer detail page.
+// Chart labels for the analytics timelines, from each bucket's start
+// (RFC3339): hours in the viewer's local time; day buckets are UTC days, so
+// they keep their UTC date (a local date would be a day off west of UTC).
+// The server's own label is the fallback. A label that repeats (the window's
+// partial first bucket and the current one share hour and weekday) gets its
+// date; one that still repeats (the doubled hour when DST ends) gets UTC.
+window.ObserverDetailBucketLabels = {
+  labels: function (series, days) {
+    var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+    function date(d) { return MON[d.getMonth()] + ' ' + pad(d.getDate()); }
+    function utcDate(d) { return MON[d.getUTCMonth()] + ' ' + pad(d.getUTCDate()); }
+    function utcHm(d) { return utcDate(d) + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' UTC'; }
+    var dates = (series || []).map(function (b) {
+      var t = b && b.bucket ? Date.parse(b.bucket) : NaN;
+      return isNaN(t) ? null : new Date(t);
+    });
+    var out = dates.map(function (d, i) {
+      if (!d) return series[i] && series[i].label != null ? String(series[i].label) : '';
+      if (days <= 1) return hm(d);
+      if (days <= 7) return DOW[d.getDay()] + ' ' + hm(d);
+      return utcDate(d);
+    });
+    function count(list) {
+      var seen = {};
+      list.forEach(function (l) { seen[l] = (seen[l] || 0) + 1; });
+      return seen;
+    }
+    var seen = count(out);
+    var dated = out.map(function (l, i) {
+      var d = dates[i];
+      return seen[l] > 1 && d && days <= 7 ? date(d) + ' ' + hm(d) : l;
+    });
+    var again = count(dated);
+    return dated.map(function (l, i) {
+      return again[l] > 1 && dates[i] && days <= 7 ? utcHm(dates[i]) : l;
+    });
+  }
+};
+
 // Exposed as a window global so a jsdom-style test can call it directly.
 // Returns the banner HTML when clock_naive is true, or "" when clean.
 window.ObserverDetailNaiveBanner = {
@@ -53,6 +95,8 @@ window.ObserverDetailNaiveBanner = {
     var dir = sec < 0 ? 'behind' : 'ahead of';
     var count = Number(obs.clock_skew_count_24h || 0);
     var lastAt = obs.clock_last_naive_at ? new Date(obs.clock_last_naive_at).toLocaleString() : '';
+    // The ingestor counts the events of one UTC day: the day of the last one.
+    var day = obs.clock_last_naive_at ? String(obs.clock_last_naive_at).slice(0, 10) : '';
     // Neutral inline notice (toned down from the original alert card per #1478 follow-up).
     // clock_naive / clamped kept in code comments only — not shown to operators.
     return '<div class="obs-clock-naive-banner" role="note" style="'
@@ -60,7 +104,7 @@ window.ObserverDetailNaiveBanner = {
       + 'color:var(--text-muted, #666)">'
       + 'Observer clock is currently <strong>' + magnitude + ' ' + dir + ' UTC</strong>; '
       + 'rxTime is normalized to ingest time.'
-      + (count > 0 ? ' (' + count + ' occurrence' + (count === 1 ? '' : 's') + ' in 24 h)' : '')
+      + (count > 0 ? ' (' + count + ' occurrence' + (count === 1 ? '' : 's') + (day ? ' on ' + day + ' UTC' : '') + ')' : '')
       + ' <details style="display:inline;font-size:12px"><summary>How to fix</summary>'
       + '<span style="display:block;margin-top:4px">'
       + 'Set the observer host clock to UTC, or emit Z-suffixed '
@@ -141,6 +185,7 @@ window.ObserverDetailNaiveBanner = {
         <div id="obsDetailContent"><div class="text-center text-muted" style="padding:40px">Loading…</div></div>
       </div>`;
 
+    if (window.limitWindowsToRetention) window.limitWindowsToRetention(document.getElementById('obsDaysSelect'), v => v * 24);
     document.getElementById('obsDaysSelect').addEventListener('change', function (e) {
       currentDays = parseInt(e.target.value);
       loadDetail();
@@ -307,7 +352,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${Number.isFinite(Number(obs.battery_mv)) && Number(obs.battery_mv) ? Number(obs.battery_mv) + ' mV' : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Uptime</div>
+          <div class="stat-label" title="Device uptime from its last status message">Uptime</div>
           <div class="stat-value">${formatDuration(Number.isFinite(Number(obs.uptime_secs)) ? Number(obs.uptime_secs) : 0)}</div>
         </div>
         <div class="stat-card">
@@ -319,7 +364,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value">${(obs.packet_count || 0).toLocaleString()}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Packets/Hour</div>
+          <div class="stat-label" title="Reports in the last hour: a packet heard over two paths counts twice, and the observer's own transmissions count too">Reports/Hour</div>
           <div class="stat-value">${(obs.packetsLastHour || 0).toLocaleString()}</div>
         </div>
         <div class="stat-card">
@@ -327,7 +372,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value" style="font-size:0.85em">${obs.first_seen ? new Date(obs.first_seen).toLocaleDateString() : '—'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Last Status Update</div>
+          <div class="stat-label" title="Last message of any kind from this observer: a status message or a packet">Last Message</div>
           <div class="stat-value" style="font-size:0.85em">${obs.last_seen ? timeAgo(obs.last_seen) + '<br><span style="font-size:0.8em;color:var(--text-muted)">' + new Date(obs.last_seen).toLocaleString() + '</span>' : '—'}</div>
         </div>
         <div class="stat-card" data-testid="obs-stat-neighbors-report">
@@ -348,7 +393,7 @@ window.ObserverDetailNaiveBanner = {
       </div>
       <div id="obsClockOffset" aria-busy="true"><div class="text-muted" role="status" style="margin-bottom:20px">Loading clock calibration…</div></div>
       ${window.ObserverDetailRadioHistory ? window.ObserverDetailRadioHistory.render(obs.radio_history) : ''}
-      ${window.ObserverNeighbors ? window.ObserverNeighbors.detailHtml(obs.neighbor_report) : ''}
+      ${window.ObserverNeighbors ? window.ObserverNeighbors.detailHtml(obs.neighbor_report, Date.now()) : ''}
       <div id="obsAnalytics" aria-busy="true"><div class="text-muted" role="status">Loading analytics…</div></div>`;
   }
 
@@ -370,27 +415,52 @@ window.ObserverDetailNaiveBanner = {
     el.setAttribute('aria-busy', 'false');
   }
 
+  function renderDirectionCounts(reports) {
+    // Older servers have no breakdown. Never infer totals from the 20 recent rows.
+    if (!reports) return '';
+    const counts = [reports.rx, reports.tx, reports.unknown].map(value =>
+      typeof value === 'string' && value.trim() ? Number(value) : value);
+    if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return '';
+    const [rx, tx, unknown] = counts.map(n => n.toLocaleString());
+    return `<div class="text-muted" id="obsDirectionCounts" style="font-size:12px;margin-bottom:8px">Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}</div>`;
+  }
+
   function renderAnalytics(analytics) {
     const el = document.getElementById('obsAnalytics');
     if (!el) return;
+    // The timeline includes transmissions. Only the histogram counts received
+    // SNR readings, including those at 0 dB.
+    const readings = analytics.snrDistribution?.reduce((sum, band) => sum + Number(band.count), 0);
+    let summary = 'SNR readings unavailable.';
+    if (readings > 0) {
+      summary = readings.toLocaleString() + (readings === 1 ? ' SNR reading' : ' SNR readings');
+    } else if (readings === 0 && analytics.timeline) {
+      summary = analytics.timeline.some(bucket => bucket.count > 0)
+        ? 'No SNR readings for the reports in this period.'
+        : 'No reports in this period.';
+    }
     chartDefaults();
     el.innerHTML = `
       <div class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
         <div class="chart-card" style="padding:12px">
-          <h3 style="margin:0 0 8px;font-size:0.95em">Packets Over Time</h3>
-          <canvas id="obsTimeChart" role="img" aria-label="Packets over time chart"></canvas>
+          <h3 style="margin:0 0 8px;font-size:0.95em">Reports Over Time</h3>
+          ${renderDirectionCounts(analytics.reportsByDirection)}
+          <canvas id="obsTimeChart" role="img" aria-label="Reports over time chart"></canvas>
         </div>
         <div class="chart-card" style="padding:12px">
           <h3 style="margin:0 0 8px;font-size:0.95em">Packet Types</h3>
           <div style="max-width:280px;aspect-ratio:1;margin:0 auto"><canvas id="obsTypeChart" role="img" aria-label="Packet types chart"></canvas></div>
         </div>
         <div class="chart-card" style="padding:12px">
-          <h3 style="margin:0 0 8px;font-size:0.95em">Unique Nodes Heard</h3>
+          <h3 style="margin:0 0 4px;font-size:0.95em">Unique Nodes Heard</h3>
+          <div class="text-muted" style="font-size:12px;margin-bottom:8px">Heard directly, as in a node's Heard By: the last relay when its hash is at least 2 bytes and names one node, or an advert's sender with no hops.</div>
           <canvas id="obsNodesChart" role="img" aria-label="Unique nodes heard chart"></canvas>
         </div>
         <div class="chart-card" style="padding:12px">
           <h3 style="margin:0 0 8px;font-size:0.95em">SNR Distribution</h3>
-          <canvas id="obsSnrChart" role="img" aria-label="SNR distribution chart"></canvas>
+          <p class="text-muted mb-8" id="obsSnrSummary">${summary}</p>
+          <canvas id="obsSnrChart" role="img" aria-label="SNR distribution chart"
+            ${readings > 0 ? 'aria-describedby="obsSnrSummary"' : 'aria-hidden="true"'}></canvas>
         </div>
       </div>
       <div style="margin-top:20px">
@@ -408,7 +478,7 @@ window.ObserverDetailNaiveBanner = {
     if (analytics.nodesTimeline && analytics.nodesTimeline.length > 0) {
       renderNodesChart(analytics.nodesTimeline);
     }
-    if (analytics.snrDistribution && analytics.snrDistribution.length > 0) {
+    if (readings > 0) {
       renderSnrChart(analytics.snrDistribution);
     }
     if (analytics.recentPackets) {
@@ -422,9 +492,9 @@ window.ObserverDetailNaiveBanner = {
     const c = new Chart(ctx, {
       type: 'bar',
       data: {
-        labels: timeline.map(t => t.label),
+        labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
-          label: 'Packets',
+          label: 'Reports',
           data: timeline.map(t => t.count),
           backgroundColor: CHART_COLORS[0] + '80',
           borderColor: CHART_COLORS[0],
@@ -468,7 +538,7 @@ window.ObserverDetailNaiveBanner = {
     const c = new Chart(ctx, {
       type: 'line',
       data: {
-        labels: timeline.map(t => t.label),
+        labels: window.ObserverDetailBucketLabels.labels(timeline, currentDays),
         datasets: [{
           label: 'Unique Nodes',
           data: timeline.map(t => t.count),
@@ -522,7 +592,11 @@ window.ObserverDetailNaiveBanner = {
     el.innerHTML = `<table class="data-table" style="font-size:0.85em">
       <thead><tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Hash</th><th scope="col">SNR</th><th scope="col">RSSI</th><th scope="col">Hops</th></tr></thead>
       <tbody>${packets.map(p => {
-        const decoded = typeof p.decoded_json === 'string' ? JSON.parse(p.decoded_json) : (p.decoded_json || {});
+        const direction = String(p.direction || '').trim().toLowerCase();
+        const tx = direction === 'tx';
+        const label = tx ? '<abbr title="Transmitted by this observer">TX</abbr>'
+          : direction === 'rx' ? '<abbr title="Received by this observer">RX</abbr>'
+          : '<abbr title="Direction unknown">?</abbr>';
         const rawHops = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : (p.path_json || []);
         // #1689 r1 (adv #3): honor the customizer "hide 1-byte path hops"
         // toggle for the hops-count column. Counting raw hops here was
@@ -534,10 +608,10 @@ window.ObserverDetailNaiveBanner = {
         const typeName = window.PayloadLabels.api.displayName(p.payload_type);
         return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/packets/${p.hash || p.id}">
           <td>${timeAgo(p.timestamp)}</td>
-          <td>${typeName}</td>
+          <td>${typeName}<br>${label}</td>
           <td class="mono" style="font-size:0.85em">${(p.hash || '').substring(0, 10)}</td>
-          <td>${p.snr != null ? Number(p.snr).toFixed(1) : '—'}</td>
-          <td>${p.rssi != null ? p.rssi : '—'}</td>
+          <td>${!tx && p.snr != null ? Number(p.snr).toFixed(1) : '—'}</td>
+          <td>${!tx && p.rssi != null ? p.rssi : '—'}</td>
           <td>${hops.length}</td>
         </tr>`;
       }).join('')}</tbody>

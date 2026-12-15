@@ -1,5 +1,5 @@
 /**
- * E2E: the Map view must paginate /api/nodes past the server's per-request cap.
+ * E2E: the Map and Nodes views must paginate /api/nodes past the server's per-request cap.
  *
  * Bug (this PR): map.js issued a single `/api/nodes?limit=10000` fetch. The
  * server clamps ?limit to listLimits.nodesMax (default 2000; originally 500 in
@@ -62,6 +62,63 @@ function buildFixture() {
     hash_size: 2,
   });
   return nodes;
+}
+
+// #2689: one claim on page two, one hidden by the tab, one omitted by the server.
+async function checkFilteredClaims(browser) {
+  const page = await browser.newPage();
+  const [favorite, hidden, claimed, omitted] = ['aa', 'bb', 'cc', 'dd'].map((prefix, i) => ({
+    public_key: prefix.repeat(32), name: 'Node ' + i, role: i === 1 ? 'room' : 'repeater',
+    last_seen: new Date(Date.now() - i * 1000).toISOString(), advert_count: 1,
+  }));
+  const offsets = [], details = [];
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/nodes') {
+      const offset = Number(url.searchParams.get('offset'));
+      offsets.push(offset);
+      return route.fulfill({ json: {
+        nodes: offset === 0 ? [favorite, hidden] : [claimed], has_more: offset === 0,
+        total: 3, counts: { repeaters: 2, rooms: 1 },
+      } });
+    }
+    const node = [favorite, hidden, claimed, omitted].find(n => url.pathname === '/api/nodes/' + n.public_key);
+    if (node) {
+      details.push(node.public_key);
+      return route.fulfill({ json: { node, recentAdverts: [] } });
+    }
+    return route.fulfill({ json: {} });
+  });
+  try {
+    await page.goto(BASE + '/#/tools', { waitUntil: 'domcontentloaded' });
+    await page.evaluate(({ favorite, claims }) => {
+      localStorage.setItem('meshcore-favorites', JSON.stringify([favorite]));
+      localStorage.setItem('meshcore-my-nodes', JSON.stringify(claims));
+      // Count at api() entry too, so cache hits cannot hide a per-claim call.
+      const read = window.api;
+      window.__listDetailCalls = 0;
+      window.api = (path, options) => {
+        if (/^\/nodes\/[a-f0-9]{64}/i.test(path)) window.__listDetailCalls++;
+        return read(path, options);
+      };
+      location.hash = '#/nodes?tab=repeater';
+    }, { favorite: favorite.public_key, claims: [claimed, hidden, omitted].map(n => ({ pubkey: n.public_key })) });
+    await page.waitForSelector('#nodesLeft[data-loaded="true"]');
+    const rows = page.locator('#nodesBody tr[data-key]');
+    const keys = await rows.evaluateAll(rows => rows.map(row => row.dataset.key));
+    assert(keys.join() === [claimed.public_key, favorite.public_key].join(), 'only the two repeaters should appear, with the claim pinned first');
+    assert(await rows.first().locator('.claimed-badge').count() === 1, 'pinned row should show My Mesh');
+    assert(await page.evaluate(key => getFavorites().includes(key), claimed.public_key), 'pinned claim should become a favorite');
+    assert(offsets.join() === '0,500', 'expected two bulk pages, got offsets ' + offsets);
+    const calls = await page.evaluate(() => window.__listDetailCalls);
+    assert(calls === 0 && details.length === 0, 'expected 0 list detail calls, got ' + calls + ' before cache and ' + details.length + ' on the network');
+
+    await page.evaluate(key => { location.hash = '#/nodes/' + key; }, omitted.public_key);
+    await page.waitForSelector('#nodeFullBody .node-detail-key');
+    assert(details.length === 1 && details[0] === omitted.public_key, 'explicit navigation should fetch the omitted node once');
+  } finally {
+    await page.close();
+  }
 }
 
 // #2375: tiles wrap to another world, but markers remain at their canonical
@@ -202,6 +259,45 @@ async function checkMapTeardown(browser, stage, revisit) {
   }
 }
 
+// #2696: the list shows a short preview, while Details links every other key.
+async function checkDuplicateNames(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const nodes = Array.from({ length: 64 }, (_, i) => ({
+    public_key: i.toString(16).padStart(8, '0') + 'b'.repeat(56),
+    name: i % 2 ? 'Default' : 'DEFAULT', role: 'repeater',
+    last_seen: new Date().toISOString(), advert_count: 1,
+  }));
+  const selected = nodes[0];
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/nodes') return route.fulfill({ json: {
+      nodes: [...nodes, selected], total: nodes.length, has_more: false, counts: { repeaters: nodes.length },
+    } });
+    if (path === '/api/nodes/' + selected.public_key) return route.fulfill({ json: { node: selected, recentAdverts: [] } });
+    return route.fulfill({ json: {} });
+  });
+  try {
+    await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nodesLeft[data-loaded="true"]');
+    const row = page.locator('#nodesBody tr[data-key="' + selected.public_key + '"]');
+    const badge = row.locator('.dup-name-badge');
+    assert(await badge.textContent() === '(' + nodes.length + ')', 'list badge must count distinct keys across name variants');
+    const title = await badge.getAttribute('title');
+    assert(title && !title.includes(selected.public_key.slice(0, 8)), 'preview must exclude the selected key');
+
+    await row.locator('strong').click();
+    await page.locator('#nodesRight .node-detail-btn').click();
+    const links = page.locator('#nodeFullBody .dup-also-known a');
+    await links.first().waitFor();
+    const hrefs = await links.evaluateAll(anchors => anchors.map(a => a.getAttribute('href')));
+    const expected = nodes.slice(1).map(n => '#/nodes/' + n.public_key);
+    assert(hrefs.sort().join() === expected.sort().join(), 'full detail must link every other key exactly once');
+    assert(title.length <= 200, 'list tooltip grew to ' + title.length + ' characters');
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const launchOpts = {
     headless: true,
@@ -215,6 +311,7 @@ async function checkMapTeardown(browser, stage, revisit) {
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
 
   console.log(`\n=== Map /api/nodes pagination E2E against ${BASE} ===`);
+  await step('#2689: Nodes pins only visible claims without fetching filtered details', () => checkFilteredClaims(browser));
 
   const fixture = buildFixture();
   let nodesRequests = 0;
@@ -322,6 +419,7 @@ async function checkMapTeardown(browser, stage, revisit) {
     await step('moving to longitude ' + lng + ' saves a canonical view that reloads visibly', () =>
       checkSavedMapView(browser, JSON.stringify(center), '#/map', center, lng));
   }
+  await step('#2696: shared names have short list previews and complete detail links', () => checkDuplicateNames(browser));
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);

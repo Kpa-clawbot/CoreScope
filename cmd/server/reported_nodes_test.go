@@ -149,7 +149,7 @@ func seedReported(t *testing.T) *Server {
 	// repB: heard from one place only.
 	insRec(t, db, repB[:16], "discover", 0, 0, -4, "2026-10-06T10:00:00Z")
 	insRec(t, db, repB[:16], "discover", 20, 0, -6, "2026-10-06T10:01:00Z")
-	return &Server{db: db, cfg: &Config{HiddenNamePrefixes: []string{"🚫"}, ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
+	return &Server{db: db, store: NewPacketStore(db, nil), cfg: &Config{HiddenNamePrefixes: []string{"🚫"}, ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 }
 
 func getReported(t *testing.T, srv *Server) ReportedNodesResponse {

@@ -42,7 +42,7 @@ You are an experienced MeshCore mesh network operator. You've deployed and maint
 
 **Monitoring Gaps:**
 - No passive way to see battery voltage — requires active admin request.
-- Advert intervals are 12-24h for repeaters — if a node goes down right after advertising, you won't know for up to 24h.
+- Repeaters and rooms flood-advertise every 47h by default (`flood.advert.interval`, 3-168h): if a node goes down right after advertising, its adverts alone will not show it for up to that long.
 - Channel utilization isn't exposed — you can't tell if the mesh is congested without being physically present.
 - No alerting — operators manually check dashboards or periodically refresh the app.
 

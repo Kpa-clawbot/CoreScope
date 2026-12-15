@@ -441,6 +441,7 @@ func TestHandleScopeAuditWildcardContradiction(t *testing.T) {
 	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0) // no '*'
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), RouteFlood, recent)
 
 	got := getScopeAudit(t, router, "")
 	if len(got.Repeaters) != 1 {
@@ -450,8 +451,27 @@ func TestHandleScopeAuditWildcardContradiction(t *testing.T) {
 	if !row.WildcardContradiction {
 		t.Error("wildcardContradiction = false, want true — observed unscoped forwarding but '*' not declared")
 	}
+	if row.ObservedUnscopedPackets != 2 {
+		t.Errorf("observedUnscopedPackets = %d, want 2", row.ObservedUnscopedPackets)
+	}
+}
+
+// TestHandleScopeAuditOnePacketIsNoWildcardContradiction: one unscoped packet
+// can be a neighbour sharing this repeater's 2-byte hop prefix, so it is not
+// enough to say the repeater contradicts its own declared list.
+func TestHandleScopeAuditOnePacketIsNoWildcardContradiction(t *testing.T) {
+	srv, router := setupScopeAuditServer(t)
+	pk := testFullPubkeyA
+	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0) // no '*'
+	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	seedTransmissionRouteAt(t, srv.store, pk[:4], scopeUnscoped(), RouteFlood, recent)
+
+	row := getScopeAudit(t, router, "").Repeaters[0]
 	if row.ObservedUnscopedPackets != 1 {
-		t.Errorf("observedUnscopedPackets = %d, want 1", row.ObservedUnscopedPackets)
+		t.Fatalf("observedUnscopedPackets = %d, want 1", row.ObservedUnscopedPackets)
+	}
+	if row.WildcardContradiction {
+		t.Errorf("wildcardContradiction = true on one packet, want false below %d packets", scopeAuditMinContradictionPackets)
 	}
 }
 
@@ -483,6 +503,11 @@ func TestHandleScopeAuditNotObservedAndUndeclaredObserved(t *testing.T) {
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be"), RouteFlood, recent)
 	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#de-nw"), RouteFlood, recent)
+	// Another repeater carried be-vlg in the window (two transmissions, the
+	// evidence minimum), so its absence here is a finding rather than a region
+	// nobody had traffic for.
+	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
 
 	got := getScopeAudit(t, router, "")
 	row := got.Repeaters[0]
@@ -519,8 +544,11 @@ func TestHandleScopeAuditSurfacesAmbiguousHops(t *testing.T) {
 		if row.AmbiguousHops != 1 {
 			t.Errorf("%s: ambiguousHops = %d, want 1", row.PublicKey, row.AmbiguousHops)
 		}
-		if len(row.NotObserved) != 1 || row.NotObserved[0] != "be" {
-			t.Errorf("%s: notObserved = %v, want [\"be\"] — an ambiguous hop must not silently satisfy the declared region", row.PublicKey, row.NotObserved)
+		// The ambiguous hop is the only traffic, credited to neither row, so
+		// neither row has evidence either way: "be" is not observed and not a
+		// finding.
+		if len(row.NoEvidence) != 1 || row.NoEvidence[0] != "be" || len(row.NotObserved) != 0 {
+			t.Errorf("%s: noEvidence = %v, notObserved = %v, want [\"be\"] and []: an ambiguous hop must not silently satisfy the declared region", row.PublicKey, row.NoEvidence, row.NotObserved)
 		}
 	}
 }
@@ -539,6 +567,9 @@ func TestHandleScopeAuditSortsMissingRegionsFirst(t *testing.T) {
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	seedTransmissionRouteAt(t, srv.store, agreeHop, scopeMatched("#be"), RouteFlood, recent)
 	seedTransmissionRouteAt(t, srv.store, missingHop, scopeMatched("#be"), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, missingHop, scopeMatched("#be"), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, "ffff", scopeMatched("#be-vlg"), RouteFlood, recent)
 	// missingPk never forwards be-vlg -> 1 missing declared region; agreePk has 0.
 
 	got := getScopeAudit(t, router, "")
@@ -651,7 +682,7 @@ func TestScopeAuditConfigStateClassification(t *testing.T) {
 		{"named and wildcard", []string{"be"}, true, ScopeConfigFull},
 		{"wildcard only", nil, true, ScopeConfigNoScopes},
 		{"named only", []string{"be"}, false, ScopeConfigNoUnscoped},
-		{"neither", nil, false, ScopeConfigNoFlood},
+		{"neither", nil, false, ScopeConfigEmpty},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -680,12 +711,12 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 	fullPk := strings.Repeat("11", 32)
 	noScopesPk := strings.Repeat("22", 32)
 	noUnscopedPk := strings.Repeat("33", 32)
-	noFloodPk := strings.Repeat("44", 32)
+	emptyPk := strings.Repeat("44", 32)
 
 	insertDeclared(t, srv, fullPk, now, "*,be", 0)
 	insertDeclared(t, srv, noScopesPk, now, "*", 0)
 	insertDeclared(t, srv, noUnscopedPk, now, "be", 0)
-	insertDeclared(t, srv, noFloodPk, now, "", 0)
+	insertDeclared(t, srv, emptyPk, now, "", 0)
 
 	got := getScopeAudit(t, router, "")
 	if len(got.Repeaters) != 4 {
@@ -696,7 +727,7 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 		fullPk:       ScopeConfigFull,
 		noScopesPk:   ScopeConfigNoScopes,
 		noUnscopedPk: ScopeConfigNoUnscoped,
-		noFloodPk:    ScopeConfigNoFlood,
+		emptyPk:      ScopeConfigEmpty,
 	}
 	for pk, wantState := range want {
 		row := findScopeAuditRow(t, got.Repeaters, pk)
@@ -705,11 +736,17 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 		}
 	}
 
+	// The wire value is what the map and the audit page key on: an empty
+	// answer is "empty", never "no-flood", which read it as a configuration.
+	if row := findScopeAuditRow(t, got.Repeaters, emptyPk); row.ConfigState != "empty" {
+		t.Errorf("empty answer: configState = %q on the wire, want \"empty\"", row.ConfigState)
+	}
+
 	counts := map[string]int{}
 	for _, row := range got.Repeaters {
 		counts[row.ConfigState]++
 	}
-	for _, state := range []string{ScopeConfigFull, ScopeConfigNoScopes, ScopeConfigNoUnscoped, ScopeConfigNoFlood} {
+	for _, state := range []string{ScopeConfigFull, ScopeConfigNoScopes, ScopeConfigNoUnscoped, ScopeConfigEmpty} {
 		if counts[state] != 1 {
 			t.Errorf("count of state %q across repeaters = %d, want 1 (summary tally must match the seeded rows)", state, counts[state])
 		}
@@ -1204,8 +1241,8 @@ func TestHandleScopeAuditSurfacesUnmatchedPackets(t *testing.T) {
 	if row.ObservedUnmatchedPackets != 1 {
 		t.Errorf("observedUnmatchedPackets = %d, want 1", row.ObservedUnmatchedPackets)
 	}
-	if len(row.NotObserved) != 1 || row.NotObserved[0] != "behss" {
-		t.Errorf("notObserved = %v, want [\"behss\"] — an unmatched packet names no region and cannot satisfy a declaration", row.NotObserved)
+	if len(row.NoEvidence) != 1 || row.NoEvidence[0] != "behss" {
+		t.Errorf("noEvidence = %v, want [\"behss\"]: an unmatched packet names no region and cannot satisfy a declaration", row.NoEvidence)
 	}
 	if row.WildcardContradiction {
 		t.Error("wildcardContradiction = true, want false — unmatched traffic is scoped, so it says nothing about '*'")
@@ -1258,8 +1295,8 @@ func TestHandleScopeAuditVerifiesDeclaredRegion(t *testing.T) {
 			t.Errorf("notObserved = %v, must not contain fm-112 - two corroborating packets prove it is forwarded", row.NotObserved)
 		}
 	}
-	if len(row.NotObserved) != 1 || row.NotObserved[0] != "behss" {
-		t.Errorf("notObserved = %v, want [behss] - that region has no corroborating traffic here", row.NotObserved)
+	if len(row.NoEvidence) != 1 || row.NoEvidence[0] != "behss" {
+		t.Errorf("noEvidence = %v, want [behss] - that region has no corroborating traffic here", row.NoEvidence)
 	}
 }
 
@@ -1284,8 +1321,8 @@ func TestHandleScopeAuditDoesNotVerifyOnOnePacket(t *testing.T) {
 	if row.RegionEvidence["fm-112"] != 1 {
 		t.Errorf("regionEvidence = %v, want fm-112:1", row.RegionEvidence)
 	}
-	if len(row.NotObserved) != 1 || row.NotObserved[0] != "fm-112" {
-		t.Errorf("notObserved = %v, want [fm-112] - one corroborating packet is not evidence", row.NotObserved)
+	if len(row.NoEvidence) != 1 || row.NoEvidence[0] != "fm-112" || len(row.NotObserved) != 0 {
+		t.Errorf("noEvidence = %v, notObserved = %v, want [fm-112] and [] - one corroborating packet is not evidence", row.NoEvidence, row.NotObserved)
 	}
 }
 

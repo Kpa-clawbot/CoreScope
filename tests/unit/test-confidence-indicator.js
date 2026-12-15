@@ -1,5 +1,5 @@
 // Issue #1638: getConfidenceIndicator should weight per-hash-mode counts so
-// that 6-byte sightings (effectively unambiguous) rank higher than 1-byte
+// that 3-byte sightings (effectively unambiguous) rank higher than 1-byte
 // sightings (which collide ~8-way across a typical mesh).
 //
 // Strategy: load public/nodes.js inside a minimal browser-shaped sandbox,
@@ -21,7 +21,9 @@ function test(name, fn) {
 // Extract getConfidenceIndicator from nodes.js. The IIFE wraps it as an
 // inner `function getConfidenceIndicator(entry) { ... }` — pull the body
 // via a balanced-brace scan and re-evaluate it standalone.
-function extractGetConfidenceIndicator() {
+// threshold: the pathTrust.minHashBytesForMapping the page sees through
+// window.MC_getPathTrustThreshold; undefined leaves it out (the default, 2).
+function extractGetConfidenceIndicator(threshold) {
   const src = fs.readFileSync(REPO_ROOT + '/public/nodes.js', 'utf8');
   const start = src.indexOf('function getConfidenceIndicator(');
   if (start < 0) throw new Error('getConfidenceIndicator not found in nodes.js');
@@ -33,20 +35,22 @@ function extractGetConfidenceIndicator() {
     else if (src[i] === '}') { depth--; if (depth === 0) { i++; break; } }
   }
   const fnSrc = src.slice(start, i);
-  const sandbox = {};
+  const sandbox = threshold == null ? {} : { window: { MC_getPathTrustThreshold: () => threshold } };
   vm.createContext(sandbox);
   vm.runInContext(fnSrc + '\nthis.getConfidenceIndicator = getConfidenceIndicator;', sandbox);
   return sandbox.getConfidenceIndicator;
 }
 
-const getConfidenceIndicator = extractGetConfidenceIndicator();
+// The cases below weigh every hash size, as at pathTrust 1.
+const getConfidenceIndicator = extractGetConfidenceIndicator(1);
+const atDefaultTrust = extractGetConfidenceIndicator();
 
 // Helper: rank labels low<medium<high so we can compare.
 const rank = { 'LOW': 0, 'MEDIUM': 1, 'HIGH': 2, 'AMBIGUOUS': -1 };
 
 console.log('=== getConfidenceIndicator: per-hash-mode weighting (#1638) ===');
 
-test('mostly 6-byte sightings rank HIGHER than mostly 1-byte at equal count', () => {
+test('mostly 3-byte sightings rank HIGHER than mostly 1-byte at equal count', () => {
   // 5 sightings, all at 1-byte prefixes: low ambiguity-resistance.
   const noisy = {
     ambiguous: false,
@@ -83,6 +87,27 @@ test('ambiguous flag still wins over per-mode weighting', () => {
   const e = { ambiguous: true, count: 99, score: 0.99, counts_by_mode: { 3: 99 } };
   const r = getConfidenceIndicator(e);
   assert.strictEqual(r.label, 'AMBIGUOUS');
+});
+
+test('neighborModeText: uses the server keys 1, 2, 3 and 0', () => {
+  const src = fs.readFileSync(REPO_ROOT + '/public/nodes.js', 'utf8');
+  const start = src.indexOf('function neighborModeText(');
+  assert.ok(start >= 0, 'neighborModeText not found in nodes.js');
+  let i = src.indexOf('{', start), depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) { i++; break; } }
+  }
+  const box = {};
+  vm.createContext(box);
+  vm.runInContext(src.slice(start, i) + '\nthis.f = neighborModeText;', box);
+  assert.strictEqual(box.f({ 1: 4, 3: 2 }), ' (1-byte: 4, 3-byte: 2)');
+  assert.strictEqual(box.f({ 0: 5, 2: 1 }), ' (2-byte: 1, no hash size: 5)');
+  assert.strictEqual(box.f({ 0: 3, 1: 4, 3: 2 }), ' (1-byte: 4, 3-byte: 2, no hash size: 3)');
+  assert.ok(/scoreTitle = 'Observations: ' \+ nb\.count \+ neighborModeText\(nb\.counts_by_mode\)/.test(src),
+    'renderNeighborRows uses neighborModeText');
+  assert.strictEqual(box.f(null), '');
+  assert.strictEqual(box.f({}), '');
 });
 
 test('back-compat: entries without counts_by_mode still classify', () => {
@@ -129,5 +154,16 @@ test('partial counts_by_mode + Count > sum allocates delta to bucket 0', () => {
     'expected HIGH when 9 of 10 sightings get apportioned to bucket-0 weight; got ' + r.label);
 });
 
+
+test('at the default pathTrust (2) 1-byte and unknown-length sightings weigh nothing', () => {
+  // Count=10: one 1-byte sighting and nine of unknown length. At pathTrust 1
+  // that weighs 4.625 (HIGH, see above); at the default nothing of it is
+  // trusted evidence. A 2-byte edge of the same count stays HIGH.
+  const oneByte = { ambiguous: false, count: 10, score: 0.2, counts_by_mode: { 1: 1 } };
+  const twoByte = { ambiguous: false, count: 10, score: 0.2, counts_by_mode: { 2: 10 } };
+  assert.notStrictEqual(atDefaultTrust(oneByte).label, 'HIGH');
+  assert.strictEqual(atDefaultTrust(twoByte).label, 'HIGH');
+  assert.strictEqual(getConfidenceIndicator(oneByte).label, 'HIGH', 'at pathTrust 1 the same edge is HIGH');
+});
 console.log('\nResult: ' + passed + ' passed, ' + failed + ' failed');
 if (failed > 0) process.exit(1);

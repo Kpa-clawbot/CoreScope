@@ -87,6 +87,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
+	store.pathTrust = cfg.GetPathTrust()
 	defer store.Close()
 	log.Printf("SQLite opened: %s", cfg.DBPath)
 
@@ -724,8 +725,7 @@ func main() {
 	// #1784: the neighbor builder is the first real consumer of the
 	// path-trust threshold. Resolved once here so every tick shares the
 	// same operator-configured value.
-	neighborTrust := cfg.GetPathTrust()
-	stopNeighborBuilder := store.StartNeighborEdgesBuilder(NeighborEdgesBuilderInterval, &neighborTrust)
+	stopNeighborBuilder := store.StartNeighborEdgesBuilder(NeighborEdgesBuilderInterval, &store.pathTrust)
 	defer stopNeighborBuilder()
 	log.Printf("[neighbor-build] enabled (interval=%s)", NeighborEdgesBuilderInterval)
 
@@ -916,6 +916,22 @@ func buildForceReconnectFn(client mqtt.Client, tag string) func() {
 	}
 }
 
+// mqttTopicParts reads only the four routing fields. Keep any suffix intact
+// so joining the fields still reconstructs the topic for redacted diagnostics.
+// Caller-provided storage avoids allocating a slice for every message (#2608).
+func mqttTopicParts(topic string, fields *[5]string) []string {
+	for i := 0; i < len(fields)-1; i++ {
+		head, tail, more := strings.Cut(topic, "/")
+		fields[i] = head
+		if !more {
+			return fields[:i+1]
+		}
+		topic = tail
+	}
+	fields[len(fields)-1] = topic
+	return fields[:]
+}
+
 func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, channelKeys map[string]string, regionSet *regionKeySet, cfg *Config) {
 	// Liveness watchdog (#1212): record receipt before any processing so a
 	// slow handler still counts as "source is alive". Cheap atomic store.
@@ -932,7 +948,8 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		return
 	}
 
-	parts := strings.Split(topic, "/")
+	var fields [5]string
+	parts := mqttTopicParts(topic, &fields)
 
 	var msg map[string]interface{}
 	if err := json.Unmarshal(m.Payload(), &msg); err != nil {
@@ -1056,9 +1073,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 		// observer.last_seen is "when did the analyzer last hear from this
 		// observer" — fundamentally an ingest-time question. Passing "" makes
-		// UpsertObserverAt use time.Now(), independent of the envelope timestamp
+		// UpsertObserverStatusAt use time.Now(), independent of the envelope timestamp
 		// (which can be stale/skewed even when well-formed). See #1465.
-		if err := store.UpsertObserverAt(observerID, name, iata, meta, ""); err != nil {
+		if err := store.UpsertObserverStatusAt(observerID, name, iata, meta, ""); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
 		}
 		if err := store.RecordObserverRadios(observerID, extractRadioReports(msg), time.Now()); err != nil {
@@ -1119,13 +1136,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			// with the 8-char prefix, so the rest of the topic is preserved
 			// for debugging without leaking the full identifier.
 			redactedTopic := topic
-			if len(parts) > 2 {
-				redactedParts := make([]string, len(parts))
-				copy(redactedParts, parts)
-				if len(parts[2]) > 8 {
-					redactedParts[2] = parts[2][:8]
-				}
-				redactedTopic = strings.Join(redactedParts, "/")
+			if len(obs) > 8 {
+				parts[2] = obs[:8]
+				redactedTopic = strings.Join(parts, "/")
 			}
 			log.Printf("MQTT [%s] decode error: %v (topic=%s observer=%.8s rawHexLen=%d)", tag, err, redactedTopic, obs, len(rawHex))
 			return
@@ -1583,8 +1596,11 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 			hasData = true
 		}
 	}
+	// 0 is the firmware's noise floor before its first calibration
+	// (RadioLibWrappers.cpp sets _noise_floor = 0 on begin and reset), not a
+	// reading: stored as no value.
 	if v := nestedOrTopLevel(stats, msg, "noise_floor"); v != nil {
-		if f, ok := toFloat64(v); ok {
+		if f, ok := toFloat64(v); ok && f != 0 {
 			meta.NoiseFloor = &f
 			hasData = true
 		}

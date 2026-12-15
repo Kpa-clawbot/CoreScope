@@ -285,6 +285,11 @@ console.log('\n=== map.js: region-scope filter (#1862) ===');
     assert.strictEqual(m.filters.scopeState, 'observed');
   });
 
+  test('a saved scope filter this build no longer offers starts on All', () => {
+    const m = makeSandbox({ 'meshcore-map-scope-filter': 'no-flood' }).window.__meshcoreMapInternals;
+    assert.strictEqual(m.filters.scopeState, 'all');
+  });
+
   test('with nothing stored the region filter starts on All', () => {
     const m = makeSandbox().window.__meshcoreMapInternals;
     assert.strictEqual(m.filters.regionScope, '');
@@ -365,6 +370,7 @@ async function makePage(opts) {
     escapeHtml: (s) => (s == null ? '' : String(s)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
     timeAgo: () => 'now', truncate: (s) => s,
     onWS: () => {}, offWS: () => {}, debouncedOnWS: (fn) => fn,
+    createThrottledRefresher: () => ({ request() {}, onVisible() {}, cancel() {} }),
     localStorage: { getItem: k => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = String(v); }, removeItem: k => { delete stored[k]; } },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),

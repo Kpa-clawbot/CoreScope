@@ -389,13 +389,9 @@ func newLKFixture(t *testing.T) *lkFixture {
 	}
 	srv.store = store
 	f.store = store
-	// What main does once the load is done: /api/healthz reports ready, and
-	// the distance index (built on the first request, which answers 202) is
-	// there.
+	// What main does once the load is done: /api/healthz reports ready.
 	readiness.Store(1)
 	t.Cleanup(func() { readiness.Store(0) })
-	store.TriggerDistanceIndexBuild()
-	waitForTest(t, "distance index", store.DistanceIndexBuilt)
 
 	// User management with every optional block on, so their routes exist.
 	a, fake := newTestAuthService(t)

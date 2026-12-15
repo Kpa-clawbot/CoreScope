@@ -233,15 +233,9 @@ func (n *notifier) tick(ctx context.Context) {
 		external = n.readExternal(now)
 	}
 	heard, lock := n.src.lastHeard(pubkeys)
-	var infra []string
-	for _, pk := range pubkeys {
-		if r := strings.ToLower(nodes[pk].Role); r == "repeater" || r == "room" {
-			infra = append(infra, pk)
-		}
-	}
 	res := evaluateNotifications(notifyInput{Now: now, Health: n.src.health(), LowMv: n.src.lowBatteryMv(),
 		Accounts: accounts, Prefs: prefs, Watches: watches, States: states, Nodes: nodes,
-		Heard: heard, SharedSeen: n.src.sharedPrefixSeen(infra), OfflineAfter: n.offlineWindows(pubkeys, now), NewestPacket: n.src.newestPacket(), Observers: observers, ObserverOwners: owners, IngestStale: stale, IngestResumedAt: n.ingestResumedAt, External: external})
+		Heard: heard, OfflineAfter: n.offlineWindows(pubkeys, now), NewestPacket: n.src.newestPacket(), Observers: observers, ObserverOwners: owners, IngestStale: stale, IngestResumedAt: n.ingestResumedAt, External: external})
 	c := notifyChanges{byUser: res.Changes, accounts: accounts, prefs: byUser, nodes: nodes}
 	if err := n.saveNotificationChanges(res, c); err != nil {
 		log.Printf("[notify] save notification changes, nothing delivered this time: %v", err)
@@ -417,11 +411,6 @@ func notifyChangeText(c notifyChange, label string) string {
 		what = "back online"
 		if bad {
 			what = "offline"
-			if !c.SharedSeen.IsZero() {
-				// #2260: the UI shows such a node as "uncertain".
-				what += " (nothing that can only be this node; its hop prefix, shared with other repeaters, was last in a path " +
-					c.SharedSeen.UTC().Format("2006-01-02 15:04 UTC") + ", possibly another node)"
-			}
 		}
 	case users.NotifyNodeBattery:
 		what = "battery recovered"

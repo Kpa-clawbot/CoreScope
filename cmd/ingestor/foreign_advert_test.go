@@ -147,10 +147,12 @@ func TestUpsertNodeKeepsArchivedForeignAdvert(t *testing.T) {
 		t.Fatal(err)
 	}
 	lat, lon := 1.0, 2.0
+	// Archived nodes keep their first_seen (TestUpsertNodeKeepsArchivedHistory).
 	for _, tc := range []struct {
-		key  string
-		want int
-	}{{"aa01", 1}, {"aa02", 0}, {"aa03", 0}, {"aa04", 1}, {"aa05", 0}} {
+		key   string
+		want  int
+		first string
+	}{{"aa01", 1, old}, {"aa02", 0, old}, {"aa03", 0, old}, {"aa04", 1, returned}, {"aa05", 0, returned}} {
 		t.Run(tc.key, func(t *testing.T) {
 			if err := s.UpsertNode(tc.key, "Current", "repeater", &lat, &lon, returned); err != nil {
 				t.Fatal(err)
@@ -175,7 +177,7 @@ func TestUpsertNodeKeepsArchivedForeignAdvert(t *testing.T) {
 				FROM nodes WHERE public_key = ?`, tc.key).Scan(&flag, &name, &role, &gotLat, &gotLon, &first, &last, &count); err != nil {
 				t.Fatal(err)
 			}
-			if flag != tc.want || name != "Updated" || role != "companion" || gotLat != lat || gotLon != lon || first != returned || last != current || count != 1 {
+			if flag != tc.want || name != "Updated" || role != "companion" || gotLat != lat || gotLon != lon || first != tc.first || last != current || count != 1 {
 				t.Errorf("next ordinary advert: flag=%d name=%q role=%q coords=(%v,%v) first=%q last=%q count=%d", flag, name, role, gotLat, gotLon, first, last, count)
 			}
 		})
@@ -226,6 +228,83 @@ func TestPreviouslyReturnedForeignNode(t *testing.T) {
 		}
 		if flag != 1 {
 			t.Errorf("%s ordinary advert: flag = %d, want 1", key, flag)
+		}
+	}
+}
+
+// A node back from inactive_nodes keeps its first_seen and advert count.
+func TestUpsertNodeKeepsArchivedHistory(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -30).Format(time.RFC3339)
+	returned := now.Add(-time.Hour).Format(time.RFC3339)
+	if err := s.UpsertNode("bb01", "Old", "repeater", nil, nil, old); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := s.IncrementAdvertCount("bb01"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if moved, err := s.MoveStaleNodes(7); err != nil || moved != 1 {
+		t.Fatalf("archive moved %d, want 1: %v", moved, err)
+	}
+	if err := s.UpsertNode("bb01", "Back", "repeater", nil, nil, returned); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IncrementAdvertCount("bb01"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertNode("bb02", "New", "repeater", nil, nil, returned); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key, first string
+		adverts    int
+	}{{"bb01", old, 4}, {"bb02", returned, 0}} {
+		var first string
+		var adverts int
+		if err := s.db.QueryRow("SELECT first_seen, advert_count FROM nodes WHERE public_key = ?", tc.key).Scan(&first, &adverts); err != nil {
+			t.Fatal(err)
+		}
+		if first != tc.first || adverts != tc.adverts {
+			t.Errorf("%s: first_seen %s adverts %d, want %s and %d", tc.key, first, adverts, tc.first, tc.adverts)
+		}
+	}
+}
+
+// The migration repairs nodes that returned before the upsert kept history;
+// an archived row that overlaps the current one is left alone.
+func TestMigrationRestoresArchivedHistory(t *testing.T) {
+	s := newTestStore(t)
+	for _, q := range []string{
+		`INSERT INTO nodes (public_key, name, first_seen, last_seen, advert_count) VALUES
+			('cc01', 'Returned', '2026-04-12T23:14:21Z', '2026-12-01T00:00:00Z', 5),
+			('cc02', 'Overlap',  '2026-04-12T00:00:00Z', '2026-12-01T00:00:00Z', 5),
+			('cc03', 'Never',    '2026-04-12T00:00:00Z', '2026-12-01T00:00:00Z', 5)`,
+		`INSERT INTO inactive_nodes (public_key, name, first_seen, last_seen, advert_count) VALUES
+			('cc01', 'Returned', '2026-03-26T21:03:10.427Z', '2026-04-05T04:08:31Z', 7),
+			('cc02', 'Overlap',  '2026-03-01T00:00:00Z',     '2026-05-01T00:00:00Z', 7)`,
+		`DELETE FROM _migrations WHERE name = 'node_restore_archived_history_v1'`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := applySchema(s.db); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key, first string
+		adverts    int
+	}{{"cc01", "2026-03-26T21:03:10.427Z", 12}, {"cc02", "2026-04-12T00:00:00Z", 5}, {"cc03", "2026-04-12T00:00:00Z", 5}} {
+		var first string
+		var adverts int
+		if err := s.db.QueryRow("SELECT first_seen, advert_count FROM nodes WHERE public_key = ?", tc.key).Scan(&first, &adverts); err != nil {
+			t.Fatal(err)
+		}
+		if first != tc.first || adverts != tc.adverts {
+			t.Errorf("%s: first_seen %s adverts %d, want %s and %d", tc.key, first, adverts, tc.first, tc.adverts)
 		}
 	}
 }

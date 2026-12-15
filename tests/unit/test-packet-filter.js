@@ -23,7 +23,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed
 
 const pkt = {
   route_type: 1, payload_type: 5, snr: 8.5, rssi: -45,
-  hash: 'abc123def456', raw_hex: '110500aabbccdd',
+  hash: 'abc123def456', raw_hex: '1503' + '8ab597' + 'aabbccdd',
   path_json: '["8A","B5","97"]',
   decoded_json: JSON.stringify({
     name: "ESP1 Gilroy Repeater", lat: 37.005, lon: -121.567,
@@ -141,6 +141,41 @@ test('payload.flags.hasLocation (truthy)', () => { assert(PF.compile('payload.fl
 test('payload.flags.room is false (truthy)', () => { assert(!PF.compile('payload.flags.room').filter(pkt)); });
 test('payload.flags.raw == 147', () => { assert(PF.compile('payload.flags.raw == 147').filter(pkt)); });
 test('payload_hex contains "aabb"', () => { assert(PF.compile('payload_hex contains "aabb"').filter(pkt)); });
+// The payload starts after header, transport codes and path (firmware Packet.cpp writeTo).
+test('payload_bytes counts the payload only, not the path', () => { assert(PF.compile('payload_bytes == 4').filter(pkt)); });
+test('payload_hex does not include path bytes', () => { assert(!PF.compile('payload_hex contains "8ab5"').filter(pkt)); });
+test('payload_bytes with 2-byte hops', () => {
+  assert(PF.compile('payload_bytes == 3').filter({ ...pkt, raw_hex: '15' + '42' + 'aaaa' + 'bbbb' + '010203' }));
+});
+test('payload_bytes on a transport route skips the codes', () => {
+  assert(PF.compile('payload_bytes == 2').filter({ ...pkt, route_type: 0, raw_hex: '14' + '3412' + '0000' + '01' + '8a' + 'ffee' }));
+});
+test('payload_bytes and payload_hex match nothing on a reserved hash size 4', () => {
+  // path byte 0xC2: bits 7-6 = 3 -> hash size 4, reserved (Packet::isValidPathLen)
+  const p4 = { ...pkt, raw_hex: '15' + 'c2' + 'aabbccdd' + '11223344' + '0102' };
+  assert(!PF.compile('payload_bytes == 2').filter(p4));
+  assert(!PF.compile('payload_bytes == 0').filter(p4));
+  assert(!PF.compile('payload_hex contains "0102"').filter(p4));
+});
+test('payload_bytes matches nothing on a path longer than 64 bytes', () => {
+  // path byte 0x61: hash size 2, 33 hops = 66 bytes > MAX_PATH_SIZE
+  const long = { ...pkt, raw_hex: '15' + '61' + 'ab'.repeat(66) + '0102' };
+  assert(!PF.compile('payload_bytes == 2').filter(long));
+});
+test('a path of exactly 64 bytes still has a payload; size 4 with no hops does not', () => {
+  // 0x60: hash size 2, 32 hops = 64 bytes = MAX_PATH_SIZE (accepted)
+  assert(PF.compile('payload_bytes == 2').filter({ ...pkt, raw_hex: '15' + '60' + 'ab'.repeat(64) + '0102' }));
+  // 0xC0: hash size 4, 0 hops (reserved whatever the count)
+  assert(!PF.compile('payload_bytes == 2').filter({ ...pkt, raw_hex: '15' + 'c0' + '0102' }));
+});
+test('groupedViewNote names routed_through and nothing else', () => {
+  assert(/grouped view/.test(PF.groupedViewNote('routed_through contains "ab12"')));
+  assert(/grouped view/.test(PF.groupedViewNote('type == Advert && routed_through contains "ab"')));
+  assert(PF.groupedViewNote('type == routed_through') === '');
+  assert(PF.groupedViewNote('payload.text contains "routed_through"') === '');
+  assert(PF.groupedViewNote('snr > 5') === '');
+  assert(PF.groupedViewNote(undefined) === '');
+});
 
 // --- Logic ---
 test('type == GRP_TXT && snr > 5', () => { assert(PF.compile('type == GRP_TXT && snr > 5').filter(pkt)); });
@@ -373,6 +408,17 @@ test('hidden packet: size filters use frame_bytes', () => {
 });
 test('hidden packet: payload_bytes derives from frame_bytes', () => {
   assert(PF.compile('payload_bytes == 148').filter(hiddenPkt));
+});
+test('hidden packet: payload_bytes skips the path read from frame_head', () => {
+  // Flood advert, two 2-byte hops: header, path byte, 4 path bytes = 6 bytes before the payload.
+  const twoHops = { ...hiddenPkt, frame_head: '11' + '42' + 'aaaa' + 'bbbb' };
+  assert(PF.compile('payload_bytes == 144').filter(twoHops));
+  assert(!PF.compile('payload_bytes == 0').filter({ ...twoHops, frame_bytes: undefined }), 'no length, no match');
+});
+test('hidden packet: transport codes come from frame_head', () => {
+  const tr = { ...hiddenPkt, route_type: 0, frame_head: '10' + '3412' + 'cdab' + '00' };
+  assert(PF.compile('code1 == "3412"').filter(tr));
+  assert(PF.compile('code2 == "CDAB"').filter(tr));
 });
 test('hidden packet: raw / payload_hex are empty, nothing throws', () => {
   assert(!PF.compile('raw contains "aa"').filter(hiddenPkt));

@@ -49,11 +49,11 @@ func comparisonCacheFixture(t *testing.T, scan func() int) *Server {
 func seedComparisonCache(t *testing.T, s *Server) {
 	t.Helper()
 	mustExec(t, s.db, `CREATE TABLE observers(idx INTEGER PRIMARY KEY, id TEXT UNIQUE, name TEXT, iata TEXT, inactive INTEGER);
-		CREATE TABLE receptions(transmission_id INTEGER, observer_idx INTEGER, timestamp INTEGER, direction TEXT, snr REAL);
+		CREATE TABLE receptions(transmission_id INTEGER, observer_idx INTEGER, timestamp INTEGER, direction TEXT, snr REAL, rssi REAL);
 		CREATE VIEW observations AS SELECT * FROM receptions WHERE (SELECT comparison_scan())=1;
 		INSERT INTO observers VALUES (1,'pin','Reference','PIN',0),(2,'east','East','  aaa ',0),
 			(3,'west','West','BBB',0),(4,'unknown','Unknown',NULL,0);
-		INSERT INTO receptions VALUES (1,1,?,'rx',3),(1,2,?,'rx',7)`, time.Now().Unix(), time.Now().Unix())
+		INSERT INTO receptions VALUES (1,1,?,'rx',3,-90),(1,2,?,'rx',7,-95)`, time.Now().Unix(), time.Now().Unix())
 }
 
 func getComparison(ctx context.Context, s *Server, ref, region string) *httptest.ResponseRecorder {
@@ -87,7 +87,7 @@ func TestObserverComparisonCacheRegionExpiryAndCapacity(t *testing.T) {
 			return getComparison(context.Background(), s, ref, region)
 		}
 		checkCachedComparison(t, get("pin", " aaA "), 1, "east")
-		mustExec(t, s.db, "INSERT INTO receptions VALUES (2,1,?,'rx',2)", time.Now().Unix())
+		mustExec(t, s.db, "INSERT INTO receptions VALUES (2,1,?,'rx',2,-90)", time.Now().Unix())
 		checkCachedComparison(t, get("pin", "All"), 1, "east", "unknown", "west")
 		checkCachedComparison(t, get("pin", "bbb, aaA"), 1, "east", "west")
 		checkCachedComparison(t, get("pin", "missing"), 1)

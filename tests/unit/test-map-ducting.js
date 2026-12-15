@@ -272,6 +272,14 @@ function makeSandbox(opts) {
     cancelAnimationFrame(id) { const i = frames.findIndex(t => t.id === id); if (i >= 0) frames.splice(i, 1); },
   };
   if ('storage' in opts) ctx.localStorage = opts.storage;
+  if (opts.hash) {
+    ctx.location = { hash: opts.hash };
+    ctx.URLState = require('../../public/url-state.js');
+    ctx.history = { state: { visit: 1 }, replaceState(state, _, hash) {
+      assert.strictEqual(state, this.state);
+      ctx.location.hash = hash;
+    } };
+  }
   // Off by default (the fallback paths); abort: the real AbortController;
   // ro: a ResizeObserver whose instances (in `observers`) fire on demand.
   const observers = [];
@@ -346,7 +354,8 @@ async function mount(body, now, los, opts) {
   Date.now = () => (now != null ? now : T1 + 60) * 1000;
   try {
     const map = makeMap();
-    const layer = s.ctx.MC_createDuctingLayer({});
+    const link = opts && opts.hash && s.ctx.MC_ductingLink();
+    const layer = s.ctx.MC_createDuctingLayer({}, link);
     layer.onAdd(map);
     s.api.calls[0].ok(body);
     await tick(); await tick();
@@ -2268,6 +2277,29 @@ test('timeline: Now returns to the current hour and follows it again', async () 
   assert.strictEqual(L0._idx, 10);
   assert.strictEqual(L0._tl.scrollLeft, xsOf(s)[10]);
   assert.strictEqual(L0._userPicked, false, 'refreshes follow the clock again');
+});
+
+test('a shared forecast hour remains picked across a refresh and tick, then Now releases it', async () => {
+  const hash = '#/map?foreign=true&overlays=ducting&duct_t=' + T2;
+  const s = await mount(SAMPLE, T0, null, { hash });
+  assert.strictEqual(s.layer._shown, T2);
+  assert.strictEqual(s.layer._userPicked, true);
+  s.layer._show();
+  s.runHourTick();
+  assert.strictEqual(s.layer._shown, T2);
+  s.layer._tl.fire('keydown', { key: 'ArrowLeft' });
+  assert.strictEqual(s.ctx.URLState.parseHash(s.ctx.location.hash).params.duct_t, String(T1));
+  s.layer._nowEl.fire('click');
+  assert.strictEqual(s.layer._userPicked, false);
+  assert.deepStrictEqual(s.ctx.URLState.parseHash(s.ctx.location.hash).params, { foreign: 'true', overlays: 'ducting' });
+});
+
+test('missing, malformed, unaligned and unavailable linked hours follow the current forecast', async () => {
+  for (const suffix of ['', '&duct_t=bad', '&duct_t=' + (T1 + 1), '&duct_t=' + (T2 + 3600)]) {
+    const s = await mount(SAMPLE, T1 + 60, null, { hash: '#/live?overlays=ducting' + suffix });
+    assert.strictEqual(s.layer._shown, T1, suffix);
+    assert.strictEqual(s.layer._userPicked, false, suffix);
+  }
 });
 
 test('timeline: a user scroll picks the time under the centre once per frame, then settles on it', async () => {

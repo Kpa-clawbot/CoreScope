@@ -15,6 +15,7 @@ const sandbox = {
   window: {},
   document: { getElementById: function () { return null; } },
   registerPage: function () {},
+  escapeHtml: String,
   console: { warn: function () {} },
   Promise: Promise,
   setTimeout: function () {}, clearTimeout: function () {},
@@ -25,6 +26,13 @@ vm.createContext(sandbox);
 vm.runInContext(code, sandbox);
 const t = sandbox.window.CSRxCoverage && sandbox.window.CSRxCoverage._test;
 assert.ok(t, 'rx-coverage.js should expose window.CSRxCoverage._test');
+
+// A cell tooltip says when the server left nodes out of the list.
+assert.ok(t.coverageNodesHtml({ nodes: [{ prefix: 'aabb', count: 1 }, { prefix: 'ccdd', count: 1 }], nodes_truncated: true }).includes('2+ nodes heard here'));
+const many = Array.from({ length: 25 }, (_, i) => ({ prefix: 'a' + i, count: 1 }));
+assert.ok(t.coverageNodesHtml({ nodes: many, nodes_truncated: true }).includes('(15+ more)'), 'a cut list has no exact rest');
+assert.ok(t.coverageNodesHtml({ nodes: many }).includes('(15 more)'));
+assert.ok(t.coverageNodesHtml({ nodes: [{ prefix: 'aabb', count: 1 }] }).includes('1 node heard here'));
 
 // The request URL: mine=1 only with the toggle on, after the rx filter.
 assert.strictEqual(t.coverageUrl('/api/rx-coverage', '1,2,3,4', 9, 7, '', false), '/api/rx-coverage?bbox=1,2,3,4&z=9&days=7');

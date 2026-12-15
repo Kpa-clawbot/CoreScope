@@ -134,7 +134,7 @@ async function main() {
     ].sort(), 'both complete fixture routes must be returned, regardless of score order');
     for (const candidate of data.candidates) {
       assert.equal(candidate.path.length, 3);
-      assert.equal(candidate.speculative, false, 'seeded graph must support both normal routes');
+      assert.equal(candidate.speculative, true, 'the middle prefix fits two repeaters, so neither route is certain');
       candidate.path.forEach(pk => assert.ok(POSITIONS[pk], 'candidate must use a seeded GPS repeater'));
       assert.equal(candidate.evidence.perHop.length, 3);
       assert.ok(candidate.evidence.perHop.every(hop => hop.trusted), 'three-byte hops must satisfy the unchanged trust policy');
@@ -248,7 +248,7 @@ async function main() {
     }
     // A saved desktop preference must be constrained on a new narrow page too.
     // The previous route's sidebar survives the hash-only goto to #/map, and
-    // the new one replaces it only after /api/resolve-hops answers. Waiting
+    // the new one replaces it only after the route has loaded. Waiting
     // for any .mc-rt-sidebar matched the old one, so the checks below could
     // measure it, or measure it just after its removal: a detached element
     // has a 0px rect, which is how this failed intermittently in CI.

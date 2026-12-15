@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
@@ -113,68 +112,6 @@ func TestDebugAffinityRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestStructuredLogging(t *testing.T) {
-	// Test that the logging function in the graph actually works
-	var logMessages []string
-	g := NewNeighborGraph()
-	g.logFn = func(prefix, msg string) {
-		logMessages = append(logMessages, "[affinity] resolve "+prefix+": "+msg)
-	}
-
-	// Add some edges that would trigger disambiguation
-	now := time.Now()
-	// Add resolved edges for neighbor sets
-	g.mu.Lock()
-	// Node aaaa has neighbors: xxxx, yyyy
-	e1 := &NeighborEdge{NodeA: "aaaa", NodeB: "xxxx", Prefix: "xx", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("aaaa", "xxxx")] = e1
-	g.byNode["aaaa"] = append(g.byNode["aaaa"], e1)
-	g.byNode["xxxx"] = append(g.byNode["xxxx"], e1)
-
-	e2 := &NeighborEdge{NodeA: "aaaa", NodeB: "yyyy", Prefix: "yy", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("aaaa", "yyyy")] = e2
-	g.byNode["aaaa"] = append(g.byNode["aaaa"], e2)
-	g.byNode["yyyy"] = append(g.byNode["yyyy"], e2)
-
-	// Candidate cccc1 also has neighbor xxxx, yyyy (high Jaccard with aaaa)
-	e3 := &NeighborEdge{NodeA: "cccc1", NodeB: "xxxx", Prefix: "xx", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("cccc1", "xxxx")] = e3
-	g.byNode["cccc1"] = append(g.byNode["cccc1"], e3)
-
-	e4 := &NeighborEdge{NodeA: "cccc1", NodeB: "yyyy", Prefix: "yy", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("cccc1", "yyyy")] = e4
-	g.byNode["cccc1"] = append(g.byNode["cccc1"], e4)
-
-	// Candidate cccc2 has no neighbors (low Jaccard)
-	// Add ambiguous edge: aaaa ↔ prefix:cc with candidates [cccc1, cccc2]
-	ambigEdge := &NeighborEdge{
-		NodeA: "aaaa", NodeB: "", Prefix: "cc", Count: 5,
-		Ambiguous: true, Candidates: []string{"cccc1", "cccc2"},
-		Observers: map[string]bool{}, FirstSeen: now, LastSeen: now,
-	}
-	ambigKey := makeEdgeKey("aaaa", "prefix:cc")
-	g.edges[ambigKey] = ambigEdge
-	g.byNode["aaaa"] = append(g.byNode["aaaa"], ambigEdge)
-	g.mu.Unlock()
-
-	// Now run disambiguate — this should trigger logging
-	g.disambiguate()
-
-	if len(logMessages) == 0 {
-		t.Error("expected at least one log message from disambiguation")
-	}
-
-	found := false
-	for _, msg := range logMessages {
-		if strings.Contains(msg, "[affinity] resolve cc:") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("expected log message about prefix 'cc', got: %v", logMessages)
-	}
-}
-
 func TestColdStartCoverage(t *testing.T) {
 	edges := []*NeighborEdge{
 		{Prefix: "aa", Count: 5},
@@ -193,7 +130,6 @@ func TestColdStartCoverage(t *testing.T) {
 
 func TestDebugResponseShape(t *testing.T) {
 	edge := newEdge("aaaa1111", "bbbb2222", "bb", 50, time.Now())
-	edge.Resolved = true
 
 	graph := makeTestGraph(edge)
 	srv := makeTestServer(graph)

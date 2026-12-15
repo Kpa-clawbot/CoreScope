@@ -619,7 +619,7 @@
         ? 'A and B should reach each other directly; a relay adds margin.'
         : an.verdict === 'marginal'
           ? 'The direct link is marginal; a relay can make it dependable.'
-          : 'Terrain blocks the direct link, so a relay is needed.';
+          : 'The terrain model predicts the direct link is blocked at these antenna heights, so a relay may be needed. Only a test on site tells for sure.';
     var obst = an.verdict === 'blocked' && an.obstructionM > 0
       ? ' Terrain rises ' + fmtObstruction(an.obstructionM) + ' above the line ' + fmtKm(an.worstKm) + ' from ' + nameA + '.'
       : '';
@@ -1347,7 +1347,13 @@
     closePanel({ restoreFocus: false });
     S.mode = mode;
     if (opts.initial) setParams({ mode: mode });
-    else replaceHash(BASE_HASH + buildQuery(MODULES[mode] ? Object.assign({ mode: mode }, S.modeParams[mode] || {}) : { mode: mode }));
+    else {
+      // Ducting belongs to the map, across all planner modes.
+      var shared = params();
+      var next = Object.assign({ mode: mode }, MODULES[mode] && S.modeParams[mode],
+        { overlays: shared.overlays, duct_t: shared.duct_t });
+      replaceHash(BASE_HASH + buildQuery(next));
+    }
     MODES.forEach(function (m, i) {
       var on = m === mode;
       var tab = S.els.tabs[i];

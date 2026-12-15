@@ -331,7 +331,6 @@
     repeater: 'Infrastructure nodes that relay packets', companion: 'End-user devices',
     room: 'Room/chat server nodes', sensor: 'Sensor/telemetry nodes', observer: 'MQTT observer stations'
   };
-  var NODE_EMOJI = { repeater: 'ph:diamond', companion: 'ph:circle-fill', room: 'ph:square-fill', sensor: 'ph:triangle', observer: 'ph:star-fill' };
 
   // PR #1804 r1 item 3 (tufte3): consume canonical PayloadLabels shorts so
   // the v2 customizer matches every other surface. Defensive literal
@@ -1481,7 +1480,7 @@
     for (var key in NODE_LABELS) {
       var val = nc[key] || '#000000';
       rows += '<div class="cust-color-row">' +
-        '<div><label>' + renderConfigGlyph(NODE_EMOJI[key]) + ' ' + NODE_LABELS[key] + _overrideDot('nodeColors', key) + '</label>' +
+        '<div><label><span class="role-shape-glyph" aria-hidden="true">' + window.makeRoleMarkerSVG(key, null, 14) + '</span> ' + NODE_LABELS[key] + _overrideDot('nodeColors', key) + '</label>' +
         '<div class="cust-hint">' + (NODE_HINTS[key] || '') + '</div></div>' +
         '<input type="color" data-cv2-field="nodeColors.' + key + '" value="' + val + '">' +
         '<span class="cust-node-dot" style="background:' + val + '"></span>' +
@@ -1611,7 +1610,7 @@
     try { on = localStorage.getItem('meshcore-hide-1byte-hops') === 'true'; } catch (_e) {}
     var trustThreshold = (typeof window.MC_getPathTrustThreshold === 'function')
       ? window.MC_getPathTrustThreshold()
-      : 1;
+      : 2;
     var trustDesc = trustThreshold >= 2
       ? '1-byte path-hash prefixes collide ~8-way at ~2k relays and are excluded from topology/mapping evidence (minHashBytesForMapping: ' + trustThreshold + '). Routes below this threshold show as speculative or are excluded. Change via pathTrust.minHashBytesForMapping in config.json.'
       : '1-byte path-hash prefixes collide ~8-way at ~2k relays — many polylines and rows they produce are visual noise. Hide them here without changing what\'s stored. Set pathTrust.minHashBytesForMapping in config.json to 2 or 3 for stricter server-side evidence requirements.';

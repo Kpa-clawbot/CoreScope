@@ -69,6 +69,13 @@ console.log('\n=== map.js: scope-configuration state (#2001) ===');
     assert.strictEqual(typeof internals.scopeFilterHtml, 'function', 'scopeFilterHtml not exported');
   });
 
+  test('a saved selection that no longer exists falls back to "all"', () => {
+    assert.strictEqual(internals.normalizeScopeSelection('no-flood'), 'all');
+    assert.strictEqual(internals.normalizeScopeSelection('all'), 'all');
+    assert.strictEqual(internals.normalizeScopeSelection('empty'), 'empty');
+    assert.strictEqual(internals.normalizeScopeSelection(null), 'all');
+  });
+
   test('"all" accepts every node, classified or not', () => {
     assert.strictEqual(internals.scopeFilterAccepts({ scope_config_state: 'full' }, 'all'), true);
     assert.strictEqual(internals.scopeFilterAccepts({ role: 'companion' }, 'all'), true);
@@ -97,7 +104,7 @@ console.log('\n=== map.js: scope-configuration state (#2001) ===');
       'observed': 'var(--mc-scope-observed)',
       'no-unscoped': 'var(--mc-scope-no-unscoped)',
       'no-scopes': 'var(--mc-scope-no-scopes)',
-      'no-flood': 'var(--mc-scope-no-flood)',
+      'empty': 'var(--mc-scope-empty)',
       'none': 'var(--mc-scope-none)',
     };
     for (const state of Object.keys(want)) {
@@ -112,7 +119,7 @@ console.log('\n=== map.js: scope-configuration state (#2001) ===');
 
   test('the filter group offers All plus every state', () => {
     const html = internals.scopeFilterHtml('all');
-    for (const value of ['all', 'full', 'observed', 'no-unscoped', 'no-scopes', 'no-flood', 'none']) {
+    for (const value of ['all', 'full', 'observed', 'no-unscoped', 'no-scopes', 'empty', 'none']) {
       assert.ok(html.indexOf('data-scope="' + value + '"') >= 0, `missing button for ${value}: ${html}`);
     }
   });
@@ -123,7 +130,7 @@ console.log('\n=== map.js: scope-configuration state (#2001) ===');
   // signal.
   test('every state button carries its own colour swatch', () => {
     const html = internals.scopeFilterHtml('all');
-    for (const state of ['full', 'observed', 'no-unscoped', 'no-scopes', 'no-flood', 'none']) {
+    for (const state of ['full', 'observed', 'no-unscoped', 'no-scopes', 'empty', 'none']) {
       assert.ok(html.indexOf('var(--mc-scope-' + state + ')') >= 0, `no swatch colour for ${state}: ${html}`);
     }
   });
@@ -157,8 +164,8 @@ console.log('\n=== map.js: scope-configuration state (#2001) ===');
   const NODE = { public_key: '3e7a1b9c'.repeat(8), hash_size: 2 };
 
   test('the scope state reaches the label as a class', () => {
-    const html = internals.makeRepeaterLabelIcon(NODE, false, false, null, 'no-flood').html;
-    assert.ok(/class="[^"]*scope-no-flood/.test(html), 'no scope-no-flood class in: ' + html);
+    const html = internals.makeRepeaterLabelIcon(NODE, false, false, null, 'empty').html;
+    assert.ok(/class="[^"]*scope-empty/.test(html), 'no scope-empty class in: ' + html);
   });
 
   test('the state is in the aria-label and the hover title, not only the colour', () => {
@@ -185,7 +192,7 @@ console.log('\n=== map.js: scope-configuration state (#2001) ===');
   // One marker carries one colour: with the multi-byte overlay on the scope
   // tint stands down rather than the two fighting over the same surface.
   test('a dot marker carries the state in words, not only in its fill', () => {
-    assert.strictEqual(internals.scopeStateLabel('no-flood'), 'No flood');
+    assert.strictEqual(internals.scopeStateLabel('empty'), 'Empty answer');
     assert.strictEqual(internals.scopeStateLabel('none'), 'No data');
     assert.strictEqual(internals.scopeStateLabel('not-a-state'), '');
   });

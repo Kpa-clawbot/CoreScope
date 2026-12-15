@@ -67,7 +67,7 @@ func TestMuslThreadStackWideUnionQueries(t *testing.T) {
 	var hits map[string]prefixHit
 	var shared map[string]bool
 	offMainThread(func() {
-		hits = srv.lookupPrefixes(keys)
+		hits = srv.lookupPrefixes(keys, true)
 		shared = srv.sharedEightBytePrefixes(targets)
 	})
 

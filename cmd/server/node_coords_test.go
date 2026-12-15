@@ -209,7 +209,7 @@ func TestNodeCoordReadersServeApproximatePositions(t *testing.T) {
 			for _, m := range list {
 				check("GetNodes", m["public_key"].(string), m["lat"], m["lon"])
 			}
-			found, err := db.SearchNodes("aa0000", 10)
+			found, err := db.SearchNodes("aa0000", 10, false)
 			if err != nil || len(found) != len(nodes) {
 				t.Fatalf("SearchNodes: %d rows, %v", len(found), err)
 			}

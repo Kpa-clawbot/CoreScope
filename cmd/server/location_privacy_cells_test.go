@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,11 +313,17 @@ func TestRxCoveragePrivacyBinsBeforeBBox(t *testing.T) {
 		}
 	}
 
-	// The per-node route filters the same way.
-	if rows, err := srv.queryCoverageRows(nodePK, bbox{fixLat - d, fixLon - d, fixLat + d, fixLon + d}); err != nil || len(rows) != 0 {
+	// The per-node route filters the same way. The 3-byte heard_key counts
+	// only when it can name one known node (certainHeardKeys).
+	insNode(t, srv.db, nodePK, "repeater")
+	srv.store = NewPacketStore(srv.db, nil)
+	if keys := srv.certainHeardKeys(nodePK); !slices.Contains(keys, "aabbcc") {
+		t.Fatalf("certainHeardKeys(%s) = %v, want aabbcc in it", nodePK, keys)
+	}
+	if rows, err := srv.queryCoverageRows(srv.certainHeardKeys(nodePK), "", bbox{fixLat - d, fixLon - d, fixLat + d, fixLon + d}); err != nil || len(rows) != 0 {
 		t.Errorf("per-node: box around the fix: %d rows (%v), want 0", len(rows), err)
 	}
-	rows, err := srv.queryCoverageRows(nodePK, bbox{cLat - d, cLon - d, cLat + d, cLon + d})
+	rows, err := srv.queryCoverageRows(srv.certainHeardKeys(nodePK), "", bbox{cLat - d, cLon - d, cLat + d, cLon + d})
 	if err != nil || len(rows) != 1 || rows[0].Lat != cLat || rows[0].Lon != cLon {
 		t.Errorf("per-node: box around the centre: %+v (%v), want the centre", rows, err)
 	}
@@ -337,7 +344,7 @@ func TestMobileReceptionsSummaryPrivacyMeasuresFromCells(t *testing.T) {
 	mustExecDB(t, srv.db, `INSERT INTO client_receptions (rx_pubkey,heard_key,heard_keylen,snr,lat,lon,rx_at,ingested_at,src) VALUES
 		('rx1','`+rxSumPK[:16]+`',8,1,51.123456,4.234567,'2026-11-10T11:00:00Z','x','discover')`)
 	lat, lon := 51.0, 4.0
-	got := srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", &lat, &lon, rxSumPM())
+	got := srv.mobileReceptionsSummary(rxSumPK, "2026-11-05T00:00:00Z", &lat, &lon)
 	if got == nil || got.MaxDistanceKm == nil {
 		t.Fatalf("summary = %+v", got)
 	}

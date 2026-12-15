@@ -21,6 +21,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // ─── neighbor_edges loader (read-only) ─────────────────────────────────────────
@@ -115,87 +117,107 @@ func neighborEdgesTableExists(conn *sql.DB) bool {
 
 // ─── resolved_path helpers (read-only / in-memory only) ────────────────────────
 
-// resolvePathForObs resolves hop prefixes to full pubkeys for an
-// observation. Pure compute — does NOT persist (the ingestor owns
-// writes to observations.resolved_path).
-func resolvePathForObs(pathJSON, observerID string, tx *StoreTx, pm *prefixMap, graph *NeighborGraph) []*string {
-	hops := parsePathJSON(pathJSON)
-	if len(hops) == 0 {
-		return nil
-	}
-	contextPKs := make([]string, 0, 3)
-	if observerID != "" {
-		contextPKs = append(contextPKs, strings.ToLower(observerID))
-	}
-	fromNode := extractFromNode(tx)
-	if fromNode != "" {
-		contextPKs = append(contextPKs, strings.ToLower(fromNode))
-	}
-	resolved := make([]*string, len(hops))
-	// Reuse a single ctx buffer across hops instead of allocating per hop.
-	// Capacity +2 for the previous-hop resolved PK that may be appended.
-	ctx := make([]string, len(contextPKs), len(contextPKs)+2)
-	copy(ctx, contextPKs)
-	ctxLen := len(ctx)
-	for i, hop := range hops {
-		// Reset to base context (trim any previously appended resolved PK)
-		ctx = ctx[:ctxLen]
-		if i > 0 && resolved[i-1] != nil {
-			ctx = append(ctx, *resolved[i-1])
-		}
-		node, _, _ := pm.resolveWithContext(hop, ctx, graph)
-		if node != nil {
-			pk := strings.ToLower(node.PublicKey)
-			resolved[i] = &pk
-		}
-	}
-	return resolved
+// resolvePathForObs maps each relay hop of an observation to the pubkey it
+// certainly names (certainHopNode), nil otherwise, under the one-visit rule
+// of packetpath.ResolveHops. Under-attribute > mis-attribute (PR #1643).
+// Pure compute, does not persist (the ingestor owns writes to
+// observations.resolved_path).
+func resolvePathForObs(pathJSON string, tx *StoreTx, pm *prefixMap) []*string {
+	return resolveCertainHops(parsePathJSON(pathJSON), tx, pm)
 }
 
-// resolvePathForObsColdLoad is the cold-load (Load / loadChunk / scanAndMergeChunk)
-// variant of resolvePathForObs that gates hop resolution on `unique_prefix`
-// only. Live ingest uses the affinity/observation-count tiebreak via
-// resolvePathForObs because it has roughly-current state. Cold load runs
-// against observations up to retentionHours (168h) old, where today's
-// affinity winner ≠ historical affinity winner for that prefix — silently
-// mis-attributing the relay (PR #1643 R1 munger #1, "time-travel attribution
-// gate").
-//
-// Behavior: hops whose prefix maps to exactly one repeater resolve as
-// usual; hops whose prefix maps to multiple candidates return nil and
-// increment skipped (caller-owned counter for observability — a single
-// summary log line at the end of Load surfaces the total).
-//
-// Under-attribute > mis-attribute (reviewer consensus on PR #1643).
-func resolvePathForObsColdLoad(pathJSON, observerID string, tx *StoreTx, pm *prefixMap, skipped *int) []*string {
-	hops := parsePathJSON(pathJSON)
-	if len(hops) == 0 {
+// resolveCertainHops is resolvePathForObs for an already parsed path of tx.
+func resolveCertainHops(hops []string, tx *StoreTx, pm *prefixMap) []*string {
+	if len(hops) == 0 || pm == nil {
 		return nil
 	}
-	resolved := make([]*string, len(hops))
-	for i, hop := range hops {
-		// unique_prefix iff the prefix maps to exactly one candidate
-		// after the observer-known nonRelay filter. Mirrors the
-		// `len(candidates) == 1 → "unique_prefix"` arm of
-		// resolveWithContext (store.go ~6380). Calling resolveWithContext
-		// with a nil graph and empty context skips the affinity/
-		// observation-count tiers entirely — but tier-4
-		// observation_count_fallback would still pick a winner for
-		// ambiguous prefixes, which is exactly what we must NOT do.
-		// Hence the explicit candidate-count check here.
-		candidates := pm.relayCandidates(hop)
-		if len(candidates) == 1 {
-			pk := strings.ToLower(candidates[0].PublicKey)
-			resolved[i] = &pk
-			continue
+	return packetpath.ResolveHops(hops, advertOriginator(tx), tx.payloadType(), func(hop string) (string, bool) {
+		if n := certainHopNode(hop, pm); n != nil {
+			return strings.ToLower(n.PublicKey), true
 		}
-		// Ambiguous (len > 1) or no_match (len == 0). Under-attribute.
-		if len(candidates) > 1 && skipped != nil {
-			*skipped++
-		}
-		// resolved[i] stays nil; extractResolvedPubkeys filters it out.
+		return "", false
+	})
+}
+
+// payloadType is tx's payload type, 0 when it or tx is absent.
+func (tx *StoreTx) payloadType() byte {
+	if tx == nil || tx.PayloadType == nil {
+		return 0
 	}
-	return resolved
+	return byte(*tx.PayloadType)
+}
+
+// advertOriginator returns the pubkey an advert carries of its sender, "" for
+// other payloads: they do not prove theirs, and are not decoded here so they
+// stay out of the decode cache.
+func advertOriginator(tx *StoreTx) string {
+	if tx == nil || tx.PayloadType == nil || *tx.PayloadType != payloadTypeAdvert {
+		return ""
+	}
+	pk, _ := tx.ParsedDecoded()["pubKey"].(string)
+	return pk
+}
+
+// hopsTransmitted reports whether tx's path lists relays that transmitted it.
+// A direct route is the remaining route and TRACE path bytes are SNR values.
+func (tx *StoreTx) hopsTransmitted() bool {
+	return tx.RouteType != nil && tx.PayloadType != nil &&
+		packetpath.PathHopsTransmitted(*tx.RouteType, byte(*tx.PayloadType))
+}
+
+// relayLoader resolves the relays of stored observations while loading. It
+// looks up each distinct hop once: a load reads millions of observations.
+type relayLoader struct {
+	pm      *prefixMap
+	byHop   map[string]loadedHop
+	hops    []string
+	skipped int // hops left out although some node matches the prefix
+}
+
+type loadedHop struct {
+	pk      string // "" when the hop names no node for certain
+	matches bool
+}
+
+func newRelayLoader(pm *prefixMap) *relayLoader {
+	return &relayLoader{pm: pm, byHop: map[string]loadedHop{}}
+}
+
+// relays returns the pubkeys of the relays that pathJSON certainly names and
+// that transmitted tx: what indexResolvedPathHops credits tx to. Every load
+// path and live ingest (transmittingRelays) credit the same relays, so the
+// counts per node do not depend on a restart, and a name the ingestor stored
+// with the observation earlier is not taken over.
+func (l *relayLoader) relays(pathJSON string, tx *StoreTx) []string {
+	if l.pm == nil || pathJSON == "" || pathJSON == "[]" || !tx.hopsTransmitted() || tx.noEvidence() {
+		return nil
+	}
+	l.hops = appendPathHops(l.hops[:0], pathJSON)
+	return extractResolvedPubkeys(packetpath.ResolveHops(l.hops, advertOriginator(tx), tx.payloadType(), l.node))
+}
+
+func (l *relayLoader) node(hop string) (string, bool) {
+	h, ok := l.byHop[hop]
+	if !ok {
+		if n := certainHopNode(hop, l.pm); n != nil {
+			h.pk = strings.ToLower(n.PublicKey)
+		}
+		h.matches = len(l.pm.relayCandidates(hop)) > 0
+		l.byHop[strings.Clone(hop)] = h
+	}
+	if h.pk == "" && h.matches {
+		l.skipped++
+	}
+	return h.pk, h.pk != ""
+}
+
+// transmittingRelays returns the pubkeys in resolved, the certain hops of a
+// path of tx, when those relays transmitted it.
+func transmittingRelays(tx *StoreTx, resolved []*string) []string {
+	if !tx.hopsTransmitted() || tx.noEvidence() {
+		return nil
+	}
+	return extractResolvedPubkeys(resolved)
 }
 
 // marshalResolvedPath converts []*string to JSON for in-memory caching.
@@ -220,103 +242,4 @@ func unmarshalResolvedPath(s string) []*string {
 		return nil
 	}
 	return result
-}
-
-// resolvedPubkeysFromJSON returns the non-empty pubkeys of a resolved_path
-// JSON array, exactly extractResolvedPubkeys(unmarshalResolvedPath(s)). The
-// bulk loaders call it for most observations; the usual array of plain
-// strings and nulls is read in place, one string per pubkey, instead of
-// decoding a string and a pointer per hop. Anything else is decoded.
-//
-// Pubkeys go through internStr: relays repeat across nearly every
-// observation, so a pubkey seen before costs no allocation. Interned keys
-// live for the process, evicted nodes' keys included; the table is bounded
-// (internMax), and past it a pubkey is returned uninterned.
-func resolvedPubkeysFromJSON(s string) []string {
-	if s == "" {
-		return nil
-	}
-	if out, ok := scanResolvedPath(s); ok {
-		return out
-	}
-	return extractResolvedPubkeys(unmarshalResolvedPath(s))
-}
-
-// scanResolvedPath reads s as a JSON array of escape-free strings and nulls
-// with JSON whitespace between tokens. ok is false for anything else.
-func scanResolvedPath(s string) (out []string, ok bool) {
-	i := 0
-	ws := func() {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
-			i++
-		}
-	}
-	ws()
-	if i >= len(s) {
-		return nil, false
-	}
-	if strings.HasPrefix(s[i:], "null") {
-		// unmarshalResolvedPath gives nil for a bare null.
-		i += 4
-		ws()
-		return nil, i == len(s)
-	}
-	if s[i] != '[' {
-		return nil, false
-	}
-	i++
-	ws()
-	if i < len(s) && s[i] == ']' {
-		i++
-		ws()
-		return nil, i == len(s)
-	}
-	for {
-		switch {
-		case i < len(s) && s[i] == '"':
-			i++
-			start := i
-			for i < len(s) && s[i] != '"' {
-				if s[i] == '\\' || s[i] < 0x20 || s[i] >= 0x80 {
-					return nil, false
-				}
-				i++
-			}
-			if i >= len(s) {
-				return nil, false
-			}
-			if i > start {
-				if out == nil {
-					out = make([]string, 0, 8)
-				}
-				out = append(out, internStr(s[start:i]))
-			}
-			i++
-		case strings.HasPrefix(s[i:], "null"):
-			i += 4
-		default:
-			return nil, false
-		}
-		ws()
-		if i >= len(s) {
-			return nil, false
-		}
-		switch s[i] {
-		case ',':
-			i++
-			ws()
-		case ']':
-			i++
-			ws()
-			if i != len(s) {
-				return nil, false
-			}
-			if out == nil {
-				out = []string{}
-			}
-			return out, true
-		default:
-			return nil, false
-		}
-	}
 }

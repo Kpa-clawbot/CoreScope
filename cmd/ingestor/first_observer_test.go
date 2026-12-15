@@ -63,3 +63,24 @@ func TestRawPacketObserverRegistrationBoundaries(t *testing.T) {
 		t.Errorf("got %d observers and %d anonymous reports, want 0 and 2", observers, anonymous)
 	}
 }
+
+// A live status message updates the observer but is not a packet: after two
+// status messages and one packet, Total Packets (packet_count) is 1.
+func TestStatusMessageIsNotCountedAsPacket(t *testing.T) {
+	store, source := newTestContext(t)
+	status := newMockMsg("meshcore/TOPIC/receiver-s/status", `{"status":"online","origin":"Status receiver"}`)
+	handleMessage(store, "test", source, status, nil, nil, &Config{})
+	handleMessage(store, "test", source, status, nil, nil, &Config{})
+	var count int
+	if err := store.db.QueryRow(`SELECT packet_count FROM observers WHERE id = 'receiver-s'`).Scan(&count); err != nil {
+		t.Fatalf("status did not create the observer: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("after two status messages: packet_count %d, want 0", count)
+	}
+	packet := newMockMsg("meshcore/TOPIC/receiver-s/packets", `{"raw":"0d00a1b2c3d4","origin":"Status receiver","direction":"rx"}`)
+	handleMessage(store, "test", source, packet, nil, nil, &Config{})
+	if err := store.db.QueryRow(`SELECT packet_count FROM observers WHERE id = 'receiver-s'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("after one packet: packet_count %d (%v), want 1", count, err)
+	}
+}

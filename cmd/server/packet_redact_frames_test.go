@@ -174,7 +174,7 @@ func TestRedactAnalyticsParity(t *testing.T) {
 			}
 		}
 		put("hashSizes", hs)
-		rf := s.computeAnalyticsRF("", "", TimeWindow{})
+		rf := s.computeAnalyticsRF(nil, "", TimeWindow{})
 		put("rf.packetSizes", []interface{}{rf["packetSizes"], rf["sizeDistribution"], rf["avgPacketSize"], rf["minPacketSize"], rf["maxPacketSize"]})
 		put("relayAirtime", s.computeRelayAirtimeShare(TimeWindow{}))
 		results[on] = got

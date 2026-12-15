@@ -44,9 +44,10 @@ Topic: `meshcore/client/{PUBLIC_KEY}/regions` — `{PUBLIC_KEY}` is the reportin
   exact target string, so that row would never surface for the real node's queries — it would just
   accumulate silently as junk that looks like data. A missing, malformed, or wrong-length `target`
   drops the whole message.
-- `regions` is the CSV-decoded list the repeater returned. **An empty list is a valid, deliberate
-  answer** — the repeater declared nothing flood-allowed — and is stored as a row with an empty
-  `regions_csv`, not dropped or treated as absence. A missing or malformed `regions` field (not an
+- `regions` is the CSV-decoded list the repeater returned. **An empty list is a valid answer**
+  and is stored as a row with an empty `regions_csv`, not dropped or treated as absence. It is
+  shown as "Empty answer" (`configState` `"empty"` in `api-spec.md`), not read as "nothing
+  flood-allowed": empty answers have come back from repeaters seen forwarding floods. A missing or malformed `regions` field (not an
   array, or containing a non-string entry) is a different thing entirely — a malformed payload, not an
   answer — and the whole message is dropped and logged rather than half-stored.
 - `truncated` is a hint the app forwards as reported, not something the ingestor re-derives: the

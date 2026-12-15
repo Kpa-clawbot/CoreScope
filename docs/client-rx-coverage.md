@@ -262,7 +262,8 @@ DISCOVER_PREFIX_ONLY to save airtime, so those keys are normally 8 bytes; per-no
 must therefore include the 16-hex prefix among their heard_key candidates. No hex cell is stored — binning is computed server-side from lat/lon.
 
 Indexes: a composite `(heard_key, heard_keylen, lat, lon)` and a `(lat, lon)` index back the coverage
-queries; the per-node query matches a sargable `heard_key IN (pubkey, prefix16, prefix6, prefix4)` list so the
+queries; the per-node query matches a sargable `heard_key IN (pubkey, prefix16, prefix6, prefix4)` list (without
+the path hashes that are not certain, see "Which node was heard") so the
 composite is used instead of a table scan (see the benchmark in `cmd/ingestor`).
 
 Retention: the table grows on every submission, so set `retention.clientRxDays` (ingestor) to delete
@@ -335,10 +336,11 @@ as coverage.
 
 ## Read API — coverage GeoJSON
 
-`GET /api/nodes/{pubkey}/rx-coverage?bbox={minLat,minLon,maxLat,maxLon}&z={zoom}`
+`GET /api/nodes/{pubkey}/rx-coverage?bbox={minLat,minLon,maxLat,maxLon}&z={zoom}&days={1-30}`
 
 Returns a GeoJSON `FeatureCollection` of hexagons covering where clients heard the node, aggregated
-server-side (read-only). Each feature:
+server-side (read-only). `days` limits the cells and the totals to that window; without it everything stored
+counts. Each feature:
 
 ```json
 { "type": "Feature",
@@ -360,6 +362,18 @@ server-side (read-only). Each feature:
   capped at a fixed feature count — when exceeded, the densest cells are kept and the top-level
   `truncated` flag is set. The per-node endpoint also returns `mobile_receptions` and `mobile_clients`
   totals (node-wide, independent of the bbox).
+
+### Which node was heard
+
+A reception names a node by its full key, by the first 8 bytes of it (a discover answer) or by the 2 or 3 byte
+path hash of the last hop. A path hash counts for a node only when that is certain: one node that can relay has
+it (the `nodes` table and the repeaters in `client_node_names`), no repeater that went silent in the last 14 days
+has it too, and it is at least `pathTrust.minHashBytesForMapping` bytes long. This holds for the coverage of one
+node, the names in a cell, the node count of the leaderboard and the repeaters without an advert. A reception
+with an uncertain hash stays on the coverage map, with the hash instead of a name.
+
+The leaderboard counts a node once, however it was named, and leaves uncertain hashes out of that count. Its
+cells are about 300 m across at 51 degrees north.
 
 ## Frontend
 

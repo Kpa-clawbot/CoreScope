@@ -369,11 +369,11 @@ async function run() {
 
       // Exercise renderPath/renderHop if available
       if (typeof renderPath === 'function') {
-        try { renderPath(['A1B2', 'C3D4'], 'test-obs-1'); } catch {}
-        try { renderPath([], 'test-obs-1'); } catch {}
+        try { renderPath(['A1B2', 'C3D4'], []); } catch {}
+        try { renderPath([], []); } catch {}
       }
       if (typeof renderHop === 'function') {
-        try { renderHop('A1B2', 'test-obs-1'); } catch {}
+        try { renderHop('A1B2'); } catch {}
       }
     }).catch(() => {});
 

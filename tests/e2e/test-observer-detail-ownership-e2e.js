@@ -23,6 +23,13 @@ async function setup(browser, viewport, theme, options) {
   const visits = { A: 0, B: 0 };
   const network = [];
   let holdClock = false;
+  if (options.packetRetentionHours) {
+    await page.route('**/api/config/client', async route => {
+      const response = await route.fetch();
+      const config = await response.json();
+      await route.fulfill({ response, json: { ...config, packetRetentionHours: options.packetRetentionHours } });
+    });
+  }
   function observer(letter, visit = 0) {
     const suffix = options.longMetadata && letter === 'B' ? ' with a long comparison label' : '';
     return { id: IDS[letter], name: 'Observer ' + letter + suffix + (visit ? ' visit ' + visit : ''),
@@ -189,6 +196,29 @@ for (const first of ['analytics', 'clock']) test('progressive-' + first + '-firs
     'one list calibration request plus one detail request');
   if (ARTIFACTS) await h.page.screenshot({ path: path.join(ARTIFACTS, h.label + '-complete.png'), fullPage: true });
 }, { holdClock: true });
+
+test('window-direction-counts', async h => {
+  await h.page.evaluate(() => window.MeshConfigReady);
+  await h.open('A');
+  const counts = h.page.locator('#obsDirectionCounts');
+  const range = h.page.locator('#obsDaysSelect');
+  for (const [days, label, rx, tx, unknown] of [
+    [7, '7 Days', 22, 1, 2],
+    [1, '24 Hours', 0, 1, 0],
+    [30, 'All data (up to 14 days)', 41, 5, 3],
+  ]) {
+    if (days !== 7) await range.selectOption(String(days));
+    await h.release('A', days, 200, {
+      timeline: [{ label, count: rx + tx + unknown }], reportsByDirection: { rx, tx, unknown },
+    });
+    assert.strictEqual(await range.inputValue(), String(days));
+    assert.strictEqual(await range.locator('option:checked').textContent(), label);
+    assert.strictEqual(await counts.count(), 1, 'show the full window direction counts');
+    assert.strictEqual(await counts.innerText(),
+      `Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}`);
+  }
+  assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 3, 'one analytics request per selection');
+}, { packetRetentionHours: 336 });
 
 test('analytics-error-keeps-identity', async h => {
   await h.open('B');
@@ -385,6 +415,8 @@ test('charts-fit-and-resize', async h => {
   await h.open('A');
   await h.release('A', 7);
   await h.current('A', 7);
+  assert.strictEqual(await h.page.locator('#obsSnrChart').getAttribute('aria-describedby'), 'obsSnrSummary');
+  assert.strictEqual(await h.page.locator('#obsSnrSummary').innerText(), '7 SNR readings');
   const originalViewport = h.page.viewportSize();
   await trackChartLayout(h.page);
   async function checkLayout(width, columns) {
@@ -433,25 +465,48 @@ test('charts-fit-and-resize', async h => {
   assert.strictEqual((await h.snapshot()).charts.length, 0, 'leaving the resized detail destroys its charts');
 });
 
+test('recent-packet-direction', async h => {
+  await h.open('A');
+  const packet = { timestamp: new Date().toISOString(), payload_type: 4, hash: 'abcd1234', path_json: '["aabb"]' };
+  await h.release('A', 7, 200, { recentPackets: [
+    { ...packet, direction: 'tx', snr: 5, rssi: -85 },
+    { ...packet, direction: 'rx', snr: 0, rssi: -97 },
+  ] });
+  const rows = h.page.locator('#obsRecentPackets tbody tr');
+  const tx = rows.nth(0).locator('td'), rx = rows.nth(1).locator('td');
+  assert.match(await tx.nth(1).innerText(), /\bTX\b/);
+  assert.match(await rx.nth(1).innerText(), /\bRX\b/);
+  assert.deepStrictEqual((await tx.allTextContents()).slice(3), ['—', '—', '1']);
+  assert.deepStrictEqual((await rx.allTextContents()).slice(3), ['0.0', '-97', '1']);
+  assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 1);
+  await Promise.all([
+    h.page.waitForRequest(r => new URL(r.url()).pathname === '/api/packets/abcd1234'),
+    rows.nth(1).press('Enter'),
+  ]);
+  assert.strictEqual(new URL(h.page.url()).hash.split('?')[0], '#/packets/abcd1234');
+});
+
 test('empty-charts-and-long-metadata-fit', async h => {
   await h.open('A');
   await trackChartLayout(h.page);
   const height = h.page.viewportSize().height;
   const overflow = [];
   const variants = [
-    { days: 7, name: 'empty-snr', charts: 3, data: {
+    { days: 7, name: 'empty-snr', charts: 3, summary: 'No SNR readings for the reports in this period.', data: {
       timeline: [{ label: 'One packet', count: 1 }], packetTypes: { 5: 1 },
       nodesTimeline: [{ label: 'One node', count: 1 }], snrDistribution: [], recentPackets: [],
     } },
-    { days: 3, name: 'empty-datasets', charts: 1, data: {
+    { days: 3, name: 'empty-datasets', charts: 1, summary: 'No reports in this period.', data: {
       timeline: [], packetTypes: {}, nodesTimeline: [], snrDistribution: [], recentPackets: [],
     } },
-    { days: 1, name: 'missing-datasets', charts: 0, data: { recentPackets: [] } },
+    { days: 1, name: 'missing-datasets', charts: 0, summary: 'SNR readings unavailable.', data: { recentPackets: [] } },
   ];
   for (const variant of variants) {
     if (variant.days !== 7) await h.page.selectOption('#obsDaysSelect', String(variant.days));
     await h.release('A', variant.days, 200, variant.data);
     assert.strictEqual((await h.snapshot()).charts.length, variant.charts, variant.name);
+    assert.strictEqual(await h.page.locator('#obsSnrChart').getAttribute('aria-hidden'), 'true', variant.name);
+    assert.strictEqual(await h.page.locator('#obsSnrSummary').innerText(), variant.summary, variant.name);
     for (const width of [320, 375, 390, 1400, 320]) {
       await h.page.setViewportSize({ width, height });
       await h.page.waitForFunction(() => window.__observerChartLayout().charts.every(chart =>

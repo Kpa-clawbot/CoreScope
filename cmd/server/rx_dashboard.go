@@ -67,7 +67,7 @@ func (s *Server) heardKeyResolverFor(rows []coverageRow) nodeResolver {
 
 // batchResolveHeardKeys resolves many heard_keys (2-3 byte prefixes or full
 // pubkeys) to their canonical (pubkey, name) in a single round-trip per chunk
-// (lookupPrefixes), so the whole set costs one query, not N. A unique match
+// (heardKeyHits), so the whole set costs one query, not N. A certain match
 // returns [pubkey, name], where name falls back to the repeater's own reported
 // name (client_node_names) when nodes has none; unknown / ambiguous /
 // blacklisted / hidden-prefix keys (#15, #1181) return [heardKey, ""].
@@ -86,7 +86,7 @@ func (s *Server) batchResolveHeardKeys(keys []string) map[string][2]string {
 		}
 		valid = append(valid, k)
 	}
-	hits := s.lookupPrefixes(valid)
+	hits := s.heardKeyHits(valid)
 	for _, k := range valid {
 		if h, ok := hits[k]; ok && s.visible(h) {
 			res[k] = [2]string{h.pubkey, h.name}
@@ -122,9 +122,9 @@ func (s *Server) queryCoverageFiltered(node, rx string, rxIn []string, days int,
 	where := []string{"lat BETWEEN ? AND ?", "lon BETWEEN ? AND ?"}
 	args := []interface{}{qb.MinLat, qb.MaxLat, qb.MinLon, qb.MaxLon}
 	if node != "" {
-		// Sargable heard_key IN-list (see coverageHeardKeyCandidates) so the
+		// Sargable heard_key IN-list (see certainHeardKeys) so the
 		// (heard_key, …) composite index is used instead of a substr() scan (#5).
-		cands := coverageHeardKeyCandidates(node)
+		cands := s.certainHeardKeys(node)
 		where = append(where, "heard_key IN ("+sqlPlaceholders(len(cands))+")")
 		for _, c := range cands {
 			args = append(args, c)
@@ -316,7 +316,7 @@ type LeaderObserver struct {
 	Pubkey     string  `json:"pubkey"`
 	Name       string  `json:"name"`
 	Receptions int     `json:"receptions"`
-	Nodes      int     `json:"nodes"`
+	Nodes      int     `json:"nodes"` // distinct nodes certainly heard
 	Cells      int     `json:"cells"` // distinct fixed-res hex cells covered
 	Score      float64 `json:"score"` // frontier-weighted coverage score
 }
@@ -326,10 +326,11 @@ type RxLeaderboardResp struct {
 }
 
 // leaderboardHexRes is the fixed hex resolution used to bucket receptions into
-// "cells visited" for the frontier-weighted score. ~150 m ground cells at our
-// latitude: coarse enough that a parked node's GPS jitter stays in one cell,
-// fine enough that real driving paints many. Independent of the coverage map's
-// zoom-dependent render resolution so the ranking is stable across views. With
+// "cells visited" for the frontier-weighted score. Ground cells about 300 m
+// across at 51 degrees north: coarse enough that a parked node's GPS jitter
+// stays in one cell, fine enough that real driving paints many. Independent of
+// the coverage map's zoom-dependent render resolution so the ranking is stable
+// across views. With
 // location privacy on, fixes are binned to their privacy cell centres first and
 // the resolution is capped at maxHexResForRadius: sharing a cell with another
 // observer (the frontier weight) must not place a fix better than the radius.
@@ -383,6 +384,7 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]LeaderOb
 	}
 	obsAgg := map[string]*agg{}
 	cellObservers := map[string]map[string]struct{}{} // cell -> set of rx_pubkey
+	keys := map[string]struct{}{}                     // every heard_key in the window
 
 	scanned := 0
 	for rows.Next() {
@@ -403,7 +405,9 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]LeaderOb
 			obsAgg[pk] = a
 		}
 		a.receptions++
+		heardKey = strings.ToLower(heardKey)
 		a.nodes[heardKey] = struct{}{}
+		keys[heardKey] = struct{}{}
 		lat, lon = grid.centre(lat, lon) // identity with privacy off
 		cell := hexCellAt(lat, lon, res)
 		a.cells[cell] = struct{}{}
@@ -436,6 +440,7 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]LeaderOb
 		cellCount[cell] = n
 	}
 
+	nodeOf := s.heardNodeIDs(keys)
 	out := make([]LeaderObserver, 0, len(obsAgg))
 	for pk, a := range obsAgg {
 		var score float64
@@ -444,11 +449,17 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]LeaderOb
 				score += 1.0 / float64(c)
 			}
 		}
+		heard := map[string]struct{}{}
+		for k := range a.nodes {
+			if id := nodeOf[k]; id != "" {
+				heard[id] = struct{}{}
+			}
+		}
 		out = append(out, LeaderObserver{
 			Pubkey:     pk,
 			Name:       a.name,
 			Receptions: a.receptions,
-			Nodes:      len(a.nodes),
+			Nodes:      len(heard),
 			Cells:      len(a.cells),
 			Score:      score,
 		})
@@ -502,6 +513,27 @@ func (s *Server) leaderboardRes(ctx context.Context, grid *fixGrid, since string
 		res = c
 	}
 	return res, nil
+}
+
+// heardNodeIDs maps each heard_key to the node it names, "" when that is not
+// certain. The same node can be in there by its full key, its 8-byte discover
+// prefix and a path hash, so a node is identified by its first 8 bytes.
+func (s *Server) heardNodeIDs(keys map[string]struct{}) map[string]string {
+	ids := make(map[string]string, len(keys))
+	var short []string
+	for k := range keys {
+		if len(k) > pathHashMaxHex {
+			ids[k] = k[:min(len(k), 16)]
+		} else if k != "" {
+			short = append(short, k)
+		}
+	}
+	for k, h := range s.heardKeyHits(short) {
+		if h.matches == 1 {
+			ids[k] = h.pubkey[:min(len(h.pubkey), 16)]
+		}
+	}
+	return ids
 }
 
 func (s *Server) handleRxLeaderboard(w http.ResponseWriter, r *http.Request) {
