@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math"
@@ -180,7 +181,10 @@ type PerfStats struct {
 	TotalMs     float64
 	Endpoints   map[string]*EndpointPerf
 	SlowQueries []SlowQuery
-	StartedAt   time.Time
+	// SlowTotal counts every request over 100ms since the last reset;
+	// SlowQueries keeps only the newest 50 of them.
+	SlowTotal int64
+	StartedAt time.Time
 }
 
 type EndpointPerf struct {
@@ -450,7 +454,8 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
 		ms := float64(time.Since(start).Microseconds()) / 1000.0
 
 		// Normalize key outside lock (no shared state needed)
@@ -486,8 +491,9 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 				Path:   r.URL.Path,
 				Ms:     round(ms, 1),
 				Time:   time.Now().UTC().Format(time.RFC3339),
-				Status: 200,
+				Status: rec.status,
 			}
+			s.perfStats.SlowTotal++
 			s.perfStats.SlowQueries = append(s.perfStats.SlowQueries, slow)
 			if len(s.perfStats.SlowQueries) > 50 {
 				s.perfStats.SlowQueries = s.perfStats.SlowQueries[1:]
@@ -496,6 +502,44 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 		s.perfStats.mu.Unlock()
 	})
 }
+
+// statusRecorder keeps the status code a handler writes, for perfMiddleware.
+// A handler that never calls WriteHeader answers 200.
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	// 1xx responses are informational; the final status follows.
+	if !r.wroteHeader && code >= 200 {
+		r.status, r.wroteHeader = code, true
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.wroteHeader = true
+	return r.ResponseWriter.Write(b)
+}
+
+// Flush keeps streaming responses working through the recorder.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// ReadFrom keeps io.Copy on the underlying writer's ReadFrom (sendfile for
+// the backup downloads).
+func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	r.wroteHeader = true
+	return io.Copy(r.ResponseWriter, src)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) requireAPIKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -557,6 +601,10 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		disabledTabs = s.cfg.Customizer.DisabledTabs
 	}
 	pathTrust := s.cfg.GetPathTrust()
+	retentionHours := 0.0
+	if s.cfg.PacketStore != nil {
+		retentionHours = s.cfg.PacketStore.RetentionHours
+	}
 	writeJSON(w, ClientConfigResponse{
 		Roles:                          s.cfg.Roles,
 		HealthThresholds:               s.cfg.GetHealthThresholds().ToClientMs(),
@@ -581,6 +629,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ClientRxRequireLinkedCompanion: s.auth != nil && s.cfg.ClientRxRequireLinkedCompanionSet(),
 		ClientRxAppURL:                 s.cfg.ClientRxAppURL(),
 		PathTrust:                      &pathTrust,
+		PacketRetentionHours:           retentionHours,
 		UserManagement:                 s.clientUserManagement(),
 		LOS:                            s.cfg.LOS.clientConfig(),
 		Planner:                        s.cfg.Planner.clientConfig(s.cfg.LOS),
@@ -874,7 +923,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	perfRequests := s.perfStats.Requests
 	perfTotalMs := s.perfStats.TotalMs
-	perfSlowCount := len(s.perfStats.SlowQueries)
+	perfSlowCount := int(s.perfStats.SlowTotal)
 	s.perfStats.mu.Unlock()
 
 	writeJSON(w, HealthResponse{
@@ -1030,6 +1079,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 	uptimeSec := int(time.Since(s.perfStats.StartedAt).Seconds())
 	totalRequests := s.perfStats.Requests
 	totalMs := s.perfStats.TotalMs
+	slowTotal := s.perfStats.SlowTotal
 	slowQueries := make([]SlowQuery, 0)
 	sliceEnd := s.perfStats.SlowQueries
 	if len(sliceEnd) > 20 {
@@ -1115,6 +1165,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 		AvgMs:               safeAvg(totalMs, float64(totalRequests)),
 		Endpoints:           summary,
 		SlowQueries:         slowQueries,
+		SlowQueriesTotal:    slowTotal,
 		Cache:               perfCS,
 		PacketStore:         pktStoreStats,
 		Sqlite:              sqliteStats,
@@ -1143,6 +1194,7 @@ func (s *Server) handlePerfReset(w http.ResponseWriter, r *http.Request) {
 	s.perfStats.TotalMs = 0
 	s.perfStats.Endpoints = make(map[string]*EndpointPerf)
 	s.perfStats.SlowQueries = make([]SlowQuery, 0)
+	s.perfStats.SlowTotal = 0
 	s.perfStats.StartedAt = time.Now()
 	s.perfStats.mu.Unlock()
 	writeJSON(w, OkResp{Ok: true})
@@ -1209,7 +1261,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		Region:             r.URL.Query().Get("region"),
 		Node:               r.URL.Query().Get("node"),
 		Channel:            r.URL.Query().Get("channel"),
-		Area:               r.URL.Query().Get("area"),
+		Area:               s.areaParam(r),
 		Radio:              canonicalRadio(r.URL.Query().Get("radio")),
 		Order:              "DESC",
 		ExpandObservations: r.URL.Query().Get("expand") == "observations",
@@ -1789,7 +1841,7 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, NodeSearchResponse{Nodes: []map[string]interface{}{}})
 		return
 	}
-	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10)
+	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10, r.URL.Query().Get("exact") == "1")
 	if err != nil {
 		writeInternalError(w, r, err)
 		return
@@ -1977,7 +2029,7 @@ func (s *Server) handleBulkHealth(w http.ResponseWriter, r *http.Request) {
 
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		results := s.store.GetBulkHealth(lim, region, area)
 		// Filter blacklisted nodes + hidden-prefix nodes (#1181).
 		needsBlacklist := len(s.cfg.NodeBlacklist) > 0
@@ -2099,7 +2151,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 
 		// Post-filter: verify target node actually appears in each candidate's resolved_path.
 		// The byPathHop index uses short prefixes which can collide (e.g. "c0" matches multiple nodes).
-		// We lean on resolved_path (from neighbor affinity graph) to disambiguate.
+		// We lean on resolved_path to disambiguate.
 		//
 		// Collect candidate IDs and index membership under the read lock, then release
 		// the lock before reading the stored resolved paths (disk I/O).
@@ -2136,28 +2188,19 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	// canonical resolved_path — not a re-resolution biased by passing the
 	// queried node as hopContext anchor.
 	//
-	// Falls back to biased re-resolve only when a tx has no persisted
-	// resolved_path (older data / async backfill incomplete); in that case
-	// there's no canonical answer to be consistent with.
+	// A tx without a persisted resolved_path is resolved as live ingest does
+	// (resolveCertainHops).
 	canonicalRP := s.store.loadCanonicalResolvedPaths(rpSnapshots)
 
 	// Collision check for candidates found through the resolved-pubkey hash
 	// index (hasReverse). A candidate with a canonical path needs none: the
 	// aggregation below keeps it only if that path names the node, and if no
-	// stored path names it the canonical one does not either. Only one without
-	// a canonical path is checked against SQL, as before.
-	confirmedBySQL := make(map[int]bool)
+	// stored path names it the canonical one does not either. Without one the
+	// fallback below decides from the hops, as it does after a restart.
 	filtered := candidates[:0]
 	for _, cc := range checks {
-		if cc.inIndex {
+		if cc.inIndex || cc.hasReverse {
 			filtered = append(filtered, cc.tx)
-		} else if cc.hasReverse {
-			if _, ok := canonicalRP[cc.tx.ID]; ok {
-				filtered = append(filtered, cc.tx)
-			} else if s.store.confirmResolvedPathContains(cc.tx.ID, lowerPK) {
-				filtered = append(filtered, cc.tx)
-				confirmedBySQL[cc.tx.ID] = true
-			}
 		}
 		// else: not in index → exclude
 	}
@@ -2176,26 +2219,6 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
 
-		hopCache := make(map[string]*nodeInfo)
-		// Anchor the resolver with the node being queried so tier-1/2 hop-context
-		// resolution lights up when a hop prefix matches the destination node
-		// (handleNodePaths aggregates paths terminating at lowerPK). Passing nil
-		// here re-introduced regression #1197 in production. See
-		// resolve_context_callsites_test.go.
-		//
-		// NOTE (#1278): this biased resolver is only consulted for the FALLBACK
-		// path — txs with no persisted resolved_path. Txs with a canonical
-		// resolved_path use the persisted pubkeys directly (see canonicalRP),
-		// which keeps results consistent with the packets page.
-		hopContext := []string{lowerPK}
-		resolveHop := func(hop string) *nodeInfo {
-			if cached, ok := hopCache[hop]; ok {
-				return cached
-			}
-			r, _, _ := pm.resolveWithContext(hop, hopContext, s.store.graph.Load())
-			hopCache[hop] = r
-			return r
-		}
 		// nodeByPK caches pubkey → *nodeInfo lookups when rendering canonical
 		// resolved_path entries. Cheap O(1) hit against pm.m (the prefix map
 		// stores the full pubkey as a key for pubkeys >= maxPrefixLen).
@@ -2222,128 +2245,39 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			sigParts := make([]string, len(hops))
 			containsTarget := false
 
-			if rp, ok := canonicalRP[tx.ID]; ok {
-				// Option A: render hops + decide membership from the CANONICAL
-				// persisted resolved_path. resolved_path is parallel to the
-				// best-obs path_json which may be longer than tx.PathJSON used by
-				// txGetParsedPath; align by the shorter length.
-				rpLen := len(rp)
-				for i, hop := range hops {
-					entry := PathHopResp{Prefix: hop, Name: hop}
-					var resolvedPK string
-					if i < rpLen && rp[i] != nil {
-						resolvedPK = strings.ToLower(*rp[i])
-					}
-					if resolvedPK != "" {
-						if n := lookupNode(resolvedPK); n != nil {
-							entry.Name = n.Name
-							entry.Pubkey = n.PublicKey
-							if n.HasGPS {
-								entry.Lat = n.Lat
-								entry.Lon = n.Lon
-							}
-							sigParts[i] = n.PublicKey
-						} else {
-							entry.Pubkey = resolvedPK
-							sigParts[i] = resolvedPK
+			// Option A: render hops + decide membership from the CANONICAL
+			// persisted resolved_path. It is parallel to the best-obs
+			// path_json which may be longer than tx.PathJSON used by
+			// txGetParsedPath; align by the shorter length.
+			//
+			// Without one, resolve the hops as live ingest does: those that
+			// certainly mean one node. The packet then also goes through the
+			// target when another observation's path was indexed for it (#1352).
+			rp, ok := canonicalRP[tx.ID]
+			if !ok {
+				rp = resolveCertainHops(hops, tx, pm)
+				containsTarget = confirmedByFullKey[tx.ID]
+			}
+			for i, hop := range hops {
+				entry := PathHopResp{Prefix: hop, Name: hop}
+				sigParts[i] = hop
+				if i < len(rp) && rp[i] != nil {
+					resolvedPK := strings.ToLower(*rp[i])
+					entry.Pubkey = resolvedPK
+					if n := lookupNode(resolvedPK); n != nil {
+						entry.Name = n.Name
+						entry.Pubkey = n.PublicKey
+						if n.HasGPS {
+							entry.Lat = n.Lat
+							entry.Lon = n.Lon
 						}
-						if resolvedPK == lowerPK {
-							containsTarget = true
-						}
-					} else {
-						sigParts[i] = hop
 					}
-					resolvedHops[i] = entry
+					sigParts[i] = resolvedPK
+					if resolvedPK == lowerPK {
+						containsTarget = true
+					}
 				}
-			} else {
-				// Fallback: no canonical resolved_path persisted (older data /
-				// async backfill incomplete). Use biased re-resolve and the
-				// legacy containsTarget heuristics (preserves #1197 behavior
-				// and the #929 prefix-collision exclusion test).
-				//
-				// #1352: When a hop prefix has MULTIPLE candidates (sibling
-				// prefix collisions), the biased resolver — anchored on the
-				// queried target via hopContext=[lowerPK] — will preferentially
-				// resolve to the target via tier-2 geo / tier-3 GPS. This
-				// causes the SAME tx to be attributed to every prefix sibling
-				// when each is queried in turn. To prevent wrong-node
-				// attribution, we ONLY accept a resolver match as evidence of
-				// target membership when:
-				//   (a) the tx was already pre-confirmed via
-				//       confirmedByFullKey (resolved_path index hit) or
-				//       confirmedBySQL (verified pubkey in resolved_path), OR
-				//   (b) the hop's prefix candidate set is UNIQUE — no
-				//       collision, so the resolver had no choice to bias.
-				// Multi-candidate hops with no SQL/index confirmation are
-				// treated as ambiguous and excluded from paths-through.
-				containsTarget = confirmedByFullKey[tx.ID] || confirmedBySQL[tx.ID]
-				// preconfirmed: SNAPSHOT of containsTarget BEFORE the per-hop
-				// loop runs. Captures only the SQL/full-key index pre-confirmation
-				// signal (independent of biased-resolver output). MUST NOT be
-				// reassigned inside the loop — doing so would let a biased-
-				// resolver match in hop[i] silently authorize a later ambiguous
-				// hop[j], re-opening the #1352 wrong-node attribution path.
-				//
-				// Note: today the loop only ever transitions containsTarget
-				// false → true, so the snapshot is functionally redundant for
-				// the preconfirmed==true case (containsTarget is already true).
-				// We keep the snapshot + the `preconfirmed ||` clauses below
-				// as a structural invariant: future edits that flip
-				// containsTarget back to false inside the loop (e.g. an
-				// "exclude if last hop doesn't match" tweak) would otherwise
-				// silently lose the SQL/index confirmation. The snapshot is
-				// the documented contract.
-				preconfirmed := containsTarget
-				for i, hop := range hops {
-					resolved := resolveHop(hop)
-					entry := PathHopResp{Prefix: hop, Name: hop}
-					lowerHop := strings.ToLower(hop)
-					// #1352 guard helper. We treat as "unique/safe" when the
-					// hop's prefix candidate set has EXACTLY ONE member: no
-					// sibling collision, so the biased resolver had no choice
-					// to bias. len(pm.m[lowerHop]) == 0 is also accepted as
-					// safe-by-default in the resolvable arm because the
-					// resolver returned a non-nil candidate from somewhere
-					// (e.g. a full-pubkey hop longer than maxPrefixLen, or a
-					// hop indexed under a different prefix length); there's
-					// no collision to resolve away. In the unresolvable arm
-					// below, len==0 is the ONLY reachable case (resolveHop
-					// returns nil iff pm.m[lowerHop] is empty — see
-					// resolveWithContext priority chain), so the guard there
-					// is intentionally permissive on len==0 and the
-					// `preconfirmed ||` clause is the meaningful gate.
-					uniquePrefix := len(pm.m[lowerHop]) <= 1
-					if resolved != nil {
-						entry.Name = resolved.Name
-						entry.Pubkey = resolved.PublicKey
-						if resolved.HasGPS {
-							entry.Lat = resolved.Lat
-							entry.Lon = resolved.Lon
-						}
-						sigParts[i] = resolved.PublicKey
-						if strings.ToLower(resolved.PublicKey) == lowerPK {
-							// #1352: only attribute when unambiguous OR
-							// already pre-confirmed via SQL/full-key index.
-							if preconfirmed || uniquePrefix {
-								containsTarget = true
-							}
-						}
-					} else {
-						sigParts[i] = hop
-						// Unresolvable hop: keep conservative if prefix could
-						// be the target AND there's no sibling collision.
-						// If multiple candidates share this prefix, attribution
-						// is ambiguous — don't claim membership without SQL
-						// confirmation (#1352). See comment on uniquePrefix
-						// above re: why len==0 is treated as safe here.
-						if strings.HasPrefix(lowerPK, lowerHop) {
-							if preconfirmed || uniquePrefix {
-								containsTarget = true
-							}
-						}
-					}
-					resolvedHops[i] = entry
-				}
+				resolvedHops[i] = entry
 			}
 
 			if !containsTarget {
@@ -2434,9 +2368,8 @@ func (s *Server) handleNodeAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.cfg.ClientRxCoverageEnabled() {
 			// SQL, after GetNodeAnalytics has released s.mu (#2146).
-			_, pm := s.store.getCachedNodesAndPM()
 			lat, lon := nodePosition(result.Node)
-			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon, pm)
+			result.MobileReceptions = s.mobileReceptionsSummary(pubkey, result.TimeRange.From, lat, lon)
 		}
 		writeJSON(w, result)
 		return
@@ -2490,12 +2423,33 @@ func (s *Server) handleObserverClockSkew(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, s.store.GetObserverCalibrations())
 }
 
+// areaParam returns the area query parameter when it names a configured area,
+// else "". An unknown key filters nothing (resolveAreaNodes returns nil), so
+// it gets the unfiltered answer, served from the recomputed snapshots, instead
+// of a full computation and a cache entry of its own per key.
+// The areas are those resolveAreaNodes filters by: the store's config, or the
+// server's without a store.
+func (s *Server) areaParam(r *http.Request) string {
+	area := r.URL.Query().Get("area")
+	cfg := s.cfg
+	if s.store != nil {
+		cfg = s.store.config
+	}
+	if area == "" || cfg == nil {
+		return ""
+	}
+	if _, ok := cfg.Areas[area]; !ok {
+		return ""
+	}
+	return area
+}
+
 func (s *Server) handleFleetClockSkew(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeJSON(w, []*NodeClockSkew{})
 		return
 	}
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	writeJSON(w, s.store.GetFleetClockSkew(area))
 }
 
@@ -2503,14 +2457,14 @@ func (s *Server) handleFleetClockSkew(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAnalyticsRF(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	window := ParseTimeWindow(r)
 	if s.store != nil {
 		// Issue #1659: gate the default-shape request behind first-pass
 		// completion of the RF recomputer. Otherwise the post-restart
 		// in-RAM slice is served until the next recompute tick, and
 		// the client pins it via CLIENT_TTL.analyticsRF.
-		if region == "" && area == "" && window.IsZero() {
+		if area == "" && window.IsZero() && len(normalizeRegionCodes(region)) == 0 {
 			s.store.analyticsRecomputerMu.RLock()
 			rc := s.store.recompRF
 			s.store.analyticsRecomputerMu.RUnlock()
@@ -2519,9 +2473,12 @@ func (s *Server) handleAnalyticsRF(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeJSON(w, s.store.GetAnalyticsRFWithWindow(region, area, window))
-		return
+		if result := s.store.GetAnalyticsRFWithWindow(region, area, window); result != nil {
+			writeJSON(w, result)
+			return
+		}
 	}
+	// The same empty payload covers a missing store and a region with no observers.
 	writeJSON(w, RFAnalyticsResponse{
 		SNR:            SignalStats{},
 		RSSI:           SignalStats{},
@@ -2553,7 +2510,7 @@ func (s *Server) handleAnalyticsRelayAirtimeShare(w http.ResponseWriter, r *http
 
 func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	window := ParseTimeWindow(r)
 	if s.store != nil {
 		// #1659 warmup gate (see handleAnalyticsRF for rationale).
@@ -2567,7 +2524,7 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		data := s.store.GetAnalyticsTopologyWithWindow(region, area, window)
-		if s.cfg != nil && len(s.cfg.NodeBlacklist) > 0 {
+		if s.subpathFilterActive() {
 			data = s.filterBlacklistedFromTopology(data)
 		}
 		writeJSON(w, data)
@@ -2587,7 +2544,7 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAnalyticsChannels(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		window := ParseTimeWindow(r)
 		// #1659 warmup gate (see handleAnalyticsRF for rationale).
 		if region == "" && area == "" && window.IsZero() {
@@ -2618,44 +2575,37 @@ func (s *Server) handleAnalyticsChannels(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
-	area := r.URL.Query().Get("area")
+	area := s.areaParam(r)
 	if s.store != nil {
-		// A failed initial load cannot finish the lazy build. A completed hot
-		// window remains usable even if its later background fill fails.
+		// A completed hot window remains usable if its later background fill
+		// fails, part of one is not.
 		if s.store.backgroundLoadDone.Load() && s.store.backgroundLoadFailed.Load() && !s.store.LoadComplete() {
 			writeError(w, http.StatusInternalServerError, "Distance analytics unavailable: initial packet load failed")
 			return
 		}
-		// Lazy build (#1011): distance index is not built at startup.
-		// First request triggers an async build and gets 202 +
-		// Retry-After; concurrent requests during the build window
-		// also get 202. Cached results (after the build completes)
-		// are served as 200 from the analytics recomputer / TTL cache.
-		if !s.store.DistanceIndexBuilt() {
-			s.store.TriggerDistanceIndexBuild()
-			w.Header().Set("Retry-After", "5")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"status":"building","retry_after_seconds":5,"detail":"distance index is being computed (lazy build, #1011). Retry after Retry-After seconds."}`))
+		// Nor is a part of the packets served during the startup load, whatever
+		// the filter (#1659).
+		s.store.analyticsRecomputerMu.RLock()
+		rc := s.store.recompDistance
+		s.store.analyticsRecomputerMu.RUnlock()
+		if rc != nil && rc.IsWarmingUp_1659() {
+			writeAnalyticsWarmup503(w)
 			return
 		}
-		writeJSON(w, s.store.GetAnalyticsDistance(region, area))
+		data := s.store.GetAnalyticsDistance(region, area)
+		if s.subpathFilterActive() {
+			data = s.withoutHiddenLinks(data)
+		}
+		writeJSON(w, data)
 		return
 	}
-	writeJSON(w, DistanceAnalyticsResponse{
-		Summary:       DistanceSummary{},
-		TopHops:       []DistanceHop{},
-		TopPaths:      []DistancePath{},
-		CatStats:      map[string]*CategoryDistStats{},
-		DistHistogram: nil,
-		DistOverTime:  []DistOverTimeEntry{},
-	})
+	writeJSON(w, newDistanceTally(nil, nil).response())
 }
 
 func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		writeJSON(w, s.store.GetAnalyticsHashSizes(region, area))
 		return
 	}
@@ -2672,7 +2622,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAnalyticsHashCollisions(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
-		area := r.URL.Query().Get("area")
+		area := s.areaParam(r)
 		writeJSON(w, s.store.GetAnalyticsHashCollisions(region, area))
 		return
 	}
@@ -2803,7 +2753,7 @@ func (s *Server) handleAnalyticsSubpathDetail(w http.ResponseWriter, r *http.Req
 			writeIndexLoading503(w)
 			return
 		}
-		detail := s.store.GetSubpathDetail(rawHops)
+		detail := s.store.GetSubpathDetail(rawHops, r.URL.Query().Get("region"), ParseTimeWindow(r))
 		// #2184: the raw hops are prefixes, so the check above only catches a
 		// full key. Check the nodes the store resolved them to instead.
 		if s.subpathFilterActive() {
@@ -2833,151 +2783,43 @@ func (s *Server) handleAnalyticsSubpathDetail(w http.ResponseWriter, r *http.Req
 
 // --- Other Handlers ---
 
+// handleResolveHops names each hop prefix whose node is certain
+// (certainHopNode). Another hop has no name, only the relays that share its
+// prefix. Blacklisted nodes and hidden names are left out (#1181).
 func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
-	hopsParam := r.URL.Query().Get("hops")
-	if hopsParam == "" {
-		writeJSON(w, ResolveHopsResponse{Resolved: map[string]*HopResolution{}})
-		return
-	}
-	hops := strings.Split(hopsParam, ",")
 	resolved := map[string]*HopResolution{}
-
-	// Context for affinity-based disambiguation.
-	fromNode := r.URL.Query().Get("from_node")
-	observer := r.URL.Query().Get("observer")
-	var contextPubkeys []string
-	if fromNode != "" {
-		contextPubkeys = append(contextPubkeys, fromNode)
-	}
-	if observer != "" {
-		contextPubkeys = append(contextPubkeys, observer)
-	}
-
-	// Get the neighbor graph for affinity scoring (may be nil).
-	var graph *NeighborGraph
-	if len(contextPubkeys) > 0 {
-		graph = s.getNeighborGraph()
-	}
-
-	// Get the server's prefix map for resolveWithContext.
 	var pm *prefixMap
 	if s.store != nil {
-		func() {
-			s.store.mu.RLock()
-			defer s.store.mu.RUnlock()
-			_, pm = s.store.getCachedNodesAndPM()
-		}()
+		_, pm = s.store.getCachedNodesAndPM()
 	}
-
-	for _, hop := range hops {
+	for _, hop := range strings.Split(r.URL.Query().Get("hops"), ",") {
 		if hop == "" {
 			continue
 		}
-		hopLower := strings.ToLower(hop)
-
-		// Resolve candidates from the in-memory prefix map instead of
-		// issuing per-hop DB queries (fixes N+1 pattern, see #369).
-		var candidates []HopCandidate
-		if pm != nil {
-			if matched, ok := pm.m[hopLower]; ok {
-				for _, ni := range matched {
-					// Skip blacklisted nodes from resolution results.
-					if s.cfg != nil && s.cfg.IsBlacklisted(ni.PublicKey) {
-						continue
-					}
-					// #1181: skip hidden-prefix nodes too. We have the
-					// name on ni so no extra DB lookup is needed.
-					if s.cfg != nil && s.cfg.IsNameHidden(ni.Name) {
-						continue
-					}
-					c := HopCandidate{Pubkey: ni.PublicKey}
-					if ni.Name != "" {
-						c.Name = ni.Name
-					}
-					if ni.HasGPS {
-						c.Lat = ni.Lat
-						c.Lon = ni.Lon
-					}
-					candidates = append(candidates, c)
-				}
-			}
+		hr := &HopResolution{Candidates: []HopCandidate{}, Confidence: "no_match"}
+		resolved[hop] = hr
+		if pm == nil {
+			continue
 		}
-
-		if len(candidates) == 0 {
-			resolved[hop] = &HopResolution{Name: nil, Candidates: []HopCandidate{}, Conflicts: []interface{}{}, Confidence: "no_match"}
-		} else if len(candidates) == 1 {
-			resolved[hop] = &HopResolution{
-				Name: candidates[0].Name, Pubkey: candidates[0].Pubkey,
-				Candidates: candidates, Conflicts: []interface{}{},
-				Confidence: "unique_prefix",
+		for _, n := range pm.relayCandidates(hop) {
+			if s.cfg != nil && (s.cfg.IsBlacklisted(n.PublicKey) || s.cfg.IsNameHidden(n.Name)) {
+				continue
 			}
-		} else {
-			// Compute affinity scores for each candidate if we have context.
-			if graph != nil && len(contextPubkeys) > 0 {
-				now := time.Now()
-				for i := range candidates {
-					candPK := strings.ToLower(candidates[i].Pubkey)
-					bestScore := 0.0
-					for _, ctxPK := range contextPubkeys {
-						edges := graph.Neighbors(strings.ToLower(ctxPK))
-						for _, e := range edges {
-							if e.Ambiguous {
-								continue
-							}
-							otherPK := e.NodeA
-							if strings.EqualFold(otherPK, ctxPK) {
-								otherPK = e.NodeB
-							}
-							if strings.EqualFold(otherPK, candPK) {
-								sc := e.Score(now)
-								if sc > bestScore {
-									bestScore = sc
-								}
-							}
-						}
-					}
-					if bestScore > 0 {
-						s := bestScore
-						candidates[i].AffinityScore = &s
-					}
-				}
+			c := HopCandidate{Pubkey: n.PublicKey, Name: n.Name}
+			if n.HasGPS {
+				c.Lat, c.Lon = &n.Lat, &n.Lon
 			}
-
-			// Use resolveWithContext for 4-tier disambiguation.
-			var best *nodeInfo
-			var confidence string
-			if pm != nil {
-				best, confidence, _ = pm.resolveWithContext(hopLower, contextPubkeys, graph)
-			}
-
-			ambig := true
-			hr := &HopResolution{
-				Name: candidates[0].Name, Pubkey: candidates[0].Pubkey,
-				Ambiguous: &ambig, Candidates: candidates, Conflicts: hopCandidatesToConflicts(candidates),
-				Confidence: "ambiguous",
-			}
-
-			// Use the resolved node as the default (best-effort pick).
-			// Skip if the best pick is blacklisted or has a hidden-prefix
-			// name (#1181).
-			if best != nil && !(s.cfg != nil && (s.cfg.IsBlacklisted(best.PublicKey) || s.cfg.IsNameHidden(best.Name))) {
-				hr.Name = best.Name
-				hr.Pubkey = best.PublicKey
-			}
-
-			// Only promote to bestCandidate when affinity is confident.
-			if confidence == "neighbor_affinity" && best != nil {
-				pk := best.PublicKey
-				hr.BestCandidate = &pk
-				hr.Confidence = "neighbor_affinity"
-			} else if (confidence == "geo_proximity" || confidence == "gps_preference" || confidence == "observation_count_fallback") && best != nil {
-				// Propagate lower-priority tiers so the API reflects the actual
-				// resolution strategy used, rather than collapsing everything to "ambiguous".
-				hr.Confidence = confidence
-			}
-
-			resolved[hop] = hr
+			hr.Candidates = append(hr.Candidates, c)
 		}
+		if len(hr.Candidates) == 0 {
+			continue
+		}
+		if len(hr.Candidates) == 1 && certainHopNode(hop, pm) != nil {
+			c := hr.Candidates[0]
+			hr.Name, hr.Pubkey, hr.Confidence = &c.Name, c.Pubkey, "unique_prefix"
+			continue
+		}
+		hr.Ambiguous, hr.Confidence = true, "ambiguous"
 	}
 	writeJSON(w, ResolveHopsResponse{Resolved: resolved})
 }
@@ -3237,14 +3079,19 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	// Single snapshot under RLock (#1481 P0-2), then five composable helpers
 	// off the snapshot. No behavior change; JSON output is byte-identical.
 	since := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+	sinceNS := since.UnixNano()
 	var obsSnapshot []*StoreObs
 	var txByID map[int]*StoreTx
+	var pm *prefixMap
+	var directions ObserverDirectionCounts
+	if s.store.db != nil { // the node list comes from the database
+		_, pm = s.store.getCachedNodesAndPM()
+	}
 	func() {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
 		obsList := s.store.byObserver[id]
-		obsSnapshot = make([]*StoreObs, len(obsList))
-		copy(obsSnapshot, obsList)
+		obsSnapshot = make([]*StoreObs, 0, len(obsList))
 		// #1830: also resolve each referenced transmission's *StoreTx under
 		// this same RLock. s.store.byTxID is guarded by s.store.mu (writes
 		// from ingest/eviction); reading it after RUnlock — as the loop below
@@ -3254,14 +3101,21 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		// #2237: the values are copies (txAnalyticsFields), since the
 		// content-hash migration and the rewrite feed change tx.Hash and
 		// tx.DecodedJSON under the lock while the helpers below run without it.
-		txByID = make(map[int]*StoreTx, len(obsSnapshot))
-		for _, obs := range obsSnapshot {
+		txByID = make(map[int]*StoreTx, len(obsList))
+		for _, obs := range obsList {
+			// Skip cached expired or invalid (tsUnparsed) rows before copying
+			// their transmissions. Zero and tsReparse still need ParsedTime
+			// outside the lock. A later report can share the same TX (#2617).
+			if n := obs.tsUnixNano.Load(); n != 0 && n != tsReparse && n < sinceNS {
+				continue
+			}
+			obsSnapshot = append(obsSnapshot, obs)
 			if _, ok := txByID[obs.TransmissionID]; !ok {
 				txByID[obs.TransmissionID] = txAnalyticsFields(s.store.byTxID[obs.TransmissionID])
 			}
 		}
 	}()
-	filtered := make([]*StoreObs, 0, len(obsSnapshot))
+	filtered := obsSnapshot[:0]
 	for _, obs := range obsSnapshot {
 		t, ok := obs.ParsedTime()
 		if !ok {
@@ -3269,17 +3123,31 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		}
 		if t.Equal(since) || t.After(since) {
 			filtered = append(filtered, obs)
+			switch {
+			case obs.isOwnTransmission():
+				directions.TX++
+			case obs.Direction == "rx":
+				directions.RX++
+			default:
+				directions.Unknown++
+			}
 		}
 	}
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
 
-	writeJSON(w, ObserverAnalyticsResponse{
+	resp := ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
-		NodesTimeline:   buildNodesTimeline(filtered, days, txByID),
+		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
 		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
-	})
+
+		ReportsByDirection: directions,
+	}
+	now := time.Now()
+	resp.Timeline = fillTimelineGaps(resp.Timeline, days, now)
+	resp.NodesTimeline = fillTimelineGaps(resp.NodesTimeline, days, now)
+	writeJSON(w, resp)
 }
 
 func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
@@ -3753,15 +3621,6 @@ func strVal(v interface{}) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// hopCandidatesToConflicts converts typed candidates to interface slice for JSON.
-func hopCandidatesToConflicts(candidates []HopCandidate) []interface{} {
-	result := make([]interface{}, len(candidates))
-	for i, c := range candidates {
-		result[i] = c
-	}
-	return result
-}
-
 // nullFloatVal extracts float64 from sql.NullFloat64, returning 0 if null.
 func nullFloatVal(n sql.NullFloat64) float64 {
 	if n.Valid {
@@ -3828,7 +3687,7 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	if window == "" {
 		window = "24h"
 	}
-	region := r.URL.Query().Get("region")
+	regions := normalizeRegionCodes(r.URL.Query().Get("region"))
 
 	// Parse window duration
 	dur, err := parseWindowDuration(window)
@@ -3848,12 +3707,15 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 		summary = []MetricsSummaryRow{}
 	}
 
-	// Filter by region if specified
-	if region != "" {
+	// Filter by region if specified: one code or a comma list, as elsewhere.
+	if regions != nil {
 		filtered := make([]MetricsSummaryRow, 0)
 		for _, row := range summary {
-			if strings.EqualFold(row.IATA, region) {
-				filtered = append(filtered, row)
+			for _, code := range regions {
+				if strings.EqualFold(row.IATA, code) {
+					filtered = append(filtered, row)
+					break
+				}
 			}
 		}
 		summary = filtered
@@ -3887,110 +3749,83 @@ func constantTimeEqual(a, b string) bool {
 }
 
 // filterBlacklistedFromTopology removes blacklisted + hidden-prefix node
-// references (#1181) from the topology analytics response (TopRepeaters,
-// TopPairs, BestPathList, MultiObsNodes, PerObserverReach).
+// references (#1181) from the topology analytics response (topRepeaters,
+// topPairs, bestPathList, multiObsNodes, perObserverReach).
+//
+// data is the shared recomputer snapshot or topoCache entry, built by
+// computeAnalyticsTopology as []map[string]interface{} lists: build a new
+// map, new lists and new reach maps, never write into data.
 func (s *Server) filterBlacklistedFromTopology(data map[string]interface{}) map[string]interface{} {
-	// Filter TopRepeaters
-	if repeaters, ok := data["topRepeaters"]; ok {
-		if arr, ok := repeaters.([]TopRepeater); ok {
-			var filtered []TopRepeater
-			for _, r := range arr {
-				if pk, ok := r.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-					continue
-				}
-				if name, ok := r.Name.(string); ok && s.cfg.IsNameHidden(name) {
-					continue
-				}
-				filtered = append(filtered, r)
-			}
-			data["topRepeaters"] = filtered
+	out := maps.Clone(data)
+	for _, key := range []string{"topRepeaters", "bestPathList", "multiObsNodes"} {
+		if list, ok := data[key].([]map[string]interface{}); ok {
+			out[key] = s.keepVisibleEntries(list, "pubkey", "name")
 		}
 	}
-
-	// Filter TopPairs
-	if pairs, ok := data["topPairs"]; ok {
-		if arr, ok := pairs.([]TopPair); ok {
-			var filtered []TopPair
-			for _, p := range arr {
-				if pkA, ok := p.PubkeyA.(string); ok && s.cfg.IsBlacklisted(pkA) {
-					continue
-				}
-				if pkB, ok := p.PubkeyB.(string); ok && s.cfg.IsBlacklisted(pkB) {
-					continue
-				}
-				if nameA, ok := p.NameA.(string); ok && s.cfg.IsNameHidden(nameA) {
-					continue
-				}
-				if nameB, ok := p.NameB.(string); ok && s.cfg.IsNameHidden(nameB) {
-					continue
-				}
-				filtered = append(filtered, p)
-			}
-			data["topPairs"] = filtered
-		}
+	if list, ok := data["topPairs"].([]map[string]interface{}); ok {
+		out["topPairs"] = s.keepVisibleEntries(s.keepVisibleEntries(list, "pubkeyA", "nameA"), "pubkeyB", "nameB")
 	}
-
-	// Filter BestPathList
-	if paths, ok := data["bestPathList"]; ok {
-		if arr, ok := paths.([]BestPathEntry); ok {
-			var filtered []BestPathEntry
-			for _, p := range arr {
-				if pk, ok := p.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-					continue
-				}
-				if pk, ok := p.Pubkey.(string); ok && s.isPubkeyHidden(pk) {
-					continue
-				}
-				filtered = append(filtered, p)
+	if reach, ok := data["perObserverReach"].(map[string]interface{}); ok {
+		filtered := make(map[string]interface{}, len(reach))
+		for obsID, v := range reach {
+			obs, ok := v.(map[string]interface{})
+			if !ok {
+				filtered[obsID] = v
+				continue
 			}
-			data["bestPathList"] = filtered
-		}
-	}
-
-	// Filter MultiObsNodes
-	if nodes, ok := data["multiObsNodes"]; ok {
-		if arr, ok := nodes.([]MultiObsNode); ok {
-			var filtered []MultiObsNode
-			for _, n := range arr {
-				if pk, ok := n.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-					continue
+			rings, _ := obs["rings"].([]map[string]interface{})
+			newRings := make([]map[string]interface{}, 0, len(rings))
+			for _, ring := range rings {
+				newRing := maps.Clone(ring)
+				if nodes, ok := ring["nodes"].([]map[string]interface{}); ok {
+					newRing["nodes"] = s.keepVisibleEntries(nodes, "pubkey", "name")
 				}
-				if name, ok := n.Name.(string); ok && s.cfg.IsNameHidden(name) {
-					continue
-				}
-				filtered = append(filtered, n)
+				newRings = append(newRings, newRing)
 			}
-			data["multiObsNodes"] = filtered
+			newObs := maps.Clone(obs)
+			newObs["rings"] = newRings
+			filtered[obsID] = newObs
 		}
+		out["perObserverReach"] = filtered
 	}
-
-	// Filter PerObserverReach
-	if reach, ok := data["perObserverReach"]; ok {
-		if m, ok := reach.(map[string]*ObserverReach); ok {
-			for k, v := range m {
-				for ri := range v.Rings {
-					var filteredNodes []ReachNode
-					for _, rn := range v.Rings[ri].Nodes {
-						if pk, ok := rn.Pubkey.(string); ok && s.cfg.IsBlacklisted(pk) {
-							continue
-						}
-						if name, ok := rn.Name.(string); ok && s.cfg.IsNameHidden(name) {
-							continue
-						}
-						filteredNodes = append(filteredNodes, rn)
-					}
-					v.Rings[ri].Nodes = filteredNodes
-				}
-				m[k] = v
-			}
-		}
-	}
-
-	return data
+	return out
 }
 
-// subpathFilterActive reports whether Route Patterns responses need the
-// nodeBlacklist / hiddenNamePrefixes filter.
+// keepVisibleEntries returns a new list without the entries whose pubkeyKey
+// is blacklisted or whose nameKey carries a hidden name prefix. Entries are
+// shared, not copied: they are only read.
+func (s *Server) keepVisibleEntries(list []map[string]interface{}, pubkeyKey, nameKey string) []map[string]interface{} {
+	kept := make([]map[string]interface{}, 0, len(list))
+	for _, e := range list {
+		if pk, ok := e[pubkeyKey].(string); ok && s.cfg.IsBlacklisted(pk) {
+			continue
+		}
+		if name, ok := e[nameKey].(string); ok && s.cfg.IsNameHidden(name) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+// withoutHiddenLinks returns a copy of data, the store's cached response,
+// without the links and paths that show a blacklisted or hidden-prefix node.
+func (s *Server) withoutHiddenLinks(data *DistanceAnalyticsResponse) *DistanceAnalyticsResponse {
+	hidden := func(pubkey, name string) bool { return s.cfg.IsBlacklisted(pubkey) || s.cfg.IsNameHidden(name) }
+	out := *data
+	out.TopHops = slices.DeleteFunc(slices.Clone(data.TopHops), func(h DistanceHop) bool {
+		return hidden(h.FromPk, h.FromName) || hidden(h.ToPk, h.ToName)
+	})
+	out.TopPaths = slices.DeleteFunc(slices.Clone(data.TopPaths), func(p DistancePath) bool {
+		return slices.ContainsFunc(p.Hops, func(h DistancePathHop) bool {
+			return hidden(h.FromPk, h.FromName) || hidden(h.ToPk, h.ToName)
+		})
+	})
+	return &out
+}
+
+// subpathFilterActive reports whether Route Patterns, topology and distance
+// responses need the nodeBlacklist / hiddenNamePrefixes filter.
 func (s *Server) subpathFilterActive() bool {
 	return s.cfg != nil && (len(s.cfg.NodeBlacklist) > 0 || len(s.cfg.HiddenNamePrefixes) > 0)
 }

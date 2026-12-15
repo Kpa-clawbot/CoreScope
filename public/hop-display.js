@@ -25,25 +25,17 @@ window.HopDisplay = (function() {
     });
   }
 
-  function showConflictPopover(btn, h, conflicts, globalFallback, pick) {
+  function showConflictPopover(btn, h, candidates) {
     dismissPopover();
     ensureGlobalListener();
 
-    const regional = pick ? [] : conflicts.filter(c => c.regional);
-    const shown = regional.length > 0 ? regional : conflicts;
-
-    // An inferred hop (pick) says what the path settled on; a resolve() hop
-    // says how its candidates were narrowed by region.
-    const count = `${shown.length} candidate${shown.length > 1 ? 's' : ''}`;
-    const header = pick
-      ? `${escapeHtml(h)} — ${pick.name ? 'likely ' + escapeHtml(pick.name) : 'unlisted node'} (${pct(pick.confidence)}) · ${count}`
-      : `${escapeHtml(h)} — ${count}${regional.length > 0 ? ' in region' : (globalFallback ? ' (global fallback)' : '')}`;
-    let html = `<div class="hop-conflict-header">${header}</div>`;
+    let html = `<div class="hop-conflict-header">${escapeHtml(h)} — ${plural(candidates.length, 'candidate')}</div>`;
     html += '<div class="hop-conflict-list">';
-    for (const c of shown) {
+    for (const c of candidates) {
       const name = escapeHtml(c.name || c.pubkey?.slice(0, 16) || '?');
-      const metric = pick ? (c.located === false ? 'no GPS' : c.usedAt != null ? 'hop ' + c.usedAt : pct(c.confidence))
-        : (c.distKm != null ? c.distKm + 'km' : '');
+      // Only the detail view ranks the candidates (HopResolver.inferPath).
+      const metric = c.usedAt != null ? 'hop ' + c.usedAt : c.located === false ? 'no GPS'
+        : c.confidence != null ? Math.round(c.confidence * 100) + '%' : '';
       const dist = metric ? `<span class="hop-conflict-dist">${metric}</span>` : '';
       const pk = c.pubkey ? c.pubkey.slice(0, 12) + '…' : '';
       html += `<a href="#/nodes/${encodeURIComponent(c.pubkey || '')}" class="hop-conflict-item">
@@ -65,141 +57,73 @@ window.HopDisplay = (function() {
     popover.style.left = Math.max(8, Math.min(rect.left + window.scrollX - 60, window.innerWidth - 280)) + 'px';
   }
 
+  function plural(n, word) {
+    return n + ' ' + word + (n === 1 ? '' : 's');
+  }
+
   /**
-   * Render a hop prefix as HTML with conflict info.
+   * Render one hop: the name of its node when that is certain, else its prefix
+   * with a badge to the nodes it could be.
+   *
+   * @param {string} h - the hop's prefix
+   * @param {Object} [entry] - its HopResolver entry; without one, only the prefix
+   * @param {Object} [opts] - hexMode: prefix instead of name; badge: false
+   *   leaves the badge out
    */
-  // An inferred hop (HopResolver.inferPath) below this confidence is shown
-  // as a guess: dashed underline and a badge to its candidates.
-  const LIKELY = 0.7;
-
-  function pct(confidence) {
-    return Math.round((confidence || 0) * 100) + '%';
-  }
-
-  function conflictButton(h, conflicts, globalFallback, pick, count) {
-    const conflictData = escapeHtml(JSON.stringify({ h, conflicts, globalFallback, pick }));
-    return ` <button class="hop-conflict-btn status-warn" data-conflict='${conflictData}' onclick="event.preventDefault();event.stopPropagation();HopDisplay._showFromBtn(this)" title="${count} candidates — click for details"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>${count}</button>`;
-  }
-
-  // A hop from inferPath(): one position in one observation's path, with a
-  // confidence. Unlisted means no located node with its prefix fits there.
-  function renderInferredHop(h, entry, opts) {
-    const candidates = entry.candidates || [];
-    const name = entry.name || null;
-    // A guess is dashed; the badge only appears when there are candidates to
-    // weigh: the alternatives to a guess, or those rejected for an unlisted hop.
-    const guess = !entry.unlisted && entry.confidence < LIKELY;
-    const unsure = entry.unlisted ? !name && candidates.length > 0 : guess && candidates.length > 1;
-
-    let title;
-    if (!entry.unlisted) {
-      title = `${h} — ${pct(entry.confidence)} likely` +
-        (candidates.length > 1 ? ` · ${candidates.length} nodes share this prefix` : '');
-    } else if (name) {
-      title = `${h} — the only known node with this prefix, no GPS to check its place in the path`;
-    } else if (candidates.length) {
-      title = `${h} — no listed node with this prefix fits this point in the path`;
-    } else {
-      title = `${h} — no known node has this prefix`;
-    }
-
-    const display = opts.hexMode || !name ? h
-      : escapeHtml(opts.truncate ? name.slice(0, opts.truncate) : name);
-    const cls = ['hop', name ? 'hop-named' : '', guess || unsure ? 'hop-ambiguous' : '', entry.unlisted ? 'hop-unlisted' : '']
-      .filter(Boolean).join(' ');
-    const label = name && entry.unlisted ? `${display} <span class="hop-nogps">(no GPS)</span>` : display;
-    const pill = opts.link !== false && entry.pubkey
-      ? `<a class="${cls} hop-link" href="#/nodes/${encodeURIComponent(entry.pubkey)}" title="${escapeHtml(title)}" data-hop-link="true">${label}</a>`
-      : `<span class="${cls}" title="${escapeHtml(title)}">${label}</span>`;
-
-    if (!unsure || opts.badge === false) return pill;
-    const pick = { name, confidence: entry.confidence };
-    return `<span class="hop-group">${pill}${conflictButton(h, candidates, false, pick, candidates.length)}</span>`;
-  }
-
   function renderHop(h, entry, opts) {
     opts = opts || {};
-    if (!entry) entry = {};
-    if (typeof entry === 'string') entry = { name: entry };
-    if (typeof entry.confidence === 'number') return renderInferredHop(h, entry, opts);
-
-    const name = entry.name || null;
-    const pubkey = entry.pubkey || h;
-    const ambiguous = entry.ambiguous || false;
-    const conflicts = entry.conflicts || [];
-    const globalFallback = entry.globalFallback || false;
+    if (!entry || !entry.pubkey) return renderUnnamedHop(h, entry, opts);
     const unreliable = entry.unreliable || false;
-    const display = opts.hexMode ? h : (name ? escapeHtml(opts.truncate ? name.slice(0, opts.truncate) : name) : h);
-
-    // Simple title for the hop link itself
-    let title = h;
-    if (unreliable) title += ' — unreliable';
-
-    // Badge — only count regional conflicts
-    const regionalConflicts = conflicts.filter(c => c.regional);
-    const badgeCount = regionalConflicts.length > 0 ? regionalConflicts.length : ((globalFallback || entry.regionSkipped) ? conflicts.length : 0);
-    const conflictBadge = badgeCount > 1 ? conflictButton(h, conflicts, globalFallback, null, badgeCount) : '';
-    const unreliableBadge = unreliable
-      ? ' <button class="hop-unreliable-btn status-warn" aria-label="Unreliable name resolution" title="Unreliable name resolution — this hash\u2192name match is geographically inconsistent with the surrounding path hops. The repeater itself may be fine; this specific hop assignment is uncertain."><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg></button>'
-      : '';
-    // #2097 — opts.badge === false renders the name without its badge, for the
-    // packets list, which summarises per path instead of per hop.
-    const warnBadge = opts.badge === false ? '' : (conflictBadge + unreliableBadge);
-
-    const cls = [
-      'hop',
-      name ? 'hop-named' : '',
-      ambiguous ? 'hop-ambiguous' : '',
-      unreliable ? 'hop-unreliable' : '',
-      globalFallback ? 'hop-global-fallback' : '',
-    ].filter(Boolean).join(' ');
-
-    const pill = opts.link !== false
-      ? `<a class="${cls} hop-link" href="#/nodes/${encodeURIComponent(pubkey)}" title="${escapeHtml(title)}" data-hop-link="true">${display}</a>`
-      : `<span class="${cls}" title="${escapeHtml(title)}">${display}</span>`;
-
-    // #2097 — a badge is a sibling of its pill, so in "A [8] → B [6]" nothing
-    // said which name the 8 belonged to. Wrapping the pair keeps them together
-    // and puts the separator clearly outside. Only when there is a badge:
-    // wrapping every hop would change the layout of every path for nothing.
-    if (!warnBadge) return pill;
-    return `<span class="hop-group">${pill}${warnBadge}</span>`;
+    const title = h + (unreliable ? ' — unreliable' : '');
+    const pill = `<a class="hop hop-named${unreliable ? ' hop-unreliable' : ''} hop-link" href="#/nodes/${encodeURIComponent(entry.pubkey)}" title="${escapeHtml(title)}" data-hop-link="true">${opts.hexMode || !entry.name ? escapeHtml(h) : escapeHtml(entry.name)}</a>`;
+    return withBadge(pill, unreliable && opts.badge !== false
+      ? ' <button class="hop-unreliable-btn status-warn" aria-label="Unreliable name resolution" title="Unreliable name resolution — the one known node with this prefix is too far from the hops around it. The hop is probably a node missing from the list."><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg></button>'
+      : '');
   }
 
-  /**
-   * Render a full path as HTML.
-   */
-  function renderPath(hops, cache, opts) {
-    opts = opts || {};
-    const sep = opts.separator || ' → ';
-    if (!hops || !hops.length) return '—';
-    return hops.filter(Boolean).map(h => renderHop(h, cache[h], opts)).join(sep);
+  function renderUnnamedHop(h, entry, opts) {
+    const candidates = (entry && entry.candidates) || [];
+    const n = candidates.length;
+    let title = h;
+    if (n > 1) title += ` — ${n} known nodes share this prefix`;
+    else if (n === 1) title += ' — one known node has this prefix, but the hop may be another one';
+    else if (entry && entry.candidates) title += ' — no known node has this prefix';
+    const pill = `<span class="hop hop-unlisted${n ? ' hop-ambiguous' : ''}" title="${escapeHtml(title)}">${escapeHtml(h)}</span>`;
+    if (!n || opts.badge === false) return pill;
+    const data = escapeHtml(JSON.stringify({ h, candidates }));
+    return withBadge(pill, ` <button class="hop-conflict-btn status-warn" data-conflict='${data}' onclick="event.preventDefault();event.stopPropagation();HopDisplay._showFromBtn(this)" title="${plural(n, 'candidate')} — click for details"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>${n}</button>`);
+  }
+
+  // #2097 — a badge is a sibling of its pill, so in "A [8] → B [6]" nothing
+  // said which hop the 8 belonged to. Wrapping the pair keeps them together
+  // and puts the separator clearly outside. Only when there is a badge:
+  // wrapping every hop would change the layout of every path for nothing.
+  function withBadge(pill, badge) {
+    return badge ? `<span class="hop-group">${pill}${badge}</span>` : pill;
   }
 
   // Called from inline onclick
   function _showFromBtn(btn) {
     try {
       const data = JSON.parse(btn.dataset.conflict);
-      showConflictPopover(btn, data.h, data.conflicts, data.globalFallback, data.pick || null);
+      showConflictPopover(btn, data.h, data.candidates);
     } catch (e) { console.error('Conflict popover error:', e); }
   }
 
   // #1504 — Path symbols legend (shared by Packets + Nodes pages).
   // Tufte: integrate words and graphics — small, on-data, dismissible.
-  // PATH_SYMBOLS_LEGEND mirrors what renderHop() emits (yellow warning+N
-  // button, bare warning button, dashed-underline class). Glyphs are
+  // PATH_SYMBOLS_LEGEND mirrors what renderHop() emits (prefix, yellow
+  // warning+N button, bare warning button). Glyphs are
   // pre-rendered Phosphor sprite HTML so the legend visually matches the
   // actual hop chrome (#1648 M3).
   const WARN_PH = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>';
   const PATH_SYMBOLS_LEGEND = [
-    { glyphHtml: '<span class="status-warn">' + WARN_PH + 'N</span>',
-      description: 'Yellow button next to a hop — N candidates share this hop\u2019s prefix and none is a clear match. Click for the candidate list (in a packet\u2019s detail, with how likely each is).' },
-    { glyphHtml: '<span class="status-warn">' + WARN_PH + '</span>',
-      description: 'Warning icon alone (no number) — unreliable name resolution: the best-guess pubkey couldn\u2019t be confirmed against surrounding path hops.' },
-    { glyphHtml: 'dashed underline',
-      description: 'Ambiguous or global-fallback resolution — the name matched outside the current region, or is a guess.' },
     { glyphHtml: '<span class="hop-unlisted">5E</span>',
-      description: 'Hex prefix in a packet\u2019s detail — unlisted: no known node with this prefix fits this point in the path. It is likely a node missing from the list, or one without GPS.' },
+      description: 'Hex prefix instead of a name \u2014 it is not certain which node this hop is. Dashed underline: known nodes have the prefix.' },
+    { glyphHtml: '<span class="status-warn">' + WARN_PH + 'N</span>',
+      description: 'Yellow button next to a prefix \u2014 N known nodes have it. Click for the list (in a packet\u2019s detail, with how well each fits the path).' },
+    { glyphHtml: '<span class="status-warn">' + WARN_PH + '</span>',
+      description: 'Warning icon alone (no number) \u2014 unreliable: the one known node with this prefix is too far from the hops around it.' },
   ];
 
   function renderPathSymbolsLegend() {
@@ -211,5 +135,5 @@ window.HopDisplay = (function() {
            '<ul class="path-legend-list">' + items + '</ul></details>';
   }
 
-  return { renderHop, renderPath, _showFromBtn, PATH_SYMBOLS_LEGEND, renderPathSymbolsLegend };
+  return { renderHop, _showFromBtn, PATH_SYMBOLS_LEGEND, renderPathSymbolsLegend };
 })();

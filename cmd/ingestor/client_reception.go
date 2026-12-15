@@ -415,7 +415,7 @@ func (s *Store) InsertClientRxObservation(o *ClientRxObservation) (bool, error) 
 // ClientDeclaredRegions is one repeater's answer to a flood-allowed region
 // list request (ANON_REQ_TYPE_REGIONS), relayed by a mobile companion. Every
 // answer is a row — this table stores observations, never state. An empty
-// RegionsCSV is a valid, deliberate answer ("nothing flood-allowed"); a
+// RegionsCSV is a valid answer (shown as "Empty answer", see api-spec.md); a
 // repeater that did not answer produces no row at all, never a row with an
 // empty list standing in for silence. Truncated is a hint, not a detection:
 // the firmware's exportNamesTo skips names that do not fit and continues, so

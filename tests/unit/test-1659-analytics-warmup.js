@@ -108,6 +108,44 @@ function makeCtx(fetchImpl) {
     assert.ok(calls >= 2, 'should have retried at least once, got ' + calls);
   });
 
+  await test('the server warm-up 503 is retried for as long as the load takes', async () => {
+    let calls = 0;
+    const warmup = {
+      ok: false, status: 503,
+      headers: { get: (k) => ({ 'retry-after': '5', 'content-type': 'application/json' })[k.toLowerCase()] || null },
+      json: async () => ({ error: 'analytics warming up', retry_after_s: 5 }),
+    };
+    const ctx = makeCtx(async (url) => {
+      if (!/analytics/.test(url || '')) {
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+      }
+      calls++;
+      // 24 warm-up answers = 120 s of waiting, past the old 6-attempt cap.
+      return calls <= 24 ? warmup : { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: 1 }) };
+    });
+    assert.deepStrictEqual(await ctx.api('/analytics/rf'), { ok: 1 });
+    assert.strictEqual(calls, 25);
+  });
+
+  await test('the server warm-up 503 stops after 10 minutes of waiting', async () => {
+    let calls = 0;
+    const ctx = makeCtx(async (url) => {
+      if (!/analytics/.test(url || '')) {
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+      }
+      calls++;
+      return {
+        ok: false, status: 503,
+        headers: { get: (k) => ({ 'retry-after': '5', 'content-type': 'application/json' })[k.toLowerCase()] || null },
+        json: async () => ({}),
+      };
+    });
+    let thrown = null;
+    try { await ctx.api('/analytics/rf'); } catch (e) { thrown = e; }
+    assert.ok(thrown && /API 503/.test(thrown.message), 'expected a 503 error after the budget');
+    assert.strictEqual(calls, 121, '120 waits of 5 s, then the error');
+  });
+
   await test('non-503 errors do not trigger retry loop', async () => {
     let calls = 0;
     const ctx = makeCtx(async (url) => {

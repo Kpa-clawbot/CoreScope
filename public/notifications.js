@@ -46,15 +46,25 @@
     return (data.watches || []).length >= Number(data.limits && data.limits.maxWatches) ? 'full' : 'off';
   }
 
-  function toggleHtml(state, data) {
+  // toggleHtml: the node page's Notify me button. opts.watch draws it as
+  // the account page's Watch / Watching button beside Unclaim, in the words
+  // of the watched-nodes list; opts.name names the node for screen readers.
+  // After a change, the button calls opts.onChange(state, slot).
+  function toggleHtml(state, data, opts) {
     if (state === 'hidden') return '';
-    var on = state === 'on';
+    var on = state === 'on', watch = !!(opts && opts.watch);
     var title = on ? 'You get a mail when this node goes offline, comes back or reports a low battery. Click to stop.'
                    : 'Get a mail when this node goes offline, comes back or reports a low battery.';
-    var html = '<button type="button" class="btn-primary node-notify-btn" data-notify-toggle aria-pressed="' + (on ? 'true' : 'false') + '"' +
-      (state === 'full' ? ' disabled' : '') + ' title="' + escapeHtml(title) + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope-simple"/></svg> ' +
-      escapeHtml(on ? 'Notifying' : 'Notify me') + '</button>';
-    if (state === 'full') {
+    var icon = watch ? (on ? 'ph-check' : 'ph-eye') : 'ph-envelope-simple';
+    var label = watch ? (on ? 'Watching' : 'Watch') : (on ? 'Notifying' : 'Notify me');
+    var html = '<button type="button" class="' + (watch ? 'account-btn account-btn-secondary account-watch-btn' : 'btn-primary') +
+      ' node-notify-btn" data-notify-toggle aria-pressed="' + (on ? 'true' : 'false') + '"' +
+      (state === 'full' ? ' disabled' : '') + ' title="' + escapeHtml(title) + '"' +
+      (watch && opts.name ? ' aria-label="' + escapeHtml(label + ' ' + opts.name) + '"' : '') +
+      '><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + icon + '"/></svg> ' +
+      escapeHtml(label) + '</button>';
+    // The account page shows the limit once above its list (opts.watch).
+    if (state === 'full' && !watch) {
       html += ' <small class="node-notify-hint">' +
         escapeHtml('You watch the maximum of ' + data.limits.maxWatches + ' nodes; remove one on your account page.') + '</small>';
     }
@@ -66,9 +76,9 @@
     if (m) m.textContent = text;
   }
 
-  function render(slot, pubkey, data) {
+  function render(slot, pubkey, data, opts) {
     var state = toggleState(data, pubkey);
-    slot.innerHTML = toggleHtml(state, data);
+    slot.innerHTML = toggleHtml(state, data, opts);
     var btn = slot.querySelector('[data-notify-toggle]');
     if (!btn) return;
     btn.addEventListener('click', function () {
@@ -77,20 +87,21 @@
       var path = '/api/account/notifications/watches/' + encodeURIComponent(String(pubkey).toLowerCase());
       return window.CSAuth.request(on ? 'DELETE' : 'PUT', path).then(function (r) {
         if (!r.ok) { btn.disabled = false; say(slot, window.CSAuth.errText(r)); return; }
-        render(slot, pubkey, store(r.data));
+        render(slot, pubkey, store(r.data), opts);
+        if (opts && opts.onChange) opts.onChange(r.data, slot);
       }, function () { btn.disabled = false; say(slot, 'Network error, try again.'); });
     });
   }
 
   // mount fills slot with the toggle for pubkey; empty when the feature is
-  // off or nobody is logged in.
-  function mount(slot, pubkey) {
+  // off or nobody is logged in. opts as for toggleHtml.
+  function mount(slot, pubkey, opts) {
     if (!slot) return Promise.resolve();
     slot.innerHTML = '';
     var ready = window.CSAuth && window.CSAuth.ready ? window.CSAuth.ready() : Promise.resolve();
     return Promise.resolve(ready).then(function () {
       if (!enabled() || !currentUser()) return;
-      return load().then(function (data) { render(slot, pubkey, data); });
+      return load().then(function (data) { render(slot, pubkey, data, opts); });
     });
   }
 
@@ -120,11 +131,15 @@
     }).join('');
   }
 
-  function watchesHtml(data) {
+  // watchesHtml lists the watched nodes; opts.isOwned(pubkey) marks the ones
+  // the account claimed, linking to the account page's My nodes tab.
+  function watchesHtml(data, opts) {
+    var isOwned = (opts && opts.isOwned) || function () { return false; };
     if (!data.watches.length) return '<p class="account-hint">You watch no nodes yet. Use Notify me on a node page, or Watch my nodes below.</p>';
     return '<ul class="account-watches">' + data.watches.map(function (w) {
       return '<li data-pubkey="' + escapeHtml(w.pubkey) + '"><span><a href="#/nodes/' + encodeURIComponent(w.pubkey) + '">' +
-        escapeHtml(w.name || w.pubkey.slice(0, 12)) + '</a>' + (w.known ? '' : ' <small>(no longer in the database)</small>') + '</span>' +
+        escapeHtml(w.name || w.pubkey.slice(0, 12)) + '</a>' + (w.known ? '' : ' <small>(no longer in the database)</small>') +
+        (isOwned(w.pubkey) ? ' <a class="um-chip account-owned" href="#/account?tab=nodes" data-tab="nodes" title="You claimed this repeater">yours</a>' : '') + '</span>' +
         '<button type="button" class="account-btn account-btn-secondary" data-unwatch="' + escapeHtml(w.pubkey) + '">Remove</button></li>';
     }).join('') + '</ul>';
   }
@@ -134,9 +149,9 @@
   function pushoverHtml(data) {
     var po = data.pushover;
     if (!po) return '';
-    var html = '<h4>Pushover</h4>';
+    var html = '<section class="notify-group" aria-labelledby="notifyGroupPushover"><h4 id="notifyGroupPushover">Pushover</h4>';
     if (!po.configured) {
-      html += '<p class="account-hint">Get these alerts in the Pushover app too. Pushover uses the events chosen above and has its own on and off, separate from mail.</p>';
+      html += '<p class="account-hint">Get these alerts in the Pushover app too. Pushover uses the events chosen under Mail and has its own on and off.</p>';
       if (po.subscribe) {
         html += '<div class="account-actions"><button type="button" class="account-btn account-btn-primary" id="notifyPushoverConnect">Connect Pushover</button></div>' +
           '<p class="account-hint">Or paste the user key from your pushover.net dashboard:</p>';
@@ -146,27 +161,29 @@
       return html + '<form id="notifyPushoverForm" class="account-form" novalidate>' +
         '<label class="account-field" for="notifyPushoverKey">Pushover user key' +
         '<input type="text" id="notifyPushoverKey" autocomplete="off" spellcheck="false" maxlength="30" inputmode="text"></label>' +
-        '<button type="submit" class="account-btn ' + (po.subscribe ? 'account-btn-secondary' : 'account-btn-primary') + '">Save key</button></form>';
+        '<button type="submit" class="account-btn ' + (po.subscribe ? 'account-btn-secondary' : 'account-btn-primary') + '">Save key</button></form></section>';
     }
     return html + '<p class="account-hint">' + escapeHtml('Pushover user key ending in ' + (po.keyHint || '…') + '.') + '</p>' +
       '<label class="account-check" for="notifyPushoverEnabled"><input type="checkbox" id="notifyPushoverEnabled"' + (po.enabled ? ' checked' : '') +
       '> Send alerts to Pushover</label>' +
       '<div class="account-actions">' +
       '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverTest"' + (po.enabled ? '' : ' disabled') + '>Send test</button>' +
-      '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverRemove">Remove key</button></div>';
+      '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverRemove">Remove key</button></div></section>';
   }
 
-  function sectionHtml(data) {
+  function sectionHtml(data, opts) {
     var lim = data.limits || {};
-    return '<form id="notifyForm" class="account-form" novalidate>' +
+    return '<section class="notify-group" aria-labelledby="notifyGroupMail"><h4 id="notifyGroupMail">Mail</h4>' +
+      '<form id="notifyForm" class="account-form" novalidate>' +
       '<label class="account-check" for="notifyEnabled"><input type="checkbox" id="notifyEnabled"' + (data.enabled ? ' checked' : '') + '> Send me notification mails</label>' +
       '<fieldset class="account-fieldset"><legend>Events</legend>' + eventsHtml(data) + '</fieldset>' +
       '<p class="account-hint">' + escapeHtml('At most ' + lim.perUserPerDay + ' mails per 24 hours; sent in the last 24 hours: ' + lim.mailsLast24h + '.') + '</p>' +
-      '<button type="submit" class="account-btn account-btn-primary">Save</button></form>' +
+      '<button type="submit" class="account-btn account-btn-primary">Save</button></form></section>' +
       pushoverHtml(data) +
-      '<h4>' + escapeHtml('Watched nodes (' + data.watches.length + ' of ' + lim.maxWatches + ')') + '</h4>' +
-      '<div id="notifyWatches">' + watchesHtml(data) + '</div>' +
-      '<button type="button" class="account-btn account-btn-secondary" id="notifyMyNodes">Watch my nodes</button>';
+      '<section class="notify-group" aria-labelledby="notifyGroupWatches"><h4 id="notifyGroupWatches">' +
+      escapeHtml('Watched nodes (' + data.watches.length + ' of ' + lim.maxWatches + ')') + '</h4>' +
+      '<div id="notifyWatches">' + watchesHtml(data, opts) + '</div>' +
+      '<button type="button" class="account-btn account-btn-secondary" id="notifyMyNodes">Watch my nodes</button></section>';
   }
 
   function sayIn(msgId, text, ok) { window.CSAuth.say(msgId, text, ok); }
@@ -174,15 +191,15 @@
 
   // draw renders the section from data and binds its controls. Controls are
   // found by id: they are unique on the account page. busy guards against a
-  // second request while one is in flight.
-  function draw(el, msgId, data) {
+  // second request while one is in flight. opts goes to sectionHtml.
+  function draw(el, msgId, data, opts) {
     var busy = false;
     function guarded(fn) {
       if (busy) return Promise.resolve();
       busy = true;
       return fn().then(function () { busy = false; }, function () { busy = false; });
     }
-    el.innerHTML = sectionHtml(data);
+    el.innerHTML = sectionHtml(data, opts);
     document.getElementById('notifyForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var events = (data.availableEvents || []).filter(function (ev) {
@@ -193,7 +210,7 @@
       return guarded(function () {
         return window.CSAuth.request('PUT', '/api/account/notifications', { enabled: !!(en && en.checked), events: events }).then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-          draw(el, msgId, store(r.data));
+          draw(el, msgId, store(r.data), opts);
           sayIn(msgId, 'Saved.', true);
         }, failed(msgId));
       });
@@ -204,18 +221,18 @@
       return guarded(function () {
         return window.CSAuth.request('DELETE', '/api/account/notifications/watches/' + encodeURIComponent(pk)).then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-          draw(el, msgId, store(r.data));
+          draw(el, msgId, store(r.data), opts);
           sayIn(msgId, 'Removed.', true);
         }, failed(msgId));
       });
     });
-    if (data.pushover) bindPushover(el, msgId, data, guarded);
+    if (data.pushover) bindPushover(el, msgId, data, guarded, opts);
     document.getElementById('notifyMyNodes').addEventListener('click', function () {
       return guarded(function () {
         return window.CSAuth.request('POST', '/api/account/notifications/watch-my-nodes').then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
           var d = r.data;
-          draw(el, msgId, store(d.account));
+          draw(el, msgId, store(d.account), opts);
           sayIn(msgId, (d.added + d.already + d.skipped) === 0
             ? 'Your synced My nodes list is empty. Add nodes to My nodes on the Nodes page and turn on settings sync.'
             : 'Added ' + d.added + ', already watched ' + d.already + ', skipped ' + d.skipped + '.', true);
@@ -224,13 +241,13 @@
     });
   }
 
-  function bindPushover(el, msgId, data, guarded) {
+  function bindPushover(el, msgId, data, guarded, opts) {
     var path = '/api/account/notifications/pushover';
     function update(method, body, done) {
       return guarded(function () {
         return window.CSAuth.request(method, path, body).then(function (r) {
           if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-          draw(el, msgId, store(r.data));
+          draw(el, msgId, store(r.data), opts);
           sayIn(msgId, done, true);
         }, failed(msgId));
       });
@@ -271,7 +288,7 @@
           if (!r.ok) {
             sayIn(msgId, window.CSAuth.errText(r), false);
             // A rejected key is turned off on the server; show that.
-            return mountSection(el, msgId);
+            return mountSection(el, msgId, opts);
           }
           sayIn(msgId, 'Test sent. It should arrive in Pushover in a few seconds.', true);
         }, failed(msgId));
@@ -303,13 +320,29 @@
     return PUSHOVER_OUTCOMES[m[1]];
   }
 
-  // mountSection loads the caller's state (always fresh) into el.
-  function mountSection(el, msgId) {
+  // refreshWatches redraws only the watched-nodes list and its count from
+  // the cached state, so unsaved input in the rest of the section stays.
+  // Resolves to false when the section is not drawn yet. opts as for
+  // watchesHtml.
+  function refreshWatches(opts) {
+    var list = document.getElementById('notifyWatches'), head = document.getElementById('notifyGroupWatches');
+    if (!list || !head) return Promise.resolve(false);
+    return load().then(function (data) {
+      if (!data) return false;
+      list.innerHTML = watchesHtml(data, opts);
+      head.textContent = 'Watched nodes (' + data.watches.length + ' of ' + (data.limits || {}).maxWatches + ')';
+      return true;
+    });
+  }
+
+  // mountSection loads the caller's state (always fresh) into el; opts as
+  // for watchesHtml.
+  function mountSection(el, msgId, opts) {
     if (!el || !enabled() || !currentUser()) return Promise.resolve();
     var outcome = pushoverOutcome();
     return window.CSAuth.request('GET', '/api/account/notifications').then(function (r) {
       if (!r.ok) { sayIn(msgId, window.CSAuth.errText(r), false); return; }
-      draw(el, msgId, store(r.data));
+      draw(el, msgId, store(r.data), opts);
       if (outcome) sayIn(msgId, outcome[0], outcome[1]);
     }, failed(msgId));
   }
@@ -317,5 +350,5 @@
   window.addEventListener('cs-auth-changed', function () { cache.userId = null; cache.promise = null; });
 
   window.CSNotify = { enabled: enabled, load: load, store: store, toggleState: toggleState, toggleHtml: toggleHtml, mount: mount,
-    sectionHtml: sectionHtml, mountSection: mountSection, pushoverOutcome: pushoverOutcome };
+    sectionHtml: sectionHtml, mountSection: mountSection, refreshWatches: refreshWatches, pushoverOutcome: pushoverOutcome };
 })();

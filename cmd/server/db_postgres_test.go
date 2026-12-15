@@ -352,8 +352,8 @@ func TestPostgresPerfAndAdminEndpoints(t *testing.T) {
 	if st.DbSizeMB <= 0 {
 		t.Errorf("dbSizeMB = %v, want > 0", st.DbSizeMB)
 	}
-	if st.WalSizeMB != 0 || st.FreelistMB != 0 || st.WalPages == nil || *st.WalPages != (WalPages{}) {
-		t.Errorf("SQLite-only figures not zero: wal=%v freelist=%v walPages=%+v", st.WalSizeMB, st.FreelistMB, st.WalPages)
+	if st.WalSizeMB != 0 || st.FreelistMB != 0 {
+		t.Errorf("SQLite-only figures not zero: wal=%v freelist=%v", st.WalSizeMB, st.FreelistMB)
 	}
 	if st.Rows == nil || st.Rows.Transmissions < 0 || st.Rows.Observations < 0 || st.Rows.Nodes < 0 || st.Rows.Observers < 0 {
 		t.Errorf("rows = %+v, want non-negative counts", st.Rows)
@@ -666,7 +666,7 @@ func TestPostgresDBStatsNoValueYet(t *testing.T) {
 	db := &DB{conn: conn, pg: true}
 	calls := resetPGStatsCache(t)
 	got := db.postgresDBStats()
-	if !got.Stale || got.Engine != "postgres" || got.Rows == nil || got.WalPages == nil {
+	if !got.Stale || got.Engine != "postgres" || got.Rows == nil {
 		t.Errorf("got %+v", got)
 	}
 	db.postgresDBStats()

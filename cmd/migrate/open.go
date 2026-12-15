@@ -125,6 +125,20 @@ func openSource(ctx context.Context, ref dbRef, allowPending bool, lg *log.Logge
 			"_async_migrations rows are not copied", ref.display, problem)
 	}
 	return snapshotSide(ctx, ref, db, func(tx *sql.Tx) error {
+		if ref.kind == sqliteBackend {
+			missing, err := missingDataRepairs(ctx, tx)
+			if err != nil {
+				return fmt.Errorf("read _migrations on %s: %w", ref.display, err)
+			}
+			if len(missing) > 0 {
+				problem := "has not run the data repairs " + strings.Join(missing, ", ")
+				if allow {
+					warn(problem)
+				} else {
+					return refuse(problem)
+				}
+			}
+		}
 		ok, err := dbschema.TableExists(tx, "_async_migrations")
 		if err != nil {
 			return fmt.Errorf("probe _async_migrations on %s: %w", ref.display, err)
@@ -171,4 +185,21 @@ func pingDB(ctx context.Context, db *sql.DB, kind backend) error {
 		return db.PingContext(ctx)
 	}
 	return dbx.PingFirst(ctx, db, log.Printf)
+}
+
+// missingDataRepairs lists the pgschema.DataRepairMigrations a SQLite source
+// has not recorded in _migrations: an ingestor older than the repair wrote it
+// and none has opened it since.
+func missingDataRepairs(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	var missing []string
+	for _, name := range pgschema.DataRepairMigrations {
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM _migrations WHERE name = ?`, name).Scan(&one)
+		if err == sql.ErrNoRows {
+			missing = append(missing, name)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
 }

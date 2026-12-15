@@ -88,7 +88,9 @@
       "tests/e2e/test-issue-1758-ng-filter-rerenders-e2e.js",
       "tests/e2e/test-issue-1799-label-vocab-e2e.js",
       "tests/e2e/test-issue-1833-legend-toggle-clickable-e2e.js",
+      "tests/e2e/test-live-legend-viewport-fit-e2e.js",
       "tests/e2e/test-issue-1997-distance-building-e2e.js",
+      "tests/e2e/test-live-counts-filter-e2e.js",
       "tests/e2e/test-live-dedup.js",
       "tests/e2e/test-live-fullscreen-1572-e2e.js",
       "tests/e2e/test-live-layout-1178-1179-e2e.js",
@@ -152,6 +154,7 @@
     "reason": "Requires a third-party module (jsdom, or eslint for the lint rule suite). The JS unit gate runs with no node_modules at all (its job has no npm install), so a suite needing a third-party module cannot live in test-all.sh. It runs in the E2E job, which does npm ci, and is invoked by its own deploy.yml line.",
     "files": [
       "tests/e2e/test-region-quick-picks.js",
+      "tests/e2e/test-scope-audit-search-hash.js",
       "tests/e2e/test-lint-network-calls.js",
       "tests/e2e/test-radio-setting-1869-e2e.js",
       "tests/e2e/test-observer-neighbors-2270-e2e.js",
@@ -165,6 +168,7 @@
     "reason": "Requires the @playwright/test runner (not plain node), its configuration, Chromium, and a local server. @playwright/test is not currently declared in package.json; these suites are inventoried but not part of the standalone unit gate.",
     "files": [
       "tests/e2e/test-issue-1522-trace-url-sync-e2e.js",
+      "tests/e2e/test-labels-windows-e2e.js",
       "tests/e2e/test-marker-outline-weight.js",
       "tests/e2e/test-path-inspector-e2e.js",
       "tests/e2e/test-pr-1490-live-map-gpu-animations-e2e.js"

@@ -54,6 +54,7 @@ const HOME = [
 ].join('\n');
 const ANALYTICS = [
   extractIfPresent('analytics.js', /function removeSubpathMap\s*\(\)\s*\{/),
+  extract('analytics.js', /function subpathSignalHtml\s*\(signal\)\s*\{/),
   extract('analytics.js', /function renderSubpathDetail\s*\(panel, data\)\s*\{/),
   extract('analytics.js', /async function loadSubpathDetail\s*\([^)]*\)\s*\{/),
   extract('analytics.js', /function destroy\s*\(\)\s*\{/),
@@ -274,6 +275,20 @@ async function suite(label, make) {
 }
 
 (async () => {
+  await test('Home stats keep loaded packets separate from 24-hour reports (#2622)', async () => {
+    const s = makeSandbox();
+    const stats = {};
+    s.ctx.CLIENT_TTL = {};
+    s.ctx.document = { getElementById: id => id === 'homeStats' ? stats : null };
+    s.run(extract('home.js', /async function loadStats\s*\(\)\s*\{/));
+    const loaded = s.ctx.loadStats();
+    assert.deepStrictEqual(s.calls.map(call => call.url), ['/stats']);
+    s.calls[0].resolve({ totalTransmissions: 0, totalPackets: 9, packetsLast24h: 3 });
+    await loaded;
+    const text = stats.innerHTML.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    assert.match(text, /0 Packets/);
+    assert.match(text, /3 Reports, 24h/);
+  });
   await suite('Home health card (loadHealth)', home);
   await suite('Analytics route detail (loadSubpathDetail)', analytics);
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

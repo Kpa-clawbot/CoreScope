@@ -103,7 +103,7 @@ func BenchmarkIngestNewObservations_2108(b *testing.B) {
 		phdInsertTx(b, db, i, base.Add(time.Duration(i)*time.Second))
 		phdInsertObs(b, db, i, 1, base.Add(time.Duration(i*1000+1)*time.Second), false)
 	}
-	store := phdLoadedStore(b, db)
+	store := phdTrustedStore(b, db)
 	store.IngestNewFromDB(0, 1000)
 	b.ReportAllocs()
 	b.ResetTimer()

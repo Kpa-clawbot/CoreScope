@@ -354,8 +354,13 @@ function loadAccount(hash, routes, extraWin) {
   const mk = () => {
     const el = { value: '', textContent: '', handlers: {}, cls: {}, html: '' };
     el.classList = { toggle(c, on) { el.cls[c] = !!on; } };
+    el.attrs = {};
+    el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
+    el.removeAttribute = (k) => { delete el.attrs[k]; };
+    el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
     el.addEventListener = (t, fn) => { el.handlers[t] = fn; };
     el.querySelector = () => null;
+    el.querySelectorAll = () => [];
     el.insertAdjacentHTML = (pos, html) => { els.renewLink = { html }; };
     return el;
   };
@@ -368,6 +373,7 @@ function loadAccount(hash, routes, extraWin) {
   let override = null;
   const loc = { hash, replace(h) { loc.hash = h; } };
   const replaced = [];
+  const pushed = [];
   const listeners = {};
   const CSAuth = {
     request(method, p, body) { calls.push({ method, p, body }); return override ? override(method, p, body) : Promise.resolve(routes(p, body)); },
@@ -379,13 +385,14 @@ function loadAccount(hash, routes, extraWin) {
   };
   const win = Object.assign({ CSAuth, addEventListener(t, fn) { listeners[t] = fn; } }, extraWin || {});
   const ctx = { window: win, document: doc, CSAuth, location: loc, URLSearchParams, Promise, String, Object,
-    history: { replaceState(a, b, h) { replaced.push(h); loc.hash = h; } },
+    history: { replaceState(a, b, h) { replaced.push(h); loc.hash = h; }, pushState(a, b, h) { pushed.push(h); loc.hash = h; } },
     escapeHtml: loadEscapeHtml(), registerPage(n, m) { pages[n] = m; }, viewGeneration: () => 0, console };
   vm.createContext(ctx);
   loadApiBase(ctx);
   Object.assign(CSAuth, loadAuthHelpers(ctx));
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/page-tabs.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/account.js'), 'utf8'), ctx);
-  return { setRequest(f) { override = f; }, doc, t: ctx.window.CSAccount._test, els, calls, loc, user, pages, logouts, replaced,
+  return { setRequest(f) { override = f; }, doc, t: ctx.window.CSAccount._test, els, calls, loc, user, pages, logouts, replaced, pushed,
     setLogout(r) { logoutResult = r; },
     fire(detail) { user.current = detail; if (listeners['cs-auth-changed']) listeners['cs-auth-changed']({ detail }); } };
 }
@@ -451,21 +458,17 @@ test('my repeaters: silent ones first, escaped, with status, co-maintainers and 
   const fns = { getNodeStatus: realGetNodeStatus(), timeAgo: () => 'AGO' };
   const recent = new Date(Date.now() - 3600 * 1000).toISOString();
   const old = new Date(Date.now() - 10 * 86400 * 1000).toISOString();
-  const relayedNow = new Date(Date.now() - 600 * 1000).toISOString();
   const pkOk = 'aa'.repeat(32), pkOld = 'bb'.repeat(32), pkGone = 'cc'.repeat(32), pkNever = 'dd'.repeat(32);
-  const pkUnc = 'ee'.repeat(32), pkInact = 'ff'.repeat(32);
+  const pkInact = 'ff'.repeat(32);
   const h = env.t.myRepeatersHtml([
     { pubkey: pkOk, name: 'Hill <b>', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: recent, status: 'active', comaintainers: ['Bob', '<i>Eve</i>'] },
-    { pubkey: pkUnc, name: 'Mesa', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: old, lastRelayed: relayedNow, status: null, comaintainers: [] },
     { pubkey: pkOld, name: 'Tower', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: old, status: null, comaintainers: [] },
     { pubkey: pkNever, name: '', known: true, role: 'repeater', claimedAt: '2026-11-01T00:00:00Z', lastHeard: null, status: null, comaintainers: [] },
     { pubkey: pkInact, name: 'Old Tower', known: true, inactive: true, role: 'repeater', claimedAt: '2026-09-01T00:00:00Z', lastHeard: '2026-05-01T00:00:00Z', status: null, comaintainers: [] },
     { pubkey: pkGone, name: '', known: false, role: '', claimedAt: '2026-11-01T00:00:00Z', lastHeard: null, status: null, comaintainers: [] }], fns);
   assert(h.indexOf('<b>') === -1 && h.indexOf('<i>') === -1, 'raw tag: ' + h);
   const order = (h.match(/data-pubkey="([0-9a-f]+)"/g) || []).map(x => x.slice(13, 15));
-  assert.deepStrictEqual(order, ['cc', 'bb', 'dd', 'ff', 'ee', 'aa'], 'gone, then silent (input order), then uncertain, then heard: ' + order);
-  assert(h.indexOf('data-pubkey="' + pkUnc + '" data-health="uncertain"') !== -1 &&
-    /<span class="um-chip um-status-pending">last heard AGO, its prefix still relays<\/span>/.test(h), 'uncertain row: ' + h);
+  assert.deepStrictEqual(order, ['cc', 'bb', 'dd', 'ff', 'aa'], 'gone, then silent (input order), then heard: ' + order);
   assert(h.indexOf('data-pubkey="' + pkInact + '" data-health="stale"') !== -1 &&
     h.indexOf('<span class="account-rep-name">Old Tower</span>') !== -1 &&
     h.indexOf('silent, last heard AGO · no longer in the node list') !== -1, 'inactive row: plain name, marked as dropped: ' + h);
@@ -481,9 +484,9 @@ test('my repeaters: silent ones first, escaped, with status, co-maintainers and 
   assert(h.indexOf('data-pubkey="' + pkOk + '" data-health="active"') !== -1 && h.indexOf('um-status-active') !== -1, 'heard row: ' + h);
   assert(h.indexOf('href="#/nodes/' + pkOk + '"') !== -1 && h.indexOf('Hill &lt;b&gt;') !== -1, 'node link: ' + h);
   assert(h.indexOf('>' + pkNever.slice(0, 12) + '…</a>') !== -1, 'unnamed row does not fall back to the short pubkey: ' + h);
-  assert(h.indexOf('status active') !== -1 && (h.match(/no details yet/g) || []).length === 5, 'status lines: ' + h);
+  assert(h.indexOf('status active') !== -1 && (h.match(/no details yet/g) || []).length === 4, 'status lines: ' + h);
   assert(h.indexOf('also maintained by Bob, &lt;i&gt;Eve&lt;/i&gt;') !== -1, 'co-maintainers: ' + h);
-  assert.strictEqual((h.match(/data-unclaim=/g) || []).length, 6, 'every row has Unclaim');
+  assert.strictEqual((h.match(/data-unclaim=/g) || []).length, 5, 'every row has Unclaim');
 });
 
 test('my repeaters: Unclaim is disabled while its DELETE runs, so a double click sends one', async () => {
@@ -553,13 +556,12 @@ test('an inactive repeater carries the dropped note in every health state', () =
   const base = { known: true, inactive: true, role: 'repeater', name: 'X', claimedAt: '2026-11-01T00:00:00Z', status: null, comaintainers: [] };
   const h = env.t.myRepeatersHtml([
     Object.assign({ pubkey: '11'.repeat(32), lastHeard: recent }, base),
-    Object.assign({ pubkey: '22'.repeat(32), lastHeard: old, lastRelayed: recent }, base),
     Object.assign({ pubkey: '33'.repeat(32), lastHeard: old }, base),
     Object.assign({ pubkey: '44'.repeat(32), lastHeard: null }, base)], fns);
-  for (const [pk, state] of [['11', 'active'], ['22', 'uncertain'], ['33', 'stale'], ['44', 'stale']]) {
+  for (const [pk, state] of [['11', 'active'], ['33', 'stale'], ['44', 'stale']]) {
     assert(h.indexOf('data-pubkey="' + pk.repeat(32) + '" data-health="' + state + '"') !== -1, pk + ' not ' + state + ': ' + h);
   }
-  assert.strictEqual((h.match(/no longer in the node list/g) || []).length, 4, 'note missing on a state: ' + h);
+  assert.strictEqual((h.match(/no longer in the node list/g) || []).length, 3, 'note missing on a state: ' + h);
   assert.strictEqual((h.match(/href="#\/nodes\//g) || []).length, 0, 'inactive row links to a node page');
 });
 
@@ -613,7 +615,7 @@ test('companions empty state explains linking from CoreDrive RX', () => {
 test('profile view has a Companions section below Devices', () => {
   const env = loadAccount('#/account', () => ({}));
   const html = env.t.profileHtml({ email: 'a@b.c', role: 'user', displayName: 'Ann' });
-  const dev = html.indexOf('<h3>Devices</h3>'), comp = html.indexOf('<h3>Companions</h3>');
+  const dev = html.indexOf('<h3>Devices</h3>'), comp = html.indexOf('<h3 id="companions">Companions</h3>');
   assert(dev !== -1 && comp > dev, 'Companions heading missing or above Devices');
   assert(html.indexOf('id="compList"') !== -1 && html.indexOf('id="compMsg"') !== -1);
 });
@@ -627,7 +629,7 @@ test('observer login section: only with observerLogins on, below Companions, anc
   assert.strictEqual(off.t.profileHtml({ email: 'a@b.c', role: 'user', displayName: 'Ann' }).indexOf('Observer MQTT login'), -1);
   const env = loadAccount('#/account', () => ({}), OBS_ON);
   const html = env.t.profileHtml({ email: 'a@b.c', role: 'user', displayName: 'Ann' });
-  const comp = html.indexOf('<h3>Companions</h3>'), obs = html.indexOf('<h3 id="observers">Observer MQTT login</h3>');
+  const comp = html.indexOf('<h3 id="companions">Companions</h3>'), obs = html.indexOf('<h3 id="observers">Observer MQTT login</h3>');
   assert(comp !== -1 && obs > comp, 'section missing or above Companions');
   assert(html.indexOf('id="obsLoginSection"') !== -1 && html.indexOf('id="obsLoginMsg"') !== -1);
 });
@@ -1370,7 +1372,223 @@ test('profile has the Notifications section only with notifications on', () => {
   const u = { email: 'a@example.org', role: 'user', displayName: 'A' };
   assert.strictEqual(loadAccount('#/account', () => ({})).t.profileHtml(u).indexOf('notifySection'), -1);
   const on = loadAccount('#/account', () => ({}), { CSNotify: { enabled: () => true } });
-  assert(on.t.profileHtml(u).indexOf('<h3 id="notifications">Notifications</h3><div id="notifySection"></div>') !== -1);
+  assert(on.t.profileHtml(u).indexOf('<h3 id="notifications" class="sr-only">Notifications</h3><div id="notifySection"></div>') !== -1);
+});
+
+console.log('account.js: tabs');
+const ANN = { id: 1, email: 'a@b.c', displayName: 'Ann', role: 'user' };
+// refreshed: the refreshWatches calls; drawn: what they resolve to (is the
+// section on screen).
+const notifyStub = (mounts, state, toggles, refreshed, drawn) => ({ CSNotify: { enabled: () => true, load: () => Promise.resolve(state || null),
+  mount(slot, pk, o) { if (toggles) toggles.push(o); return Promise.resolve(); },
+  refreshWatches(o) { if (refreshed) refreshed.push(o); return Promise.resolve(drawn !== false); },
+  mountSection(el, msgId, o) { mounts.push(o); return Promise.resolve(); } } });
+test('readTab: ?tab=, the old ?section= links, hidden or unknown tabs fall back to Profile', () => {
+  const off = loadAccount('#/account', () => ({})).t;
+  assert.strictEqual(off.readTab('#/account').id, 'profile');
+  assert.strictEqual(off.readTab('#/account?tab=devices').id, 'devices');
+  assert.strictEqual(off.readTab('#/account?tab=bogus').id, 'profile');
+  assert.strictEqual(off.readTab('#/account?section=companions').id, 'devices');
+  assert.strictEqual(off.readTab('#/account?section=repeaters').id, 'nodes');
+  assert.strictEqual(off.readTab('#/account?section=observers').id, 'nodes');
+  assert.strictEqual(off.readTab('#/account?section=notifications').id, 'profile', 'Notifications tab while notifications are off');
+  assert.strictEqual(off.readTab('#/account?tab=proposals').id, 'profile', 'Proposals tab while proposals are off');
+  const on = loadAccount('#/account', () => ({}), notifyStub([])).t;
+  assert.strictEqual(on.readTab('#/account?section=notifications&pushover=connected').id, 'notifications');
+  assert.strictEqual(on.readTab('#/account?tab=nodes&section=notifications').id, 'nodes', '?tab= wins over ?section=');
+});
+
+test('profile: one tab strip, each section in its tab, only the active tab shown', () => {
+  const env = loadAccount('#/account?tab=nodes', () => ({}), Object.assign({ MC_USER_MGMT: { enabled: true, observerLogins: true } }, notifyStub([])));
+  const html = env.t.profileHtml(ANN);
+  assert.strictEqual((html.match(/aria-current="page"/g) || []).length, 1);
+  assert(html.indexOf('<a id="accTabLink-nodes" data-tab="nodes" class="tab-btn active" href="#/account?tab=nodes" aria-current="page">My nodes</a>') !== -1, html);
+  ['profile', 'devices', 'notifications', 'data'].forEach((id) => assert(html.indexOf('href="#/account?tab=' + id + '"') !== -1, id));
+  assert.strictEqual(html.indexOf('tab=proposals'), -1, 'Proposals tab with proposals off');
+  // A panel runs from its opening tag to the next panel's (or the end).
+  const panel = (id) => {
+    const m = new RegExp('<section class="account-tab" id="accTab-' + id + '"( hidden)?>([\\s\\S]*?)(?=<section class="account-tab"|$)').exec(html);
+    assert(m, 'no panel ' + id);
+    return { hidden: !!m[1], body: m[2] };
+  };
+  assert.strictEqual(panel('nodes').hidden, false);
+  ['profile', 'devices', 'notifications', 'data'].forEach((id) => assert.strictEqual(panel(id).hidden, true, id));
+  ['profileForm', 'pwForm', 'emailForm'].forEach((id) => assert(panel('profile').body.indexOf('id="' + id + '"') !== -1, id));
+  ['sessList', 'compList'].forEach((id) => assert(panel('devices').body.indexOf('id="' + id + '"') !== -1, id));
+  ['myRepList', 'obsLoginSection'].forEach((id) => assert(panel('nodes').body.indexOf('id="' + id + '"') !== -1, id));
+  assert(panel('nodes').body.indexOf('href="#/account?tab=notifications" data-tab="notifications"') !== -1, 'no link to Notifications');
+  assert(panel('notifications').body.indexOf('id="notifySection"') !== -1);
+  ['accountExport', 'delForm'].forEach((id) => assert(panel('data').body.indexOf('id="' + id + '"') !== -1, id));
+  assert(html.indexOf('id="accountPageLogout"') < html.indexOf('<nav class="page-tabs"'), 'Log out not above the tabs');
+  assert.strictEqual((html.match(/<section/g) || []).length, (html.match(/<\/section>/g) || []).length, 'unbalanced sections');
+  ['<h3>Profile</h3>', '<h3>Password</h3>', '<h3>Email address</h3>', '<h3>Devices</h3>', '<h3 id="companions">Companions</h3>',
+    '<h3 id="repeaters">My repeaters</h3>', '<h3 id="observers">Observer MQTT login</h3>', '<h3>My data</h3>']
+    .forEach((h) => assert(html.indexOf('<section class="account-group">' + h) !== -1, 'not boxed: ' + h));
+  assert(html.indexOf('<section class="account-group account-group-danger"><h3>Delete account</h3>') !== -1, 'Delete account not marked');
+});
+
+test('a tab click switches the panels in place, puts the tab in the address and redraws only the watched nodes', async () => {
+  const mounts = [], refreshed = [];
+  const env = loadAccount('#/account', () => ({ ok: true, status: 200, data: [] }), notifyStub(mounts, null, null, refreshed));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const before = mounts.length;
+  const link = { getAttribute: (a) => (a === 'data-tab' ? 'notifications' : null) };
+  let prevented = false;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() { prevented = true; } });
+  assert(prevented, 'default not prevented');
+  assert.deepStrictEqual(env.pushed, ['#/account?tab=notifications']);
+  assert.strictEqual(env.els['accTab-notifications'].hidden, false);
+  assert.strictEqual(env.els['accTab-profile'].hidden, true);
+  assert.strictEqual(env.els['accTabLink-notifications'].cls.active, true);
+  assert.strictEqual(env.els['accTabLink-notifications'].attrs['aria-current'], 'page');
+  assert.strictEqual(env.els['accTabLink-profile'].cls.active, false);
+  assert.strictEqual(env.els['accTabLink-profile'].attrs['aria-current'], undefined);
+  await tick();
+  assert.strictEqual(mounts.length, before, 'showing Notifications again reloaded the whole section (unsaved input lost)');
+  assert.strictEqual(refreshed.length, 1, 'watched nodes not redrawn when shown');
+  assert.strictEqual(refreshed[0].isOwned, mounts[0].isOwned, 'the redraw lost the yours marks');
+  assert.strictEqual(env.els.notifyMsg.textContent, '', 'an old message stays above the redrawn list');
+  let again = false;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, metaKey: true, preventDefault() { again = true; } });
+  assert.strictEqual(again, false, 'a Cmd-click should open a new tab, not switch in place');
+  assert.strictEqual(env.pushed.length, 1);
+  const shown = mounts.length + refreshed.length;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() {} });
+  assert.strictEqual(env.pushed.length, 1, 'clicking the open tab added a history entry');
+  assert.strictEqual(mounts.length + refreshed.length, shown, 'clicking the open tab reloaded it');
+  const profile = { getAttribute: (a) => (a === 'data-tab' ? 'profile' : null) };
+  env.els.accountCard.handlers.click({ target: { closest: () => profile }, button: 0, preventDefault() {} });
+  assert.deepStrictEqual(env.pushed, ['#/account?tab=notifications', '#/account?tab=profile']);
+});
+
+test('the open tab from the address is not pushed again when clicked', async () => {
+  const env = loadAccount('#/account?tab=nodes', () => ({ ok: true, status: 200, data: [] }), notifyStub([]));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const link = { getAttribute: (a) => (a === 'data-tab' ? 'nodes' : null) };
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() {} });
+  assert.deepStrictEqual(env.pushed, []);
+});
+
+test('My nodes says once above the list when the watch limit is reached, and a change redraws every Watch', async () => {
+  const pk = 'AB'.repeat(32), toggles = [];
+  const rep = { pubkey: pk, name: 'Roof', known: true, lastHeard: null, claimedAt: '2026-12-01T00:00:00Z' };
+  const full = { limits: { maxWatches: 2 }, watches: [{ pubkey: 'cd'.repeat(32) }, { pubkey: 'ef'.repeat(32) }] };
+  const env = loadAccount('#/account', (p) => (p === '/api/account/repeaters'
+    ? { ok: true, status: 200, data: { repeaters: [rep] } } : { ok: true, status: 200, data: [] }), notifyStub([], full, toggles));
+  env.user.current = ANN;
+  const slot = { getAttribute: (a) => (a === 'data-notify-slot' ? pk : 'Roof') };
+  env.doc.getElementById('myRepList').querySelectorAll = () => [slot];
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  assert.strictEqual(env.els.myRepWatchFull.hidden, false);
+  assert.strictEqual(env.els.myRepWatchFull.textContent, 'You watch the maximum of 2 nodes. To watch another, remove one on the Notifications tab.');
+  assert.strictEqual(typeof toggles[0].onChange, 'function', 'Watch toggles get no onChange');
+  full.watches.pop();
+  toggles[0].onChange(full, { other: true });
+  await tick();
+  assert.strictEqual(env.els.myRepWatchFull.hidden, true, 'the note stays after a watch is removed');
+  assert.strictEqual(toggles.length, 2, 'the other Watch toggles were not redrawn');
+  toggles[0].onChange(full, slot);
+  assert.strictEqual(toggles.length, 2, 'the changed toggle was redrawn and lost its focus');
+});
+
+test('Notifications not drawn yet (first load failed) loads in full when shown', async () => {
+  const mounts = [];
+  const env = loadAccount('#/account', () => ({ ok: true, status: 200, data: [] }), notifyStub(mounts, null, null, [], false));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const before = mounts.length;
+  const link = { getAttribute: (a) => (a === 'data-tab' ? 'notifications' : null) };
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() {} });
+  await tick();
+  assert.strictEqual(mounts.length, before + 1);
+});
+
+test('showing My nodes again redraws the Watch toggles', async () => {
+  const pk = 'AB'.repeat(32), toggles = [];
+  const rep = { pubkey: pk, name: 'Roof', known: true, lastHeard: null, claimedAt: '2026-12-01T00:00:00Z' };
+  const env = loadAccount('#/account', (p) => (p === '/api/account/repeaters'
+    ? { ok: true, status: 200, data: { repeaters: [rep] } } : { ok: true, status: 200, data: [] }), notifyStub([], null, toggles));
+  env.user.current = ANN;
+  const slot = { getAttribute: (a) => (a === 'data-notify-slot' ? pk : 'Roof') };
+  env.doc.getElementById('myRepList').querySelectorAll = () => [slot];
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const before = toggles.length;
+  const tabLink = (id) => ({ getAttribute: (a) => (a === 'data-tab' ? id : null) });
+  env.els.accountCard.handlers.click({ target: { closest: () => tabLink('nodes') }, button: 0, preventDefault() {} });
+  assert.strictEqual(toggles.length, before + 1);
+});
+
+test('a data-tab link to a hidden tab is left to the browser', async () => {
+  const env = loadAccount('#/account', () => ({ ok: true, status: 200, data: [] }));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const link = { getAttribute: (a) => (a === 'data-tab' ? 'notifications' : null) };
+  let prevented = false;
+  env.els.accountCard.handlers.click({ target: { closest: () => link }, button: 0, preventDefault() { prevented = true; } });
+  assert.strictEqual(prevented, false);
+  assert.deepStrictEqual(env.pushed, []);
+});
+
+test('Watch only on repeaters in the node list: unknown and inactive ones cannot be watched', () => {
+  const t = loadAccount('#/account', () => ({}), notifyStub([])).t;
+  const base = { name: 'R', lastHeard: null, claimedAt: '2026-12-01T00:00:00Z' };
+  const html = t.myRepeatersHtml([
+    Object.assign({ pubkey: 'aa'.repeat(32), known: true }, base),
+    Object.assign({ pubkey: 'bb'.repeat(32), known: true, inactive: true }, base),
+    Object.assign({ pubkey: 'cc'.repeat(32), known: false }, base),
+  ], { getNodeStatus: () => 'stale', timeAgo: () => '1h' }, null, true);
+  assert(html.indexOf('data-notify-slot="' + 'aa'.repeat(32) + '"') !== -1, html);
+  assert.strictEqual(html.indexOf('data-notify-slot="' + 'bb'.repeat(32) + '"'), -1, 'inactive repeater has Watch');
+  assert.strictEqual(html.indexOf('data-notify-slot="' + 'cc'.repeat(32) + '"'), -1, 'unknown repeater has Watch');
+});
+
+test('Back or Forward between profile tabs switches in place through the router update hook', async () => {
+  const mounts = [], refreshed = [];
+  const env = loadAccount('#/account', () => ({ ok: true, status: 200, data: [] }), notifyStub(mounts, null, null, refreshed));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  const page = env.pages.account;
+  assert.strictEqual(typeof page.update, 'function', 'account registers no update hook');
+  env.loc.hash = '#/account?tab=notifications';
+  assert.strictEqual(page.update(null), true);
+  assert.strictEqual(env.els['accTab-notifications'].hidden, false);
+  assert.strictEqual(env.els['accTab-profile'].hidden, true);
+  assert.deepStrictEqual(env.pushed, [], 'Back pushed a new history entry');
+  await tick();
+  assert.strictEqual(refreshed.length, 1);
+  env.loc.hash = '#/account';
+  assert.strictEqual(page.update(null), true);
+  assert.strictEqual(env.els['accTab-profile'].hidden, false);
+  env.loc.hash = '#/account/login';
+  assert.strictEqual(page.update('login'), false, 'another account view must re-init');
+  page.destroy();
+  env.loc.hash = '#/account?tab=nodes';
+  assert.strictEqual(page.update(null), false, 'a page that is gone must re-init');
+});
+
+test('My nodes rows get a Notify me slot; Notifications loads after them and marks them as yours', async () => {
+  const pk = 'AB'.repeat(32), mounts = [];
+  const rep = { pubkey: pk, name: 'Roof', known: true, lastHeard: null, claimedAt: '2026-12-01T00:00:00Z' };
+  const env = loadAccount('#/account', (p) => (p === '/api/account/repeaters'
+    ? { ok: true, status: 200, data: { repeaters: [rep] } } : { ok: true, status: 200, data: [] }), notifyStub(mounts));
+  env.user.current = ANN;
+  env.t.views.profile({ set innerHTML(v) {} });
+  await tick();
+  assert(env.els.myRepList.innerHTML.indexOf('data-notify-slot="' + pk + '"') !== -1, env.els.myRepList.innerHTML);
+  assert.strictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0].isOwned(pk.toLowerCase()), true);
+  assert.strictEqual(mounts[0].isOwned('cd'.repeat(32)), false);
+  assert.strictEqual(env.t.myRepeatersHtml([rep], { getNodeStatus: () => 'stale', timeAgo: () => '1h' }).indexOf('data-notify-slot'), -1,
+    'slot without notifications');
 });
 
 test('unsubscribe view posts the token only after the confirm click', async () => {

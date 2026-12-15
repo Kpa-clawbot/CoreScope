@@ -170,10 +170,10 @@ func seedUsers(t testing.TB) (path string, adminPW string) {
 	must(st.CreateMQTTLogin(users.MQTTLogin{UserID: bob.ID, Username: "u_bob", PasswordHash: "h", PasswordEnc: "e", CreatedAt: time.Now()}))
 	_, _, err = st.BindObserver(strings.Repeat("ee55", 16), bob.ID, "admin")
 	must(err)
-	// The push relay, Pushover and rate-limit tables and claim_request_mails (schema v11-v16), in
+	// The push relay, Pushover and rate-limit tables and claim_request_mails and the push delivery log (schema v11-v17), in
 	// raw SQL: the store would need a relay round trip for most of them.
-	// notification_pushover_sent gets two identical rows, as it can hold:
-	// it has no key, so the copy must keep both.
+	// notification_pushover_sent and notification_push_sent get two identical
+	// rows each, as they can hold: they have no key, so the copy must keep both.
 	raw, err := sql.Open("sqlite3", path)
 	must(err)
 	defer raw.Close()
@@ -191,6 +191,7 @@ func seedUsers(t testing.TB) (path string, adminPW string) {
 		{`INSERT INTO notification_push_intents (analyzer_id, installation_id, user_id, binding_id, proof_hash, expires_at)
 			VALUES ('an', 'inst2', ?, 'bind2', 'ph2', ?)`, []any{bob.ID, far}},
 		{`INSERT INTO notification_push_jobs (analyzer_id, operation, subscription_id, expires_at) VALUES ('an', 'revoke', 'sub', ?)`, []any{far}},
+		{`INSERT INTO notification_push_sent (analyzer_id, sent_at, delivered) VALUES ('an', 5, 1), ('an', 5, 1), ('an', 6, 0)`, nil},
 		{`INSERT INTO push_relay_state (id, public_origin, relay_origin, analyzer_id, sender_credential, platforms, phase, revision, updated_at)
 			VALUES (1, 'https://a.example.org', 'https://r.example.org', 'an', 'plain:cred', '', 1, 3, 1)`, nil},
 		{`INSERT INTO push_relay_pending (relay_origin, public_origin, sender_credential, created_at)
@@ -212,7 +213,7 @@ var usersSeededTables = []string{"users", "sessions", "tokens", "audit_log", "ma
 	"companion_links", "link_challenges", "mqtt_logins", "observer_bindings",
 	"notification_pushover", "notification_pushover_jobs", "notification_pushover_sent",
 	"notification_pushover_subscriptions", "notification_push_bindings", "notification_push_intents",
-	"notification_push_jobs", "push_relay_state", "push_relay_pending", "rate_limits", "repeater_claim_requests",
+	"notification_push_jobs", "notification_push_sent", "push_relay_state", "push_relay_pending", "rate_limits", "repeater_claim_requests",
 	"claim_request_mails"}
 
 func TestCopyUsersToPostgres(t *testing.T) {

@@ -183,6 +183,18 @@ async function setOverlayUi(page, on) {
   if ((await inp.isChecked()) !== on) await inp.evaluate((el) => el.click());
 }
 
+async function reopenInFreshBrowser(browser, hash, on) {
+  const saved = on ? [] : ['ducting'];
+  const { context, page } = await newPage(browser, { overlays: saved });
+  try {
+    await gotoRoute(page, hash);
+    const toggle = page.locator('label[data-tile-overlay-id="ducting"] input').first();
+    await toggle.waitFor({ state: 'attached' });
+    assert(await toggle.isChecked() === on, 'fresh recipient opened the wrong overlay state for ' + hash);
+    assert(await page.evaluate(() => localStorage.getItem('mc-tile-overlays')) === JSON.stringify(saved), 'recipient preference changed');
+  } finally { await context.close(); }
+}
+
 // What the page shows right now, for every live map: the cells the ducting
 // layers hold, the LoRa outline layers (cells, style), edge lines, field
 // images, any interactive layer of the overlay (there must be none), and
@@ -557,6 +569,91 @@ async function run() {
       const refreshes = Math.max(1, Math.round(totalLoc / data.cells.length));
       const perRefresh = Math.ceil(data.cells.length / FAKE.BATCH_MAX);
       assert(ok.length <= perRefresh * refreshes, `${ok.length} requests for ${refreshes} refresh(es) of ${data.cells.length} cells, want <= ${perRefresh} each`);
+    });
+
+    for (const on of [true, false]) {
+      await test('a normal visit shares the saved ' + (on ? 'on' : 'off') + ' choice before any interaction', async () => {
+        const { context, page } = await newPage(browser, { overlays: on ? ['ducting'] : [] });
+        try {
+          await gotoRoute(page, '#/map?foreign=true');
+          const toggle = page.locator('label[data-tile-overlay-id="ducting"] input').first();
+          await toggle.waitFor({ state: 'attached' });
+          assert(await toggle.isChecked() === on, 'sender did not restore its preference');
+          const hash = new URL(page.url()).hash;
+          await reopenInFreshBrowser(browser, hash, on);
+          assert(new URLSearchParams(hash.split('?')[1]).get('foreign') === 'true', hash);
+        } finally { await context.close(); }
+      });
+    }
+    await test('another tab switching ducting off updates an ordinary share link and leaves an explicit view alone', async () => {
+      const { context, page } = await newPage(browser);
+      try {
+        await gotoRoute(page, '#/map?foreign=true');
+        await setOverlayUi(page, true);
+        await waitCells(page, 1);
+        await setTime(page, 3);
+        const historyLength = await page.evaluate(() => history.length);
+        const override = await context.newPage();
+        const linked = '#/map?overlays=ducting&duct_t=' + data.times[6];
+        await gotoRoute(override, linked);
+        await override.waitForFunction(() => document.querySelector('.mc-duct-timeline')?.getAttribute('aria-valuenow') === '6');
+        const other = await context.newPage();
+        await gotoRoute(other, '#/live');
+        await setOverlayUi(other, false);
+        await page.waitForFunction(() => !document.querySelector('.mc-duct-timeline') &&
+          document.querySelector('label[data-tile-overlay-id="ducting"] input')?.checked === false);
+        const hash = new URL(page.url()).hash;
+        await reopenInFreshBrowser(browser, hash, false);
+        const params = new URLSearchParams(hash.split('?')[1]);
+        assert(!params.has('duct_t') && params.get('foreign') === 'true', hash);
+        assert(await page.evaluate(() => history.length) === historyLength, 'the preference update added a history entry');
+        assert(new URL(override.url()).hash === linked && await timeIdx(override) === 6, 'the explicit view followed another tab');
+        assert(await override.evaluate(() => localStorage.getItem('mc-tile-overlays')) === '[]', 'the explicit view wrote its override to storage');
+      } finally { await context.close(); }
+    });
+
+    const routes = ['map', 'live'];
+    if (cfg.planner) routes.push('tools/planner');
+    for (const route of routes) {
+      await test(route + ': a shared overlay and forecast hour stay local to this view', async () => {
+        const { context, page } = await newPage(browser);
+        try {
+          const keep = route === 'tools/planner' ? 'mode=coverage' : 'embed=1';
+          await gotoRoute(page, '#/' + route + '?' + keep + '&overlays=ducting&duct_t=' + data.times[3]);
+          const toggle = page.locator('label[data-tile-overlay-id="ducting"] input').first();
+          await toggle.waitFor({ state: 'attached' });
+          assert(await toggle.isChecked(), 'the shared link did not turn on ducting');
+          await waitCells(page, 1);
+          assert(await timeIdx(page) === 3, 'the shared forecast hour was not selected');
+          const length = await page.evaluate(() => history.length);
+          await setTime(page, 4);
+          const hash = () => new URL(page.url()).hash;
+          const params = () => new URLSearchParams(hash().split('?')[1]);
+          assert(params().get('duct_t') === String(data.times[4]) && hash().includes(keep), hash());
+          if (route === 'tools/planner') {
+            await page.locator('#mc-pl-tab-chain').click();
+            assert(params().get('mode') === 'chain' && params().get('duct_t') === String(data.times[4]), hash());
+            assert(params().get('overlays') === 'ducting', hash());
+          }
+          await setOverlayUi(page, false);
+          assert(params().has('overlays') && !params().get('overlays').split(',').includes('ducting'), hash());
+          assert(!params().has('duct_t'), hash());
+          assert(await page.evaluate(() => history.length) === length, 'scrubbing or switching added a history entry');
+          assert(await page.evaluate(() => localStorage.getItem('mc-tile-overlays')) === '[]', 'the link changed saved overlays');
+        } finally { await context.close(); }
+      });
+    }
+    await test('an explicitly off link overrides a saved on preference for one visit', async () => {
+      const { page, context } = await newPage(browser, { overlays: ['ducting'] });
+      try {
+        await gotoRoute(page, '#/map?overlays=none');
+        const toggle = page.locator('label[data-tile-overlay-id="ducting"] input').first();
+        await toggle.waitFor({ state: 'attached' });
+        assert(!(await toggle.isChecked()), 'the saved on preference overrode the off link');
+        assert(await page.evaluate(() => localStorage.getItem('mc-tile-overlays')) === '["ducting"]', 'saved preference changed');
+        await gotoRoute(page, '#/live');
+        await waitCells(page, 1);
+      } finally { await context.close(); }
     });
 
     // ── Map page ──
@@ -1139,7 +1236,7 @@ async function run() {
     // ── Config / API states ──
     await test('without ducting in the client config there is no overlay entry', async () => {
       const np = await track({ theme: 'light', overlays: ['ducting'], stripDucting: true });
-      await gotoRoute(np.page, '#/map');
+      await gotoRoute(np.page, '#/map?overlays=ducting&duct_t=' + data.times[3]);
       await openPicker(np.page);
       await np.page.waitForSelector('.leaflet-control-layers-overlays', { state: 'attached' });
       assert((await np.page.locator('label[data-tile-overlay-id="ducting"]').count()) === 0, 'entry present');

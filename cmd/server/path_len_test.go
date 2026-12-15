@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func pathLenReference(pathJSON string) int {
@@ -52,6 +54,9 @@ func TestPathLenMatchesDecoding(t *testing.T) {
 	for _, pj := range cases {
 		if got, want := pathLen(pj), pathLenReference(pj); got != want {
 			t.Fatalf("pathLen(%q) = %d, decoding gives %d", pj, got, want)
+		}
+		if got, want := appendPathHops(nil, pj), parsePathJSON(pj); utf8.ValidString(pj) && !slices.Equal(got, want) {
+			t.Fatalf("appendPathHops(%q) = %q, decoding gives %q", pj, got, want)
 		}
 	}
 }

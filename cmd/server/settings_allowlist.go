@@ -53,7 +53,7 @@ var settingsAllowlist = append([]settingsKey{
 	"meshcore-map-scope-overlay", "meshcore-map-status-filter", "meshcore-map-scope-filter", "meshcore-map-byte-filter",
 	"meshcore-map-region-filter", "meshcore-map-geo-filter", "meshcore-top-routes-axis", "meshcore-top-routes-n",
 	// analytics
-	"subpath-hide-collisions", "meshcore-repeater-scatter-x", "meshcore-repeater-scatter-y", "ng-min-score",
+	"meshcore-repeater-scatter-x", "meshcore-repeater-scatter-y", "ng-min-score",
 	// home
 	"meshcore-user-level",
 	// live

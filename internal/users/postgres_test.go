@@ -382,8 +382,8 @@ func TestSnapshotUnsupportedOnPostgres(t *testing.T) {
 
 // The Postgres schema has SQLite's tables, columns (in order, with the
 // same NOT NULL), defaults, indexes and trigger names; the rowid of
-// mail_events and notification_pushover_sent is the one addition (SQLite's
-// implicit rowid).
+// mail_events, notification_pushover_sent and notification_push_sent is the
+// one addition (SQLite's implicit rowid).
 func TestPostgresSchemaMatchesSQLite(t *testing.T) {
 	lite, _ := newSQLiteTestStore(t)
 	pg, _ := newPostgresTestStore(t)
@@ -424,7 +424,7 @@ func TestPostgresSchemaMatchesSQLite(t *testing.T) {
 		if err := rows.Scan(&table, &c.name, &c.notNull, &c.dflt); err != nil {
 			t.Fatal(err)
 		}
-		if (table == "mail_events" || table == "notification_pushover_sent") && c.name == "rowid" {
+		if (table == "mail_events" || table == "notification_pushover_sent" || table == "notification_push_sent") && c.name == "rowid" {
 			continue
 		}
 		// Postgres prints text defaults with a cast: 'user'::text.

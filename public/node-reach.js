@@ -122,13 +122,28 @@
       '<span class="nq-scope-src" title="Inferred from the transport scope of observed adverts, not read back off the node."> observed</span></div>';
   }
 
-  function headerHtml(n, nodeName, days) {
+  // Prefix-length wording follows pathTrust.minHashBytesForMapping, reported
+  // by the server as min_prefix_bytes (1 = every length).
+  function prefixRangeText(minBytes) {
+    var m = Number(minBytes);
+    if (!(m >= 2)) return '1, 2 or 3 bytes';
+    return m >= 3 ? '3 bytes' : '2 or 3 bytes';
+  }
+
+  // Empty-state wording for the same setting: "1–3 byte", "2–3 byte" or "3-byte".
+  function uniquePrefixText(minBytes) {
+    var m = Number(minBytes);
+    if (!(m >= 2)) return '1–3 byte';
+    return m >= 3 ? '3-byte' : '2–3 byte';
+  }
+
+  function headerHtml(n, nodeName, days, minBytes) {
     return '<div class="nq-head">' +
       '<a class="nq-back" href="#/nodes/' + encodeURIComponent(n.pubkey) + '" aria-label="Back to ' + nodeName + ' detail">← Back to ' + nodeName + '</a>' +
       '<h2 class="nq-title">' + nodeName + ' — Reach</h2>' +
       '<div class="nq-sub">' + escapeHtml(n.role || 'Unknown role') + ' · two-way RF link reach</div>' +
       scopeLineHtml(n) +
-      '<div class="nq-note">Reach uses path prefixes of 1, 2 or 3 bytes. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
+      '<div class="nq-note">Reach uses path prefixes of ' + prefixRangeText(minBytes) + '. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
       '</div></div>';
@@ -212,19 +227,19 @@
     if (!d.reliable_tokens || d.reliable_tokens.length === 0) {
       // nodeName is already escaped; build then assign (keeps it off the
       // innerHTML line for the XSS-sink gate, like statsHtml below).
-      var emptyHtml = '<div id="nq-report">' + headerHtml(n, nodeName, days) +
-        '<div class="nq-msg">This node has no unique 1–3 byte prefix, so it cannot be reliably identified in paths — no link data available.</div></div>';
+      var emptyHtml = '<div id="nq-report">' + headerHtml(n, nodeName, days, d.min_prefix_bytes) +
+        '<div class="nq-msg">This node has no unique ' + uniquePrefixText(d.min_prefix_bytes) + ' prefix, so it cannot be reliably identified in paths — no link data available.</div></div>';
       container.innerHTML = emptyHtml;
       wireTimeRange(container, pubkey);
       return;
     }
 
-    var statsHtml = headerHtml(n, nodeName, days) +
+    var statsHtml = headerHtml(n, nodeName, days, d.min_prefix_bytes) +
       '<div class="nq-body">' +
-      '<div class="nq-group-h">Network position (all-time)</div>' +
+      '<div class="nq-group-h">Network position (neighbour graph)</div>' +
       '<div class="analytics-stats">' +
-      statCard('Neighbours', imp.neighbor_degree, 'All-time distinct neighbours',
-        'Distinct neighbours in the all-time neighbour graph (advert first-hop + observer last-hop, geo-filtered).') +
+      statCard('Neighbours', imp.neighbor_degree, 'Distinct neighbours',
+        'Distinct neighbours in the neighbour graph (advert first-hop + observer last-hop, geo-filtered). The graph drops a link that was not seen for some days (5 unless the server is set otherwise), whatever window this page shows.') +
       statCard('Rank', rankValueHtml(imp, pubkey), 'Rank by neighbour count',
         'Rank by neighbour count among the listed nodes that have edges (hidden and blacklisted nodes are not ranked). #1 = most-connected node in the network.') +
       '</div>' +
@@ -233,7 +248,7 @@
       statCard('Links', d.links.length, 'Neighbours seen this window',
         'Distinct direct neighbours seen in paths this window (any direction).') +
       statCard('Two-way', imp.bidirectional_links, 'Heard both directions',
-        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed all-time Neighbours.') +
+        'Neighbours heard in BOTH directions — stable links. Counts mid-path adjacency, so can exceed Neighbours.') +
       statCard('Relay obs', imp.relay_observations, 'Times seen in a path',
         'Observations where this node appears anywhere in the path (its relay throughput).') +
       statCard('Direct observers', imp.direct_observers, 'Heard it at 0 hops',
@@ -278,6 +293,8 @@
       qmap = window.NodeReachMap.render('nqMap', n, TIERS);
     }
 
+    var farLeftOut = d.far_links_left_out ? d.far_links_left_out + ' possible neighbour' + (d.far_links_left_out === 1 ? '' : 's') +
+      ' over ' + formatDistance(100) + ' away left out: only a 3-byte hash or a direct reception proves such a link.' : '';
     var lastList = []; // most recent filtered link list (so the coverage toggle can restore lines)
     // Two-way links are always shown; the two checkboxes add the asymmetric ones.
     function paint() {
@@ -298,7 +315,7 @@
         (farthest === null ? '' : ' · Farthest shown: ' + formatDistance(farthest));
       var noGps = list.filter(function (l) { return l.lat == null || l.lon == null; }).length;
       document.getElementById('nqNoGps').textContent =
-        noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map.' : '';
+        (noGps ? noGps + ' link' + (noGps === 1 ? '' : 's') + ' have no location and are not drawn on the map. ' : '') + farLeftOut;
       lastList = list;
       if (qmap) qmap.setLinks(coverageOn ? [] : list);
     }
@@ -313,7 +330,7 @@
     function applyCoverage() {
       if (covLegend) covLegend.classList.toggle('is-hidden', !coverageOn);
       if (coverageOn) {
-        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey);
+        if (qmap && window.NodeReachCoverage && !covHandle) covHandle = window.NodeReachCoverage.addLayer(qmap.map, pubkey, days);
       } else if (covHandle) {
         try { covHandle.off(); } catch (e) {}
         covHandle = null;
@@ -352,7 +369,7 @@
     // builder (#1356/#1933).
     window.__meshcoreReachInternals = {
       scopeLineHtml: scopeLineHtml, rankValueHtml: rankValueHtml,
-      reachRetryDelayMs: reachRetryDelayMs, farthestLinkDistanceKm: farthestLinkDistanceKm
+      reachRetryDelayMs: reachRetryDelayMs, prefixRangeText: prefixRangeText, uniquePrefixText: uniquePrefixText, farthestLinkDistanceKm: farthestLinkDistanceKm
     };
   }
 

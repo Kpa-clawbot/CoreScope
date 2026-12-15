@@ -9,8 +9,39 @@ function routeTypeName(n) { return ROUTE_TYPES[n] || 'UNKNOWN'; }
 function payloadTypeName(n) { return window.PayloadLabels.api.shortById(n) || 'UNKNOWN'; }
 function payloadTypeColor(n) { return PAYLOAD_COLORS[n] || 'unknown'; }
 function isTransportRoute(rt) { return rt === 0 || rt === 3; }
-/** Byte offset of path_len in raw_hex: 5 for transport routes (4 bytes of next/last hop codes precede it), 1 otherwise. */
+/** Byte offset of path_len in raw_hex: 5 for transport routes (the 4 bytes of transport codes precede it), 1 otherwise. */
 function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
+/**
+ * The server decoder's anomaly for a packet (cmd/server/decoder.go,
+ * DecodedPacket.anomaly, same rule): decoded_json holds only the payload, so
+ * pages that show a stored packet derive it here. A TRACE with a route that is
+ * not sent DIRECT: the firmware handles a TRACE only on a direct route
+ * (Mesh.cpp onRecvPacket).
+ */
+function packetAnomaly(payloadType, routeType, decoded) {
+  if (payloadType === 9 && decoded && decoded.pathData && routeType != null && routeType !== 2 && routeType !== 3) {
+    return 'TRACE packet with non-DIRECT routing (expected DIRECT or TRANSPORT_DIRECT)';
+  }
+  return '';
+}
+/**
+ * A spread between receive times as text. Observation times are whole
+ * seconds, each from its observer's clock or the ingest time
+ * (cmd/ingestor/main.go resolveRxTimeCore), so nothing finer is shown.
+ */
+function formatReceiveSpread(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 1) return 'same second';
+  if (s < 60) return s + ' s';
+  if (s < 3600) return (s / 60).toFixed(1) + ' min';
+  return (s / 3600).toFixed(1) + ' h';
+}
+
+/** Route type from raw_hex's header byte (firmware Packet.h: bits 0-1), or null without one. */
+function rawHexRouteType(rawHex) {
+  if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return null;
+  return parseInt(rawHex.slice(0, 2), 16) & 0x03;
+}
 /**
  * Path hash size (1-3 bytes) the originator chose, from raw_hex's path byte, or
  * 0 when the packet carries none. Same rule as packetpath.HashSize on the
@@ -25,7 +56,7 @@ function pathHashSize(rawHex) {
   if (typeof rawHex !== 'string' || !/^[0-9a-f]{2}/i.test(rawHex)) return 0;
   const header = parseInt(rawHex.slice(0, 2), 16);
   if (((header >> 2) & 0x0F) === PAYLOAD_TRACE) return 0;
-  const routeType = header & 0x03;
+  const routeType = rawHexRouteType(rawHex);
   const off = getPathLenOffset(routeType) * 2;
   const pathHex = rawHex.slice(off, off + 2);
   if (!/^[0-9a-f]{2}$/i.test(pathHex)) return 0;
@@ -190,7 +221,8 @@ async function api(path, { ttl = 0, bust = false } = {}) {
   const promise = (async () => {
     // Issue #1659: 503 with Retry-After indicates server-side warm-up
     // (analytics recomputer first-pass, index build, etc.). Retry with
-    // exponential backoff capped at 30s, up to 6 attempts (~63s total),
+    // exponential backoff capped at 30s: the server's own warm-up answer
+    // (JSON) for up to 10 minutes of waiting, any other 503 up to 6 attempts,
     // so the analytics cards never display the stale post-restart slice.
     //
     // PR #1688 r1 (adv #1 + munger #4): use a single `notified` flag
@@ -204,6 +236,12 @@ async function api(path, { ttl = 0, bust = false } = {}) {
     let attempt = 0;
     let delay = 1000;
     const maxAttempts = 6;
+    // The server's own warm-up 503 (JSON with Retry-After) lasts until its
+    // startup load is done, which can take minutes on a large mesh: retry it
+    // for this much waiting instead of maxAttempts. Any other 503 (a proxy
+    // error page) keeps the attempt cap.
+    const warmupBudgetMs = 10 * 60 * 1000;
+    let waited = 0;
     let notified = false;
     try {
       while (true) {
@@ -214,11 +252,13 @@ async function api(path, { ttl = 0, bust = false } = {}) {
         // proxy's HTML 503 is retried below, and the server's SPA fallback for
         // an unknown /api path fails to parse.
         if (!CSApi.embedded) rejectHtmlResponse(res, path);
-        if (res.status === 503 && attempt < maxAttempts) {
-          const ra = parseInt(res.headers.get('Retry-After'), 10);
-          const wait = isFinite(ra) && ra > 0 ? ra * 1000 : delay;
+        const ra = res.status === 503 ? parseInt(res.headers.get('Retry-After'), 10) : NaN;
+        const serverWarmup = isFinite(ra) && ra > 0 && /json/i.test(res.headers.get('Content-Type') || '');
+        if (res.status === 503 && (serverWarmup ? waited < warmupBudgetMs : attempt < maxAttempts)) {
+          const wait = Math.min(isFinite(ra) && ra > 0 ? ra * 1000 : delay, 30000);
           if (!notified) { _warmupNotify_1659(true); notified = true; }
-          await new Promise(r => setTimeout(r, Math.min(wait, 30000)));
+          await new Promise(r => setTimeout(r, wait));
+          waited += wait;
           delay = Math.min(delay * 2, 30000);
           attempt++;
           continue;
@@ -320,10 +360,8 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // where nothing is ever filtered; elsewhere one filtered node in page 1
     // stranded every node behind it. `has_more` is computed server-side before
     // those filters run.
-    // An empty page always ends it: there is nothing here, and OFFSET means
-    // nothing behind it either. Checked first so a server reporting has_more
-    // against a concurrently-shrinking table cannot spin us to safetyCap.
-    if (page.length === 0) break;
+    // An empty page is no end either: with an area filter every row of a page
+    // can be dropped. safetyCap bounds the loop.
     if (data && typeof data.has_more === 'boolean') {
       if (!data.has_more) break;
       continue;
@@ -331,6 +369,7 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // Server predates `has_more`: fall back to a zero-length page, the only
     // remaining end-of-data signal that filtering cannot fake. Costs one extra
     // request per load against an old server; a short page no longer stops us.
+    if (page.length === 0) break;
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
@@ -1232,6 +1271,65 @@ function debouncedOnWS(fn, ms) {
   return handler; // caller stores this to pass to offWS() in destroy
 }
 
+/* Throttled background refresher — for "something changed, re-fetch eventually" triggers
+ * such as ADVERT packets on the WebSocket feed. Each refresh can be large (the Map page
+ * re-fetches every node: ~1 MB on a busy mesh), and adverts arrive every few seconds, so
+ * reacting to each one made a single open tab pull several GB a day.
+ *
+ * Unlike createVisibleThrottle() (which drops calls that come too soon), a request is never
+ * lost: it runs at the end of the interval, or when a hidden tab becomes visible again, so
+ * the last advert of a burst still shows up.
+ *
+ *  - request(): ask for a refresh. Requests are merged; refresh() runs at most once per
+ *    minIntervalMs (counted from the last run, or from creation — the page has just loaded).
+ *  - Hidden tab (document.hidden): nothing is fetched; the request is remembered and
+ *    onVisible() runs it once the tab is shown again (call it from 'visibilitychange').
+ *  - Never overlaps: a request during a running refresh is queued behind it.
+ *  - cancel(): drop any pending request (page destroy).
+ *
+ * opts: minIntervalMs (default 5 min), and for tests: now, isHidden, setTimeout, clearTimeout.
+ */
+function createThrottledRefresher(refresh, opts) {
+  opts = opts || {};
+  const minMs = typeof opts.minIntervalMs === 'number' ? opts.minIntervalMs : 5 * 60 * 1000;
+  const now = opts.now || function () { return Date.now(); };
+  const isHidden = opts.isHidden || function () { return typeof document !== 'undefined' && document.hidden === true; };
+  const setT = opts.setTimeout || setTimeout;
+  const clearT = opts.clearTimeout || clearTimeout;
+  let lastRun = now();
+  let timer = null;
+  let dirty = false;
+  let running = false;
+  let cancelled = false;
+
+  function run() {
+    timer = null;
+    if (cancelled || !dirty) return;
+    if (isHidden()) return;            // stays dirty; onVisible() picks it up
+    dirty = false;
+    running = true;
+    lastRun = now();
+    let p;
+    try { p = Promise.resolve(refresh()); } catch (e) { p = Promise.reject(e); }
+    return p.catch(function (e) { console.warn('[refresh] failed:', e); })
+      .then(function () {
+        running = false;
+        if (dirty && !cancelled) schedule();
+      });
+  }
+
+  function schedule() {
+    if (timer || running || cancelled || isHidden()) return;
+    timer = setT(run, Math.max(0, lastRun + minMs - now()));
+  }
+
+  return {
+    request: function () { if (cancelled) return; dirty = true; schedule(); },
+    onVisible: function () { if (dirty) schedule(); },
+    cancel: function () { cancelled = true; dirty = false; if (timer) clearT(timer); timer = null; },
+  };
+}
+
 // --- Router ---
 const pages = {};
 
@@ -1416,6 +1514,15 @@ function navigate() {
     var moreMenu = document.getElementById('navMoreMenu');
     var hasActiveMore = moreMenu && moreMenu.querySelector('.nav-link.active');
     moreBtn.classList.toggle('active', !!hasActiveMore);
+  }
+
+  // A page that can show the new address in place (Back between the tabs
+  // of one page changes only the query) does so in update and returns
+  // true; it stays mounted, with its data and form input, instead of a
+  // destroy and init.
+  if (currentPage === basePage && pages[basePage]?.update && pages[basePage].update(routeParam) === true) {
+    setRouteTitle(basePage, routeParam);
+    return;
   }
 
   _viewGeneration++;

@@ -38,7 +38,7 @@ const M4_FILES = [
 // Floors: existing M2/M3 swaps already in some of these files contribute.
 // M4 adds at least a handful per file (carets, replay, close, flag, etc.).
 const MIN_USE_REFS = {
-  'map.js': 18,
+  'map.js': 15,   // role legend draws marker SVGs via makeRoleMarkerSVG, not sprite refs
   'area-map.html': 1,
   'analytics.js': 60,
   'packets.js': 8,

@@ -40,7 +40,6 @@ func newPostgresTestDB(t testing.TB) (srv *DB, seed *sql.DB) {
 func TestNewPostgresTestDBDetectsEndStateSchema(t *testing.T) {
 	db, _ := newPostgresTestDB(t)
 	for name, got := range map[string]bool{
-		"hasResolvedPath":     db.hasResolvedPath,
 		"hasObsRawHex":        db.hasObsRawHex,
 		"hasScopeName":        db.hasScopeName,
 		"hasLastSeen":         db.hasLastSeen,

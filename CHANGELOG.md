@@ -28,8 +28,21 @@
 ### Changed
 - `GET /api/perf` `sqlite` block gains `engine` (`"sqlite"` or `"postgres"`). On Postgres `dbSizeMB` is the database size, `rows` are planner estimates, and the WAL and freelist figures are 0. The Perf page labels the card and hides the WAL and freelist rows accordingly.
 - On Postgres, `GET /api/perf/sqlite` answers 404 and `GET /api/backup` answers 501 (use `pg_dump`).
-- `users.db` migrates from schema v14 to v16 with user accounts on: v15 adds a `rate_limits` table, shared by several server replicas for the account rate limits and notification claims; v16 holds the push relay state and Pushover connect tokens, which move out of the `users.db.push-relay*.json` files. A v3.20.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- `users.db` migrates from schema v15 to v17 with user accounts on: v16 adds a `rate_limits` table, shared by several server replicas for the account rate limits and notification claims; v17 holds the push relay state and Pushover connect tokens, which move out of the `users.db.push-relay*.json` files. A v3.21.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- Postgres schema version 6 runs the one-time repair of nodes that came back from `inactive_nodes` (SQLite's `node_restore_archived_history_v1`, #2647). `corescope-migrate copy` refuses a SQLite source that has not run that repair yet (start the ingestor on it once first, or pass `-allow-pending-migrations` to copy it as it is).
 - CI runs the Go tests and every E2E shard against both SQLite and Postgres, and a new musl job tests the static build.
+
+## [3.21.0] - 2026-12-13
+
+See [docs/release-notes/v3.21.0.md](docs/release-notes/v3.21.0.md) for the full notes. 71 commits since v3.20.1: 65 fix, 1 feat, 1 perf, 1 docs, 1 test, 2 untyped.
+
+### Highlights
+- **A 1-byte hop no longer names a node by default** (#2601) - `pathTrust.minHashBytesForMapping` defaults to 2; set it to 1 in both the server and the ingestor config to keep the old behaviour. **Relay counts and neighbours drop on a mesh with many 1-byte hashes.**
+- **Every page names a relay only when its hop prefix can be no other node** (#2585 to #2596, #2599) - guesses are gone from Topology, Route Patterns, Distance, relay counts, neighbours and coverage.
+- **One-time ingestor migration** restores First Seen and advert count of nodes that returned from `inactive_nodes` (#2647).
+- **The Uncertain status is gone** (#2593), and **Relay Airtime Share uses the radio setting observers report** unless `analytics.loraPreset` sets it (#2672).
+- **API:** scope audit `no-flood` is now `empty` (#2702); `/api/perf` drops `walPages` (#2667); `/api/resolve-hops` drops its guess fields (#2596). See the notes for the full list.
+- **Page audit:** packet detail, observers, channels and analytics labels, windows and units say what the number covers (#2600, #2602, #2631 to #2673, #2703 to #2705). Pushover title (#2576), calmer Live page (#2536).
 
 ## [3.20.1] - 2026-12-09
 

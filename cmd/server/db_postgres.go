@@ -786,7 +786,7 @@ func pgStatsStaleLocked() SqliteStats {
 		s.Stale = true
 		return s
 	}
-	return SqliteStats{Engine: "postgres", WalPages: &WalPages{}, Rows: &SqliteRowCounts{}, Stale: true}
+	return SqliteStats{Engine: "postgres", Rows: &SqliteRowCounts{}, Stale: true}
 }
 
 // queryPostgresDBStats reads the stats from the catalog. Any failure fails
@@ -795,7 +795,7 @@ func (db *DB) queryPostgresDBStats() (SqliteStats, error) {
 	if pgStatsQueryHook != nil {
 		pgStatsQueryHook()
 	}
-	result := SqliteStats{Engine: "postgres", WalPages: &WalPages{}, Rows: &SqliteRowCounts{}}
+	result := SqliteStats{Engine: "postgres", Rows: &SqliteRowCounts{}}
 	ctx, cancel := context.WithTimeout(context.Background(), pgStatsQueryTimeout)
 	defer cancel()
 

@@ -57,4 +57,8 @@ require (
 
 replace github.com/meshcore-analyzer/channel => ../../internal/channel
 
+require github.com/meshcore-analyzer/lora v0.0.0
+
 replace github.com/meshcore-analyzer/dbx => ../../internal/dbx
+
+replace github.com/meshcore-analyzer/lora => ../../internal/lora

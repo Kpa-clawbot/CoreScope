@@ -65,13 +65,14 @@ func usersRef(ref dbRef) (dbRef, error) {
 }
 
 // fixupUsersSchema papers over the tables the two account schemas model
-// differently. SQLite's mail_events and notification_pushover_sent have no
-// primary key and keep insertion order in their implicit rowid; Postgres
+// differently. SQLite's mail_events, notification_pushover_sent and
+// notification_push_sent have no primary key and keep insertion order in
+// their implicit rowid; Postgres
 // has an explicit identity column of that name. Both sides get the same
 // view: a rowid column that is copied and compared, and a primary key:
 // (mail_id, event, at) for mail_events (its UNIQUE constraint), so the
 // order eventsFor reads (at, rowid) survives the move, and rowid itself for
-// notification_pushover_sent, which has no natural key.
+// the two sent logs, which have no natural key.
 func fixupUsersSchema(s *schema, kind backend) {
 	for name, pk := range usersRowidTables {
 		t := s.tables[name]
@@ -96,6 +97,7 @@ func fixupUsersSchema(s *schema, kind backend) {
 var usersRowidTables = map[string][]string{
 	"mail_events":                {"mail_id", "event", "at"},
 	"notification_pushover_sent": {"rowid"},
+	"notification_push_sent":     {"rowid"},
 }
 
 // usersBinaryVersion is the account schema version this binary's users

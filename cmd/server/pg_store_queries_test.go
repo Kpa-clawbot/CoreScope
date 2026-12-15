@@ -362,8 +362,14 @@ func TestPgStoreQueries(t *testing.T) {
 	}
 
 	hits := requireSame(t, d, "lookupPrefixes", func(db *DB) (map[string]prefixHit, error) {
-		return srv(db).lookupPrefixes([]string{"a1b2", "A1B2", "a1", "e5f6", "7e7e", "6d6d", "ffff"}), nil
+		return srv(db).lookupPrefixes([]string{"a1b2", "A1B2", "a1", "e5f6", "7e7e", "6d6d", "ffff"}, true), nil
 	})
+	clientOnly := requireSame(t, d, "lookupPrefixes client names only", func(db *DB) (map[string]prefixHit, error) {
+		return srv(db).lookupPrefixes([]string{"7e7e", "6d6d", "ffff"}, false), nil
+	})
+	if clientOnly["7e7e"].name != "X-newest" || clientOnly["6d6d"].name != "Y-first" || clientOnly["ffff"].matches != 0 {
+		t.Fatalf("lookupPrefixes without nodes: %+v", clientOnly)
+	}
 	if hits["A1B2"].pubkey != pgsNodeA || hits["a1"].matches != 2 || hits["7e7e"].name != "X-newest" ||
 		hits["6d6d"].name != "Y-first" || hits["ffff"].matches != 0 {
 		t.Fatalf("lookupPrefixes: %+v", hits)
@@ -418,7 +424,8 @@ func TestPgStoreQueries(t *testing.T) {
 	}
 
 	type audit struct {
-		All, InSJC, InNowhere map[string]*scopeAuditTargetAgg
+		All, InSJC, InNowhere                   map[string]*scopeAuditTargetAgg
+		AllScopes, InSJCScopes, InNowhereScopes map[string]int
 	}
 	au := requireSame(t, d, "ScopeAuditForwardingHeardIn", func(db *DB) (audit, error) {
 		s := store(db)
@@ -426,13 +433,13 @@ func TestPgStoreQueries(t *testing.T) {
 		targets := []string{pgsNodeA, pgsNodeC}
 		var a audit
 		var err error
-		if a.All, err = s.ScopeAuditForwardingHeardIn(since, targets, nil); err != nil {
+		if a.All, a.AllScopes, err = s.ScopeAuditForwardingHeardIn(since, targets, nil); err != nil {
 			return a, err
 		}
-		if a.InSJC, err = s.ScopeAuditForwardingHeardIn(since, targets, []string{"SJC"}); err != nil {
+		if a.InSJC, a.InSJCScopes, err = s.ScopeAuditForwardingHeardIn(since, targets, []string{"SJC"}); err != nil {
 			return a, err
 		}
-		a.InNowhere, err = s.ScopeAuditForwardingHeardIn(since, targets, []string{"ZZZ"})
+		a.InNowhere, a.InNowhereScopes, err = s.ScopeAuditForwardingHeardIn(since, targets, []string{"ZZZ"})
 		return a, err
 	})
 	a := au.All[pgsNodeA]

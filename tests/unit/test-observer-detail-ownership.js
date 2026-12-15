@@ -105,6 +105,18 @@ async function test(name, fn) {
 }
 
 (async () => {
+  await test('SNR sample count uses all histogram bands, including zero dB (#2619)', async () => {
+    const h = harness();
+    const pending = h.visit('A');
+    pending[0].resolve(identity('A'));
+    pending[1].resolve({ ...analytics('A'), timeline: [{ count: 8 }],
+      snrDistribution: [{ range: '-2 to 0', count: 2 }, { range: '0 to 2', count: 1 }] });
+    pending[2].resolve([]);
+    await settled();
+    assert.match(h.snapshot().html, /3 SNR readings/);
+    assert.strictEqual(h.snapshot().charts.length, 4);
+  });
+
   for (const order of [[0, 1, 2], [0, 2, 1], [1, 2, 0], [2, 1, 0], [1, 0, 2], [2, 0, 1]]) {
     await test('progressive detail handles completion order ' + order.join(','), async () => {
       const h = harness();
@@ -213,6 +225,38 @@ async function test(name, fn) {
     }
   }
 
+  await test('direction totals leave the retained duration to the selected range label', async () => {
+    const h = harness();
+    complete(h.visit('A'), 'A');
+    await settled();
+    const [info, data, clock] = h.days(30);
+    assert.strictEqual(data.url, '/observers/A/analytics?days=30');
+    info.resolve(identity('A'));
+    data.resolve({ timeline: [{ label: 'retained', count: 4 }], reportsByDirection: { rx: 1, tx: 2, unknown: 1 } });
+    clock.resolve([]);
+    await settled();
+    assert.match(h.elements.get('obsAnalytics').innerHTML,
+      />Retained reports in the selected window · Received \(RX\) 1 · Transmitted \(TX\) 2 · Unknown 1</);
+  });
+
+  await test('direction totals include zeroes and omit unavailable counts', async () => {
+    const h = harness();
+    for (const reportsByDirection of [{ rx: '0', tx: 2, unknown: 1 }, undefined, { rx: 5, tx: 1 }, { rx: null, tx: 0, unknown: 0 }]) {
+      const [info, data, clock] = h.visit('A');
+      info.resolve(identity('A'));
+      data.resolve({ ...analytics('sample'), reportsByDirection });
+      clock.resolve([]);
+      await settled();
+      const html = h.elements.get('obsAnalytics').innerHTML;
+      if (reportsByDirection?.tx === 2) {
+        assert.match(html, /Received \(RX\) 0.*Transmitted \(TX\) 2.*Unknown 1/);
+      } else {
+        assert.doesNotMatch(html, /Received \(RX\)/, 'missing counts must not imply zero');
+      }
+      assert.strictEqual(h.snapshot().charts.length, 4);
+    }
+  });
+
   await test('current success renders four charts and the last matching calibration without extra calls', async () => {
     const h = harness();
     complete(h.visit('A /?'), 'A /?', 'Current observer');
@@ -312,6 +356,32 @@ async function test(name, fn) {
     assert.strictEqual(h.snapshot().title, 'A');
     assert.strictEqual(h.snapshot().charts.length, 4);
     assert.doesNotMatch(h.snapshot().html, /Clock Offset/);
+  });
+
+  await test('recent packets identify the observer direction and omit TX signal (#2674)', async () => {
+    const h = harness();
+    const pending = h.visit('A');
+    const packet = { payload_type: 4, snr: 0, rssi: -96, path_json: '["aa"]' };
+    pending[0].resolve(identity('A'));
+    pending[1].resolve({ ...analytics('A'), recentPackets: [
+      { ...packet, direction: 'tx', snr: 12 },
+      { ...packet, direction: 'rx' },
+      { ...packet, direction: null },
+      { ...packet, direction: 'other' },
+    ] });
+    pending[2].resolve([]);
+    await settled();
+    const rows = h.elements.get('obsRecentPackets').innerHTML.match(/<tr [\s\S]+?<\/tr>/g);
+    assert.strictEqual(rows.length, 4);
+    assert.match(rows[0], />TX</);
+    assert.doesNotMatch(rows[0], /12\.0|-96/);
+    assert.match(rows[1], />RX</);
+    for (const row of rows.slice(2)) {
+      assert.match(row, /direction unknown/i);
+      assert.doesNotMatch(row, />[TR]X</);
+    }
+    for (const row of rows.slice(1)) assert.match(row, /<td>0\.0<\/td>\s*<td>-96<\/td>/);
+    assert.strictEqual(h.requests.length, 3);
   });
 
   await test('#2320 each visit requests the displayed seven-day default', async () => {

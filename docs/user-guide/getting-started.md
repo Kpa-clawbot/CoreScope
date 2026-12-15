@@ -67,4 +67,4 @@ Search for your node by name or public key, then click **+ Claim** to add it to 
 - **Node cards** — show status (🟢 Active / 🟡 Degraded / 🔴 Silent), SNR, hops, packet count, and 24h sparkline
 - **Health detail** — click a card to see full health: observers, recent packets, mini map
 - **Packet journey** — click a recent packet to see sender → observer flow
-- **Network stats** — total transmissions, nodes, observers, and 24h activity
+- **Network stats** — packets the server has loaded, nodes, observers, and receptions in the last 24 hours (a packet heard by five observers counts five times)

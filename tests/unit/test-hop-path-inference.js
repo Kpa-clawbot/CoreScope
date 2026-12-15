@@ -1,6 +1,7 @@
 /**
- * Unit tests for HopResolver.inferPath() — whole-path hop inference for one
- * observation. Every node here is synthetic.
+ * Unit tests for HopResolver.inferPath(): the hops of one observation, with the
+ * candidates of every unnamed hop ranked by how well they fit the path. The
+ * ranking never names a hop. Every node here is synthetic.
  *
  * Firmware facts the model relies on (firmware/src/Mesh.cpp routeRecvPacket +
  * wasSeen): a flood relayer appends its own hash, so the last hop is the one
@@ -32,6 +33,8 @@ function rpt(pubkey, name, lat, lon, role) {
 }
 const at = (i) => 40 + i * STEP;
 const pk = (entry) => entry && entry.pubkey;
+const top = (entry) => entry && entry.candidates[0];
+const named = (out) => out.map(e => e.name || e.hop).join(',');
 
 console.log('\n=== HopResolver.inferPath ===\n');
 
@@ -45,13 +48,11 @@ console.log('Test 1: the same prefix at two positions resolves independently');
   HopResolver.setAffinity(null);
   const out = HopResolver.inferPath(['AA', 'B1', 'B2', 'AA'], { observer: { lat: at(4), lon: -100 } });
   assert(Array.isArray(out) && out.length === 4, 'returns one entry per hop');
-  assert(pk(out[0]) === a1.public_key, 'hop 0 is the AA node near the start — got ' + (out[0] && out[0].name));
-  assert(pk(out[3]) === a2.public_key, 'hop 3 is the AA node near the observer — got ' + (out[3] && out[3].name));
+  assert(pk(out[0]) === null && pk(out[3]) === null, 'two nodes share AA, so neither AA hop has a name');
+  assert(top(out[0]).pubkey === a1.public_key, 'the AA node near the start ranks first at hop 0 — got ' + top(out[0]).name);
+  assert(top(out[3]).pubkey === a2.public_key, 'the AA node near the observer ranks first at hop 3 — got ' + top(out[3]).name);
   assert(out[0].hop === 'AA' && out[3].hop === 'AA', 'each entry carries its hop prefix');
-  const other = out[0].candidates.find(c => c.pubkey === a2.public_key);
-  assert(other && other.usedAt === 3 && other.confidence === 0,
-    'a node the path uses at another hop is no alternative, and says where it is used');
-  assert(out[0].confidence > 0.7, 'so hop 0 is confident — ' + out[0].confidence.toFixed(2));
+  assert(out[1].name === 'B1' && out[2].name === 'B2', 'the unique prefixes are named');
 }
 
 console.log('\nTest 2: the last hop is anchored to the observer');
@@ -60,24 +61,19 @@ console.log('\nTest 2: the last hop is anchored to the observer');
   const far = rpt('cc02' + '0'.repeat(60), 'C-far', at(6), -100);
   HopResolver.init([far, near]);
   const out = HopResolver.inferPath(['CC'], { observer: { lat: at(0) - STEP / 2, lon: -100 } });
-  assert(pk(out[0]) === near.public_key, 'picks the candidate within range of the observer — got ' + out[0].name);
-  assert(out[0].confidence > 0.7, 'and is confident about it — ' + out[0].confidence.toFixed(2));
-  assert(out[0].ambiguous === true, 'still flagged as having more than one candidate');
+  assert(top(out[0]).pubkey === near.public_key, 'the candidate within range of the observer ranks first — got ' + top(out[0]).name);
+  assert(top(out[0]).confidence > 0.7, 'and fits well — ' + top(out[0]).confidence.toFixed(2));
+  assert(out[0].name === null && out[0].candidates.length === 2, 'but the hop has no name');
 }
 
-console.log('\nTest 3: a lone candidate far from both neighbours is reported as unlisted');
+console.log('\nTest 3: a lone candidate far from both neighbours is unreliable');
 {
   const d1 = rpt('d100' + '0'.repeat(60), 'D1', at(0), -100);
   const d2 = rpt('d200' + '0'.repeat(60), 'D2', at(2), -100);
   const farE = rpt('ee00' + '0'.repeat(60), 'E-far-away', at(0) + 9, -100); // ~1000 km
   HopResolver.init([d1, d2, farE]);
   const out = HopResolver.inferPath(['D1', 'EE', 'D2'], { observer: { lat: at(3), lon: -100 } });
-  assert(out[1].unlisted === true, 'EE is unlisted');
-  assert(out[1].pubkey == null && out[1].name == null, 'and carries no node identity');
-  assert(out[1].unreliable === true, 'a located candidate exists but was rejected → unreliable');
-  assert(out[1].candidates.length === 1 && out[1].candidates[0].pubkey === farE.public_key,
-    'the rejected candidate is still listed');
-  assert(out[1].candidates[0].confidence < 0.1, 'with a low confidence — ' + out[1].candidates[0].confidence.toFixed(3));
+  assert(out[1].unreliable === true && pk(out[1]) === farE.public_key, 'EE keeps its name, marked unreliable');
   assert(pk(out[0]) === d1.public_key && pk(out[2]) === d2.public_key, 'its neighbours still resolve');
 }
 
@@ -87,10 +83,13 @@ console.log('\nTest 4: a node never appears twice in one path');
   const a2 = rpt('ab02' + '0'.repeat(60), 'AB-2', at(1), -100);
   HopResolver.init([a1, a2]);
   const out = HopResolver.inferPath(['AB', 'AB', 'AB'], { observer: { lat: at(1), lon: -100 } });
-  const picked = out.map(pk).filter(Boolean);
-  assert(new Set(picked).size === picked.length, 'no pubkey repeats — got ' + out.map(e => e.name).join(','));
-  assert(pk(out[2]) === a2.public_key, 'the hop beside the observer keeps the nearer node');
-  assert(out.some(e => e.unlisted), 'with two nodes for three hops, one hop is unlisted');
+  const picked = out.map(top).filter(c => c.confidence > 0.5).map(c => c.pubkey);
+  assert(new Set(picked).size === picked.length, 'no node fits well at two hops — got ' + out.map(e => top(e).name + ' ' + top(e).confidence.toFixed(2)).join(','));
+  assert(top(out[2]).pubkey === a2.public_key, 'the hop beside the observer ranks the nearer node first');
+  HopResolver.init([a1, rpt('cb00' + '0'.repeat(60), 'CB', at(1), -100)]);
+  const once = HopResolver.inferPath(['AB', 'CB', 'AB'], { observer: { lat: at(1), lon: -100 } });
+  assert(named(once) === 'AB-1,CB,AB', 'a named node keeps its first hop only — got ' + named(once));
+  assert(once[2].candidates[0].usedAt === 0, 'and the second hop says where the path has it');
 }
 
 console.log('\nTest 5: a neighbour-graph link breaks a geographic tie');
@@ -104,15 +103,15 @@ console.log('\nTest 5: a neighbour-graph link breaks a geographic tie');
   HopResolver.init([left, right, g0, g2]);
   HopResolver.setAffinity(null);
   const noLink = HopResolver.inferPath(['90', 'F3', '92'], obs);
-  assert(noLink[1].confidence < 0.7, 'without a link the tie is not confident — ' + noLink[1].confidence.toFixed(2));
+  assert(top(noLink[1]).confidence < 0.7, 'without a link neither fits better — ' + top(noLink[1]).confidence.toFixed(2));
   HopResolver.setAffinity({ edges: [{ source: g0.public_key, target: right.public_key, score: 1 }] });
   const linked = HopResolver.inferPath(['90', 'F3', '92'], obs);
-  assert(pk(linked[1]) === right.public_key, 'the linked candidate wins — got ' + linked[1].name);
-  assert(linked[1].confidence > noLink[1].confidence, 'and confidence rises');
+  assert(top(linked[1]).pubkey === right.public_key && linked[1].name === null, 'the linked candidate ranks first, without naming the hop');
+  assert(top(linked[1]).confidence > top(noLink[1]).confidence, 'and fits better');
   HopResolver.setAffinity(null);
   const unknownPrefix = HopResolver.inferPath(['90', 'E7', '92'], obs);
-  assert(unknownPrefix[1].unlisted === true && unknownPrefix[1].candidates.length === 0,
-    'a prefix with no candidates is unlisted');
+  assert(unknownPrefix[1].name === null && unknownPrefix[1].candidates.length === 0,
+    'a prefix no node has stays a prefix');
 }
 
 console.log('\nTest 6: an observer without GPS (null or 0,0) falls back to its IATA region');
@@ -122,22 +121,25 @@ console.log('\nTest 6: an observer without GPS (null or 0,0) falls back to its I
   const opts = { observers: [{ id: 'OBS1', iata: 'XYZ' }], iataCoords: { XYZ: { lat: 30.3, lon: -97.7 } } };
   HopResolver.init([nearZero, inRegion], opts);
   const zero = HopResolver.inferPath(['7A'], { observer: { lat: 0, lon: 0 }, observerId: 'OBS1' });
-  assert(pk(zero[0]) === inRegion.public_key, '0,0 is ignored, the region anchors — got ' + zero[0].name);
+  assert(top(zero[0]).pubkey === inRegion.public_key, '0,0 is ignored, the region anchors — got ' + top(zero[0]).name);
   const none = HopResolver.inferPath(['7A'], { observer: null, observerId: 'OBS1' });
-  assert(pk(none[0]) === inRegion.public_key, 'null position → region anchors — got ' + none[0].name);
+  assert(top(none[0]).pubkey === inRegion.public_key, 'null position → region anchors — got ' + top(none[0]).name);
   const nothing = HopResolver.inferPath(['7A'], {});
-  assert(!!pk(nothing[0]) && nothing[0].confidence <= 0.6, 'no anchor at all still picks a node, without confidence');
+  assert(top(nothing[0]).confidence <= 0.6, 'without an anchor no candidate stands out');
 }
 
-console.log('\nTest 7: a server-resolved pubkey restricts that hop');
+console.log('\nTest 7: a resolved pubkey is a name only when the node list agrees');
 {
   const h1 = rpt('4401' + '0'.repeat(60), 'H-near', at(0), -100);
   const h2 = rpt('4402' + '0'.repeat(60), 'H-server', at(1), -100);
   HopResolver.init([h1, h2]);
-  const out = HopResolver.inferPath(['44'], { observer: { lat: at(0), lon: -100 }, resolvedPath: [h2.public_key] });
-  assert(pk(out[0]) === h2.public_key, 'the server pick is kept over the geographically nearer node');
-  const mismatch = HopResolver.inferPath(['44', '44'], { observer: { lat: at(0), lon: -100 }, resolvedPath: [h2.public_key] });
-  assert(mismatch.length === 2, 'a resolvedPath of the wrong length is ignored, not fatal');
+  const opts = { observer: { lat: at(0), lon: -100 } };
+  const guess = HopResolver.inferPath(['44'], Object.assign({ resolvedPath: [h2.public_key] }, opts));
+  assert(guess[0].name === null && guess[0].candidates.length === 2, 'a stored guess for a shared prefix is no name');
+  const sure = HopResolver.inferPath(['4402'], Object.assign({ resolvedPath: [h2.public_key] }, opts));
+  assert(pk(sure[0]) === h2.public_key, 'a certain one is');
+  const unsure = HopResolver.inferPath(['4402'], Object.assign({ resolvedPath: [null] }, opts));
+  assert(unsure[0].name === null && unsure[0].candidates.length === 1, 'a null entry stays unnamed');
 }
 
 console.log('\nTest 8: the origin anchors the first hop');
@@ -146,7 +148,7 @@ console.log('\nTest 8: the origin anchors the first hop');
   const n2 = rpt('5502' + '0'.repeat(60), 'N-south', at(0), -100);
   HopResolver.init([n1, n2]);
   const out = HopResolver.inferPath(['55'], { origin: { lat: at(0) - STEP, lon: -100 } });
-  assert(pk(out[0]) === n2.public_key, 'picks the candidate near the sender — got ' + out[0].name);
+  assert(top(out[0]).pubkey === n2.public_key, 'the candidate near the sender ranks first — got ' + top(out[0]).name);
 }
 
 console.log('\nTest 9: a candidate without GPS is named when it is the only one');
@@ -155,7 +157,7 @@ console.log('\nTest 9: a candidate without GPS is named when it is the only one'
   HopResolver.init([noGps]);
   const out = HopResolver.inferPath(['66'], { observer: { lat: 40, lon: -100 } });
   assert(out[0].name === 'NoGPS' && out[0].pubkey === noGps.public_key, 'named');
-  assert(out[0].located === false && out[0].unlisted === true, 'but marked unplaced');
+  assert(out[0].located === false && out[0].unreliable === false, 'but without a place');
 }
 
 console.log('\nTest 10: edge cases and output shape');
@@ -167,10 +169,9 @@ console.log('\nTest 10: edge cases and output shape');
   const sum = out[0].candidates.reduce((s, c) => s + c.confidence, 0);
   assert(sum <= 1 + 1e-9, 'candidate confidences sum to at most 1 — ' + sum.toFixed(3));
   assert(out[0].candidates[0].confidence >= out[0].candidates[1].confidence, 'candidates sorted by confidence');
-  assert(out[0].conflicts === out[0].candidates, 'conflicts mirrors candidates for HopDisplay');
   const comp = rpt('7800' + '0'.repeat(60), 'Companion', 40, -100, 'companion');
   HopResolver.init([comp]);
-  assert(HopResolver.inferPath(['78'], {})[0].unlisted, 'companions never appear as hops');
+  assert(HopResolver.inferPath(['78'], {})[0].candidates.length === 0, 'companions never appear as hops');
 }
 
 console.log('\nTest 10b: a TRACE route may come back through a node (#2520)');
@@ -186,33 +187,29 @@ console.log('\nTest 10b: a TRACE route may come back through a node (#2520)');
 
   const flood = HopResolver.inferPath(['AC', 'BC', 'AC'], obs);
   assert(flood.filter(e => pk(e) === a.public_key).length === 1, 'without allowRevisit, A takes one position');
-  assert(flood.some(e => e.unlisted && e.unreliable), 'and the other is unreliable, as before');
+  assert(named(flood) === 'A-ONLY,B-14KM,AC', 'its first — got ' + named(flood));
 
   const trace = HopResolver.inferPath(['AC', 'BC', 'AC'], Object.assign({ allowRevisit: true }, obs));
   assert(pk(trace[0]) === a.public_key && pk(trace[2]) === a.public_key,
     'with allowRevisit both AC hops are A — got ' + trace.map(e => e.name).join(','));
   assert(pk(trace[1]) === b.public_key, 'and the middle hop is B');
-  assert(trace.every(e => !e.unlisted && !e.unreliable), 'no hop is unlisted or unreliable');
-  assert(trace[0].confidence > 0.7 && trace[2].confidence > 0.7,
-    'both visits are confident — ' + trace[0].confidence.toFixed(2) + ', ' + trace[2].confidence.toFixed(2));
-  assert(trace[0].candidates.every(c => c.usedAt == null), 'and no candidate is marked as used elsewhere');
+  assert(trace.every(e => !e.unreliable), 'no hop is unreliable');
 
-  // A revisit costs nothing extra: geography still picks between nodes
-  // sharing the prefix, so a far-away AC does not win the return visit.
+  // Ranking: a far-away AC does not win either visit.
   const far = rpt('ac11' + '0'.repeat(60), 'A-FAR', 42.7, -100); // ~300 km
   HopResolver.init([a, b, far]);
   const withFar = HopResolver.inferPath(['AC', 'BC', 'AC'], Object.assign({ allowRevisit: true }, obs));
-  assert(pk(withFar[0]) === a.public_key && pk(withFar[2]) === a.public_key,
-    'the nearby A beats a far AC on both visits — got ' + withFar.map(e => e.name).join(','));
+  assert(top(withFar[0]).pubkey === a.public_key && top(withFar[2]).pubkey === a.public_key,
+    'the nearby A ranks above a far AC on both visits');
 
   // A radio does not hear its own transmission: a node is never its own next
-  // hop, but it may return after an unlisted hop.
+  // hop, but it may return after an unknown hop.
   HopResolver.init([a, b]);
   const twice = HopResolver.inferPath(['AC', 'AC'], Object.assign({ allowRevisit: true }, obs));
   assert(twice.filter(e => pk(e) === a.public_key).length === 1, 'A is not its own next hop');
   const gap = HopResolver.inferPath(['AC', 'E9', 'AC'], Object.assign({ allowRevisit: true }, obs));
-  assert(pk(gap[0]) === a.public_key && gap[1].unlisted && pk(gap[2]) === a.public_key,
-    'A returns after an unlisted hop — got ' + gap.map(e => e.name || e.hop).join(','));
+  assert(pk(gap[0]) === a.public_key && gap[1].name === null && pk(gap[2]) === a.public_key,
+    'A returns after an unknown hop — got ' + gap.map(e => e.name || e.hop).join(','));
   const gapFlood = HopResolver.inferPath(['AC', 'E9', 'AC'], obs);
   assert(gapFlood.filter(e => pk(e) === a.public_key).length === 1, 'without allowRevisit it does not');
 }

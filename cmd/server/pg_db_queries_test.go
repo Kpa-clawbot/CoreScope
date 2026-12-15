@@ -368,7 +368,13 @@ func TestPgDBNodeQueries(t *testing.T) {
 
 	for _, q := range []string{"alpha", "AA11", "abcdef", "Twin", `\`, "nothing-here"} {
 		t.Run("SearchNodes/"+q, func(t *testing.T) {
-			same(t, d, "SearchNodes", q == "nothing-here", func(db *DB) ([]map[string]any, error) { return db.SearchNodes(q, 10) })
+			same(t, d, "SearchNodes", q == "nothing-here", func(db *DB) ([]map[string]any, error) { return db.SearchNodes(q, 10, false) })
+		})
+	}
+	// exact: name equality, ASCII case-insensitive (SQLite's COLLATE NOCASE).
+	for _, q := range []string{"alpha repeater", "ALPHA COMPANION", "twin one", "Twin", "Ünïcode node"} {
+		t.Run("SearchNodes exact/"+q, func(t *testing.T) {
+			same(t, d, "SearchNodes exact", q == "Twin" || q == "Ünïcode node", func(db *DB) ([]map[string]any, error) { return db.SearchNodes(q, 10, true) })
 		})
 	}
 	type prefixResult struct {

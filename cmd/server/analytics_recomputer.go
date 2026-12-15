@@ -59,12 +59,13 @@ type analyticsRecomputer struct {
 	lastComputeNs atomic.Int64 // duration of last compute in nanoseconds
 
 	// Issue #1659 (PR #1688 r1) — warmup gate state, inlined here so
-	// hot-path readers (IsWarmingUp_1659) do lock-free atomic loads
-	// only (replaces the r0 package-level map + chanLock). See
-	// analytics_warmup_1659.go for full design notes.
-	firstPassDoneNs atomic.Int64
-	warmupStartedNs atomic.Int64
-	warmupReadyGate atomic.Value // *func() bool — gate must return true for markFirstPassDone to take effect
+	// hot-path readers (IsWarmingUp_1659) need no mutex (replaces the
+	// r0 package-level map + chanLock). See analytics_warmup_1659.go
+	// for full design notes.
+	firstPassDoneNs  atomic.Int64
+	warmupStartedNs  atomic.Int64
+	warmupGateOpenNs atomic.Int64 // first time the readyGate was seen open
+	warmupReadyGate  atomic.Value // *func() bool — gate must return true for markFirstPassDone to take effect
 }
 
 // newAnalyticsRecomputer constructs an unstarted recomputer.
@@ -93,8 +94,8 @@ func (r *analyticsRecomputer) Start() {
 	r.startOnce.Do(func() {
 		// Issue #1659 (#1688 munger #2): record warmup-start before
 		// the first compute, so IsWarmingUp_1659's fallback timeout
-		// is measured from "recomputer started" — not "first pass
-		// returned", which never happens if compute() hangs.
+		// has a start even if compute() hangs. With a ready gate it
+		// counts from when the gate opened instead (warmupGateOpenNs).
 		r.noteWarmupStart_1659()
 		// Initial synchronous compute — first read must NOT see empty
 		// or uninitialized data (acceptance criterion #1240).
@@ -194,6 +195,11 @@ func recomputeWhenLoaded(loaded, stop <-chan struct{}, rcs []*analyticsRecompute
 	case <-loaded:
 	case <-stop:
 		return
+	}
+	// Every recomputer's warm-up fallback counts from now, also those far
+	// down the chain or behind one whose pass hangs.
+	for _, rc := range rcs {
+		rc.warmupReadyGateOpen_1659()
 	}
 	t0 := time.Now()
 	parts := make([]string, 0, len(rcs))
@@ -346,7 +352,7 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	)
 	s.recompRF = newAnalyticsRecomputer(
 		"rf", pickInterval(ov.RF, defaultInterval),
-		func() interface{} { return s.computeAnalyticsRF("", "", TimeWindow{}) },
+		func() interface{} { return s.computeAnalyticsRF(nil, "", TimeWindow{}) },
 	)
 	s.recompDistance = newAnalyticsRecomputer(
 		"distance", pickInterval(ov.Distance, defaultInterval),
@@ -401,8 +407,8 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.analyticsRecomputerMu.Unlock()
 
 	// Issue #1659 (PR #1688 r1, munger #5): wire the loader readiness
-	// gate on the three warmup-gated recomputers (RF, Topology,
-	// Channels). Only a pass that STARTS after the whole startup load
+	// gate on the warmup-gated recomputers (RF, Topology, Channels,
+	// Distance, Retransmissions). Only a pass that STARTS after the whole startup load
 	// (hot window AND background fill) ends the warm-up. LoadComplete()
 	// is not enough: it flips at the end of the hot window, so the gate
 	// used to open on a snapshot that missed the background fill.
@@ -418,6 +424,7 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.recompRF.setWarmupReadyGate_1659(loadedGate)
 	s.recompTopology.setWarmupReadyGate_1659(loadedGate)
 	s.recompChannels.setWarmupReadyGate_1659(loadedGate)
+	s.recompDistance.setWarmupReadyGate_1659(loadedGate)
 	s.recompRetransmissions.setWarmupReadyGate_1659(loadedGate)
 
 	for _, rc := range all {

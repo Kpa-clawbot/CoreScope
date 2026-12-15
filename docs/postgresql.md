@@ -1001,7 +1001,7 @@ has `"engine": "sqlite"` or `"engine": "postgres"`. On PostgreSQL:
 
 - `dbSizeMB` is `pg_database_size`,
 - `rows` are planner estimates (`pg_stat_user_tables.n_live_tup`), not exact counts,
-- `walSizeMB`, `freelistMB` and `walPages` are 0.
+- `walSizeMB` and `freelistMB` are 0.
 
 The result is cached for 30 seconds.
 

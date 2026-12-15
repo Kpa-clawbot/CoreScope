@@ -32,7 +32,7 @@ async function test(name, run) {
     assert.ok(detail.node, 'actual detail response has a node field');
     await requestContext.close();
 
-    async function open(surface, overrides = {}) {
+    async function open(surface, overrides = {}, list = null) {
       const ctx = await browser.newContext({
         viewport: { width: surface.width, height: 900 },
         hasTouch: !!surface.touch, isMobile: surface.mobile == null ? !!surface.touch : surface.mobile,
@@ -45,11 +45,12 @@ async function test(name, run) {
       page.setDefaultTimeout(10000);
       page.setDefaultNavigationTimeout(30000); // index.html loads vendor scripts from a CDN
       const current = { ...detail.node, lat: 12.5, lon: 34.5, ...overrides };
+      const nodes = list || [current];
       // Preserve the live API shape, replacing just the chosen node so edge
       // cases are deterministic; all application scripts and routing are real.
       await page.route(url => url.pathname === '/api/nodes', route => route.fulfill({ json: {
-        nodes: [current], total: 1, has_more: false,
-        counts: { repeaters: 1, rooms: 0, companions: 0, sensors: 0 },
+        nodes, total: nodes.length, has_more: false,
+        counts: { repeaters: nodes.length, rooms: 0, companions: 0, sensors: 0 },
       } }));
       await page.route(url => url.pathname === '/api/nodes/' + encodeURIComponent(node.public_key),
         route => route.fulfill({ json: { ...detail, node: current } }));
@@ -57,6 +58,7 @@ async function test(name, run) {
       // The startup theme response refreshes the Nodes renderer. Open the
       // slide-over after that refresh, so it cannot replace a link mid-click.
       await page.waitForFunction(() => window.SITE_CONFIG && window.SITE_CONFIG.timestamps && _themeRefreshTimer === null);
+      if (list) return { ctx, page }; // Let the test choose the first row.
       if (!surface.full) await page.locator('#nodesBody tr[data-action="select"]').first().click();
       const host = page.locator(surface.selector);
       const existing = surface.name === 'tablet-slide-over'
@@ -64,6 +66,55 @@ async function test(name, run) {
         : host.getByRole('link', { name: 'Analytics', exact: true });
       await existing.waitFor({ state: 'visible' });
       return { ctx, page, host, current };
+    }
+
+    for (const [surface, delayed] of [[surfaces[0], 'detail'], [surfaces[0], 'paths'], [surfaces[1], 'paths']]) {
+      for (const fail of [false, true]) {
+        await test('#2707 ' + surface.name + ' ignores late ' + delayed + (fail ? ' failure' : ' success'), async () => {
+          const previous = { ...detail.node, public_key: 'a'.repeat(64), name: 'Previous', lat: null, lon: null };
+          const selected = { ...previous, public_key: 'b'.repeat(64), name: 'Selected' };
+          const { ctx, page } = await open(surfaces[1], {}, [previous, selected]);
+          try {
+            await page.evaluate(({ previous, selected, delayed, fail }) => {
+              const get = window.api;
+              window.previousPathsRequested = false;
+              window.api = (path, options) => {
+                const node = [previous, selected].find(n => path.startsWith('/nodes/' + n.public_key));
+                if (!node) return get(path, options);
+                const kind = path.endsWith('/paths') ? 'paths' : 'detail';
+                if (kind === 'detail' && path !== '/nodes/' + node.public_key) return Promise.resolve(null);
+                if (kind === 'paths' && node === previous) window.previousPathsRequested = true;
+                const count = node === previous ? 3 : 7;
+                const data = kind === 'detail' ? { node } : {
+                  totalPaths: 1, totalTransmissions: count,
+                  paths: [{ hops: [], count, lastSeen: node.last_seen, sampleHash: node.public_key }],
+                };
+                if (node !== previous || kind !== delayed) return Promise.resolve(data);
+                return new Promise((resolve, reject) => {
+                  window.finishPrevious = () => fail ? reject(new Error('Request failed')) : resolve(data);
+                });
+              };
+            }, { previous, selected, delayed, fail });
+            const select = key => surface.full
+              ? page.evaluate(key => { location.hash = '#/nodes/' + key; }, key)
+              : page.locator('#nodesBody tr[data-key="' + key + '"]').click();
+            await select(previous.public_key);
+            await page.waitForFunction(() => !!window.finishPrevious);
+            await select(selected.public_key);
+            const paths = page.locator(surface.full ? '#fullPathsSection' : '#pathsSection');
+            const sample = paths.locator('a[href="#/packets/' + selected.public_key + '"]');
+            await sample.waitFor();
+            await page.evaluate(() => {
+              window.finishPrevious();
+              return new Promise(requestAnimationFrame); // Drain the response and its promise handlers.
+            });
+            if (surface.full) assert.equal(await page.locator('.node-full-title').textContent(), selected.name);
+            if (delayed === 'detail') assert.equal(await page.evaluate(() => window.previousPathsRequested), false);
+            assert.match(await paths.locator('h4').textContent(), /7 transmissions/);
+            assert.equal(await sample.count(), 1, 'the selected node keeps its example packet');
+          } finally { await ctx.close(); }
+        });
+      }
     }
 
     for (const [surface, reading, expected] of [
@@ -87,6 +138,16 @@ async function test(name, run) {
     }
 
     for (const surface of surfaces) {
+      await test('#2623 ' + surface.name + ' explains a past foreign advert', async () => {
+        const { ctx, host } = await open(surface, { foreign: true });
+        try {
+          const label = host.getByText('Past foreign advert', { exact: true });
+          assert.equal(await label.count(), 1, 'the historical flag appears once');
+          assert.ok(await label.isVisible());
+          assert.match(await label.evaluate(el => el.nextElementSibling.textContent), /outside the configured area/i);
+        } finally { await ctx.close(); }
+      });
+
       for (const destination of ['map', 'packets']) {
         await test(surface.name + ' opens ' + destination, async () => {
           const { ctx, page, host, current } = await open(surface);

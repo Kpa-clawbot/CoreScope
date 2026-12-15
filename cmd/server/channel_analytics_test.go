@@ -25,7 +25,7 @@ func newChannelTestStore(packets []*StoreTx) *PacketStore {
 		hashCache:      make(map[string]*cachedResult),
 		collisionCache: make(map[string]*cachedResult),
 		chanCache:      make(map[string]*cachedResult),
-		distCache:      make(map[string]*cachedResult),
+		distCache:      make(map[string]*cachedDistance),
 		subpathCache:   make(map[string]*cachedResult),
 		advertPubkeys:  make(map[string]int),
 		clockSkew:      NewClockSkewEngine(),
@@ -287,5 +287,23 @@ func TestComputeAnalyticsChannels_UndecryptedNameStillValidated(t *testing.T) {
 	}
 	if ch["encrypted"] != true {
 		t.Errorf("expected encrypted=true for rejected rainbow-table name, got %v", ch["encrypted"])
+	}
+}
+
+// Last Activity is the newest message of the channel, whatever order the
+// store holds its packets in (after a restart it is not time order).
+func TestComputeAnalyticsChannels_LastActivityIsNewest(t *testing.T) {
+	at := func(ts string) *StoreTx {
+		tx := makeGrpTx(17, "", "", "")
+		tx.FirstSeen = ts
+		return tx
+	}
+	store := newChannelTestStore([]*StoreTx{
+		at("2026-05-01T12:00:00Z"), at("2026-05-03T09:00:00Z"), at("2026-05-02T08:00:00Z"),
+	})
+	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	channels := result["channels"].([]map[string]interface{})
+	if len(channels) != 1 || channels[0]["lastActivity"] != "2026-05-03T09:00:00Z" {
+		t.Fatalf("channels = %v, want one bucket with lastActivity 2026-05-03T09:00:00Z", channels)
 	}
 }

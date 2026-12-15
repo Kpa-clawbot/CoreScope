@@ -14,7 +14,12 @@
     newAntennaM: 10, existingAntennaM: 5, maxAreaKm: 100, maxSites: 3
   };
   var COMP_CLASSES = 8;
-  var DISCLAIMER = 'Suggestions from a terrain model (SRTM ~90 m) and greedy search — not optimal and not a survey. Antenna heights of existing nodes are assumed.';
+  var DISCLAIMER = 'Suggestions from a terrain model (SRTM ~90 m) and greedy search — not optimal and not a survey. ' +
+    'Predicted links are a terrain prediction at the antenna heights used, not a measurement; observed links are heard on air. ' +
+    'Existing repeaters use their registered antenna height above ground where one is set (rounded to whole metres, 1 to 100 m), ' +
+    'else the Existing antenna height. Repeaters registered as decommissioned are left out.';
+  // Same bounds as the server (planner_api.go plannerMinAntennaM / plannerMaxAntennaM).
+  var HEIGHT_MIN = 1, HEIGHT_MAX = 100;
 
   /* ---------- pure helpers ---------- */
 
@@ -93,8 +98,8 @@
       bbox: bboxFromString(p.bbox),
       sites: isFinite(sites) ? clamp(sites, 1, c.maxSites) : Math.min(3, c.maxSites),
       range: ranges.indexOf(range) >= 0 ? range : c.defaultRangeKm,
-      hr: isFinite(hr) && hr > 0 ? clamp(hr, 1, 200) : c.newAntennaM,
-      he: isFinite(he) && he > 0 ? clamp(he, 1, 200) : c.existingAntennaM,
+      hr: isFinite(hr) && hr > 0 ? clamp(hr, HEIGHT_MIN, HEIGHT_MAX) : c.newAntennaM,
+      he: isFinite(he) && he > 0 ? clamp(he, HEIGHT_MIN, HEIGHT_MAX) : c.existingAntennaM,
       baseline: p.baseline === 'observed' ? 'observed' : 'predicted',
       stale: p.stale === '1' || p.stale === 1 || p.stale === true || p.stale === 'true',
       // View option only: never part of the coverage request.
@@ -146,18 +151,40 @@
     return 'Adds link coverage in this area';
   }
 
-  function summaryRows(b, f) {
+  // isolated counts repeaters with no backbone edge: observed, or predicted
+  // solid when the baseline is predicted. It does not mean out of reach.
+  function summaryRows(b, f, baseline) {
     b = b || {}; f = f || {};
     var rows = [
       { label: 'Clusters', before: b.components, after: f.components },
       { label: 'Largest cluster', before: b.largest_component, after: f.largest_component },
-      { label: 'Isolated repeaters', before: b.isolated, after: f.isolated },
+      { label: baseline === 'observed' ? 'No observed link' : 'No observed or predicted solid link', before: b.isolated, after: f.isolated },
       { label: 'Single points of failure', before: b.cut_vertices, after: f.cut_vertices }
     ];
     if ((b.stale_excluded || 0) > 0 || (f.stale_excluded || 0) > 0) {
       rows.push({ label: 'Stale excluded', before: b.stale_excluded || 0, after: f.stale_excluded || 0 });
     }
+    if ((b.decommissioned_excluded || 0) > 0 || (f.decommissioned_excluded || 0) > 0) {
+      rows.push({ label: 'Decommissioned excluded', before: b.decommissioned_excluded || 0, after: f.decommissioned_excluded || 0 });
+    }
     return rows;
+  }
+
+  // One note per cap the server hit (PlannerPlanResponse nodes_truncated /
+  // edges_truncated).
+  function truncationNotesHtml(data) {
+    var out = '';
+    // A server without the named flags only had truncated, set by the node cap.
+    var legacy = data && data.truncated && data.nodes_truncated === undefined && data.edges_truncated === undefined;
+    if (data && (data.nodes_truncated || legacy)) {
+      out += '<p class="mc-pa-note">Area has more repeaters than the planner considers; the nearest 300 were used. ' +
+        'Links to the ones left out are not counted, so a repeater near the edge can show no link here that it does have.</p>';
+    }
+    if (data && data.edges_truncated) {
+      out += '<p class="mc-pa-note">Not every link is drawn: the map shows the first 2000 (observed, then solid, then marginal, shortest first). ' +
+        'The counts above include all of them.</p>';
+    }
+    return out;
   }
 
   function nodeLabel(n) { return (n && (n.name || (n.pubkey ? String(n.pubkey).slice(0, 8) : ''))) || 'Unnamed repeater'; }
@@ -190,7 +217,7 @@
       var peer = null;
       if (l.node >= 0 && nodes[l.node]) {
         var n = nodes[l.node];
-        peer = { lat: n.lat, lon: n.lon, name: nodeLabel(n), hb: he };
+        peer = { lat: n.lat, lon: n.lon, name: nodeLabel(n), hb: n.antenna_m > 0 ? n.antenna_m : he };
       } else if (l.node === -1) {
         for (var i = 0; i < sites.length; i++) if (sites[i].step === l.peer_step) {
           peer = { lat: sites[i].lat, lon: sites[i].lon, name: 'New site #' + sites[i].step, hb: sites[i].antenna_m };
@@ -220,8 +247,8 @@
       '<div class="mc-pa-grid">' +
         '<label class="mc-pa-field">Suggested sites<input type="number" data-f="sites" min="1" max="' + Number(c.maxSites) + '" step="1" inputmode="numeric"></label>' +
         '<label class="mc-pa-field">Range<select data-f="range">' + ranges + '</select></label>' +
-        '<label class="mc-pa-field">New repeater antenna (m)<input type="number" data-f="hr" min="1" max="200" step="1" inputmode="numeric"></label>' +
-        '<label class="mc-pa-field">Existing antenna (m)<input type="number" data-f="he" min="1" max="200" step="1" inputmode="numeric"></label>' +
+        '<label class="mc-pa-field">New repeater antenna (m)<input type="number" data-f="hr" min="' + HEIGHT_MIN + '" max="' + HEIGHT_MAX + '" step="1" inputmode="numeric"></label>' +
+        '<label class="mc-pa-field">Existing antenna, if none registered (m)<input type="number" data-f="he" min="' + HEIGHT_MIN + '" max="' + HEIGHT_MAX + '" step="1" inputmode="numeric"></label>' +
       '</div>' +
       '<fieldset class="mc-pa-fieldset"><legend>Baseline</legend>' +
         '<label class="mc-pa-check"><input type="radio" name="mc-pa-baseline" data-f="baseline" value="predicted"> Observed + predicted links</label>' +
@@ -281,13 +308,13 @@
       legendHtml(!!(hp && hp.marginal)) + '</div>';
 
     out += '<table class="mc-pa-summary"><caption class="sr-only">Backbone before and after</caption><thead><tr><th scope="col"></th><th scope="col">Before</th><th scope="col">After</th></tr></thead><tbody>';
-    summaryRows(data.baseline, data.final).forEach(function (r) {
+    summaryRows(data.baseline, data.final, data.params && data.params.baseline).forEach(function (r) {
       var better = r.after !== r.before && r.label !== 'Largest cluster' && r.label !== 'Stale excluded' ? (r.after < r.before) : (r.label === 'Largest cluster' && r.after > r.before);
       out += '<tr><th scope="row">' + r.label + '</th><td>' + fmtN(r.before) + '</td><td class="' + (better ? 'mc-pa-better' : '') + '">' + fmtN(r.after) + '</td></tr>';
     });
     out += '</tbody></table>';
 
-    if (data.truncated) out += '<p class="mc-pa-note">Area has more repeaters than the planner considers; the nearest 300 were used.</p>';
+    out += truncationNotesHtml(data);
     if (data.warnings && data.warnings.length) {
       out += '<ul class="mc-pa-warnings">' + data.warnings.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul>';
     }
@@ -727,6 +754,9 @@
       buildCoverageUrl: buildCoverageUrl,
       reasonText: reasonText,
       summaryRows: summaryRows,
+      truncationNotesHtml: truncationNotesHtml,
+      siteLegs: siteLegs,
+      controlsHtml: controlsHtml,
       parseAreaParams: parseAreaParams,
       resultsHtml: resultsHtml,
       errorText: errorText,

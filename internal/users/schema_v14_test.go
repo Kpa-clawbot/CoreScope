@@ -87,7 +87,7 @@ func TestMigrateV13ToV14Postgres(t *testing.T) {
 		}
 	}
 	for _, s := range []string{
-		`DROP TABLE claim_request_mails`, `DROP TABLE rate_limits`, `DROP TABLE push_relay_state`,
+		`DROP TABLE claim_request_mails`, `DROP TABLE notification_push_sent`, `DROP TABLE rate_limits`, `DROP TABLE push_relay_state`,
 		`DROP TABLE push_relay_pending`, `DROP TABLE notification_pushover_subscriptions`,
 		`UPDATE schema_version SET version = 13`,
 		`INSERT INTO notification_prefs (user_id, enabled, events, unsub_token, updated_at) VALUES (1, 1, 'node.offline,node.battery', 't1', 1)`,

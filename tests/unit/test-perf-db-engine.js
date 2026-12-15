@@ -23,17 +23,17 @@ function test(name, fn) {
 const labels = (o) => o.rows.map((r) => r.label);
 const rows = { transmissions: 12345, observations: 99, nodes: 7, observers: 3 };
 
-test('sqlite stats keep WAL, freelist and busy pages', () => {
+test('sqlite stats keep WAL and freelist, never busy pages (#2667)', () => {
   const o = perfDbRows({ engine: 'sqlite', dbSizeMB: 10, walSizeMB: 60, freelistMB: 2, walPages: { busy: 4 }, rows });
   assert.strictEqual(o.title, 'Database (SQLite)');
-  assert.deepStrictEqual(Array.from(labels(o)), ['DB Size', 'WAL Size', 'Freelist', 'Transmissions', 'Observations', 'Nodes', 'Observers', 'WAL Busy Pages']);
+  assert.deepStrictEqual(Array.from(labels(o)), ['DB Size', 'WAL Size', 'Freelist', 'Transmissions', 'Observations', 'Nodes', 'Observers']);
   assert.strictEqual(o.rows[1].color, 'var(--status-red)');
   assert.strictEqual(o.rows[2].color, 'var(--status-green)');
   assert.strictEqual(o.rows[1].text, '60MB');
 });
 
-test('postgres stats hide WAL/freelist/pages and label estimates', () => {
-  const o = perfDbRows({ engine: 'postgres', dbSizeMB: 10, walSizeMB: 0, freelistMB: 0, walPages: 0, rows });
+test('postgres stats hide WAL/freelist and label estimates', () => {
+  const o = perfDbRows({ engine: 'postgres', dbSizeMB: 10, walSizeMB: 0, freelistMB: 0, rows });
   assert.strictEqual(o.engine, 'postgres');
   assert.strictEqual(o.title, 'Database (PostgreSQL)');
   assert.ok(!labels(o).some((l) => /WAL|Freelist/.test(l)));
@@ -41,8 +41,8 @@ test('postgres stats hide WAL/freelist/pages and label estimates', () => {
   assert.ok(labels(o).slice(1).every((l) => l.includes('≈ rows (estimate)') || l.includes('≈ rows, estimate')));
 });
 
-test('postgres ignores a stray walPages object', () => {
-  const o = perfDbRows({ engine: 'postgres', dbSizeMB: 1, walPages: { busy: 1 }, rows });
+test('a stray walPages object from an older server is not shown', () => {
+  const o = perfDbRows({ engine: 'sqlite', dbSizeMB: 1, walPages: { busy: 1 }, rows });
   assert.ok(!labels(o).includes('WAL Busy Pages'));
 });
 

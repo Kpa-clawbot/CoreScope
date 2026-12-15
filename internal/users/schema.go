@@ -333,7 +333,20 @@ var migrations = [][]string{
 			PRIMARY KEY (pubkey, requester_user_id)
 		)`,
 	},
-	// v15: rate-limit counters shared by server replicas (RateLimitHit), one
+	// v15: a log of finished push deliveries (one per device), kept about 32
+	// days, so admins see how many the relay took and how many were dropped.
+	// It holds no user, device or node. The index leads with the time for the
+	// prune and covers the admin summary, which reads one analyzer's rows in
+	// a time window.
+	{
+		`CREATE TABLE notification_push_sent (
+			analyzer_id TEXT NOT NULL,
+			sent_at INTEGER NOT NULL,
+			delivered INTEGER NOT NULL
+		)`,
+		`CREATE INDEX notification_push_sent_at ON notification_push_sent(sent_at, analyzer_id, delivered)`,
+	},
+	// v16: rate-limit counters shared by server replicas (RateLimitHit), one
 	// row per key and fixed window (window_start in Unix seconds).
 	{
 		`CREATE TABLE rate_limits (
@@ -343,7 +356,7 @@ var migrations = [][]string{
 			PRIMARY KEY (key, window_start)
 		)`,
 	},
-	// v16: push relay state shared by every server replica (relay_state.go),
+	// v17: push relay state shared by every server replica (relay_state.go),
 	// replacing the <users.db>.push-relay*.json files, and the one-time
 	// tokens of "Connect Pushover" round trips. Credentials and the proof
 	// seed hold sealed text (SecretBox) or, on SQLite without a key,

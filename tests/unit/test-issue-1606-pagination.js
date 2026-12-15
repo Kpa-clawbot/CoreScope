@@ -17,6 +17,7 @@ const vm = require('vm');
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
+const { loadApiBase } = require('./api-base-sandbox');
 
 let passed = 0, failed = 0;
 const pending = [];
@@ -57,6 +58,7 @@ function makeSandbox() {
     setTimeout: (fn) => { fn(); return 0; }, clearTimeout: () => {},
     setInterval: () => 0, clearInterval: () => {},
     Promise, Map, Set, URLSearchParams,
+    RfParams: { deviationBadge: () => '' },
     fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
     performance: { now: () => Date.now() },
     localStorage: (() => {
@@ -68,6 +70,7 @@ function makeSandbox() {
     CustomEvent: class CustomEvent {},
   };
   vm.createContext(ctx);
+  loadApiBase(ctx);
   return ctx;
 }
 
@@ -78,7 +81,7 @@ function makeNodesEnv(totalNodes, serverCap) {
     if (!domElements[id]) {
       domElements[id] = {
         id, innerHTML: '', textContent: '', value: '', scrollTop: 0,
-        style: {}, dataset: {},
+        style: {}, dataset: {}, options: [], contains() { return false; },
         classList: { add(){}, remove(){}, toggle(){}, contains(){return false;} },
         addEventListener() {}, querySelectorAll() { return []; }, querySelector() { return null; },
         getAttribute() { return null; }, setAttribute() {}, appendChild() {},
@@ -103,6 +106,10 @@ function makeNodesEnv(totalNodes, serverCap) {
   const apiCalls = [];
   ctx.api = function (url) {
     apiCalls.push(url);
+    const detail = url.match(/^\/nodes\/([a-f0-9]{64})$/i);
+    if (detail) {
+      return Promise.resolve({ node: fixture.find(n => n.public_key === detail[1]), recentAdverts: [] });
+    }
     const q = url.indexOf('?') >= 0 ? url.slice(url.indexOf('?') + 1) : '';
     const params = new URLSearchParams(q);
     const offset = parseInt(params.get('offset') || '0', 10);
@@ -122,6 +129,7 @@ function makeNodesEnv(totalNodes, serverCap) {
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;
@@ -147,7 +155,7 @@ function makeNodesEnv(totalNodes, serverCap) {
   const repoRoot = path.resolve(REPO_ROOT);
   loadInCtx(ctx, path.join(repoRoot, 'public/nodes.js'));
 
-  return { ctx, pageMod: () => pageMod, apiCalls, fixtureTotal: fixture.length };
+  return { ctx, pageMod: () => pageMod, apiCalls, fixture, fixtureTotal: fixture.length };
 }
 
 console.log('=== issue #1606: nodes.js pagination ===');
@@ -173,6 +181,32 @@ test('loadNodes paginates and loads all 1200 nodes when server caps at 500', asy
   assert.strictEqual(all.length, env.fixtureTotal,
     'expected _allNodes.length === total (' + env.fixtureTotal + '), got ' + all.length +
     ' — frontend silently truncated to server cap (issue #1606)');
+});
+
+test('#2689: filtered claims add no detail calls after pagination', async () => {
+  const { ctx, pageMod, apiCalls, fixture } = makeNodesEnv(501, 500);
+  const first = fixture[0], claimed = fixture[500];
+  first.name = 'Visible favorite';
+  claimed.name = 'Visible claim';
+  ctx.location.hash = '#/nodes?search=visible';
+  const claims = [claimed, ...fixture.slice(1, 33)].map(n => ({ pubkey: n.public_key }));
+  ctx.localStorage.setItem('meshcore-my-nodes', JSON.stringify(claims));
+  ctx.localStorage.setItem('meshcore-favorites', JSON.stringify([first.public_key]));
+  ctx.getFavorites = () => JSON.parse(ctx.localStorage.getItem('meshcore-favorites'));
+
+  pageMod().init(ctx.document.getElementById('page'));
+  // All mock responses resolve immediately. Drain the load chain in one turn.
+  await new Promise(resolve => setImmediate(resolve));
+
+  const html = ctx.document.getElementById('nodesBody').innerHTML;
+  const keys = Array.from(html.matchAll(/<tr data-key="([^"]+)"/g), match => match[1]);
+  assert.deepStrictEqual(keys, [claimed.public_key, first.public_key], 'pin the page-two claim and respect search');
+  assert.ok(ctx.getFavorites().includes(claimed.public_key), 'sync the visible claim to favorites');
+  // The legacy fixture has no has_more flag, so the empty third page ends the list.
+  const pages = apiCalls.filter(url => url.startsWith('/nodes?'));
+  assert.deepStrictEqual(pages.map(url => new URLSearchParams(url.split('?')[1]).get('offset')), ['0', '500', '1000']);
+  const details = apiCalls.filter(url => /^\/nodes\/[a-f0-9]{64}/i.test(url));
+  assert.strictEqual(details.length, 0, 'expected 0 node detail calls before caching, got ' + details.length);
 });
 
 // --- B1: partial-load deadlock (api throws on page 2) ---
@@ -212,6 +246,7 @@ test('B1: after api() throws mid-pagination, _allNodes resets so next call refet
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;
@@ -253,7 +288,7 @@ test('M1: pagination fetches all pages even when total is understated (filter in
     if (!domElements[id]) {
       domElements[id] = {
         id, innerHTML: '', textContent: '', value: '', scrollTop: 0,
-        style: {}, dataset: {},
+        style: {}, dataset: {}, options: [], contains() { return false; },
         classList: { add(){}, remove(){}, toggle(){}, contains(){return false;} },
         addEventListener() {}, querySelectorAll() { return []; }, querySelector() { return null; },
         getAttribute() { return null; }, setAttribute() {}, appendChild() {},
@@ -280,6 +315,7 @@ test('M1: pagination fetches all pages even when total is understated (filter in
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;
@@ -322,7 +358,7 @@ test('M2: progress feedback is shown between page fetches', async () => {
     if (!domElements[id]) {
       domElements[id] = {
         id, innerHTML: '', textContent: '', value: '', scrollTop: 0,
-        style: {}, dataset: {},
+        style: {}, dataset: {}, options: [], contains() { return false; },
         classList: { add(){}, remove(){}, toggle(){}, contains(){return false;} },
         addEventListener() {}, querySelectorAll() { return []; }, querySelector() { return null; },
         getAttribute() { return null; }, setAttribute() {}, appendChild() {},
@@ -357,6 +393,7 @@ test('M2: progress feedback is shown between page fetches', async () => {
   ctx.ROLE_STYLE = {};
   ctx.TYPE_COLORS = {};
   ctx.getNodeStatus = () => 'active';
+  ctx.window.savedStatusFilter = () => 'all';
   ctx.getHealthThresholds = () => ({ staleMs: 1, degradedMs: 1, silentMs: 1 });
   ctx.timeAgo = () => '';
   ctx.truncate = (s) => s;

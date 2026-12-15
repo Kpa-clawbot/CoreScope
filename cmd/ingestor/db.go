@@ -17,6 +17,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/dbx"
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
 	"github.com/meshcore-analyzer/prunequeue"
@@ -112,7 +113,7 @@ type Store struct {
 	hopMaintMu                 sync.Mutex         // serializes the hop index backfill and trim
 	stmtUpsertNode             *sql.Stmt
 	stmtIncrementAdvertCount   *sql.Stmt
-	stmtUpdateObserver         *sql.Stmt // UpsertObserverAt fast path; see upsertObserver
+	stmtUpdateObserver         *sql.Stmt // UpsertObserverAt/StatusAt fast path; see upsertObserver
 	stmtUpsertObserver         *sql.Stmt // its INSERT fallback for a new observer
 	stmtGetObserverIdx         *sql.Stmt
 	stmtUpdateObserverLastSeen *sql.Stmt
@@ -132,10 +133,10 @@ type Store struct {
 	// neighbor-edges builder tick (60s).
 	prefixIdx prefixIdxHolder
 
-	// neighborGraph holds the in-memory NeighborGraph snapshot used
-	// by the context-aware resolver (#1560). Rebuilt on startup and
-	// once per neighbor-edges builder tick (60s).
-	neighborGraph neighborGraphHolder
+	// pathTrust is the operator's threshold for a hop prefix in
+	// resolved_path (#1784). Set once at startup; the zero value is the
+	// default, every length counts.
+	pathTrust packetpath.TrustConfig
 
 	// relayTouched is the debounce map for touchRelayNodesLocked:
 	// pubkey -> rxTime of the last last_seen write (#1598). Guarded by
@@ -1025,6 +1026,29 @@ func applySchema(db *sql.DB) error {
 		log.Println("[migration] code1/code2 columns added")
 	}
 
+	// Migration: before the upsert kept their history, nodes that came back
+	// from inactive_nodes restarted first_seen and advert_count. The archived
+	// row ended before the node's current row began, so its first_seen is
+	// the real one and its adverts come on top.
+	row = db.QueryRow("SELECT 1 FROM _migrations WHERE name = 'node_restore_archived_history_v1'")
+	if row.Scan(&migDone) != nil {
+		res, err := db.Exec(`
+			UPDATE nodes SET
+				first_seen = (SELECT i.first_seen FROM inactive_nodes i WHERE i.public_key = nodes.public_key),
+				advert_count = COALESCE(advert_count, 0) +
+					COALESCE((SELECT i.advert_count FROM inactive_nodes i WHERE i.public_key = nodes.public_key), 0)
+			WHERE EXISTS (
+				SELECT 1 FROM inactive_nodes i WHERE i.public_key = nodes.public_key
+					AND i.first_seen < nodes.first_seen AND i.last_seen <= nodes.first_seen
+			)`)
+		if err != nil {
+			return fmt.Errorf("node_restore_archived_history_v1 migration: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		db.Exec(`INSERT INTO _migrations (name) VALUES ('node_restore_archived_history_v1')`)
+		log.Printf("[migration] restored first_seen and advert_count of %d returned node(s)", n)
+	}
+
 	return nil
 }
 
@@ -1101,15 +1125,23 @@ func (s *Store) prepareStatements() error {
 		return err
 	}
 
-	// foreign_advert: a node returning from inactive_nodes keeps its archived
-	// foreign flag (#2498), and an ordinary advert never clears one. The
-	// archived flag is looked up with its own placeholder, bound to the public
-	// key again: a numbered ?1 is SQLite-only (dbx.Rebind turns it into $11).
+	// A node returning from inactive_nodes keeps its first_seen and
+	// advert_count (the archived row is its earlier life) and its archived
+	// foreign flag (#2498); an ordinary advert never clears one. Each archived
+	// value is looked up with its own placeholder, bound to the public key
+	// again: a numbered ?1 is SQLite-only (dbx.Rebind turns it into $11).
+	// first_seen is SQLite's MIN(?, COALESCE(archived, ?)) through a one-row
+	// derived table, so the new first_seen is bound once.
 	s.stmtUpsertNode, err = s.db.Prepare(`
-		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, foreign_advert)
-		VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN EXISTS (
-			SELECT 1 FROM inactive_nodes WHERE public_key = ? AND foreign_advert = 1
-		) THEN 1 ELSE 0 END)
+		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, foreign_advert, advert_count)
+		VALUES (?, ?, ?, ?, ?, ?,
+			(SELECT CASE WHEN a.first_seen IS NOT NULL AND a.first_seen < p.fs THEN a.first_seen ELSE p.fs END
+				FROM (SELECT CAST(? AS TEXT) AS fs) p
+				LEFT JOIN inactive_nodes a ON a.public_key = ?),
+			CASE WHEN EXISTS (
+				SELECT 1 FROM inactive_nodes WHERE public_key = ? AND foreign_advert = 1
+			) THEN 1 ELSE 0 END,
+			COALESCE((SELECT advert_count FROM inactive_nodes WHERE public_key = ?), 0))
 		ON CONFLICT(public_key) DO UPDATE SET
 			name = COALESCE(?, nodes.name),
 			role = COALESCE(?, nodes.role),
@@ -1135,7 +1167,7 @@ func (s *Store) prepareStatements() error {
 			name = COALESCE(?, name),
 			iata = COALESCE(?, iata),
 			last_seen = ` + lastSeenClampSQL(s.pg, "observers", "last_seen") + `,
-			packet_count = packet_count + 1,
+			packet_count = packet_count + ?,
 			model = COALESCE(?, model),
 			firmware = COALESCE(?, firmware),
 			client_version = COALESCE(?, client_version),
@@ -1153,12 +1185,12 @@ func (s *Store) prepareStatements() error {
 
 	s.stmtUpsertObserver, err = s.db.Prepare(`
 		INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count, model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, can_relay, can_relay_seen)
-		VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1), CASE WHEN CAST(? AS BIGINT) IS NULL THEN 0 ELSE 1 END)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1), CASE WHEN CAST(? AS BIGINT) IS NULL THEN 0 ELSE 1 END)
 		ON CONFLICT(id) DO UPDATE SET
 			name = COALESCE(?, observers.name),
 			iata = COALESCE(?, observers.iata),
 			last_seen = ` + lastSeenClampSQL(s.pg, "observers", "last_seen") + `,
-			packet_count = observers.packet_count + 1,
+			packet_count = observers.packet_count + ?,
 			model = COALESCE(?, observers.model),
 			firmware = COALESCE(?, observers.firmware),
 			client_version = COALESCE(?, observers.client_version),
@@ -1330,30 +1362,28 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		epochTs = t.Unix()
 	}
 
-	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`.
-	// Per #1547: this writer was lost in the #1289 refactor and lives in
-	// the ingestor now. Per #1560: use the context-aware resolver so
-	// 1-byte prefix collisions are disambiguated via NeighborGraph
-	// adjacency (anchored on from_pubkey for ADVERTs, previous hop
-	// otherwise). A TRACE route may revisit a node (#2520). Empty resolved
-	// JSON → NULL via nilIfEmpty.
+	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`
+	// (#1547): only hops that certainly name one node (resolveCertainPath).
+	// A TRACE route may revisit a node (#2520). Empty resolved JSON → NULL
+	// via nilIfEmpty.
 	hops := parsePathArray(data.PathJSON)
 	prefixIdx := s.prefixIdx.load()
-	resolved := resolvePathWithContext(
+	resolved := resolveCertainPath(
 		hops,
-		strings.ToLower(data.FromPubkey),
-		s.neighborGraph.load(),
+		data.FromPubkey,
 		prefixIdx,
-		packetpath.PathMayRevisit(byte(data.PayloadType)),
+		&s.pathTrust,
+		byte(data.PayloadType),
 	)
 	resolvedJSON := marshalResolvedPath(resolved)
 
 	// RETURNING id: the upsert's DO UPDATE runs on every conflict, so the row
 	// id comes back for a new and for an existing observation alike (#1869).
 	var obsID int64
+	snr, rssi := lora.NormalizeSignal(data.SNR, data.RSSI)
 	err = s.stmtInsertObservation.QueryRow(
 		txID, observerIdx, data.Direction,
-		data.SNR, data.RSSI, data.Score,
+		snr, rssi, data.Score,
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
 		nilIfEmpty(resolvedJSON),
 	).Scan(&obsID)
@@ -1364,9 +1394,9 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		s.Stats.ObservationsInserted.Add(1)
 		s.recordObservationRadio(obsID, data.RxRadioID)
 		// #1598: refresh last_seen from flood relay activity, not just ADVERTs.
-		// #2329: adjacency can resolve a path for display but cannot prove
-		// which colliding node transmitted. Use only unique prefixes for
-		// liveness, with the same prefix snapshot as the stored path.
+		// #2329: only a unique prefix proves which node transmitted. Liveness
+		// takes one of any length, pathTrust limits mapping evidence only,
+		// with the same prefix snapshot as the stored path.
 		if pathHopsTransmitted(data) {
 			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
 		}
@@ -1393,7 +1423,7 @@ func (s *Store) UpsertNode(pubKey, name, role string, lat, lon *float64, lastSee
 		now = ingestNow
 	}
 	_, err := s.stmtUpsertNode.Exec(
-		pubKey, name, role, lat, lon, now, now, pubKey,
+		pubKey, name, role, lat, lon, now, now, pubKey, pubKey, pubKey,
 		name, role, lat, lon, ingestNow, now,
 	)
 	if err != nil {
@@ -1465,8 +1495,8 @@ type ObserverMeta struct {
 }
 
 // UpsertObserver inserts or updates an observer using the current wall-clock
-// time as last_seen. Use UpsertObserverAt when the message envelope provides
-// an observer receive-time (e.g. MQTT status and data packet handlers).
+// time as last_seen, counting one packet. The MQTT packet handler uses
+// UpsertObserverAt, the live status handler UpsertObserverStatusAt.
 func (s *Store) UpsertObserver(id, name, iata string, meta *ObserverMeta) error {
 	return s.UpsertObserverAt(id, name, iata, meta, time.Now().UTC().Format(time.RFC3339))
 }
@@ -1476,14 +1506,27 @@ func (s *Store) UpsertObserver(id, name, iata string, meta *ObserverMeta) error 
 // SQL uses MAX so last_seen never moves backwards — a retained or replayed
 // message whose rxTime pre-dates the existing last_seen is a no-op for that
 // field, preventing offline observers from flashing as Online on reconnect.
+//
+// It counts one packet: packet_count is "Total Packets" on the observer
+// page. A status message goes through UpsertObserverStatusAt instead.
 func (s *Store) UpsertObserverAt(id, name, iata string, meta *ObserverMeta, lastSeen string) error {
+	return s.upsertObserverAt(id, name, iata, meta, lastSeen, 1)
+}
+
+// UpsertObserverStatusAt is UpsertObserverAt for a live status message: a
+// sign of life that is not a packet, so packet_count is left alone.
+func (s *Store) UpsertObserverStatusAt(id, name, iata string, meta *ObserverMeta, lastSeen string) error {
+	return s.upsertObserverAt(id, name, iata, meta, lastSeen, 0)
+}
+
+func (s *Store) upsertObserverAt(id, name, iata string, meta *ObserverMeta, lastSeen string, packets int) error {
 	ingestNow := time.Now().UTC().Format(time.RFC3339)
 	if lastSeen == "" {
 		lastSeen = ingestNow
 	}
 	normalizedIATA := strings.TrimSpace(strings.ToUpper(iata))
 
-	u := observerUpsert{id: id, name: name, iata: normalizedIATA, lastSeen: lastSeen, ingestNow: ingestNow}
+	u := observerUpsert{id: id, name: name, iata: normalizedIATA, lastSeen: lastSeen, ingestNow: ingestNow, packets: packets}
 	u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay = observerMetaColumns(meta)
 
 	if err := s.upsertObserver(u); err != nil {
@@ -1501,6 +1544,7 @@ func (s *Store) UpsertObserverAt(id, name, iata string, meta *ObserverMeta, last
 // and its INSERT fallback.
 type observerUpsert struct {
 	id, name, iata, lastSeen, ingestNow string
+	packets                             int // added to packet_count
 
 	model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay interface{}
 }
@@ -1523,7 +1567,7 @@ func (s *Store) upsertObserver(u observerUpsert) error {
 // one.
 func (s *Store) updateObserver(u observerUpsert) (bool, error) {
 	res, err := s.stmtUpdateObserver.Exec(
-		u.name, u.iata, u.ingestNow, u.lastSeen, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
+		u.name, u.iata, u.ingestNow, u.lastSeen, u.packets, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
 		u.id,
 	)
 	if err != nil {
@@ -1536,8 +1580,8 @@ func (s *Store) updateObserver(u observerUpsert) (bool, error) {
 // insertObserver is the INSERT ... ON CONFLICT DO UPDATE fallback.
 func (s *Store) insertObserver(u observerUpsert) error {
 	_, err := s.stmtUpsertObserver.Exec(
-		u.id, u.name, u.iata, u.lastSeen, u.lastSeen, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
-		u.name, u.iata, u.ingestNow, u.lastSeen, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
+		u.id, u.name, u.iata, u.lastSeen, u.lastSeen, u.packets, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
+		u.name, u.iata, u.ingestNow, u.lastSeen, u.packets, u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.canRelay,
 	)
 	return err
 }
@@ -2285,8 +2329,7 @@ func pathHopsTransmitted(data *PacketData) bool {
 // cmd/server/readonly_invariant_test.go now guards against reintroduction.
 //
 // Callers pass only unique-prefix results from resolvePath, deduplicated by
-// resolvedPubkeys. Contextual resolution for observations.resolved_path must
-// not refresh liveness for a colliding prefix.
+// resolvedPubkeys. A colliding prefix must not refresh liveness.
 //
 // Never inserts: the UPDATE matches an existing row or does nothing.
 // Never rewinds: the last_seen guard makes out-of-order ingest a no-op.
@@ -2700,15 +2743,17 @@ func (s *Store) UpdateNodeConfiguredScope(pubkey, scope, reportedAt string) erro
 // clock_skew_seconds / clock_skew_count_24h / clock_last_naive_at so the
 // server can surface a ⚠️ chip + banner in the UI.
 //
-// The count is reset to 1 (not incremented) if no event has been recorded in
-// the past 24h, otherwise incremented. deltaSec is signed: negative = observer
+// The count is reset to 1 (not incremented) on the first event of a UTC day,
+// otherwise incremented: it counts the events of the UTC day of
+// clock_last_naive_at. deltaSec is signed: negative = observer
 // clock is behind UTC, positive = ahead.
 func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time) error {
 	if observerID == "" {
 		return nil
 	}
 	nowStr := now.UTC().Format(time.RFC3339)
-	cutoff := now.Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	y, m, d := now.UTC().Date()
+	cutoff := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	// UPDATE first, INSERT only for an unknown observer, for the same reason
 	// as upsertObserver: an attempted INSERT advances sqlite_sequence.
 	updated, err := s.updateNaiveSkew(observerID, deltaSec, nowStr, cutoff)
@@ -2719,8 +2764,8 @@ func (s *Store) RecordNaiveSkew(observerID string, deltaSec int64, now time.Time
 }
 
 // updateNaiveSkew records a naive-clock event on an existing observer and
-// reports whether there was one. The rolling counter resets to 1 when the
-// previous event is older than the 24h window (cutoff), otherwise increments.
+// reports whether there was one. The counter resets to 1 when the previous
+// event is before the start of the UTC day (cutoff), otherwise increments.
 func (s *Store) updateNaiveSkew(observerID string, deltaSec int64, nowStr, cutoff string) (bool, error) {
 	res, err := s.db.Exec(`
 		UPDATE observers SET

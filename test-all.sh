@@ -19,6 +19,7 @@ node tests/unit/test-a11y-axe-routes-coverage.js
 node tests/unit/test-admin-dashboard-ui.js
 node tests/unit/test-aging.js
 node tests/unit/test-analytics-channels-integration.js
+node tests/unit/test-subpath-signal-rounding.js
 node tests/unit/test-anl1-tooltip-render.js
 node tests/unit/test-anonymous-mode.js
 node tests/unit/test-api-base.js
@@ -44,6 +45,8 @@ node tests/unit/test-channel-ux-followup.js
 node tests/unit/test-channel-ux-round2.js
 node tests/unit/test-channels-approved-ui.js
 node tests/unit/test-channels-merge-1498-unit.js
+node tests/unit/test-channel-sender-link.js
+node tests/unit/test-clock-health-severity-counts.js
 node tests/unit/test-clear-filters.js
 node tests/unit/test-color-picker-ux.js
 node tests/unit/test-compare-flood-filter.js
@@ -62,15 +65,17 @@ node tests/unit/test-static-build.js
 node tests/unit/test-web-container.js
 node tests/unit/test-theme-url-param-2236.js
 node tests/unit/test-fetch-all-nodes-pagination.js
+node tests/unit/test-throttled-refresher.js
+node tests/unit/test-map-node-load-order.js
 node tests/unit/test-fluid-scaffolding.js
 node tests/unit/test-frontend-helpers.js
 node tests/unit/test-tools-landing-planner.js
 node tests/unit/test-geofilter-draft.js
 node tests/unit/test-hash-color.js
+node tests/unit/test-hash-stats-issues.js
 node tests/unit/test-health-status.js
 node tests/unit/test-hop-path-detail.js
 node tests/unit/test-hop-path-inference.js
-node tests/unit/test-hop-resolver-affinity.js
 node tests/unit/test-issue-1065-gesture-hints-gates.js
 node tests/unit/test-issue-1107-live-layout.js
 node tests/unit/test-issue-1136-observer-iata-map.js
@@ -79,6 +84,7 @@ node tests/unit/test-issue-1189-composed-cell.js
 node tests/unit/test-issue-1189-live-iata-badge.js
 node tests/unit/test-issue-1279-p2-code-filter.js
 node tests/unit/test-issue-1293-marker-shapes.js
+node tests/unit/test-role-legend-shapes.js
 node tests/unit/test-issue-1356-map-a11y.js
 node tests/unit/test-issue-1360-pill-letter-count.js
 node tests/unit/test-issue-1361-cb-presets.js
@@ -96,6 +102,7 @@ node tests/unit/test-map-deeplink-path-params.js
 node tests/unit/test-los.js
 node tests/unit/test-los-panel.js
 node tests/unit/test-route-view-ux-hints.js
+node tests/unit/test-retention-windows.js
 node tests/unit/test-route-los.js
 node tests/unit/test-planner-los-vectors.js
 node tests/unit/test-planner-area.js
@@ -161,6 +168,7 @@ node tests/unit/test-issue-1770-mobile-row-clamp.js
 node tests/unit/test-issue-1789-observer-firmware-cols.js
 node tests/unit/test-issue-1825-observer-node-cross-links.js
 node tests/unit/test-issue-1833-legend-toggle-vcr-offset.js
+node tests/unit/test-live-overlay-clearance.js
 node tests/unit/test-issue-1836-crossnav-case-normalization.js
 node tests/unit/test-issue-1843-node-qr-quiet-zone.js
 node tests/unit/test-issue-1846-observers-width.js
@@ -171,6 +179,8 @@ node tests/unit/test-issue-1862-map-region-filter.js
 node tests/unit/test-issue-1868-control-decode.js
 node tests/unit/test-packet-detail-channel-escape.js
 node tests/unit/test-packet-detail-hash-size.js
+node tests/unit/test-packet-detail-fields.js
+node tests/unit/test-packets-list-sort.js
 node tests/unit/test-issue-1890-og-url.js
 node tests/unit/test-issue-1956-release-routing.js
 node tests/unit/test-issue-1979-scope-adverts-by-role.js
@@ -180,8 +190,6 @@ node tests/unit/test-issue-2042-recent-adverts-label.js
 node tests/unit/test-issue-2001-map-scope-state.js
 node tests/unit/test-issue-2012-clear-filters-selection.js
 node tests/unit/test-issue-2095-channels-client-state.js
-node tests/unit/test-issue-2097-hop-ambiguity-badge.js
-node tests/unit/test-issue-2098-last-hop-region.js
 node tests/unit/test-issue-2206-hop-count.js
 node tests/unit/test-issue-2206-payload-badge.js
 node tests/unit/test-issue-2200-analytics-stale-load.js
@@ -216,6 +224,8 @@ node tests/unit/test-observer-naive-clock-1478.js
 node tests/unit/test-observer-detail-ownership.js
 node tests/unit/test-observer-search-filter.js
 node tests/unit/test-observers-headings.js
+node tests/unit/test-observer-bucket-labels.js
+node tests/unit/test-observer-list-labels.js
 node tests/unit/test-packet-filter-time.js
 node tests/unit/test-packet-filter-ux.js
 node tests/unit/test-packet-filter.js
@@ -235,6 +245,7 @@ node tests/unit/test-entrypoint-accounts-dsn.js
 node tests/unit/test-perf-disk-io-1120.js
 node tests/unit/test-perf-go-runtime.js
 node tests/unit/test-perf-render-1258.js
+node tests/unit/test-perf-honest-labels.js
 node tests/unit/test-preflight-xss-gate.js
 node tests/unit/test-pull-to-reconnect-1091.js
 node tests/unit/test-pull-to-reconnect.js
@@ -249,6 +260,7 @@ node tests/unit/test-rx-coverage-noise.js
 node tests/unit/test-rx-coverage-viewport.js
 node tests/unit/test-rx-coverage-app-qr.js
 node tests/unit/test-scope-audit-styles-linked.js
+node tests/unit/test-scope-audit-evidence.js
 node tests/unit/test-settings-sync.js
 node tests/unit/test-slideover-1056-rowsel-strict.js
 node tests/unit/test-top-routes-overlay.js

@@ -33,6 +33,17 @@
     }
   }
 
+  // #2582 — the lowest y a panel's top edge may sit at: the bottom of the top nav
+  // when it is on screen, else 0. The nav (z 1100) is drawn above every
+  // panel, so a panel parked higher hides its .panel-header — the drag
+  // handle and corner button — and the user can never grab it again.
+  function minPanelTop() {
+    var nav = document.querySelector && document.querySelector('.top-nav');
+    if (!nav) return 0;
+    var r = nav.getBoundingClientRect();
+    return r.height > 0 ? Math.max(0, r.bottom) : 0;
+  }
+
   function DragManager() {
     this.state = 'IDLE';
     this.activePanel = null;
@@ -163,6 +174,8 @@
     if (y < SNAP_THRESHOLD) y = SNAP_MARGIN;
     if (x + rect.width > vw - SNAP_THRESHOLD) x = vw - rect.width - SNAP_MARGIN;
     if (y + rect.height > vh - SNAP_THRESHOLD) y = vh - rect.height - SNAP_MARGIN;
+    // Last, so neither snap can push the header under the nav.
+    y = Math.max(y, minPanelTop());
 
     panel.style.top = y + 'px';
     panel.style.left = x + 'px';
@@ -196,7 +209,7 @@
       try {
         var pos = JSON.parse(raw);
         var x = pos.xPct * window.innerWidth;
-        var y = pos.yPct * window.innerHeight;
+        var y = Math.max(pos.yPct * window.innerHeight, minPanelTop());
         panel.removeAttribute('data-position');
         panel.dataset.dragged = 'true';
         panel.style.position = 'fixed';
@@ -219,10 +232,11 @@
       var vw = window.innerWidth;
       var vh = window.innerHeight;
       var x = rect.left, y = rect.top, moved = false;
+      var minTop = minPanelTop();
       if (rect.right > vw) { x = vw - rect.width - SNAP_MARGIN; moved = true; }
       if (rect.bottom > vh) { y = vh - rect.height - SNAP_MARGIN; moved = true; }
       if (x < 0) { x = SNAP_MARGIN; moved = true; }
-      if (y < 0) { y = SNAP_MARGIN; moved = true; }
+      if (y < minTop) { y = Math.max(SNAP_MARGIN, minTop); moved = true; }
       if (moved) {
         panel.style.left = x + 'px';
         panel.style.top = y + 'px';

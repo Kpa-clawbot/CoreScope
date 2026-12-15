@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 func TestOpenAPINodeReach(t *testing.T) {
@@ -99,12 +101,12 @@ func checkReachSchema(t *testing.T, schema map[string]any, typ reflect.Type, pat
 	}
 }
 
-// A unique one-byte token is evidence in the wire report, not just a
-// descriptive prefix. When another repeater shares it, that evidence drops.
+// At pathTrust 1 a unique one-byte token is evidence in the wire report, not
+// just a descriptive prefix. When another repeater shares it, that evidence drops.
 func TestNodeReachDocumentedTokens(t *testing.T) {
 	db, pk := newReachIntegrationDB(t, `["AA","01"]`)
 	defer db.Close()
-	cfg := &Config{}
+	cfg := &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 1}}
 	read := func() NodeReachResponse {
 		t.Helper()
 		server := NewServer(db, cfg, NewHub())
@@ -147,5 +149,39 @@ func TestNodeReachDocumentedTokens(t *testing.T) {
 		if allowed.MatchString(token) {
 			t.Errorf("schema accepts invalid token %q", token)
 		}
+	}
+}
+
+// The report says which prefix lengths counted, so the page does not claim
+// 1-byte hops when pathTrust leaves them out.
+func TestNodeReachReportsMinPrefixBytes(t *testing.T) {
+	for _, c := range []struct {
+		trust      *PathTrustConfig
+		want       int
+		wantTokens []string
+	}{
+		{nil, packetpath.DefaultMinHashBytesForMapping, []string{"01FA", "01FA00"}},
+		{&PathTrustConfig{MinHashBytesForMapping: 1}, 1, []string{"01", "01FA", "01FA00"}},
+		{&PathTrustConfig{MinHashBytesForMapping: 3}, 3, []string{"01FA00"}},
+	} {
+		db, pk := newReachIntegrationDB(t, `["AABB","01FA"]`)
+		cfg := &Config{PathTrust: c.trust}
+		server := NewServer(db, cfg, NewHub())
+		server.store = newTestStoreWithDB(t, db, cfg)
+		rr := serveReach(server, "/api/nodes/"+pk+"/reach")
+		var report NodeReachResponse
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &report) != nil {
+			t.Fatalf("reach status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		if report.MinPrefixBytes != c.want {
+			t.Errorf("trust %+v: min_prefix_bytes=%d, want %d", c.trust, report.MinPrefixBytes, c.want)
+		}
+		if !slices.Equal(report.ReliableTokens, c.wantTokens) {
+			t.Errorf("trust %+v: tokens=%v, want %v", c.trust, report.ReliableTokens, c.wantTokens)
+		}
+		db.Close()
+	}
+	if got := reachMinPrefixBytes(nil); got != packetpath.DefaultMinHashBytesForMapping {
+		t.Errorf("nil prefix map: got %d, want the default", got)
 	}
 }

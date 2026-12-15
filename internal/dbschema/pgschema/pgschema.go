@@ -25,7 +25,14 @@ import (
 )
 
 // LatestVersion is the highest migration version shipped.
-const LatestVersion = 5
+const LatestVersion = 6
+
+// DataRepairMigrations are the SQLite _migrations names that change stored
+// rows rather than the schema, and that a Postgres migration also records as
+// done (0006: node_restore_archived_history_v1). A SQLite file that lacks one
+// still has the unrepaired rows, and a copy to Postgres would carry them past
+// the repair for good, so corescope-migrate refuses such a source.
+var DataRepairMigrations = []string{"node_restore_archived_history_v1"}
 
 // minServerMajor is the oldest Postgres major version CoreScope supports.
 const minServerMajor = 16

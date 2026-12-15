@@ -42,10 +42,6 @@ type notifyInput struct {
 	States   []users.NotifyState
 	Nodes    map[string]notifyNode // watched nodes, plus every foreign node when an admin chose foreign.new
 	Heard    map[string]time.Time  // newest packet certainly from the node (node page "Last Heard", #2260)
-	// SharedSeen is, per repeater and room, when its hop prefix (shared with
-	// other repeaters, last_relayed) was last in a path. Not evidence: it
-	// only explains an offline mail for a node that is "uncertain" in the UI.
-	SharedSeen map[string]time.Time
 	// OfflineAfter is the learned offline threshold per node (#2260,
 	// adaptiveOffline); a node without one, or with one beyond its role's
 	// silent window, uses that window.
@@ -81,12 +77,9 @@ type notifyChange struct {
 	Name      string // display name at evaluation time
 	To        string // users.NotifyGood, users.NotifyBad or users.NotifyTold
 	BatteryMv *int   // node.battery only
-	// SharedSeen: node.offline only, when the node's shared hop prefix was
-	// still in a path after its last certain packet (zero otherwise).
-	SharedSeen time.Time
-	Text       string // node.external only: the alert text ("" when resolved)
-	URL        string // node.external only: the alert's link, "" for the node page
-	At         time.Time
+	Text      string // node.external only: the alert text ("" when resolved)
+	URL       string // node.external only: the alert's link, "" for the node page
+	At        time.Time
 }
 
 // notifyResult: Changes per user, ordered by event then name; States are
@@ -128,9 +121,7 @@ func nodeLabel(n notifyNode, known bool, pk string) string {
 // nodeOnlineState is good when the node was heard within its role's silent
 // window, like roles.js getNodeStatus: the latest of last_seen and the packet
 // store's certain last heard (its own packets and relay hops that can only be
-// this node, #2260). last_relayed is not evidence: it also counts 1-byte
-// prefix matches shared with other repeaters, which kept a silent repeater
-// "online" for days. The window is the role's silent window, or the node's
+// this node, #2260). The window is the role's silent window, or the node's
 // learned OfflineAfter when that is shorter (adaptiveOffline). A node
 // missing from the analyzer database is bad. While prev is good, the
 // latest evidence is never older than in.IngestResumedAt (the outage grace).
@@ -324,13 +315,7 @@ func evaluateNotifications(in notifyInput) notifyResult {
 			if p.Has(users.NotifyNodeOffline) && !in.IngestStale {
 				k := users.NotifyKey{UserID: p.UserID, Event: users.NotifyNodeOffline, Subject: pk}
 				state := nodeOnlineState(pk, n, known, prev[k], prevAt[k], &in)
-				before := len(res.Changes[p.UserID])
 				compare(k, name, state, nil)
-				if state == users.NotifyBad && len(res.Changes[p.UserID]) > before {
-					if seen, ok := in.SharedSeen[pk]; ok && seen.After(in.Heard[pk]) {
-						res.Changes[p.UserID][before].SharedSeen = seen
-					}
-				}
 			}
 			if p.Has(users.NotifyNodeBattery) && known && n.BatteryMv != nil {
 				k := users.NotifyKey{UserID: p.UserID, Event: users.NotifyNodeBattery, Subject: pk}

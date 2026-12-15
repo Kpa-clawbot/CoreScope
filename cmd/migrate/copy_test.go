@@ -19,13 +19,14 @@ import (
 	"github.com/meshcore-analyzer/dbx/dbxtest"
 )
 
-// pgSeedMigrations is what pgschema's baseline records in _migrations; a
-// fully booted SQLite ingestor records the same names.
+// pgSeedMigrations is what pgschema's migrations record in _migrations (the
+// baseline, and 0006 for node_restore_archived_history_v1); a fully booted
+// SQLite ingestor records the same names.
 var pgSeedMigrations = []string{
 	"advert_count_unique_v1", "backfill_default_scope_v1", "backfill_path_json_from_raw_hex_v1",
 	"backfill_transport_codes_v1", "channel_hash_casing_v1", "channel_hash_v1",
 	"cleanup_legacy_null_hash_ts", "dropped_packets_v1", "foreign_advert_v1", "from_pubkey_v1",
-	"node_telemetry_v1", "nodes_configured_scope_v1", "nodes_default_scope_v1", "noise_floor_real_v1",
+	"node_restore_archived_history_v1", "node_telemetry_v1", "nodes_configured_scope_v1", "nodes_default_scope_v1", "noise_floor_real_v1",
 	"obs_observer_ts_idx_v1", "obs_timestamp_index_v1", "observations_raw_hex_v1",
 	"observer_metrics_packets_v1", "observer_metrics_ts_idx", "observer_metrics_v1",
 	"observer_radios_seed_v1", "observers_clock_naive_v1", "observers_inactive_v1",
@@ -689,6 +690,29 @@ func TestPostgresSeededBookkeepingTolerated(t *testing.T) {
 	wantOK(t, code, out)
 	if !strings.Contains(out, "b also holds 1 schema-seeded bookkeeping row(s) a lacks; tolerated") {
 		t.Errorf("tolerated seed row not reported")
+	}
+}
+
+// A SQLite source written before a data repair (no
+// node_restore_archived_history_v1) is refused: the Postgres target records
+// the repair as done, so the unrepaired rows would never be fixed. With
+// -allow-pending-migrations it copies with a warning.
+func TestSourceMissingDataRepairRefused(t *testing.T) {
+	_, pgURL := pgTarget(t)
+	src := filepath.Join(t.TempDir(), "src.db")
+	var names []string
+	for _, n := range pgSeedMigrations {
+		if n != "node_restore_archived_history_v1" {
+			names = append(names, n)
+		}
+	}
+	newSource(t, src, names)
+	code, out := run(t, "copy", "-from", "sqlite:"+src, "-to", pgURL)
+	wantFail(t, code, out, "has not run the data repairs node_restore_archived_history_v1", "start the ingestor once on the source")
+	code, out = run(t, "copy", "-allow-pending-migrations", "-from", "sqlite:"+src, "-to", pgURL)
+	wantOK(t, code, out)
+	if !strings.Contains(out, allowWarning) || !strings.Contains(out, "node_restore_archived_history_v1") {
+		t.Errorf("no data-repair warning:\n%s", out)
 	}
 }
 

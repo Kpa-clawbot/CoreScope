@@ -31,9 +31,9 @@ function pass(msg) { console.log(`  ✓ ${msg}`); passes++; }
 function fail(msg) { console.error(`  ✗ ${msg}`); failures++; }
 
 const READY = {
-  summary: { totalHops: 4242, totalPaths: 77, avgDist: 12.5, maxDist: 88.25 },
+  summary: { totalHops: 4242, totalPaths: 77, uncertainPaths: 1357, avgDist: 12.5, maxDist: 88.25 },
   catStats: { 'R↔R': { count: 10, avg: 12, median: 11, min: 1, max: 40 } },
-  distHistogram: { bins: [{ x: 1.5, count: 3 }, { x: 2.5, count: 5 }] },
+  distHistogram: { bins: [], min: 0, max: 0 },
   distOverTime: [],
   topHops: [],
   topPaths: [],
@@ -135,6 +135,14 @@ async function main() {
     });
     fail(`(4) the tab never showed the ready payload; it showed: ${JSON.stringify(shown)}`);
   }
+
+  // (4b) The page says how many paths are left out, and draws no chart for a
+  // histogram without bins.
+  const ready4 = await page.evaluate(() => document.getElementById('analyticsContent').innerText);
+  if (/1,?357 paths are left out/.test(ready4)) pass('(4b) the number of left-out paths is stated');
+  else fail(`(4b) left-out paths missing: ${JSON.stringify(ready4.slice(0, 300))}`);
+  if (!/Hop Distance Distribution/.test(ready4)) pass('(4b) a histogram without bins is not drawn');
+  else fail('(4b) an empty histogram was drawn');
 
   // (5) Leaving the tab stops the retry. Go back to building, let one retry
   // be scheduled, navigate away, and assert the request count stops moving.

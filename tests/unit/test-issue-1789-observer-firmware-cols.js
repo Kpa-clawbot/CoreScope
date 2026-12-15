@@ -2,7 +2,7 @@
  *
  * Asserts the observers table renders Firmware and Client (client_version)
  * columns from data already on the wire from /api/observers. Both headers
- * must carry data-priority="4" (matches Clock Offset/Uptime so
+ * must carry data-priority="4" (matches Clock Offset/Known for so
  * TableResponsive hides them first on mobile) and data-sort-key, and both
  * cells must carry a data-value (raw string for sorting) and class="mono".
  *

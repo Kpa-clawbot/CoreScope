@@ -489,3 +489,64 @@ func TestBaselineTextMatchesSQLite(t *testing.T) {
 		t.Errorf("ORDER BY name put %q first, want byte order (B_upper)", first)
 	}
 }
+
+// TestUpgradeFromVersion5RestoresReturnedNodeHistory: version 6 repairs, once,
+// the nodes that came back from inactive_nodes before the upsert kept their
+// history (#2647), as SQLite's node_restore_archived_history_v1 does. A node
+// whose archived row ends before its current first_seen gets the archived
+// first_seen and the sum of both advert counts; a node whose archived row
+// overlaps its current one, and a node with no archived row, are untouched.
+func TestUpgradeFromVersion5RestoresReturnedNodeHistory(t *testing.T) {
+	db := dbxtest.OpenPostgres(t)
+	ctx := context.Background()
+	migs, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ctx, db, nil, migs[:5]); err != nil {
+		t.Fatalf("apply 1-5: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO nodes (public_key, first_seen, last_seen, advert_count) VALUES
+			('aa', '2026-03-01T00:00:00Z', '2026-03-05T00:00:00Z', 2),
+			('bb', '2026-03-01T00:00:00Z', '2026-03-05T00:00:00Z', 2),
+			('cc', '2026-03-01T00:00:00Z', '2026-03-05T00:00:00Z', 2)`,
+		`INSERT INTO inactive_nodes (public_key, first_seen, last_seen, advert_count) VALUES
+			('aa', '2025-01-01T00:00:00Z', '2025-06-01T00:00:00Z', 40),
+			('bb', '2025-01-01T00:00:00Z', '2026-03-02T00:00:00Z', 40)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var rec logRecorder
+	if err := Apply(ctx, db, rec.logf); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if n, m := rec.count("applied migration"), rec.count("0006_node_restore_archived_history.sql"); n != LatestVersion-5 || m != 1 {
+		t.Errorf("upgrade from v5 logged %d applications (%d of 0006), want 0006 and every later one: %v", n, m, rec.lines)
+	}
+	want := map[string]struct {
+		first string
+		count int
+	}{
+		"aa": {"2025-01-01T00:00:00Z", 42},
+		"bb": {"2026-03-01T00:00:00Z", 2},
+		"cc": {"2026-03-01T00:00:00Z", 2},
+	}
+	for pk, w := range want {
+		var first string
+		var count int
+		if err := db.QueryRow(`SELECT first_seen, advert_count FROM nodes WHERE public_key = ?`, pk).Scan(&first, &count); err != nil {
+			t.Fatal(err)
+		}
+		if first != w.first || count != w.count {
+			t.Errorf("%s: first_seen %s, advert_count %d; want %s, %d", pk, first, count, w.first, w.count)
+		}
+	}
+	var one int
+	if err := db.QueryRow(`SELECT 1 FROM _migrations WHERE name = 'node_restore_archived_history_v1'`).Scan(&one); err != nil {
+		t.Errorf("_migrations node_restore_archived_history_v1: %v", err)
+	}
+}

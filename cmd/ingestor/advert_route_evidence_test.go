@@ -211,6 +211,7 @@ func TestAdvertRouteEvidenceFailureKeepsCoreIngestion(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			s.pathTrust = *trustAllPrefixes() // 1-byte hop below; the default (2) would ignore it
 			const relay = "bbbbbbbbbb"
 			seedRelayNode(t, s, relay, "Fixture relay", "2026-01-01T00:00:00Z")
 			if err := s.RefreshPrefixIndex(); err != nil {

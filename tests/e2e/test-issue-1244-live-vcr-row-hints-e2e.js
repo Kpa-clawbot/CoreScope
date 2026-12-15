@@ -73,7 +73,6 @@ async function gotoLive(page) {
           if (k.display === 'none' || k.visibility === 'hidden') return false;
           if (el.id === 'panelPositionAnnounce') return false; // sr-only sibling
           if (el.classList && el.classList.contains('sr-only')) return false;
-          if (el.id === 'vcrPrompt' && el.classList.contains('hidden')) return false;
           const rr = el.getBoundingClientRect();
           return rr.width > 0 && rr.height > 0;
         });
