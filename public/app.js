@@ -1429,6 +1429,35 @@ function closeMoreMenu() {
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
+// #2714: the short node URL of #772 (a pubkey prefix of 8+ hex chars) for a
+// node subpage, e.g. "48154de9/reach". Those pages call
+// /api/nodes/<key>/<page>, which takes only the full key, so the router
+// resolves the prefix first. A full 64-hex key returns null: no extra call.
+function shortNodeSubroute(routeParam) {
+  var m = /^([0-9a-f]{8,63})\/(analytics|reach)$/i.exec(routeParam || '');
+  return m ? { prefix: m[1], page: m[2] } : null;
+}
+
+// Resolves sub.prefix through /api/nodes/<prefix> (the #772 prefix
+// fallback), swaps the full key into the address and routes again.
+async function resolveShortNodeSubroute(sub, hash) {
+  var node;
+  try {
+    node = (await api('/nodes/' + encodeURIComponent(sub.prefix))).node;
+  } catch (e) {
+    if (location.hash !== '#/' + hash) return;
+    var msg = e.status === 409
+      ? 'More than one node starts with ' + sub.prefix + '. Use a longer prefix.'
+      : 'No node found for ' + sub.prefix + '.';
+    document.getElementById('app').innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">' + escapeHtml(msg) + '</div>';
+    return;
+  }
+  if (location.hash !== '#/' + hash) return;
+  var q = hash.indexOf('?');
+  history.replaceState(null, '', '#/nodes/' + encodeURIComponent(node.public_key) + '/' + sub.page + (q >= 0 ? hash.slice(q) : ''));
+  navigate();
+}
+
 function navigate() {
   closeNav();
 
@@ -1460,6 +1489,12 @@ function navigate() {
   if (slashIdx > 0) {
     basePage = route.substring(0, slashIdx);
     routeParam = decodeURIComponent(route.substring(slashIdx + 1));
+  }
+
+  const shortSub = basePage === 'nodes' ? shortNodeSubroute(routeParam) : null;
+  if (shortSub) {
+    resolveShortNodeSubroute(shortSub, hash);
+    return;
   }
 
   // Special route: nodes/PUBKEY/analytics → node-analytics page

@@ -146,15 +146,30 @@
       '<div class="nq-note">Reach uses path prefixes of ' + prefixRangeText(minBytes) + '. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
-      '</div></div>';
+      '</div>' +
+      '<div class="nq-short-row nq-noprint"><button id="nqShortUrlBtn" class="btn-primary" title="Short URL using an 8-char pubkey prefix, easier to send over the mesh (#2714)">Copy short URL</button></div>' +
+      '</div>';
   }
 
-  function wireTimeRange(container, pubkey) {
+  // #2714: the #772 short URL (8-char pubkey prefix) for this page; the
+  // router resolves the prefix back to the full key.
+  function shortReachUrl(pubkey) {
+    return location.origin + '/#/nodes/' + String(pubkey).slice(0, 8) + '/reach';
+  }
+
+  function wireHeader(container, pubkey) {
     var bar = container.querySelector('#nqDays');
     if (!bar) return;
     bar.addEventListener('click', function (e) {
       var b = e.target.closest('button[data-days]');
       if (b) load(container, pubkey, parseInt(b.getAttribute('data-days'), 10), false);
+    });
+    var shortBtn = container.querySelector('#nqShortUrlBtn');
+    if (shortBtn) shortBtn.addEventListener('click', function () {
+      window.copyToClipboard(shortReachUrl(pubkey), function () {
+        shortBtn.textContent = 'Copied!';
+        setTimeout(function () { shortBtn.textContent = 'Copy short URL'; }, 2000);
+      });
     });
   }
 
@@ -230,7 +245,7 @@
       var emptyHtml = '<div id="nq-report">' + headerHtml(n, nodeName, days, d.min_prefix_bytes) +
         '<div class="nq-msg">This node has no unique ' + uniquePrefixText(d.min_prefix_bytes) + ' prefix, so it cannot be reliably identified in paths — no link data available.</div></div>';
       container.innerHTML = emptyHtml;
-      wireTimeRange(container, pubkey);
+      wireHeader(container, pubkey);
       return;
     }
 
@@ -261,7 +276,7 @@
         '<div class="nq-empty">No observed RF links in the last ' + d.window.days +
         ' days — this node advertises but hasn’t been seen relaying traffic (or no observers captured it). Try a longer window.</div>' +
         '</div></div>';
-      wireTimeRange(container, pubkey);
+      wireHeader(container, pubkey);
       return;
     }
 
@@ -345,7 +360,7 @@
     });
     if (coverageOn) applyCoverage(); // deep-linked ?coverage=1: add layer + hide lines now
 
-    wireTimeRange(container, pubkey);
+    wireHeader(container, pubkey);
   }
 
   function init(container, routeParam) {
