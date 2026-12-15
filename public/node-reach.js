@@ -137,6 +137,9 @@
     return m >= 3 ? '3-byte' : '2–3 byte';
   }
 
+  var SHORT_ICON = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+  var SHORT_ICON_DONE = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg>';
+
   function headerHtml(n, nodeName, days, minBytes) {
     return '<div class="nq-head">' +
       '<a class="nq-back" href="#/nodes/' + encodeURIComponent(n.pubkey) + '" aria-label="Back to ' + nodeName + ' detail">← Back to ' + nodeName + '</a>' +
@@ -147,14 +150,8 @@
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
       '</div>' +
-      '<div class="nq-short-row nq-noprint"><button id="nqShortUrlBtn" class="btn-primary" title="Short URL using an 8-char pubkey prefix, easier to send over the mesh (#2714)">Copy short URL</button></div>' +
+      '<div class="nq-short-row nq-noprint"><button id="nqShortUrlBtn" class="btn-primary" title="Short URL using an 8-char pubkey prefix, easier to send over the mesh (#2714)">' + SHORT_ICON + ' Copy short URL</button></div>' +
       '</div>';
-  }
-
-  // #2714: the #772 short URL (8-char pubkey prefix) for this page; the
-  // router resolves the prefix back to the full key.
-  function shortReachUrl(pubkey) {
-    return location.origin + '/#/nodes/' + String(pubkey).slice(0, 8) + '/reach';
   }
 
   function wireHeader(container, pubkey) {
@@ -166,9 +163,9 @@
     });
     var shortBtn = container.querySelector('#nqShortUrlBtn');
     if (shortBtn) shortBtn.addEventListener('click', function () {
-      window.copyToClipboard(shortReachUrl(pubkey), function () {
-        shortBtn.textContent = 'Copied!';
-        setTimeout(function () { shortBtn.textContent = 'Copy short URL'; }, 2000);
+      window.copyToClipboard(nodeShortUrl(pubkey, 'reach'), function () {
+        shortBtn.innerHTML = SHORT_ICON_DONE + ' Copied!';
+        setTimeout(function () { shortBtn.innerHTML = SHORT_ICON + ' Copy short URL'; }, 2000);
       });
     });
   }
