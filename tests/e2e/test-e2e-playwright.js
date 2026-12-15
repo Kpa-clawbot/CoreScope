@@ -2762,6 +2762,25 @@ async function run() {
     }
   });
 
+  // Test: the short URL also opens a node subpage (#2714)
+  await test('Short URL: 8-char prefix opens the Reach page with the full key', async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(BASE + '#/nodes', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nodesBody tr[data-key]', { timeout: 10000 });
+    const pubkey = await page.$eval('#nodesBody tr[data-key]', el => el.dataset.key);
+    const prefix = pubkey.slice(0, 8);
+    const probe = await page.request.get(BASE.replace(/\/?$/, '/') + 'api/nodes/' + prefix);
+    if (probe.status() === 409) {
+      const e = new Error('Prefix collision in fixture; the 409 path is covered by the unit test');
+      e.skip = true;
+      throw e;
+    }
+    await page.goto(BASE + '#/nodes/' + prefix + '/reach', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nqShortUrlBtn', { timeout: 15000 });
+    const hash = await page.evaluate(() => location.hash);
+    assert(hash === '#/nodes/' + pubkey + '/reach', `expected the full key in the address, got: ${hash}`);
+  });
+
   // Test: packets timeWindow deep link
   await test('Packets timeWindow deep link restores dropdown', async () => {
     await page.goto(BASE + '#/packets?timeWindow=60', { waitUntil: 'domcontentloaded' });

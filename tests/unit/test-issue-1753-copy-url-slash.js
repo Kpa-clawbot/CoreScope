@@ -5,12 +5,13 @@
  * That's a malformed URL (missing the '/' between authority and fragment).
  * Some mobile browsers reject it.
  *
- * Strategy: behavioral source-level check. The three URL-construction sites
- * in public/nodes.js are simple string concatenations of `location.origin`
+ * Strategy: behavioral source-level check. The URL-construction sites in
+ * public/nodes.js, and the short-URL helper nodeShortUrl in public/app.js
+ * that its Copy short URL button uses since #2714, are simple string concatenations of `location.origin`
  * with a hardcoded literal. The "real" assertion is on the literal itself —
  * it MUST start with '/#/' (not '#/'). The test extracts every
  *   location.origin + '<literal>'
- * occurrence in public/nodes.js and asserts each literal begins with '/#/'.
+ * occurrence in those files and asserts each literal begins with '/#/'.
  * Reverting the fix (dropping the leading '/') re-introduces the failure.
  */
 'use strict';
@@ -25,26 +26,27 @@ function test(name, fn) {
   catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }
 }
 
-const src = fs.readFileSync(path.join(REPO_ROOT, 'public/nodes.js'), 'utf8');
-
 // Match: location.origin + '<literal>'  (single or double quotes)
 const re = /location\.origin\s*\+\s*(['"])([^'"]*)\1/g;
 const sites = [];
-let m;
-while ((m = re.exec(src)) !== null) {
-  const lineNo = src.slice(0, m.index).split('\n').length;
-  sites.push({ literal: m[2], lineNo });
+for (const file of ['public/nodes.js', 'public/app.js']) {
+  const src = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const lineNo = src.slice(0, m.index).split('\n').length;
+    sites.push({ literal: m[2], lineNo, file });
+  }
 }
 
 console.log('issue-1753 copy-URL slash regression');
 
-test('found at least 3 location.origin + literal sites in public/nodes.js', () => {
+test('found at least 3 location.origin + literal sites in public/nodes.js + public/app.js', () => {
   assert.ok(sites.length >= 3,
     'expected >=3 sites, found ' + sites.length + ': ' + JSON.stringify(sites));
 });
 
 for (const s of sites) {
-  test('public/nodes.js:' + s.lineNo + ' literal starts with "/#/" (got ' + JSON.stringify(s.literal) + ')', () => {
+  test(s.file + ':' + s.lineNo + ' literal starts with "/#/" (got ' + JSON.stringify(s.literal) + ')', () => {
     assert.ok(
       s.literal.startsWith('/#/') || s.literal.startsWith('/'),
       'location.origin + ' + JSON.stringify(s.literal) +

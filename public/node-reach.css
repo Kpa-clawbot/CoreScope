@@ -6,6 +6,8 @@
 
 .nq-head { max-width:1000px; margin:0 auto; padding:12px 16px; }
 .nq-back { color:var(--accent); text-decoration:none; font-size:12px; }
+.nq-short-row { margin-top:8px; }
+.nq-short-row .btn-primary { font-size:12px; padding:4px 10px; }
 .nq-title { margin:4px 0 2px; font-size:18px; }
 .nq-sub { color:var(--text-muted); font-size:11px; }
 .nq-body { max-width:1000px; margin:0 auto; padding:0 16px; }
