@@ -788,14 +788,17 @@ Per-node analytics over a time range.
   "packetTypeBreakdown": [
     { "payload_type": number, "count": number }
   ],
-  "observerCoverage": [              // deprecated: every observer that saw a
-                                     // packet attributed to this node, relayed
-                                     // or not. The analytics page uses heardBy.
+  "observerCoverage": [              // Deprecated. For each packet linked to this
+                                     // node, the server selects the first report
+                                     // with the longest path, even if relayed.
+                                     // It skips the packet if that report has no
+                                     // observer ID. The analytics page uses
+                                     // heardBy for direct receptions.
     {
       "observer_id":   string,
       "observer_name": string | null,
-      "packetCount":   number,
-      "avgSnr":        number | null,
+      "packetCount":   number,        // includes TX reports
+      "avgSnr":        number | null, // both averages exclude TX reports
       "avgRssi":       number | null,
       "firstSeen":     string (ISO),
       "lastSeen":      string (ISO)
