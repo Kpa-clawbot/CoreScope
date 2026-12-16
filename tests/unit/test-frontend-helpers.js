@@ -2293,9 +2293,11 @@ console.log('\n=== Relay airtime advert labels ===');
       test(`Overview omits missing ${absent} average and range, keeps ${reading} (${format})`, () => {
         const el = {};
         renderOverview(el, { rfData, topoData: { hopDistribution: [] }, chanData: {} });
-        const card = el.innerHTML.split('class="stat-card"').find(c => c.includes(noSnr ? 'Avg Receive SNR' : 'Avg RSSI'));
+        const cards = el.innerHTML.split('class="stat-card"');
+        const card = cards.find(c => c.includes(noSnr ? 'Avg Receive SNR' : 'Avg RSSI'));
         assert.doesNotMatch(card.replace(/<[^>]*>/g, ''), /\d/);
-        assert.ok(el.innerHTML.includes(reading));
+        const measuredCard = cards.find(c => c.includes(noSnr ? 'Avg RSSI' : 'Avg Receive SNR'));
+        assert.strictEqual(measuredCard.match(/class="stat-value">([^<]*)</)[1], reading);
       });
       test(`RF omits missing ${absent} statistics, keeps ${reading} (${format})`, () => {
         const el = {};

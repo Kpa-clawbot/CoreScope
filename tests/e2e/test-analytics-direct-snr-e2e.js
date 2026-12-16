@@ -105,7 +105,7 @@ async function main() {
     snr: stats, snrValues: { bins: [{ x: 0, w: 0.05, count: 3 }], min: 0, max: 0 },
     rssi: stats, rssiValues: { bins: [], min: 0, max: 0 },
     packetsPerHour: [], payloadTypes: [], scatterData: [], snrByType: [], signalOverTime: [],
-    packetSizes: { bins: [{ x: 32, w: 0.04, count: 12 }], min: 32, max: 32 },
+    packetSizes: { bins: [{ x: 32, w: 0.04, count: 7 }], min: 32, max: 32 },
     minPacketSize: 32, avgPacketSize: 32, maxPacketSize: 32,
   } }));
   await page.goto(`${BASE}/#/analytics?tab=overview`, { waitUntil: 'domcontentloaded' });
