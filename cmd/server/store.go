@@ -8201,13 +8201,19 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 	return s.hashCollisionResult(strings.Join(normalizeRegionCodes(region), ","), area, false).data
 }
 
+// Unmatched regions share the same 512 empty prefix cells. Callers only
+// read this result, and it never gets a cache expiry.
+var emptyHashCollisionResult = sync.OnceValue(func() *cachedResult {
+	return buildHashCollisionResult(nil)
+})
+
 func (s *PacketStore) hashCollisionResult(region, area string, useCache bool) *cachedResult {
 	// A region can lose its last observer while a collision result is cached.
 	var regionObs map[string]bool
 	if region != "" {
 		regionObs = s.resolveRegionObservers(region)
 		if len(regionObs) == 0 {
-			return buildHashCollisionResult(nil)
+			return emptyHashCollisionResult()
 		}
 	}
 
