@@ -20,15 +20,9 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// reachScanRowLimit hard-caps the windowed observation scan so a hot relay node
-// with weeks of traffic can't pull an unbounded result set into memory. A node
-// with >200k matching observations in the window is far past dashboard scale;
-// beyond the cap the counts are a (still representative) truncation. The LIKE
-// filter is unavoidably a text scan of path_json over the timestamp-narrowed
-// window — an indexed path-token column would need an ingestor-side schema
-// migration (the server is read-only by invariant), so it's a follow-up.
-// var (not const) so tests can lower the cap to exercise the truncation path
-// without inserting 200k rows.
+// reachScanRowLimit bounds the matching observations used for attribution.
+// Neither scan guarantees chronological order. Tests lower this cap to
+// exercise truncation without inserting 200k rows.
 var reachScanRowLimit = 200000
 
 // pathRow is one observation fed to attributeDirections. path tokens are
@@ -293,8 +287,9 @@ type NodeReachInfo struct {
 	ConfiguredScopeAt string `json:"configured_scope_at,omitempty"`
 }
 type NodeReachWindow struct {
-	Days  int    `json:"days"`
-	Since string `json:"since"`
+	Days      int    `json:"days"`
+	Since     string `json:"since"`
+	Truncated bool   `json:"truncated"`
 }
 type NodeReachImportance struct {
 	NeighborDegree     int `json:"neighbor_degree"`
@@ -635,14 +630,15 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 	tokens := reliableTokens(pubkey, pm)
 
 	since := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
-	sinceEpoch := since.Unix()
+	window := NodeReachWindow{Days: days, Since: since.Format(time.RFC3339)}
 
 	var d dirCounts
 	if len(tokens) > 0 {
-		rows, err := s.scanReachRows(ctx, tokens, sinceEpoch)
+		rows, truncated, err := s.scanReachRows(ctx, tokens, since.Unix())
 		if err != nil {
 			return NodeReachResponse{}, false, err
 		}
+		window.Truncated = truncated
 		d = attributeDirections(rows, tokens, pubkey, newResolver(pm))
 	} else {
 		d = dirCounts{we: map[string]int{}, they: map[string]int{}, obs: map[string]obsAgg{}}
@@ -745,7 +741,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		Node: NodeReachInfo{Pubkey: pubkey, Name: self.Name, Role: self.Role,
 			Lat: selfLat, Lon: selfLon, FirstSeen: firstSeen,
 			DefaultScope: defScope, ConfiguredScope: confScope, ConfiguredScopeAt: confAt},
-		Window:         NodeReachWindow{Days: days, Since: since.Format(time.RFC3339)},
+		Window:         window,
 		ReliableTokens: toks,
 		MinPrefixBytes: reachMinPrefixBytes(pm),
 		Importance: NodeReachImportance{
@@ -858,23 +854,23 @@ func reachScanSQL(nTokens int) string {
 // token, with the originator + observer + snr needed for attribution. Observer
 // id and originator pubkey are lowercased in SQL (not per row), the path slice
 // is uppercased in place (no second allocation), and the result is hard-capped
-// at reachScanRowLimit.
+// at reachScanRowLimit. The boolean reports whether more matches existed.
 //
 // Returns a non-nil error if the underlying QueryContext or rows.Err() fails;
 // callers MUST treat that as a 500 (issue #1631 — previously the error was
 // swallowed, surfacing a transient DB failure as a misleading 404 / empty
 // reach to operators).
-func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinceEpoch int64) ([]pathRow, error) {
+func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinceEpoch int64) ([]pathRow, bool, error) {
 	if len(tokens) == 0 {
-		return nil, nil // defensive: an empty LIKE chain would render `AND ()` (SQL error)
+		return nil, false, nil // defensive: an empty LIKE chain would render `AND ()` (SQL error)
 	}
 	// Prefer the inverted hop index when the ingestor's backfill has covered
 	// this window: a token seek instead of a substring scan of every
 	// observation in the window (which, cold, outlives the HTTP WriteTimeout).
 	if s.reachHopIndexCovers(ctx, sinceEpoch) {
-		rows, err := s.scanReachRowsIndexed(ctx, tokens, sinceEpoch)
+		rows, truncated, err := s.scanReachRowsIndexed(ctx, tokens, sinceEpoch)
 		if err == nil {
-			return rows, nil
+			return rows, truncated, nil
 		}
 		// The coverage check and the scan are separate queries, and the ingestor
 		// drops the index when hopIndexDays is set to 0: a removal between the
@@ -894,25 +890,33 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 	for _, tok := range toks {
 		args = append(args, "%\""+tok+"\"%")
 	}
-	args = append(args, reachScanRowLimit)
 	return s.readReachRows(ctx, reachScanSQL(len(toks)), args)
 }
 
 // readReachRows runs a reach scan query (column order fixed by the callers) and
 // folds the result into pathRows. Shared by the LIKE scan and the indexed scan
 // so both apply identical row handling and truncation accounting.
-func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}) ([]pathRow, error) {
-	rows, err := s.db.conn.QueryContext(ctx, q, args...)
+func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}) ([]pathRow, bool, error) {
+	// Both queries bind LIMIT last. One extra match distinguishes a full
+	// window at the limit from a partial one without a separate count.
+	limit := reachScanRowLimit
+	rows, err := s.db.conn.QueryContext(ctx, q, append(args, limit+1)...)
 	if err != nil {
 		log.Printf("[reach] scan query failed: %v", err)
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	// Modest preallocation: most nodes return far fewer than the cap, so seed a
 	// reasonable capacity rather than reserving reachScanRowLimit up front.
 	out := make([]pathRow, 0, 2048)
 	var skipped int // malformed/empty rows discarded — surfaced below so ingest bugs aren't silent
+	var truncated bool
 	for rows.Next() {
+		// Discarded rows also consume SQL slots. Never decode the extra row.
+		if len(out)+skipped == limit {
+			truncated = true
+			continue
+		}
 		var oid, fpk, pj string
 		var rt, pt int
 		var snr, rssi sql.NullFloat64
@@ -937,9 +941,9 @@ func (s *Server) readReachRows(ctx context.Context, q string, args []interface{}
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("[reach] scan rows iteration failed: %v", err)
-		return nil, err
+		return nil, false, err
 	}
-	return out, nil
+	return out, truncated, nil
 }
 
 // reachHopIndexCovers reports whether observation_hops can answer a window that
@@ -960,7 +964,7 @@ func (s *Server) reachHopIndexCovers(ctx context.Context, sinceEpoch int64) bool
 // upper-cased with SQLite's ASCII UPPER (LIKE ignores ASCII case; the index
 // stores UPPER(hop)), and IN (subquery) keeps an observation that matches
 // several tokens to one row.
-func (s *Server) scanReachRowsIndexed(ctx context.Context, tokens map[string]bool, sinceEpoch int64) ([]pathRow, error) {
+func (s *Server) scanReachRowsIndexed(ctx context.Context, tokens map[string]bool, sinceEpoch int64) ([]pathRow, bool, error) {
 	toks := make([]string, 0, len(tokens))
 	for tok := range tokens {
 		toks = append(toks, tok)
@@ -972,7 +976,7 @@ func (s *Server) scanReachRowsIndexed(ctx context.Context, tokens map[string]boo
 		marks[i] = "UPPER(?)"
 		args = append(args, tok)
 	}
-	args = append(args, sinceEpoch, reachScanRowLimit)
+	args = append(args, sinceEpoch)
 	q := `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.route_type,-1), COALESCE(t.payload_type,0), o.path_json, o.snr, o.rssi
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id

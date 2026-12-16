@@ -62,7 +62,7 @@ func indexedMatchesLike(t *testing.T, toks map[string]bool) {
 	if srv.reachHopIndexCovers(context.Background(), 500) {
 		t.Fatal("no hop schema (index off) must not count as coverage")
 	}
-	like, err := srv.scanReachRows(context.Background(), toks, 500) // no hop schema → LIKE
+	like, _, err := srv.scanReachRows(context.Background(), toks, 500) // no hop schema → LIKE
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func indexedMatchesLike(t *testing.T, toks map[string]bool) {
 		t.Fatal("coverage since=0 must cover the window")
 	}
 
-	idx, err := srv.scanReachRows(context.Background(), toks, 500)
+	idx, _, err := srv.scanReachRows(context.Background(), toks, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestScanReachRows_IndexRemovedMidRequestFallsBackToLike(t *testing.T) {
 	defer db.conn.Close()
 	srv := &Server{db: db}
 	toks := map[string]bool{"01FA": true, "01FAB2": true}
-	like, err := srv.scanReachRows(context.Background(), toks, 500)
+	like, _, err := srv.scanReachRows(context.Background(), toks, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestScanReachRows_IndexRemovedMidRequestFallsBackToLike(t *testing.T) {
 	if !srv.reachHopIndexCovers(context.Background(), 500) {
 		t.Fatal("setup: the coverage check must still pass")
 	}
-	rows, err := srv.scanReachRows(context.Background(), toks, 500)
+	rows, _, err := srv.scanReachRows(context.Background(), toks, 500)
 	if err != nil {
 		t.Fatalf("scan with the hop table gone: %v, want the LIKE scan's answer", err)
 	}
@@ -132,7 +132,7 @@ func TestScanReachRows_IndexRemovedMidRequestFallsBackToLike(t *testing.T) {
 	if _, err := db.conn.Exec(`DROP TABLE observations`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.scanReachRows(context.Background(), toks, 500); err == nil {
+	if _, _, err := srv.scanReachRows(context.Background(), toks, 500); err == nil {
 		t.Fatal("both scans failed, but scanReachRows returned no error")
 	}
 }
@@ -148,7 +148,7 @@ func TestScanReachRows_PartialCoverageFallsBackToLike(t *testing.T) {
 	}
 	// Index is empty (backfill not run) and since = now: a correct reader must
 	// ignore it and still find rows.
-	rows, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
+	rows, _, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
