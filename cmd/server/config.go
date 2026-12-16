@@ -27,6 +27,50 @@ type AreaEntry struct {
 	LonMax  *float64     `json:"lonMax,omitempty"`
 }
 
+// AreaMap is config.areas: area key -> AreaEntry. A key that starts with
+// "_" and holds anything but an object is a comment and is skipped, so the
+// "_comment" string in config.example.json does not fail the whole config
+// load (#2458 review). Every other key, "_"-prefixed objects included, must
+// decode as an AreaEntry.
+type AreaMap map[string]AreaEntry
+
+// UnmarshalJSON decodes areas, skipping comment keys (see AreaMap).
+func (m *AreaMap) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil { // "areas": null
+		*m = nil
+		return nil
+	}
+	out := make(AreaMap, len(raw))
+	for k, v := range raw {
+		if strings.HasPrefix(k, "_") && !jsonIsObject(v) {
+			continue
+		}
+		var e AreaEntry
+		if err := json.Unmarshal(v, &e); err != nil {
+			return fmt.Errorf("areas.%s: %w", k, err)
+		}
+		out[k] = e
+	}
+	*m = out
+	return nil
+}
+
+// jsonIsObject reports whether a JSON value is an object.
+func jsonIsObject(v json.RawMessage) bool {
+	for _, c := range v {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			continue
+		}
+		return c == '{'
+	}
+	return false
+}
+
 // ListLimitsConfig defines maximum row limits for list endpoints to prevent DoS.
 type ListLimitsConfig struct {
 	PacketsMax         int `json:"packetsMax"`
@@ -42,6 +86,11 @@ type Config struct {
 	APIKey     string            `json:"apiKey"`
 	DBPath     string            `json:"dbPath"`
 	ListLimits *ListLimitsConfig `json:"listLimits"`
+
+	// LocationPrivacy serves approximate node positions (location_privacy.go).
+	// locFuzz is the validated fuzzer main installs with setLocationFuzzer.
+	LocationPrivacy *LocationPrivacyConfig `json:"locationPrivacy,omitempty"`
+	locFuzz         *locationFuzzer
 
 	// NodeBlacklist is a list of public keys to exclude from all API responses.
 	// Blacklisted nodes are hidden from node lists, search, detail, map, and stats.
@@ -148,7 +197,7 @@ type Config struct {
 	Runtime   *RuntimeConfig   `json:"runtime,omitempty"`
 	GeoFilter *GeoFilterConfig `json:"geo_filter,omitempty"`
 
-	Areas map[string]AreaEntry `json:"areas,omitempty"`
+	Areas AreaMap `json:"areas,omitempty"`
 
 	Timestamps *TimestampConfig `json:"timestamps,omitempty"`
 
@@ -557,22 +606,44 @@ type ThemeFile struct {
 }
 
 func LoadConfig(baseDirs ...string) (*Config, error) {
+	cfg, _ := loadConfigReport(baseDirs...)
+	return cfg, nil
+}
+
+// configParseFailure is a config file that exists but could not be parsed;
+// LoadConfig skips it and tries the next candidate (or the defaults).
+type configParseFailure struct {
+	Path string
+	Err  error
+}
+
+// configCandidatePaths lists the files LoadConfig tries, in order.
+func configCandidatePaths(baseDirs ...string) []string {
 	if len(baseDirs) == 0 {
 		baseDirs = []string{"."}
 	}
-	paths := make([]string, 0)
+	paths := make([]string, 0, 2*len(baseDirs))
 	for _, d := range baseDirs {
 		paths = append(paths, filepath.Join(d, "config.json"))
 		paths = append(paths, filepath.Join(d, "data", "config.json"))
 	}
+	return paths
+}
 
+// loadConfigReport is LoadConfig that also returns every candidate file it
+// read but could not parse before settling on a file or the defaults. main
+// uses it to refuse a start whose broken config may have dropped a privacy
+// setting (locationPrivacyFailClosed).
+func loadConfigReport(baseDirs ...string) (*Config, []configParseFailure) {
+	var failures []configParseFailure
 	cfg := &Config{Port: 3000}
-	for _, p := range paths {
+	for _, p := range configCandidatePaths(baseDirs...) {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		if err := json.Unmarshal(data, cfg); err != nil {
+			failures = append(failures, configParseFailure{Path: p, Err: err})
 			continue
 		}
 		cfg.NormalizeTimestampConfig()
@@ -580,14 +651,14 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		cfg.applyListLimitsDefaults()
 		applyCORSEnv(cfg)
 		cfg.CORSAllowedOrigins = sanitizeCORSOrigins(cfg.CORSAllowedOrigins)
-		return cfg, nil
+		return cfg, failures
 	}
 	cfg.NormalizeTimestampConfig()
 	cfg.migrateDeprecatedConfig()
 	cfg.applyListLimitsDefaults()
 	applyCORSEnv(cfg)
 	cfg.CORSAllowedOrigins = sanitizeCORSOrigins(cfg.CORSAllowedOrigins)
-	return cfg, nil // defaults
+	return cfg, failures // defaults
 }
 
 // WebSocketConfig holds the /ws transport limits (#1794). These sit behind

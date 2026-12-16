@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -514,4 +515,64 @@ func TestApplyListLimitsDefaults(t *testing.T) {
 			t.Errorf("expected 300, got %d", cfg.ListLimits.BulkHealthMax)
 		}
 	})
+}
+
+// #2458 review: config.example.json's areas hold a "_comment" string, which
+// did not decode into an AreaEntry, so the whole stock file failed to parse
+// and LoadConfig ran on the defaults. It now loads as written.
+func TestConfigExampleParses(t *testing.T) {
+	stock, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), stock, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, failures := loadConfigReport(dir)
+	if len(failures) != 0 {
+		t.Fatalf("config.example.json does not parse: %v", failures[0].Err)
+	}
+	if cfg, err = LoadConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Areas["BAY"].Label; got != "Bay Area" {
+		t.Errorf("areas.BAY.label = %q: LoadConfig did not return the file's values", got)
+	}
+	if _, ok := cfg.Areas["_comment"]; ok {
+		t.Error("areas._comment string loaded as an area")
+	}
+	if cfg.LocationPrivacy == nil || !cfg.LocationPrivacy.explicitlyDisabled() {
+		t.Errorf("locationPrivacy = %+v, want the stock block (enabled: false)", cfg.LocationPrivacy)
+	}
+}
+
+func TestAreaMapSkipsCommentKeys(t *testing.T) {
+	var cfg Config
+	err := json.Unmarshal([]byte(`{"areas": {
+		"_comment": "a note", "_n": 3, "_null": null, "_list": ["x"],
+		"_kept": {"label": "Kept"}, "BAY": {"label": "Bay", "latMin": 1}
+	}}`), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := 1.0
+	want := AreaMap{"_kept": {Label: "Kept"}, "BAY": {Label: "Bay", LatMin: &one}}
+	if !reflect.DeepEqual(cfg.Areas, want) {
+		t.Errorf("areas = %+v, want %+v", cfg.Areas, want)
+	}
+
+	for _, body := range []string{`{"areas": null}`, `{}`} {
+		var c Config
+		if err := json.Unmarshal([]byte(body), &c); err != nil || c.Areas != nil {
+			t.Errorf("%s: areas = %v, err %v; want nil", body, c.Areas, err)
+		}
+	}
+	// Only "_" keys are comments: any other key must be an area.
+	for _, body := range []string{`{"areas": {"BAY": "x"}}`, `{"areas": {"_x": {"label": 5}}}`, `{"areas": []}`} {
+		var c Config
+		if err := json.Unmarshal([]byte(body), &c); err == nil {
+			t.Errorf("%s: no error", body)
+		}
+	}
 }

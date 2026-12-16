@@ -860,6 +860,7 @@
         <button class="btn-secondary nodes-export-btn" id="nodesExportBtn" disabled
           title="Download the visible nodes as a MeshCore companion config">Export JSON</button>
       </div>
+      ${window.LocationPrivacy ? window.LocationPrivacy.slotHtml('export') : ''}
       <div id="nodesRegionFilter" class="region-filter-container"></div>
       <div id="nodesAreaFilter" style="display:none"></div>
       <div class="split-layout">
@@ -868,6 +869,7 @@
       </div>
     </div>`;
 
+    if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
     RegionFilter.init(document.getElementById('nodesRegionFilter'));
     AreaFilter.init(document.getElementById('nodesAreaFilter'));
     regionChangeHandler = RegionFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
@@ -1106,7 +1108,7 @@
           <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(totalPackets)}${totalObservations !== null && totalObservations !== totalPackets ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(totalObservations) + '×)</span>' : ''}</td></tr>
           <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
-          ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
+          ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}${window.LocationPrivacy ? window.LocationPrivacy.slotHtml('location') : ''}</td></tr>` : ''}
           ${renderForeignAdvert(n, true)}
           ${renderHashPrefix(n, true)}
           ${renderNodeTemperature(n, true)}
@@ -1129,7 +1131,7 @@
               const signal = advertSignal(p, n.public_key);
               const obsBadge = p.observation_count > 1 ? ` <span class="badge badge-obs" title="Seen ${p.observation_count} times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${p.observation_count}</span>` : '';
               // Show hash size per advert if inconsistent
-              const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex) : '';
+              const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex || p.frame_head) : '';
               return `<div class="node-activity-item">
                 <span class="node-activity-time">${renderNodeTimestampHtml(p.timestamp)}</span>
                 <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${signal}</span>
@@ -1188,6 +1190,8 @@
       if (window.CSNotify) window.CSNotify.mount(document.getElementById('nodeNotifySlotFull'), n.public_key);
       if (window.CSRepeaterInfo) window.CSRepeaterInfo.mount(document.getElementById('node-repeater-info'), n);
 
+      if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
+
       // Map
       if (hasLoc) {
         try {
@@ -1196,6 +1200,7 @@
           if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap);
           _applyTilesToNodeMap(detailMap);
           L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
+          if (window.LocationPrivacy) window.LocationPrivacy.drawUncertainty(detailMap, [n.lat, n.lon]);
           resizeDetailMapAfterLayout();
         } catch {}
       }
@@ -2215,7 +2220,7 @@
             <dt>${renderPacketCountLabel('nodePacketCountHelp')}</dt><dd>${formatNodeCount(totalPackets)}</dd>
             <dt>Packets Today (UTC)</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
             ${renderNodePathLength(stats)}
-            ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
+            ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}${window.LocationPrivacy ? window.LocationPrivacy.slotHtml('location') : ''}</dd>` : ''}
             ${renderForeignAdvert(n)}
             ${renderHashPrefix(n)}
             ${renderNodeTemperature(n)}
@@ -2286,6 +2291,8 @@
     if (window.CSNotify) window.CSNotify.mount(document.getElementById('nodeNotifySlot'), n.public_key);
     if (window.CSRepeaterInfo) window.CSRepeaterInfo.mount(document.getElementById('node-repeater-info-pane'), n);
 
+    if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
+
     // Init map
     if (hasLoc) {
       try {
@@ -2295,6 +2302,7 @@
         if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap, { compact: true, position: 'bottomleft' });
         _applyTilesToNodeMap(detailMap);
         L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
+        if (window.LocationPrivacy) window.LocationPrivacy.drawUncertainty(detailMap, [n.lat, n.lon]);
         resizeDetailMapAfterLayout();
       } catch {}
     }

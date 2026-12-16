@@ -274,6 +274,8 @@
     "packetAnomaly": "readonly",
     "formatReceiveSpread": "readonly",
     "pathHashSize": "readonly",
+    "frameHex": "readonly",
+    "frameSize": "readonly",
     "NeighborRank": "readonly",
     "payloadTypeColor": "readonly",
     "payloadTypeName": "readonly",

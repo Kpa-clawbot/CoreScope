@@ -288,13 +288,21 @@
   }
 
   // ── Field Resolver ─────────────────────────────────────────────────────────
+  // Frame length: from raw_hex, else the frame_bytes the server sends when it
+  // hides raw_hex (location privacy). Standalone copy — no app globals.
+  function frameBytes(packet) {
+    if (typeof packet.raw_hex === 'string' && packet.raw_hex) return packet.raw_hex.length / 2;
+    var n = Number(packet.frame_bytes);
+    return isFinite(n) && n > 0 && Math.floor(n) === n ? n : 0;
+  }
+
   function resolveField(packet, field) {
     if (field === 'type') return FW_PAYLOAD_TYPES[packet.payload_type] || '';
     if (field === 'route') return getRT()[packet.route_type] || '';
     if (field === 'transport') return isTransportRouteType(packet.route_type);
     if (field === 'hash') return packet.hash || '';
     if (field === 'raw') return packet.raw_hex || '';
-    if (field === 'size') return packet.raw_hex ? packet.raw_hex.length / 2 : 0;
+    if (field === 'size') return frameBytes(packet);
     if (field === 'snr') return packet.snr;
     if (field === 'rssi') return packet.rssi;
     if (field === 'hops') {
@@ -356,8 +364,11 @@
       return arr.map(function(h) { return String(h || '').toLowerCase(); }).join(' ');
     }
     if (field === 'payload_bytes') {
-      var lb = rawLayout(packet.raw_hex);
-      return lb ? packet.raw_hex.length / 2 - lb.payloadOff : null;
+      // A located advert with privacy on has no raw_hex: its frame_head
+      // (header to path) gives the payload offset, frame_bytes the length.
+      var lb = rawLayout(packet.raw_hex || packet.frame_head);
+      var fl = frameBytes(packet);
+      return lb && fl >= lb.payloadOff ? fl - lb.payloadOff : null;
     }
     if (field === 'payload_hex') {
       var lh = rawLayout(packet.raw_hex);
@@ -366,9 +377,10 @@
     // Transport codes, bytes 1-4 of a transport route (firmware Packet.cpp readFrom).
     // Read from raw_hex: decoded_json holds the payload only.
     if (field === 'code1' || field === 'code2') {
-      var lc = rawLayout(packet.raw_hex);
+      var ch = packet.raw_hex || packet.frame_head;
+      var lc = rawLayout(ch);
       if (!lc || !lc.transport) return null;
-      return packet.raw_hex.slice(field === 'code1' ? 2 : 6, field === 'code1' ? 6 : 10).toUpperCase();
+      return ch.slice(field === 'code1' ? 2 : 6, field === 'code1' ? 6 : 10).toUpperCase();
     }
     // Decoded payload fields (dot notation)
     if (field.startsWith('payload.')) {
