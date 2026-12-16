@@ -680,9 +680,9 @@ const (
 )
 
 type cachedResult struct {
-	data             map[string]interface{}
-	expiresAt        time.Time
-	channelObservers map[string]bool // Immutable snapshot for regional channel analytics.
+	data            map[string]interface{}
+	expiresAt       time.Time
+	regionObservers map[string]bool // Immutable snapshot for regional analytics.
 }
 
 // cacheTTLSec extracts a duration from the cacheTTL config map.
@@ -5901,7 +5901,7 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 		// A mixed selection can lose observers and still match. Compare the
 		// immutable sets outside the shared lock, then check for eviction.
 		s.cacheMu.Unlock()
-		same := maps.Equal(cached.channelObservers, regionObs)
+		same := maps.Equal(cached.regionObservers, regionObs)
 		s.cacheMu.Lock()
 		hit = same && s.chanCache[cacheKey] == cached
 	}
@@ -5917,9 +5917,9 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 
 	s.cacheMu.Lock()
 	s.chanCache[cacheKey] = &cachedResult{
-		data:             result,
-		expiresAt:        time.Now().Add(s.rfCacheTTL),
-		channelObservers: regionObs,
+		data:            result,
+		expiresAt:       time.Now().Add(s.rfCacheTTL),
+		regionObservers: regionObs,
 	}
 	s.cacheMu.Unlock()
 
