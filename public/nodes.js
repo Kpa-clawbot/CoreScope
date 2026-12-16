@@ -727,10 +727,12 @@
 
     api('/nodes/' + encodeURIComponent(pubkey) + '/neighbors', { ttl: CLIENT_TTL.nodeDetail }).then(function(data) {
       _neighborCache[pubkey] = { data: data, ts: Date.now() };
+      // Navigating to another node reuses the IDs but replaces the elements.
+      if (!spinnerEl || document.getElementById(containerId) !== spinnerEl) return;
       renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
     }).catch(function() {
-      var el = document.getElementById(containerId);
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
+      if (!spinnerEl || document.getElementById(containerId) !== spinnerEl) return;
+      spinnerEl.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
     });
   }
 
@@ -1169,9 +1171,12 @@
         </div>
 
         <div class="node-full-card" id="node-affinity-debug" style="display:none">
-          <h4 style="cursor:pointer" onclick="var body=this.parentElement.querySelector('.affinity-debug-body'); var hidden=body.style.display==='none'; body.style.display=hidden?'block':'none'; this.querySelector('.toggle-icon').innerHTML=body.style.display==='none'?'<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>':'<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-up"/></svg>'"><span class="toggle-icon"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></span> <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Affinity Debug</h4>
-          <div class="affinity-debug-body" style="display:none">
-            <div id="affinityDebugContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading debug data…</div></div>
+          <h4><button type="button" class="btn-ghost" aria-expanded="false" aria-controls="affinityDebugBody">
+            <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>
+            <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Affinity Debug
+          </button></h4>
+          <div class="affinity-debug-body" id="affinityDebugBody" hidden>
+            <div id="affinityDebugContent"></div>
           </div>
         </div>
 
@@ -1264,21 +1269,33 @@
       loadClockSkewInto(document.getElementById('node-clock-skew'), n.public_key);
 
 
-      // Affinity debug panel — show if debugAffinity is enabled
-      (function loadAffinityDebug() {
-        var show = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
-        var panel = document.getElementById('node-affinity-debug');
-        if (!show || !panel) return;
+      // Each disclosure owns its request and its result, even across node changes (#2682).
+      const showAffinity = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
+      const panel = body.querySelector('#node-affinity-debug');
+      let affinityRequested = false;
+      if (showAffinity && panel) {
         panel.style.display = '';
-        var debugEl = document.getElementById('affinityDebugContent');
-        if (CSApi.anonymous) { if (debugEl) debugEl.innerHTML = CSBeta.classicOnlyHtml('Affinity debug'); return; }
+        const toggle = panel.querySelector('button');
+        const details = panel.querySelector('.affinity-debug-body');
+        const el = panel.querySelector('#affinityDebugContent');
+        toggle.addEventListener('click', function () {
+          details.hidden = !details.hidden;
+          toggle.setAttribute('aria-expanded', String(!details.hidden));
+          toggle.querySelector('use').setAttribute('href', '/icons/phosphor-sprite.svg#ph-caret-' + (details.hidden ? 'down' : 'up'));
+          if (details.hidden || affinityRequested) return;
+          affinityRequested = true;
+          if (CSApi.anonymous) { el.innerHTML = CSBeta.classicOnlyHtml('Affinity debug'); return; }
+          el.textContent = 'Loading debug data…';
+          loadAffinityDebug(el);
+        });
+      }
+
+      function loadAffinityDebug(el) {
         var apiKey = localStorage.getItem('meshcore-api-key') || '';
         CSApi.fetch('/api/debug/affinity?node=' + encodeURIComponent(n.public_key), { headers: { 'X-API-Key': apiKey } })
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
           .then(function (data) {
-            if (!currentView()) return;
-            var el = document.getElementById('affinityDebugContent');
-            if (!el) return;
+            if (!currentView() || !el.isConnected) return;
             var html = '';
 
             // Edges table
@@ -1348,11 +1365,11 @@
             el.innerHTML = html;
           })
           .catch(function (err) {
-            if (!currentView()) return;
-            var el = document.getElementById('affinityDebugContent');
-            if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
+            if (!currentView() || !el.isConnected) return;
+            affinityRequested = false; // Closing and opening again retries a failed request.
+            el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
           });
-      })();
+      }
 
       // Fetch paths through this node (full-screen view)
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {

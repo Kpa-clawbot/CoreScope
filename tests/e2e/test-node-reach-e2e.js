@@ -98,7 +98,6 @@ async function getJson(page, url) {
   const busy = { status: 429, headers: { 'Retry-After': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify({ error: 'reach is busy computing other reports', retryAfter: 1 }) };
 
-  // Keep the distance summary in step with the displayed directions and window.
   const links = [
     { we_hear: 1, they_hear: 1, distance_km: 0 },
     { we_hear: 1, they_hear: 0, distance_km: 16.0934 },
@@ -106,9 +105,42 @@ async function getJson(page, url) {
     { we_hear: 1, they_hear: 0, distance_km: null },
   ].map((l, i) => ({ ...l, pubkey: String(i + 1).repeat(64), name: 'Neighbour ' + i,
     bidir: l.we_hear > 0 && l.they_hear > 0, bottleneck: Math.min(l.we_hear, l.they_hear) }));
+
+  // A partial scan can have links or none. Changing to a complete window
+  // must clear the warning, including when an older server omits the flag.
   await withReachRoute((_, url) => {
     const days = Number(new URL(url).searchParams.get('days'));
-    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: [pk.slice(0, 2).toUpperCase()],
+    const window = days === 30 ? { days } : { days, truncated: days === 7 || days === 14 };
+    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: [pk.slice(0, 4).toUpperCase()], min_prefix_bytes: 2,
+      links: days === 7 ? [links[0]] : [], window } };
+  }, async (p) => {
+    await p.goto(BASE + '/#/nodes/' + pk + '/reach');
+    const report = p.locator('#nq-report');
+    for (const days of [7, 14, 1, 30]) {
+      const button = '#nqDays button[data-days="' + days + '"]';
+      if (days !== 7) await p.click(button);
+      await p.waitForSelector(button + '[aria-pressed="true"]');
+      const text = await report.innerText();
+      if (days === 7 || days === 14) {
+        const note = await report.locator('.nq-head .nq-note').innerText();
+        if (!note.includes('prefixes of 2 or 3 bytes')) throw new Error('unexpected partial Reach prefix range: ' + note);
+        if (!/partial|incomplete/i.test(text) || !/shorter window/i.test(text)) {
+          throw new Error('partial Reach must recommend a shorter window: ' + text);
+        }
+        if (/no observed RF links in the last|hasn.t been seen relaying|longer window/i.test(text)) {
+          throw new Error('partial Reach cannot rule out links for the whole window: ' + text);
+        }
+        if (days === 7 && !(await report.locator('#nqRows tr').isVisible())) throw new Error('partial link missing');
+      } else if (/partial|incomplete|shorter window/i.test(text) || !(await report.locator('.nq-empty').isVisible())) {
+        throw new Error('expected the complete empty Reach report: ' + text);
+      }
+    }
+  });
+
+  // Keep the distance summary in step with the displayed directions and window.
+  await withReachRoute((_, url) => {
+    const days = Number(new URL(url).searchParams.get('days'));
+    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: [pk.slice(0, 2).toUpperCase()], min_prefix_bytes: 1,
       links: days === 1 ? [links[3]] : links, far_links_left_out: days === 1 ? 0 : 2, window: { days } } };
   }, async (p, seen) => {
     await p.addInitScript(() => localStorage.setItem('meshcore-distance-unit', 'mi'));
@@ -124,7 +156,7 @@ async function getJson(page, url) {
     const leftOut = /2 possible neighbours over 62\.1 mi away left out/;
     const noGps = p.locator('#nqNoGps');
     if (!leftOut.test(await noGps.textContent())) throw new Error('unproven far links are not mentioned: ' + await noGps.textContent());
-    const explanation = p.locator('.nq-note');
+    const explanation = p.locator('#nq-report .nq-head .nq-note');
     const note = await explanation.innerText();
     if (!note.includes('1, 2 or 3 bytes') || !note.includes('single known relay')) {
       throw new Error('the Reach explanation must include unique one-byte matches: ' + note);

@@ -684,8 +684,9 @@ const (
 )
 
 type cachedResult struct {
-	data      map[string]interface{}
-	expiresAt time.Time
+	data            map[string]interface{}
+	expiresAt       time.Time
+	regionObservers map[string]bool // Immutable snapshot for regional analytics.
 }
 
 // cacheTTLSec extracts a duration from the cacheTTL config map.
@@ -5897,7 +5898,17 @@ func (s *PacketStore) GetAnalyticsChannels(region, area string) map[string]inter
 
 // GetAnalyticsChannelsWithWindow returns channel analytics for the given region,
 // optionally bounded to a time window (issue #842). Zero TimeWindow = all data.
+// A region with no observers returns nil for the handler's empty response.
 func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+	// A region can lose its last observer while its channel result is cached.
+	region = strings.Join(normalizeRegionCodes(region), ",")
+	var regionObs map[string]bool
+	if region != "" {
+		regionObs = s.resolveRegionObservers(region)
+		if len(regionObs) == 0 {
+			return nil
+		}
+	}
 	if region == "" && area == "" && window.IsZero() {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompChannels
@@ -5918,7 +5929,17 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 		cacheKey += "|" + window.CacheKey()
 	}
 	s.cacheMu.Lock()
-	if cached, ok := s.chanCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
+	cached := s.chanCache[cacheKey]
+	hit := cached != nil && time.Now().Before(cached.expiresAt)
+	if hit && regionObs != nil {
+		// A mixed selection can lose observers and still match. Compare the
+		// immutable sets outside the shared lock, then check for eviction.
+		s.cacheMu.Unlock()
+		same := maps.Equal(cached.regionObservers, regionObs)
+		s.cacheMu.Lock()
+		hit = same && s.chanCache[cacheKey] == cached
+	}
+	if hit {
 		s.cacheHits++
 		s.cacheMu.Unlock()
 		return cached.data
@@ -5926,10 +5947,14 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeAnalyticsChannels(region, area, window)
+	result := s.computeAnalyticsChannels(regionObs, area, window)
 
 	s.cacheMu.Lock()
-	s.chanCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
+	s.chanCache[cacheKey] = &cachedResult{
+		data:            result,
+		expiresAt:       time.Now().Add(s.rfCacheTTL),
+		regionObservers: regionObs,
+	}
 	s.cacheMu.Unlock()
 
 	return result
@@ -5953,14 +5978,10 @@ func channelNameMatchesHash(name string, hashStr string) bool {
 	return int(h2[0]) == expected
 }
 
-func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeWindow) map[string]interface{} {
+func (s *PacketStore) computeAnalyticsChannels(regionObs map[string]bool, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
-	}
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
 	}
 
 	s.mu.RLock()

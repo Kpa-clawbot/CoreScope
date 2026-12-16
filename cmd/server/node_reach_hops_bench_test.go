@@ -85,7 +85,7 @@ func BenchmarkScanReachRows(b *testing.B) {
 			}
 			b.Run(tc.name+"/"+mode, func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					rows, err := srv.scanReachRows(context.Background(), map[string]bool{tc.tok: true}, since)
+					rows, _, err := srv.scanReachRows(context.Background(), map[string]bool{tc.tok: true}, since)
 					if err != nil {
 						b.Fatal(err)
 					}
