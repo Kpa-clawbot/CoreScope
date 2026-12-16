@@ -1,10 +1,65 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"sort"
 	"testing"
 	"time"
 )
+
+// #2630: a selected region with no observers must not fall back to global
+// health, even when the area would otherwise return nodes.
+func TestHandleBulkHealthRegionFilter(t *testing.T) {
+	srv, router := setupTestServer(t)
+	mustExecDB(t, srv.db, `INSERT INTO observers (id, iata) VALUES ('quiet', 'PDX')`)
+	srv.store.config = &Config{Areas: map[string]AreaEntry{
+		"ROOM": {Polygon: [][2]float64{{37.35, -121.95}, {37.45, -121.95}, {37.45, -121.85}, {37.35, -121.85}}},
+	}}
+
+	// setupTestServer seeds these nodes in descending last_seen order.
+	const repeater, companion, room = "aabbccdd11223344", "eeff00112233aabb", "1122334455667788"
+	all := []string{repeater, companion, room}
+	for _, tc := range []struct {
+		name, query string
+		want        []string
+	}{
+		{"global", "", all},
+		{"limited", "limit=2", all[:2]},
+		{"all", "region=+aLl+,", all},
+		{"blanks", "region=+,+", all},
+		{"unknown", "region=ZZZ", []string{}},
+		{"quiet", "region=PDX", []string{}},
+		{"mixed", "region=ZZZ,+sfo+", []string{repeater}},
+		{"area", "area=ROOM", []string{room}},
+		{"disjoint", "area=ROOM&region=SFO", []string{}},
+		{"unknown in area", "area=ROOM&region=ZZZ", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes/bulk-health?"+tc.query, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			var rows []BulkHealthEntry
+			if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows == nil {
+				t.Fatal("got null, want a JSON array")
+			}
+			got := make([]string, len(rows))
+			for i, row := range rows {
+				got[i] = row.PublicKey
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("public keys = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 // GetBulkHealth's region filter keeps a node when one of its transmissions
 // (an advert from it, or a packet whose path it relayed) was heard by an
