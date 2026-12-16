@@ -68,9 +68,15 @@ async function test(name, run) {
       return { ctx, page, host, current };
     }
 
-    for (const [surface, delayed] of [[surfaces[0], 'detail'], [surfaces[0], 'paths'], [surfaces[1], 'paths']]) {
+    for (const [issue, surface, delayed] of [
+      ['#2707', surfaces[0], 'detail'],
+      ['#2707', surfaces[0], 'paths'],
+      ['#2707', surfaces[1], 'paths'],
+      ['#2713', surfaces[0], 'neighbors'],
+      ['#2713', surfaces[1], 'neighbors'],
+    ]) {
       for (const fail of [false, true]) {
-        await test('#2707 ' + surface.name + ' ignores late ' + delayed + (fail ? ' failure' : ' success'), async () => {
+        await test(issue + ' ' + surface.name + ' ignores late ' + delayed + (fail ? ' failure' : ' success'), async () => {
           const previous = { ...detail.node, public_key: 'a'.repeat(64), name: 'Previous', lat: null, lon: null };
           const selected = { ...previous, public_key: 'b'.repeat(64), name: 'Selected' };
           const { ctx, page } = await open(surfaces[1], {}, [previous, selected]);
@@ -81,14 +87,29 @@ async function test(name, run) {
               window.api = (path, options) => {
                 const node = [previous, selected].find(n => path.startsWith('/nodes/' + n.public_key));
                 if (!node) return get(path, options);
-                const kind = path.endsWith('/paths') ? 'paths' : 'detail';
-                if (kind === 'detail' && path !== '/nodes/' + node.public_key) return Promise.resolve(null);
-                if (kind === 'paths' && node === previous) window.previousPathsRequested = true;
-                const count = node === previous ? 3 : 7;
-                const data = kind === 'detail' ? { node } : {
-                  totalPaths: 1, totalTransmissions: count,
-                  paths: [{ hops: [], count, lastSeen: node.last_seen, sampleHash: node.public_key }],
-                };
+                const kind = path === '/nodes/' + node.public_key ? 'detail' : path.split('/').pop();
+                let data;
+                if (kind === 'detail') {
+                  data = { node };
+                } else if (kind === 'paths') {
+                  if (node === previous) window.previousPathsRequested = true;
+                  const count = node === previous ? 3 : 7;
+                  data = {
+                    totalPaths: 1, totalTransmissions: count,
+                    paths: [{ hops: [], count, lastSeen: node.last_seen, sampleHash: node.public_key }],
+                  };
+                } else if (kind === 'neighbors' && delayed === 'neighbors') {
+                  const neighbor = (name, prefix, count, score) => ({
+                    name, prefix, pubkey: prefix.repeat(32), role: 'repeater', count, score, last_seen: node.last_seen,
+                  });
+                  // Distinct row counts also expose a stale update to the heading.
+                  const neighbors = node === previous
+                    ? [neighbor('Previous neighbor', 'cc', 3, 0.6), neighbor('Other neighbor', 'dd', 2, 0.4)]
+                    : [neighbor('Selected neighbor', 'ee', 7, 0.9)];
+                  data = { node: node.public_key, neighbors };
+                } else {
+                  return Promise.resolve(null);
+                }
                 if (node !== previous || kind !== delayed) return Promise.resolve(data);
                 return new Promise((resolve, reject) => {
                   window.finishPrevious = () => fail ? reject(new Error('Request failed')) : resolve(data);
@@ -104,6 +125,10 @@ async function test(name, run) {
             const paths = page.locator(surface.full ? '#fullPathsSection' : '#pathsSection');
             const sample = paths.locator('a[href="#/packets/' + selected.public_key + '"]');
             await sample.waitFor();
+            const neighbors = page.locator(surface.full ? '#node-neighbors' : '#panelNeighborsSection');
+            if (delayed === 'neighbors') {
+              await neighbors.getByRole('link', { name: 'Selected neighbor', exact: true }).waitFor();
+            }
             await page.evaluate(() => {
               window.finishPrevious();
               return new Promise(requestAnimationFrame); // Drain the response and its promise handlers.
@@ -112,6 +137,10 @@ async function test(name, run) {
             if (delayed === 'detail') assert.equal(await page.evaluate(() => window.previousPathsRequested), false);
             assert.match(await paths.locator('h4').textContent(), /7 transmissions/);
             assert.equal(await sample.count(), 1, 'the selected node keeps its example packet');
+            if (delayed === 'neighbors') {
+              assert.deepEqual(await neighbors.locator('tbody a').allTextContents(), ['Selected neighbor']);
+              assert.equal(await neighbors.locator('h4').textContent(), 'Neighbors (1)');
+            }
           } finally { await ctx.close(); }
         });
       }
