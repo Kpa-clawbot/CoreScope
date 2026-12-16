@@ -119,7 +119,7 @@
 
   // #1470 followup, node-map light-tiles refactor: the node detail inset map
   // (and every page reusing this helper via window._applyTilesToNodeMap —
-  // node-reach-map.js, rx-coverage.js, home.js, analytics.js) resolves tiles through the shared
+  // node-reach-map.js, home.js, analytics.js) resolves tiles through the shared
   // MC_resolveTile() registry resolver, so light mode honours the same
   // provider pick / operator lightDefault as the main map, carries the Carto
   // key even when /api/config/client lands after the map is created, and
