@@ -26,6 +26,9 @@ func TestOpenAPIScopeStatsDocumentation(t *testing.T) {
 		t.Fatalf("expected only the window query parameter, got %v", params)
 	}
 	param := asMap(t, params[0], "window parameter")
+	if param["allowEmptyValue"] != true {
+		t.Errorf("window must allow an empty value to select the default, got %v", param)
+	}
 	window := asMap(t, param["schema"], "window schema")
 	windows := []any{"1h", "24h", "7d"}
 	if param["name"] != "window" || param["in"] != "query" || param["required"] != false ||
