@@ -155,9 +155,9 @@
  * Fix-up additions (review findings, #2428):
  *   MC_buildTileLayer(desc, { raster: true }) never loads MapLibre: a vector
  *     desc builds its raster fallback directly. Every static/secondary map
- *     (node detail/reach/RX coverage via _applyTilesToNodeMap, analytics,
+ *     (node detail/reach via _applyTilesToNodeMap, analytics,
  *     home mini-map, customizer previews) passes { raster: true }; only the
- *     full map pages (map, live, planner via MC_attachAutoTiles) render
+ *     full map pages (map, live, planner, RX coverage via MC_attachAutoTiles) render
  *     vector maps.
  *   Static maps that are re-created on re-render keep a reference and
  *     remove() the previous Leaflet map first (no orphaned maps).

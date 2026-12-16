@@ -6,7 +6,7 @@
    Fork-only feature; isolated page (no changes to the core map). */
 'use strict';
 (function () {
-  var map = null, covLayer = null, days = 7, selectedRx = '', selectedName = '', boardCache = [], destroyed = false, generation = 0;
+  var map = null, autoTiles = null, covLayer = null, days = 7, selectedRx = '', selectedName = '', boardCache = [], destroyed = false, generation = 0;
   // layer: 'signal' (default, per-cell best SNR of directly-heard nodes) or
   // 'noise' (RF noise-floor layer, opt-in — see MC_CLIENT_RF_SAMPLES).
   var layer = 'signal';
@@ -205,7 +205,7 @@
       ? '<div class="analytics-time-range" id="rxLayerBar" style="margin:8px 0">' + layerBtn('signal', 'Signal') + layerBtn('noise', 'Noise') + '</div>' +
         '<div class="analytics-time-range" id="rxGapsBar" style="margin:8px 0' + (layer === 'signal' ? '' : ';display:none') + '">' + gapsBtnHtml() + '</div>'
       : '';
-    return '<div style="max-width:1100px;margin:0 auto;padding:12px 16px">' +
+    return '<div style="max-width:1600px;margin:0 auto;padding:12px 16px">' +
       '<h2 style="margin:4px 0 2px;font-size:18px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> Mobile RX coverage</h2>' +
       '<div style="color:var(--text-muted);font-size:11px" id="rxSubtitle">' + subtitleHtml() + '</div>' +
       (window.LocationPrivacy ? window.LocationPrivacy.approxNoteHtml('coverage') : '') +
@@ -565,6 +565,11 @@
       var c = map.getCenter();
       q += '&lat=' + c.lat.toFixed(5) + '&lon=' + c.lng.toFixed(5) + '&zoom=' + map.getZoom();
     }
+    // The picker can change the overlay and forecast hour between coverage updates.
+    var shared = getHashParams();
+    ['overlays', 'duct_t'].forEach(function (key) {
+      if (shared.has(key)) q += '&' + key + '=' + encodeURIComponent(shared.get(key));
+    });
     try { history.replaceState(null, '', '#/rx-coverage?' + q); } catch (e) {}
   }
 
@@ -621,7 +626,8 @@
     map = L.map('rxMap', { zoomControl: true, attributionControl: false }).setView([viewport.lat, viewport.lon], viewport.zoom);
     // The tile credit, before the tiles so the control sees them (#2441).
     if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(map);
-    if (typeof window._applyTilesToNodeMap === 'function') window._applyTilesToNodeMap(map);
+    if (typeof window.MC_attachAutoTiles === 'function') autoTiles = window.MC_attachAutoTiles(map, { controlPosition: 'topleft' });
+    else if (typeof window._applyTilesToNodeMap === 'function') window._applyTilesToNodeMap(map);
     else L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
     covLayer = L.layerGroup().addTo(map);
     // Debounce pan/zoom redraws so dragging the map doesn't fire a storm of
@@ -685,9 +691,8 @@
     destroyed = true;
     generation++;
     if (map) {
-      // Bounded tile-sync registry: drop the record before Leaflet removal
-      // (the container can stay attached, so isConnected pruning can't see it).
-      try { if (window.__mcNodeTileSyncUnregister) window.__mcNodeTileSyncUnregister(map); } catch (e) {}
+      if (autoTiles) { autoTiles.destroy(); autoTiles = null; }
+      else if (window.__mcNodeTileSyncUnregister) window.__mcNodeTileSyncUnregister(map);
       try { map.remove(); } catch (e) {}
       map = null;
     }

@@ -176,7 +176,7 @@
     if (!url || !window.location || !window.history) return null;
     var initial = url.parseHash(window.location.hash);
     var route = page(initial.route);
-    if (route !== 'map' && route !== 'live' && route !== 'planner') return null;
+    if (route !== 'map' && route !== 'live' && route !== 'planner' && route !== 'rx-coverage') return null;
     var overlays = initial.params.overlays;
     var raw = initial.params.duct_t;
     var hour = /^\d+$/.test(raw) ? Number(raw) : NaN;
