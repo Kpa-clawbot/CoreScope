@@ -4424,13 +4424,14 @@ func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 	if !tx.hopsTransmitted() || !sc.window.Includes(tx.FirstSeen) {
 		return p, false
 	}
-	if sc.regionObs == nil {
+	// The longest display path can be a TX report, masking a shorter reception.
+	if sc.regionObs == nil && !isObserverTX(tx.Direction) {
 		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI}, true
 	}
 	var best *StoreObs
 	bestLen := 0
 	for _, obs := range tx.Observations {
-		if !sc.regionObs[obs.ObserverID] {
+		if obs.isOwnTransmission() || (sc.regionObs != nil && !sc.regionObs[obs.ObserverID]) {
 			continue
 		}
 		if l := pathLen(obs.PathJSON); best == nil || l > bestLen {
