@@ -7773,7 +7773,15 @@ func haversineKm(lat1, lon1, lat2, lon2 float64) float64 {
 // --- Hash Sizes Analytics ---
 
 func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]interface{} {
-	if region == "" && area == "" {
+	return s.GetAnalyticsHashSizesWithWindow(region, area, TimeWindow{})
+}
+
+// GetAnalyticsHashSizesWithWindow is GetAnalyticsHashSizes with a time window
+// (#2731). The window limits the packet statistics (total, distribution,
+// hourly, topHops); a node's hash size and the repeater counts still span all
+// retained data.
+func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+	if region == "" && area == "" && window.IsZero() {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompHashSizes
 		s.analyticsRecomputerMu.RUnlock()
@@ -7789,6 +7797,9 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 		}
 	}
 	cacheKey := region + "|" + area
+	if !window.IsZero() {
+		cacheKey += "|" + window.CacheKey()
+	}
 	s.cacheMu.Lock()
 	if cached, ok := s.hashCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.cacheHits++
@@ -7798,7 +7809,7 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeAnalyticsHashSizesWithCapability(region, area)
+	result := s.computeAnalyticsHashSizesWithCapability(region, area, window)
 
 	s.cacheMu.Lock()
 	s.hashCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
@@ -7821,19 +7832,19 @@ func (s *PacketStore) unfilteredHashSizes() (m map[string]interface{}, fresh boo
 			return m, false
 		}
 	}
-	return s.computeAnalyticsHashSizes("", ""), true
+	return s.computeAnalyticsHashSizes("", "", TimeWindow{}), true
 }
 
 // computeAnalyticsHashSizesWithCapability runs computeAnalyticsHashSizes
 // then layers in the multiByteCapability augmentation. Extracted so the
 // steady-state recomputer (issue #1240) produces the same shape as the
 // cached GetAnalyticsHashSizes call.
-func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string) map[string]interface{} {
-	result := s.computeAnalyticsHashSizes(region, area)
+func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string, window TimeWindow) map[string]interface{} {
+	result := s.computeAnalyticsHashSizes(region, area, window)
 	// The capability snapshot below is shared by every caller, so its adopters
 	// come from the unfiltered result.
 	global, fresh := result, true
-	if region != "" || area != "" {
+	if region != "" || area != "" || !window.IsZero() {
 		global, fresh = s.unfilteredHashSizes()
 	}
 	globalAdopterHS := make(map[string]int)
@@ -7876,7 +7887,11 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	return result
 }
 
-func (s *PacketStore) computeAnalyticsHashSizes(region, area string) map[string]interface{} {
+// computeAnalyticsHashSizes builds the Hash Stats result. window limits the
+// packet statistics only; byNode (multiByteNodes, distributionByRepeaters)
+// always spans every retained packet, because a node's hash size is a property
+// of the node, not of the window (#2731).
+func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
 	// These may query SQLite, so they run before s.mu (#2146).
 	var regionObs map[string]bool
 	if region != "" {
@@ -8018,6 +8033,12 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string) map[string]
 		}
 
 		// Distribution/hourly/uniqueHops only for packets with relay hops
+		// inside the window.
+		// The IsZero check skips Includes' timestamp parse on the default,
+		// unwindowed path.
+		if !window.IsZero() && !window.Includes(tx.FirstSeen) {
+			continue
+		}
 		hops := txGetParsedPath(tx)
 		if len(hops) == 0 {
 			continue

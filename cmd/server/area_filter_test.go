@@ -190,7 +190,7 @@ func TestAnalyticsHashSizesAreaFilter(t *testing.T) {
 		})
 	}
 	for area, want := range map[string]int{"": 3, "BEL": 1, "NONE": 0} {
-		res := s.computeAnalyticsHashSizesWithCapability("", area)
+		res := s.computeAnalyticsHashSizesWithCapability("", area, TimeWindow{})
 		if got := res["distribution"].(map[string]int)["2"]; got != want {
 			t.Errorf("area %q: %d packets with 2-byte hops, want %d", area, got, want)
 		}
