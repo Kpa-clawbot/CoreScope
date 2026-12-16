@@ -9087,6 +9087,18 @@ func (s *PacketStore) bulkHealthNodes(limit int, regionFilter bool, areaNodes ma
 }
 
 func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string]interface{} {
+	// Only a blank or All selection is global. A requested region with no
+	// observers matches no nodes, even when an area is selected (#2630).
+	empty := []map[string]interface{}{}
+	region = strings.Join(normalizeRegionCodes(region), ",")
+	var regionObs map[string]bool
+	if region != "" {
+		regionObs = s.resolveRegionObservers(region)
+		if len(regionObs) == 0 {
+			return empty
+		}
+	}
+
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
@@ -9098,13 +9110,9 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 
 	// SQL, so before s.mu (#2146). The region filter needs the store, so it
 	// is applied to these rows under the lock below.
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
-	}
 	nodes, err := s.bulkHealthNodes(limit, regionObs != nil, areaNodes)
 	if err != nil {
-		return []map[string]interface{}{}
+		return empty
 	}
 
 	s.mu.RLock()
