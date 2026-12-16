@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -3348,29 +3349,69 @@ func TestHashCollisionsNoNullArrays(t *testing.T) {
 }
 
 func TestHashCollisionsRegionParam(t *testing.T) {
-	// Issue #438: region param should be accepted and used for filtering.
-	// With no region observers configured, results should be identical to global.
-	_, router := setupTestServer(t)
-
-	// Request without region
-	req1 := httptest.NewRequest("GET", "/api/analytics/hash-collisions", nil)
-	w1 := httptest.NewRecorder()
-	router.ServeHTTP(w1, req1)
-	if w1.Code != 200 {
-		t.Fatalf("expected 200, got %d", w1.Code)
+	// Regional collisions (#438) use an empty selection when no observers match (#2630).
+	db, recent, epoch := zeroHopStore(t)
+	defer db.Close()
+	mustExecDB(t, db, "INSERT INTO observers (id, iata) VALUES ('quiet', 'QQQ')")
+	mustExecDB(t, db, `INSERT INTO nodes (public_key, role, lat, lon) VALUES
+		('aa01', 'repeater', 50.5, 4.5), ('aa02', 'repeater', 52, 5), ('bb01', 'repeater', 53, 6)`)
+	// PRG hears two colliding repeaters. The first switches hash size twice.
+	for i, raw := range []string{"1101aa", "1141aabb", "1101cc"} {
+		seen := time.Unix(epoch+int64(i), 0).UTC()
+		insertAdvert(t, db, i+1, raw, "a"+strconv.Itoa(i), "aa01", "A", 1, seen.Format(time.RFC3339), seen.Unix())
+	}
+	insertAdvert(t, db, 4, "1101dd", "b", "aa02", "B", 1, recent, epoch)
+	cfg := &Config{Areas: map[string]AreaEntry{
+		"BOX": {Polygon: [][2]float64{{50, 4}, {51, 4}, {51, 5}, {50, 5}}},
+	}}
+	srv := NewServer(db, cfg, NewHub())
+	srv.store = NewPacketStore(db, nil)
+	srv.store.config = cfg
+	if err := srv.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	router := setupTestRouter(srv)
+	query := func(q string, nodes, pairs, inconsistent int) map[string]any {
+		t.Helper()
+		var got map[string]any
+		getJSON(t, router, "/api/analytics/hash-collisions?"+q, &got)
+		if list, ok := got["inconsistent_nodes"].([]any); !ok || len(list) != inconsistent {
+			t.Errorf("%q: want an array of %d inconsistent nodes, got %v", q, inconsistent, got["inconsistent_nodes"])
+		}
+		bySize, _ := got["by_size"].(map[string]any)
+		for _, size := range []string{"1", "2", "3"} {
+			bucket, _ := bySize[size].(map[string]any)
+			stats, _ := bucket["stats"].(map[string]any)
+			want := 0
+			if size == "1" {
+				want = pairs
+			}
+			if stats["total_nodes"] != float64(nodes) || stats["collision_count"] != float64(want) {
+				t.Errorf("%q size %s: got %v, want %d nodes and %d collisions", q, size, stats, nodes, want)
+			}
+			if list, ok := bucket["collisions"].([]any); !ok || len(list) != want {
+				t.Errorf("%q size %s: want %d collision details, got %v", q, size, want, bucket["collisions"])
+			}
+		}
+		return got
 	}
 
-	// Request with region param (no observers for this region, so falls back to global)
-	req2 := httptest.NewRequest("GET", "/api/analytics/hash-collisions?region=us-west", nil)
-	w2 := httptest.NewRecorder()
-	router.ServeHTTP(w2, req2)
-	if w2.Code != 200 {
-		t.Fatalf("expected 200, got %d", w2.Code)
+	global := query("", 3, 1, 1)
+	query("region=All", 3, 1, 1)
+	query("region=All,XXX,pRg", 2, 1, 1)
+	query("area=BOX", 1, 0, 1)
+	quiet := query("region=QQQ", 0, 0, 0)
+	entries := len(srv.store.collisionCache)
+	for _, q := range []string{"region=XXX", "region=XXX,YYY", "region=ZZZ&area=BOX"} {
+		if got := query(q, 0, 0, 0); !reflect.DeepEqual(got, quiet) {
+			t.Errorf("%q: expected the same collision response as a quiet observer", q)
+		}
 	}
-
-	// With no region observers configured, both should return identical results
-	if w1.Body.String() != w2.Body.String() {
-		t.Error("responses differ with/without region param when no region observers configured")
+	if n := len(srv.store.collisionCache); n != entries {
+		t.Errorf("unmatched regions grew the collision cache from %d to %d entries", entries, n)
+	}
+	if !reflect.DeepEqual(query("", 3, 1, 1), global) {
+		t.Error("regional queries changed the global collision response")
 	}
 }
 
