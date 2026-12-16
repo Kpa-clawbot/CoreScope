@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"database/sql"
+	"testing"
+)
 
 // The longest report may be a transmission. Route statistics should still
 // use the longest reception, including reports recorded before direction.
@@ -39,5 +42,39 @@ func TestRoutePatternsExcludeObserverTX(t *testing.T) {
 	defer srv.store.mu.RUnlock()
 	if tx := srv.store.byTxID[1]; tx == nil || tx.Direction != "tx" || tx.PathJSON != `["0735","cc33","99aa"]` || len(tx.Observations) != 2 {
 		t.Error("the packet should retain both reports and display the longer TX path")
+	}
+}
+
+func TestRoutePatternsShowLateRXDespiteLongerTX(t *testing.T) {
+	srv := routeServer(t, nil, insGamma,
+		`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type)
+			VALUES (1, 'aabb', 'h0001', '2026-01-01T00:01:00Z', 1, 2)`,
+		`INSERT INTO observations (id, transmission_id, observer_id, direction, path_json, timestamp)
+			VALUES (1, 1, 'obs1', 'tx', '["0735","cc33","99aa"]', '2026-01-01T00:01:00Z')`)
+	srv.store.invCooldown = 0
+	if got := getRoutes(t, srv, ""); got.TotalPaths != 0 || len(got.Subpaths) != 0 {
+		t.Fatalf("TX-only routes = %+v, want none", got)
+	}
+
+	writer, err := sql.Open("sqlite3", srv.store.db.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.Exec(`INSERT INTO observations (id, transmission_id, observer_id, direction, path_json, timestamp)
+		VALUES (2, 1, 'obs2', 'rx', '["0735","99aa"]', '2026-01-01T00:01:01Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.store.ingestNewObservations(1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := getRoutes(t, srv, "")
+	if got.TotalPaths != 1 || len(got.Subpaths) != 1 || got.Subpaths[0].Path != "AQUA → BETA" || got.Subpaths[0].Count != 1 {
+		t.Errorf("routes after late RX = %+v, want AQUA → BETA once", got)
+	}
+	srv.store.mu.RLock()
+	defer srv.store.mu.RUnlock()
+	if tx := srv.store.byTxID[1]; tx == nil || tx.Direction != "tx" || tx.PathJSON != `["0735","cc33","99aa"]` {
+		t.Error("the longer TX path should still be displayed")
 	}
 }
