@@ -79,7 +79,7 @@ func TestComputeAnalyticsChannels_UndecryptedNotCountedAsNamedChannel(t *testing
 	}
 
 	store := newChannelTestStore(packets)
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 
 	channels := result["channels"].([]map[string]interface{})
 	if len(channels) != 2 {
@@ -118,7 +118,7 @@ func TestComputeAnalyticsChannels_EmptyDecryptedKeepsUndecryptedBucket(t *testin
 	}
 
 	store := newChannelTestStore(packets)
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 
 	channels := result["channels"].([]map[string]interface{})
 	var enc, named map[string]interface{}
@@ -151,7 +151,7 @@ func TestComputeAnalyticsChannels_DecryptedChannelsSharingHashStaySeparate(t *te
 	}
 
 	store := newChannelTestStore(packets)
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 
 	channels := result["channels"].([]map[string]interface{})
 	if len(channels) != 2 {
@@ -177,7 +177,7 @@ func TestComputeAnalyticsChannels_RejectsRainbowTableMismatch(t *testing.T) {
 	}
 
 	store := newChannelTestStore(packets)
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 
 	channels := result["channels"].([]map[string]interface{})
 	if len(channels) != 2 {
@@ -244,7 +244,7 @@ func TestComputeAnalyticsChannels_PublicChannelPreserved(t *testing.T) {
 	}
 
 	store := newChannelTestStore(packets)
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 
 	channels := result["channels"].([]map[string]interface{})
 	if len(channels) != 1 {
@@ -275,7 +275,7 @@ func TestComputeAnalyticsChannels_UndecryptedNameStillValidated(t *testing.T) {
 	}
 
 	store := newChannelTestStore(packets)
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 
 	channels := result["channels"].([]map[string]interface{})
 	if len(channels) != 1 {
@@ -301,7 +301,7 @@ func TestComputeAnalyticsChannels_LastActivityIsNewest(t *testing.T) {
 	store := newChannelTestStore([]*StoreTx{
 		at("2026-05-01T12:00:00Z"), at("2026-05-03T09:00:00Z"), at("2026-05-02T08:00:00Z"),
 	})
-	result := store.computeAnalyticsChannels("", "", TimeWindow{})
+	result := store.computeAnalyticsChannels(nil, "", TimeWindow{})
 	channels := result["channels"].([]map[string]interface{})
 	if len(channels) != 1 || channels[0]["lastActivity"] != "2026-05-03T09:00:00Z" {
 		t.Fatalf("channels = %v, want one bucket with lastActivity 2026-05-03T09:00:00Z", channels)
