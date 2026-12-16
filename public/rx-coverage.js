@@ -548,6 +548,11 @@
       var c = map.getCenter();
       q += '&lat=' + c.lat.toFixed(5) + '&lon=' + c.lng.toFixed(5) + '&zoom=' + map.getZoom();
     }
+    // The picker can change the overlay and forecast hour between coverage updates.
+    var shared = getHashParams();
+    ['overlays', 'duct_t'].forEach(function (key) {
+      if (shared.has(key)) q += '&' + key + '=' + encodeURIComponent(shared.get(key));
+    });
     try { history.replaceState(null, '', '#/rx-coverage?' + q); } catch (e) {}
   }
 
