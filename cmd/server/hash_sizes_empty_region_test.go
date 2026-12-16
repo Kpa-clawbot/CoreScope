@@ -54,6 +54,14 @@ func TestHashSizesRegionWithoutObservers(t *testing.T) {
 	}
 	query("All,XXX,sJc", 1)
 	quiet := query("QQQ", 0)
+	zero := map[string]int{"1": 0, "2": 0, "3": 0}
+	if !reflect.DeepEqual(quiet.Distribution, zero) || !reflect.DeepEqual(quiet.DistributionByRepeaters, zero) {
+		t.Fatalf("expected zero packet and repeater distributions, got %v and %v", quiet.Distribution, quiet.DistributionByRepeaters)
+	}
+	if quiet.Hourly == nil || len(quiet.Hourly) != 0 || quiet.TopHops == nil || len(quiet.TopHops) != 0 ||
+		quiet.MultiByteNodes == nil || len(quiet.MultiByteNodes) != 0 {
+		t.Fatalf("expected empty arrays for hourly, topHops and multiByteNodes, got %#v", quiet.HashSizeAnalyticsResponse)
+	}
 	if !reflect.DeepEqual(quiet.MultiByteCapability, global.MultiByteCapability) {
 		t.Fatal("a quiet region lost global capability")
 	}
@@ -78,6 +86,7 @@ func TestHashSizesRegionWithoutObservers(t *testing.T) {
 	mustExec(t, db, `UPDATE observers SET iata = 'NEW' WHERE id = 'west'`)
 	srv.store.refreshRegionObs()
 	checkEmpty("SJC")
+	query("SJC,PDX", 1)
 	query("+sJc+,PDX", 1)
 	query("NEW", 1)
 }
