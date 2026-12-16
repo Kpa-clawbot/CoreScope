@@ -111,7 +111,7 @@ async function getJson(page, url) {
   await withReachRoute((_, url) => {
     const days = Number(new URL(url).searchParams.get('days'));
     const window = days === 30 ? { days } : { days, truncated: days === 7 || days === 14 };
-    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: ['01FA'], min_prefix_bytes: 2,
+    return { json: { ...reach, node: { pubkey: pk, name: 'Test relay' }, reliable_tokens: [pk.slice(0, 4).toUpperCase()], min_prefix_bytes: 2,
       links: days === 7 ? [links[0]] : [], window } };
   }, async (p) => {
     await p.goto(BASE + '/#/nodes/' + pk + '/reach');
