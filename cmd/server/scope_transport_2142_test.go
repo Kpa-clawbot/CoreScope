@@ -186,7 +186,7 @@ func BenchmarkComputeScopeTransport(b *testing.B) {
 		`CREATE TABLE transmissions (id INTEGER PRIMARY KEY AUTOINCREMENT, raw_hex TEXT NOT NULL, hash TEXT NOT NULL UNIQUE,
 			first_seen TEXT NOT NULL, route_type INTEGER, payload_type INTEGER, code1 TEXT, code2 TEXT, scope_name TEXT)`,
 		`CREATE INDEX idx_transmissions_first_seen ON transmissions(first_seen)`,
-		`CREATE TABLE observations (id INTEGER PRIMARY KEY AUTOINCREMENT, transmission_id INTEGER NOT NULL, path_json TEXT, timestamp INTEGER NOT NULL)`,
+		`CREATE TABLE observations (id INTEGER PRIMARY KEY AUTOINCREMENT, transmission_id INTEGER NOT NULL, path_json TEXT, direction TEXT, timestamp INTEGER NOT NULL)`,
 		`CREATE INDEX idx_obs_tx ON observations(transmission_id)`,
 		`CREATE TABLE nodes (public_key TEXT PRIMARY KEY, name TEXT, role TEXT, configured_scope TEXT, configured_scope_at TEXT)`,
 	} {
