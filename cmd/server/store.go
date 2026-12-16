@@ -8178,6 +8178,7 @@ type hashSizeNodeInfo struct {
 // GetAnalyticsHashCollisions returns pre-computed hash collision analysis.
 // This moves the O(n²) distance computation from the frontend to the server.
 func (s *PacketStore) GetAnalyticsHashCollisions(region, area string) map[string]interface{} {
+	region = strings.Join(normalizeRegionCodes(region), ",")
 	if region == "" && area == "" {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompHashCollisions
@@ -8193,20 +8194,41 @@ func (s *PacketStore) GetAnalyticsHashCollisions(region, area string) map[string
 			}
 		}
 	}
+	return s.hashCollisionResult(region, area, true).data
+}
+
+func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
+	return s.hashCollisionResult(strings.Join(normalizeRegionCodes(region), ","), area, false).data
+}
+
+func (s *PacketStore) hashCollisionResult(region, area string, useCache bool) *cachedResult {
+	// A region can lose its last observer while a collision result is cached.
+	var regionObs map[string]bool
+	if region != "" {
+		regionObs = s.resolveRegionObservers(region)
+		if len(regionObs) == 0 {
+			return buildHashCollisionResult(nil)
+		}
+	}
+
+	if !useCache {
+		return s.computeHashCollisionsForObservers(regionObs, area)
+	}
 	cacheKey := region + "|" + area
 	s.cacheMu.Lock()
 	if cached, ok := s.collisionCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.cacheHits++
 		s.cacheMu.Unlock()
-		return cached.data
+		return cached
 	}
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeHashCollisions(region, area)
+	result := s.computeHashCollisionsForObservers(regionObs, area)
 
 	s.cacheMu.Lock()
-	s.collisionCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.collisionCacheTTL)}
+	result.expiresAt = time.Now().Add(s.collisionCacheTTL)
+	s.collisionCache[cacheKey] = result
 	s.cacheMu.Unlock()
 
 	return result
@@ -8248,59 +8270,56 @@ type twoByteCellInfo struct {
 	CollisionCount int                        `json:"collision_count"`
 }
 
-func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
+func (s *PacketStore) computeHashCollisionsForObservers(regionObs map[string]bool, area string) *cachedResult {
 	// Get all nodes from DB
 	nodes := s.getAllNodes()
 	hashInfo := s.GetNodeHashSizeInfo()
 
 	// If region is specified, filter to only nodes seen by regional observers
-	if region != "" {
-		regionObs := s.resolveRegionObservers(region)
-		if regionObs != nil {
-			regionNodePKs := make(map[string]bool)
-			func() {
-				s.mu.RLock()
-				defer s.mu.RUnlock()
-				for _, tx := range s.packets {
-					match := false
-					for _, obs := range tx.Observations {
-						if regionObs[obs.ObserverID] {
-							match = true
-							break
+	if regionObs != nil {
+		regionNodePKs := make(map[string]bool)
+		func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			for _, tx := range s.packets {
+				match := false
+				for _, obs := range tx.Observations {
+					if regionObs[obs.ObserverID] {
+						match = true
+						break
+					}
+				}
+				if !match {
+					continue
+				}
+				// Collect node public keys from advert packets
+				if tx.DecodedJSON != "" {
+					if d := tx.ParsedDecoded(); d != nil {
+						if pk, ok := d["pubKey"].(string); ok && pk != "" {
+							regionNodePKs[pk] = true
 						}
-					}
-					if !match {
-						continue
-					}
-					// Collect node public keys from advert packets
-					if tx.DecodedJSON != "" {
-						if d := tx.ParsedDecoded(); d != nil {
-							if pk, ok := d["pubKey"].(string); ok && pk != "" {
-								regionNodePKs[pk] = true
-							}
-							if pk, ok := d["public_key"].(string); ok && pk != "" {
-								regionNodePKs[pk] = true
-							}
-						}
-					}
-					// Include observers themselves as nodes in the region
-					for _, obs := range tx.Observations {
-						if obs.ObserverID != "" {
-							regionNodePKs[obs.ObserverID] = true
+						if pk, ok := d["public_key"].(string); ok && pk != "" {
+							regionNodePKs[pk] = true
 						}
 					}
 				}
-			}()
-
-			// Filter nodes to only those seen in the region
-			filtered := make([]nodeInfo, 0, len(regionNodePKs))
-			for _, n := range nodes {
-				if regionNodePKs[n.PublicKey] {
-					filtered = append(filtered, n)
+				// Include observers themselves as nodes in the region
+				for _, obs := range tx.Observations {
+					if obs.ObserverID != "" {
+						regionNodePKs[obs.ObserverID] = true
+					}
 				}
 			}
-			nodes = filtered
+		}()
+
+		// Filter nodes to only those seen in the region
+		filtered := make([]nodeInfo, 0, len(regionNodePKs))
+		for _, n := range nodes {
+			if regionNodePKs[n.PublicKey] {
+				filtered = append(filtered, n)
+			}
 		}
+		nodes = filtered
 	}
 
 	// If area is specified, filter to only nodes in the area
@@ -8342,6 +8361,10 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		allCNodes = append(allCNodes, cn)
 	}
 
+	return buildHashCollisionResult(allCNodes)
+}
+
+func buildHashCollisionResult(allCNodes []collisionNode) *cachedResult {
 	// Inconsistent nodes
 	var inconsistentNodes []collisionNode
 	for _, cn := range allCNodes {
@@ -8552,10 +8575,10 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		collisionsBySize[strconv.Itoa(bytes)] = sizeData
 	}
 
-	return map[string]interface{}{
+	return &cachedResult{data: map[string]interface{}{
 		"inconsistent_nodes": inconsistentNodes,
 		"by_size":            collisionsBySize,
-	}
+	}}
 }
 
 // GetNodeHashSizeInfo returns cached per-node hash size data, recomputing at most every 15s.
