@@ -3,11 +3,14 @@
 // #2032: real Leaflet viewport initialization, persistence and observer links.
 const assert = require('assert');
 const { chromium } = require('playwright');
+const MH = require('./lib/map-harness');
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, serviceWorkers: 'block' });
+    await MH.installTileStub(page, { mode: 'stub', baseUrl: BASE });
+    await MH.presetStorage(page, { theme: 'dark', extra: { 'mc-tile-pinned': 'carto-voyager' } });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -59,6 +62,19 @@ const BASE = process.env.BASE_URL || 'http://localhost:3000';
     }
     await page.goto(BASE + '/#/rx-coverage'); await waitMap();
     assertViewport(await viewport(), { lat: 12, lng: 34, zoom: 6 });
+    // #2449: a light basemap pinned on the main map also wins in dark mode.
+    await page.waitForSelector('#rxMap .leaflet-tile-loaded');
+    assert(await page.locator('#rxMap .leaflet-tile-loaded[src*="/rastertiles/voyager/"]').count(),
+      'RX coverage must draw the pinned Carto Voyager tiles even in dark mode');
+    const width = await page.locator('#rxMap').evaluate(el => el.clientWidth);
+    assert(width > 1300, 'RX coverage should use the available desktop width, got ' + width);
+    await page.locator('#rxMap .leaflet-control-layers').hover();
+    assert(await page.locator('#rxMap label[data-tile-id="carto-voyager"] input').isChecked());
+    await page.locator('#rxMap label[data-tile-id="__auto__"] input').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('mc-tile-pinned')), null);
+    await page.waitForSelector('#rxMap .leaflet-tile-loaded[src*="/dark_all/"]');
+    await MH.setTheme(page, 'light');
+    await page.waitForSelector('#rxMap .leaflet-tile-loaded[src*="/light_all/"]');
     await page.evaluate(() => window.__rxTestMap.setView([22, 44], 10, { animate: false }));
     await page.waitForFunction((budget) => Math.abs(Number(new URLSearchParams(location.hash.split('?')[1]).get('lat')) - 22) < budget, degPerPixel(10));
     assertViewport(await page.evaluate(() => JSON.parse(localStorage.getItem('rx-coverage-view'))), { lat: 22, lng: 44, zoom: 10 });
