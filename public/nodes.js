@@ -727,10 +727,12 @@
 
     api('/nodes/' + encodeURIComponent(pubkey) + '/neighbors', { ttl: CLIENT_TTL.nodeDetail }).then(function(data) {
       _neighborCache[pubkey] = { data: data, ts: Date.now() };
+      // Navigating to another node reuses the IDs but replaces the elements.
+      if (!spinnerEl || document.getElementById(containerId) !== spinnerEl) return;
       renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
     }).catch(function() {
-      var el = document.getElementById(containerId);
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
+      if (!spinnerEl || document.getElementById(containerId) !== spinnerEl) return;
+      spinnerEl.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
     });
   }
 
