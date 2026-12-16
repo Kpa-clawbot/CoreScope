@@ -3036,10 +3036,10 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ### Response `500` Internal Server Error
 
-`scope_name` column does not exist (ingestor has not run migrations yet):
+The query failed, for example because the ingestor has yet to add the `scope_name` column. The server logs the underlying error.
 
 ```json
-{ "error": "scope_name column not present — run ingestor to apply migrations" }
+{ "error": "internal error" }
 ```
 
 ---
