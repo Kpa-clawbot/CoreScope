@@ -94,7 +94,7 @@ func TestHashSizesPacketStatsFollowWindow(t *testing.T) {
 	}
 }
 
-// #2731: the endpoint reads ?window= and caches each window separately.
+// #2731: the endpoint reads ?window= and ?from=/?to=, alone and with a region.
 func TestHashSizesEndpointWindowParam(t *testing.T) {
 	srv, router := setupTestServer(t)
 	addOldRelayedAdvert(srv.store, 9732, "c1fec1fec1fec1fec1fec1fec1fec1fec1fec1fec1fec1fec1fec1fec1fec1fe", "C1FE", 72*time.Hour)
@@ -130,5 +130,23 @@ func TestHashSizesEndpointWindowParam(t *testing.T) {
 	}
 	if !hasHop(get("?window=7d")) {
 		t.Error("window=7d: topHops lacks a hop seen 3 days ago")
+	}
+	rfc := func(age time.Duration) string { return time.Now().UTC().Add(-age).Format(time.RFC3339) }
+	if !hasHop(get("?from=" + rfc(96*time.Hour) + "&to=" + rfc(48*time.Hour))) {
+		t.Error("from=-96h&to=-48h: topHops lacks a hop seen 72h ago")
+	}
+	if hasHop(get("?to=" + rfc(96*time.Hour))) {
+		t.Error("to=-96h: topHops lists a hop seen 72h ago")
+	}
+	// The relayed advert has no observation, so only the window can tell
+	// these two region requests apart; each must get its own cache entry.
+	srv.store.mu.Lock()
+	srv.store.packets[len(srv.store.packets)-1].Observations = []*StoreObs{{ObserverID: "obs1"}}
+	srv.store.mu.Unlock()
+	if !hasHop(get("?region=SJC")) {
+		t.Fatal("region=SJC: topHops lacks the hop its observer heard")
+	}
+	if hasHop(get("?region=SJC&window=24h")) {
+		t.Error("region=SJC&window=24h: topHops lists a hop seen 3 days ago")
 	}
 }

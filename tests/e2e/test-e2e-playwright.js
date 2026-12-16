@@ -1175,14 +1175,14 @@ async function run() {
     await page.waitForTimeout(500);
     page.off('request', onReq);
 
-    // Window must be scoped to rf/topology/channels only — not to
-    // hash-sizes / hash-collisions, whose semantics are time-independent.
+    // Window reaches rf/topology/channels and hash-sizes (its packet counts,
+    // #2731), not hash-collisions, which is about node identity.
     const winFor = pat => seen.filter(u => pat.test(u)).some(u => /[?&]window=24h(&|$)/.test(u));
     const noWinFor = pat => seen.filter(u => pat.test(u)).every(u => !/[?&]window=/.test(u));
     assert(winFor(/\/api\/analytics\/rf/), `expected window=24h on rf, saw: ${seen.join(', ')}`);
     assert(winFor(/\/api\/analytics\/topology/), `expected window=24h on topology, saw: ${seen.join(', ')}`);
     assert(winFor(/\/api\/analytics\/channels/), `expected window=24h on channels, saw: ${seen.join(', ')}`);
-    assert(noWinFor(/\/api\/analytics\/hash-sizes/), `hash-sizes must NOT carry window param, saw: ${seen.join(', ')}`);
+    assert(winFor(/\/api\/analytics\/hash-sizes/), `expected window=24h on hash-sizes, saw: ${seen.join(', ')}`);
     assert(noWinFor(/\/api\/analytics\/hash-collisions/), `hash-collisions must NOT carry window param, saw: ${seen.join(', ')}`);
   });
 
