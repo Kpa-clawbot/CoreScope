@@ -36,9 +36,12 @@ func TestChannelsRegionWithoutObservers(t *testing.T) {
 	}
 
 	query("region=SJC", 1)
+	query("region=SJC,SFO", 1)
 	mustExecDB(t, srv.db, "UPDATE observers SET iata = 'NEW' WHERE iata = 'SJC'")
 	srv.store.refreshRegionObs()
 	query("region=SJC", 0)
+	query("region=All,sjc,sfo", 0)
+	query("region=SJC,SFO", 0)
 	query("region=NEW", 1)
 }
 
