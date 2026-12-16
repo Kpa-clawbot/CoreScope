@@ -3398,7 +3398,8 @@ func TestHashCollisionsRegionParam(t *testing.T) {
 
 	global := query("", 3, 1, 1)
 	query("region=All", 3, 1, 1)
-	query("region=All,XXX,pRg", 2, 1, 1)
+	const prg = "region=All,XXX,pRg"
+	query(prg, 2, 1, 1)
 	query("area=BOX", 1, 0, 1)
 	quiet := query("region=QQQ", 0, 0, 0)
 	entries := len(srv.store.collisionCache)
@@ -3412,6 +3413,25 @@ func TestHashCollisionsRegionParam(t *testing.T) {
 	}
 	if !reflect.DeepEqual(query("", 3, 1, 1), global) {
 		t.Error("regional queries changed the global collision response")
+	}
+
+	mustExecDB(t, db, "UPDATE observers SET iata = 'BRU' WHERE iata = 'PRG'")
+	srv.store.refreshRegionObs()
+	if !reflect.DeepEqual(query(prg, 0, 0, 0), quiet) {
+		t.Error("cached PRG collisions survived the departure of its last observer")
+	}
+}
+
+func TestHashCollisionsUnmatchedRegionAllocations(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	store := NewPacketStore(db, nil)
+	allocs := testing.AllocsPerRun(10, func() {
+		store.GetAnalyticsHashCollisions("XXX", "")
+	})
+	// Allow region parsing and lookup, but not one allocation per prefix.
+	if allocs >= 256 {
+		t.Errorf("unmatched region allocated %.0f objects per request, want fewer than 256", allocs)
 	}
 }
 
