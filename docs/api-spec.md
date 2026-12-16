@@ -789,19 +789,22 @@ Per-node analytics over a time range.
     { "payload_type": number, "count": number }
   ],
   "observerCoverage": [              // Deprecated. For each packet linked to this
-                                     // node, the server selects the first report
+                                     // node, the server selects one report
                                      // with the longest path, even if relayed.
-                                     // It skips the packet if that report has no
-                                     // observer ID. The analytics page uses
-                                     // heardBy for direct receptions.
+                                     // Ties go to whichever report comes first
+                                     // in memory. That order can change after
+                                     // a restart. The server skips the packet
+                                     // if that report has no observer ID. The
+                                     // analytics page uses heardBy for direct
+                                     // receptions.
     {
       "observer_id":   string,
       "observer_name": string | null,
       "packetCount":   number,        // includes TX reports
       "avgSnr":        number | null, // both averages exclude TX reports
       "avgRssi":       number | null,
-      "firstSeen":     string (ISO),
-      "lastSeen":      string (ISO)
+      "firstSeen":     string (ISO),  // earliest and latest first-seen times
+      "lastSeen":      string (ISO)   // of packets credited to this observer
     }
   ],
   "hopDistribution": [
