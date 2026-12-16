@@ -1771,7 +1771,6 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     await new Promise(resolve => setImmediate(resolve));
     const tbody = env.domElements.nodesBody;
     assert.match(tbody.innerHTML, /TestNode/, 'initial load should render the node');
-    tbody.innerHTML = '';
     env.resetCounters();
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
     assert.strictEqual(env.timers.length, 1, 'debounce timer should be queued');
