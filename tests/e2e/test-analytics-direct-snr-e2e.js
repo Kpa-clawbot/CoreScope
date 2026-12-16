@@ -14,8 +14,8 @@
  *   (3) Topology tab: the "Hops vs SNR" card is gone.
  *   (4) RF tab: the page states that its values are observer receptions.
  *
- * The Nodes and Distance payloads are served by route interception so the
- * suite does not depend on the fixture holding a direct reception.
+ * Route interception also gives Overview and RF a window with measured
+ * zero SNR and no RSSI readings (#2693).
  *
  * CHROMIUM_REQUIRE=1 makes Chromium-launch failure a HARD FAIL.
  */
@@ -97,6 +97,35 @@ async function main() {
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(NODES) }));
   await page.route('**/api/analytics/distance*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(DISTANCE) }));
+
+  // #2693: the same zero-filled summary can mean a real zero or no samples.
+  const stats = { min: 0, max: 0, avg: 0, median: 0, stddev: 0 };
+  await page.route('**/api/analytics/rf*', route => route.fulfill({ json: {
+    totalTransmissions: 7, totalAllPackets: 12, totalPackets: 3,
+    snr: stats, snrValues: { bins: [{ x: 0, w: 0.05, count: 3 }], min: 0, max: 0 },
+    rssi: stats, rssiValues: { bins: [], min: 0, max: 0 },
+    packetsPerHour: [], payloadTypes: [], scatterData: [], snrByType: [], signalOverTime: [],
+    packetSizes: { bins: [{ x: 32, w: 0.04, count: 7 }], min: 32, max: 32 },
+    minPacketSize: 32, avgPacketSize: 32, maxPacketSize: 32,
+  } }));
+  await page.goto(`${BASE}/#/analytics?tab=overview`, { waitUntil: 'domcontentloaded' });
+  try {
+    const card = hasText => page.locator('#analyticsContent .stat-card').filter({ hasText });
+    const value = label => card(label).locator('.stat-value').innerText();
+    const rssi = await card(/RSSI/).innerText({ timeout: 15000 });
+    if (!/\d/.test(rssi) && await value(/Avg Receive SNR/) === '0.0 dB' &&
+        await value(/Distinct packet hashes/) === '7' && await value(/Reports with SNR/) === '3') {
+      pass('Overview preserves measured zero SNR and traffic counts without an RSSI average or range');
+    } else fail(`Unexpected Overview readings: ${JSON.stringify((await contentText(page)).slice(0, 300))}`);
+
+    await page.click('#analyticsTabs [data-tab="rf"]');
+    await page.waitForSelector('#analyticsContent .rf-scope-note', { timeout: 15000 });
+    const text = await contentText(page);
+    if (/Mean:\s*0\.0 dB\b/.test(text) && !/\d dBm\b/.test(text)) pass('RF shows zero SNR and no RSSI statistics');
+    else fail(`Unexpected RF readings: ${JSON.stringify(text.slice(0, 500))}`);
+  } catch (e) {
+    fail(`Missing readings check failed: ${e.message}`);
+  }
 
   // (1) Nodes tab
   await page.goto(`${BASE}/#/analytics?tab=nodes`, { waitUntil: 'domcontentloaded' });
