@@ -32,12 +32,13 @@ type routeMeta struct {
 }
 
 type paramMeta struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Required    bool     `json:"required,omitempty"`
-	Type        string   `json:"type"` // "string", "integer", "boolean"
-	Enum        []string `json:"enum,omitempty"`
-	Default     string   `json:"default,omitempty"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	Required        bool     `json:"required,omitempty"`
+	AllowEmptyValue bool     `json:"allowEmptyValue,omitempty"`
+	Type            string   `json:"type"` // "string", "integer", "boolean"
+	Enum            []string `json:"enum,omitempty"`
+	Default         string   `json:"default,omitempty"`
 }
 
 // routeDescriptions returns metadata for all known API routes.
@@ -263,8 +264,8 @@ func routeDescriptions() map[string]routeMeta {
 		// Analytics
 		"GET /api/scope-stats": {
 			Summary: "Get transmission counts by scope", Tag: "analytics", Response: schemaRef("ScopeStatsResponse"),
-			Description: "Counts transmissions by first-seen time across all regions. Results are cached for 30 seconds per window. Empty windows return zero counts and empty arrays. An invalid window returns 400. Database errors, including a missing scope_name migration, return 500.",
-			QueryParams: []paramMeta{{Name: "window", Type: "string", Enum: []string{"1h", "24h", "7d"}, Default: "24h", Description: "Lookback duration. An omitted or empty value selects 24h."}},
+			Description: "Counts transmissions by first-seen time across all regions. Results are cached for 30 seconds per window. If no transmissions were first seen during the selected period, the response contains zero counts and empty arrays. An invalid window returns 400. Database errors, including a missing scope_name migration, return 500.",
+			QueryParams: []paramMeta{{Name: "window", Type: "string", Enum: []string{"1h", "24h", "7d"}, Default: "24h", AllowEmptyValue: true, Description: "Lookback duration. An omitted or empty value selects 24h."}},
 			JSONErrors:  map[string]string{"400": "window must be 1h, 24h, or 7d", "500": "internal error"},
 		},
 		"GET /api/analytics/roles": {Summary: "Node roles and clock-skew statistics", Description: "Groups this instance's cached node roster by role. Query parameters do not filter the result. Results may lag newly loaded data. An unavailable store or empty roster returns totalNodes: 0 and roles: []. Responses use Cache-Control: no-store.", Tag: "analytics", Response: schemaRef("RoleAnalyticsResponse")},
@@ -878,6 +879,9 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 					}
 					if qp.Description != "" {
 						p["description"] = qp.Description
+					}
+					if qp.AllowEmptyValue {
+						p["allowEmptyValue"] = true
 					}
 					params = append(params, p)
 				}
