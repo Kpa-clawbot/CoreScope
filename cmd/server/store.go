@@ -3404,6 +3404,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 	defer s.mu.Unlock()
 
 	updatedTxs := make(map[int]*StoreTx)
+	newRXForTXDisplay := false
 	var broadcastMaps wsPacketMaps
 	if prepareFrames {
 		broadcastMaps = make(wsPacketMaps, 0, len(obsRows))
@@ -3451,6 +3452,11 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		// Decode-window discipline: decode, feed consumers, don't store on struct.
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" {
+			// A shorter reception can change pathScope's route while
+			// the longer TX remains the display and index path.
+			if isObserverTX(tx.Direction) && !obs.isOwnTransmission() && tx.hopsTransmitted() {
+				newRXForTXDisplay = true
+			}
 			if pm != nil {
 				obsResolvedPath = resolvePathForObs(r.pathJSON, tx, pm)
 				pks := transmittingRelays(tx, obsResolvedPath)
@@ -3561,21 +3567,12 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		s.invalidateRelayStatsCache()
 	}
 
-	hasPathChanges := false
-	for txID, tx := range updatedTxs {
-		if tx.PathJSON != oldPaths[txID] {
-			hasPathChanges = true
-			break
-		}
-	}
-
 	if len(updatedTxs) > 0 {
-		// Targeted cache invalidation: new observations always affect RF
-		// analytics; topology/distance/subpath caches only if paths changed.
-		// Channel and hash caches are unaffected by observation-only ingestion.
+		// New observations always affect RF analytics. Invalidate path
+		// caches only when the display or received route may have changed.
 		s.invalidateCachesFor(cacheInvalidation{
 			hasNewObservations: true,
-			hasNewPaths:        hasPathChanges,
+			hasNewPaths:        pathHopMutated || newRXForTXDisplay,
 		})
 	}
 
