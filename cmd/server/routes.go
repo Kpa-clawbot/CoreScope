@@ -2537,12 +2537,13 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAnalyticsChannels(w http.ResponseWriter, r *http.Request) {
+	var channelCount int
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
 		area := s.areaParam(r)
 		window := ParseTimeWindow(r)
 		// #1659 warmup gate (see handleAnalyticsRF for rationale).
-		if region == "" && area == "" && window.IsZero() {
+		if area == "" && window.IsZero() && len(normalizeRegionCodes(region)) == 0 {
 			s.store.analyticsRecomputerMu.RLock()
 			rc := s.store.recompChannels
 			s.store.analyticsRecomputerMu.RUnlock()
@@ -2551,16 +2552,17 @@ func (s *Server) handleAnalyticsChannels(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
-		writeJSON(w, s.store.GetAnalyticsChannelsWithWindow(region, area, window))
-		return
-	}
-	channels, _ := s.db.GetChannels()
-	if channels == nil {
-		channels = make([]map[string]interface{}, 0)
+		if result := s.store.GetAnalyticsChannelsWithWindow(region, area, window); result != nil {
+			writeJSON(w, result)
+			return
+		}
+	} else {
+		channels, _ := s.db.GetChannels()
+		channelCount = len(channels)
 	}
 	writeJSON(w, ChannelAnalyticsResponse{
-		ActiveChannels:  len(channels),
-		Decryptable:     len(channels),
+		ActiveChannels:  channelCount,
+		Decryptable:     channelCount,
 		Channels:        []ChannelAnalyticsSummary{},
 		TopSenders:      []TopSender{},
 		ChannelTimeline: []ChannelTimelineEntry{},

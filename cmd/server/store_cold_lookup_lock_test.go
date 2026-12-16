@@ -43,7 +43,7 @@ func TestColdRegionAreaLookupDoesNotStallHealthz(t *testing.T) {
 		{"GetChannels", "regionObs", func(s *PacketStore) { s.GetChannels("SJC") }},
 		{"GetEncryptedChannels", "regionObs", func(s *PacketStore) { s.GetEncryptedChannels("SJC") }},
 		{"GetChannelMessages", "regionObs", func(s *PacketStore) { s.GetChannelMessages("#test", 10, 0, "SJC") }},
-		{"computeAnalyticsChannels", "regionObs", func(s *PacketStore) { s.computeAnalyticsChannels("SJC", "", TimeWindow{}) }},
+		{"GetAnalyticsChannels", "regionObs", func(s *PacketStore) { s.GetAnalyticsChannels("SJC", "") }},
 		{"GetAnalyticsRF", "regionObs", func(s *PacketStore) { s.GetAnalyticsRF("SJC", "") }},
 		{"computeAnalyticsSubpaths", "regionObs", func(s *PacketStore) {
 			s.computeAnalyticsSubpaths("SJC", []subpathGroup{{2, 8, 10}}, TimeWindow{})

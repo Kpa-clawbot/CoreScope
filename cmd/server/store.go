@@ -5863,7 +5863,17 @@ func (s *PacketStore) GetAnalyticsChannels(region, area string) map[string]inter
 
 // GetAnalyticsChannelsWithWindow returns channel analytics for the given region,
 // optionally bounded to a time window (issue #842). Zero TimeWindow = all data.
+// A region with no observers returns nil for the handler's empty response.
 func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+	// A region can lose its last observer while its channel result is cached.
+	region = strings.Join(normalizeRegionCodes(region), ",")
+	var regionObs map[string]bool
+	if region != "" {
+		regionObs = s.resolveRegionObservers(region)
+		if len(regionObs) == 0 {
+			return nil
+		}
+	}
 	if region == "" && area == "" && window.IsZero() {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompChannels
@@ -5892,7 +5902,7 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeAnalyticsChannels(region, area, window)
+	result := s.computeAnalyticsChannels(regionObs, area, window)
 
 	s.cacheMu.Lock()
 	s.chanCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
@@ -5919,14 +5929,10 @@ func channelNameMatchesHash(name string, hashStr string) bool {
 	return int(h2[0]) == expected
 }
 
-func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeWindow) map[string]interface{} {
+func (s *PacketStore) computeAnalyticsChannels(regionObs map[string]bool, area string, window TimeWindow) map[string]interface{} {
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
-	}
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
 	}
 
 	s.mu.RLock()
