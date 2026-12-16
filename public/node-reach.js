@@ -137,6 +137,9 @@
     return m >= 3 ? '3-byte' : '2–3 byte';
   }
 
+  var SHORT_ICON = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+  var SHORT_ICON_DONE = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg>';
+
   function headerHtml(n, nodeName, days, minBytes) {
     return '<div class="nq-head">' +
       '<a class="nq-back" href="#/nodes/' + encodeURIComponent(n.pubkey) + '" aria-label="Back to ' + nodeName + ' detail">← Back to ' + nodeName + '</a>' +
@@ -146,15 +149,24 @@
       '<div class="nq-note">Reach uses path prefixes of ' + prefixRangeText(minBytes) + '. A hop is attributed only when its prefix matches a single known relay. Link distances use reported positions.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
-      '</div></div>';
+      '</div>' +
+      '<div class="nq-short-row nq-noprint"><button id="nqShortUrlBtn" class="btn-primary" title="Short URL using an 8-char pubkey prefix, easier to send over the mesh (#2714)">' + SHORT_ICON + ' Copy short URL</button></div>' +
+      '</div>';
   }
 
-  function wireTimeRange(container, pubkey) {
+  function wireHeader(container, pubkey) {
     var bar = container.querySelector('#nqDays');
     if (!bar) return;
     bar.addEventListener('click', function (e) {
       var b = e.target.closest('button[data-days]');
       if (b) load(container, pubkey, parseInt(b.getAttribute('data-days'), 10), false);
+    });
+    var shortBtn = container.querySelector('#nqShortUrlBtn');
+    if (shortBtn) shortBtn.addEventListener('click', function () {
+      window.copyToClipboard(nodeShortUrl(pubkey, 'reach'), function () {
+        shortBtn.innerHTML = SHORT_ICON_DONE + ' Copied!';
+        setTimeout(function () { shortBtn.innerHTML = SHORT_ICON + ' Copy short URL'; }, 2000);
+      });
     });
   }
 
@@ -185,6 +197,9 @@
 
   // isInitial=true shows the centred loader (first paint); time-range changes
   // pass false so the current report stays on screen until the swap (no flash).
+  // Config is awaited before any report renders, so the flag is known here.
+  function lpNote() { return window.LocationPrivacy ? window.LocationPrivacy.approxNoteHtml('positions') : ''; }
+
   async function load(container, pubkey, days, isInitial) {
     var myGen = ++loadGen;
     // Wait for server config so the coverage flag (read just below and in the
@@ -230,10 +245,11 @@
       var emptyHtml = '<div id="nq-report">' + headerHtml(n, nodeName, days, d.min_prefix_bytes) +
         '<div class="nq-msg">This node has no unique ' + uniquePrefixText(d.min_prefix_bytes) + ' prefix, so it cannot be reliably identified in paths — no link data available.</div></div>';
       container.innerHTML = emptyHtml;
-      wireTimeRange(container, pubkey);
+      wireHeader(container, pubkey);
       return;
     }
 
+    var partial = d.window.truncated === true;
     var statsHtml = headerHtml(n, nodeName, days, d.min_prefix_bytes) +
       '<div class="nq-body">' +
       '<div class="nq-group-h">Network position (neighbour graph)</div>' +
@@ -244,6 +260,9 @@
         'Rank by neighbour count among the listed nodes that have edges (hidden and blacklisted nodes are not ranked). #1 = most-connected node in the network.') +
       '</div>' +
       '<div class="nq-group-h">Last ' + d.window.days + ' days</div>' +
+      (partial ? '<div class="nq-note" role="status"><strong>Partial results.</strong> ' +
+        'The scan reached its observation limit. Some links may be missing and counts may be low.' +
+        (d.window.days > 1 ? ' Try a shorter window.' : '') + '</div>' : '') +
       '<div class="analytics-stats">' +
       statCard('Links', d.links.length, 'Neighbours seen this window',
         'Distinct direct neighbours seen in paths this window (any direction).') +
@@ -255,17 +274,18 @@
         'Stations that received this node directly, at 0 hops.') +
       '</div>';
 
-    // Identifiable, but no path adjacency observed in this window.
     if (!d.links.length) {
-      container.innerHTML = '<div id="nq-report">' + statsHtml +
-        '<div class="nq-empty">No observed RF links in the last ' + d.window.days +
-        ' days — this node advertises but hasn’t been seen relaying traffic (or no observers captured it). Try a longer window.</div>' +
-        '</div></div>';
-      wireTimeRange(container, pubkey);
+      var emptyMessage = partial
+        ? 'No RF links were found in the observations checked.'
+        : 'No observed RF links in the last ' + d.window.days +
+          ' days — this node advertises but hasn’t been seen relaying traffic (or no observers captured it). Try a longer window.';
+      container.innerHTML = '<div id="nq-report">' + lpNote() + statsHtml +
+        '<div class="nq-empty">' + emptyMessage + '</div></div></div>';
+      wireHeader(container, pubkey);
       return;
     }
 
-    container.innerHTML = '<div id="nq-report">' + statsHtml +
+    container.innerHTML = '<div id="nq-report">' + lpNote() + statsHtml +
       '<div class="nq-actions nq-noprint">' +
       '<fieldset class="nq-filter"><legend>Show one-way links</legend>' +
       '<label for="nqIncoming"><input type="checkbox" id="nqIncoming"> incoming <span class="nq-dir">(we hear them)</span></label>' +
@@ -345,7 +365,7 @@
     });
     if (coverageOn) applyCoverage(); // deep-linked ?coverage=1: add layer + hide lines now
 
-    wireTimeRange(container, pubkey);
+    wireHeader(container, pubkey);
   }
 
   function init(container, routeParam) {

@@ -409,7 +409,10 @@ func TestPgStoreQueries(t *testing.T) {
 		if s.reachHopIndexCovers(context.Background(), 0) {
 			t.Errorf("hop index claimed on the end-state schema")
 		}
-		rows, err := s.scanReachRows(context.Background(), map[string]bool{"A1B2": true, "E5F6": true}, pgsEpoch(0))
+		rows, truncated, err := s.scanReachRows(context.Background(), map[string]bool{"A1B2": true, "E5F6": true}, pgsEpoch(0))
+		if truncated {
+			t.Errorf("scanReachRows: truncated at the default limit")
+		}
 		// No ORDER BY on either backend; the caller only aggregates.
 		sort.Slice(rows, func(i, j int) bool {
 			return fmt.Sprint(rows[i]) < fmt.Sprint(rows[j])

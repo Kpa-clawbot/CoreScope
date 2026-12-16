@@ -26,7 +26,7 @@ var (
 
 // setupScopeConformanceDB builds an in-memory transmissions/observations pair
 // carrying exactly the columns ScopeConformance reads: code1/scope_name/
-// first_seen/route_type on transmissions, path_json on observations. Mirrors
+// first_seen/route_type on transmissions, path_json/direction on observations. Mirrors
 // the live ingestor schema (cmd/ingestor/db.go) rather than a convenient
 // fiction, so the join behaves the way it does against a real database.
 func setupScopeConformanceDB(t *testing.T) *DB {
@@ -52,6 +52,7 @@ func setupScopeConformanceDB(t *testing.T) *DB {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			transmission_id INTEGER NOT NULL REFERENCES transmissions(id),
 			path_json TEXT,
+			direction TEXT,
 			timestamp INTEGER NOT NULL
 		);
 	`

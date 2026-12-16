@@ -1671,6 +1671,8 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
       }
       return domElements[id];
     }
+    getEl('nodeLoraFilter').options = [{ value: '' }, { value: 'differs' }];
+    getEl('nodesBody').contains = () => false;
     ctx.document.getElementById = getEl;
     ctx.document.querySelectorAll = () => [];
     ctx.document.addEventListener = () => {};
@@ -1701,8 +1703,19 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
 
     // Track API calls and cache invalidation
     let apiCallCount = 0;
+    let nodeListFetches = 0;
     const invalidatedPaths = [];
-    ctx.api = () => { apiCallCount++; return Promise.resolve({ nodes: [{ public_key: 'abc123def456ghij', name: 'TestNode', role: 'repeater', advert_count: 1 }], counts: { repeaters: 1 } }); };
+    ctx.api = async url => {
+      apiCallCount++;
+      if (url === '/nodes/clock-skew') return [];
+      if (url === '/rf-params') return { enabled: false };
+      if (url.startsWith('/nodes?')) nodeListFetches++;
+      const name = nodeListFetches > 1 ? 'RefreshedNode' : 'TestNode';
+      return {
+        nodes: [{ public_key: 'abc123def456ghij', name, role: 'repeater', advert_count: 1 }],
+        counts: { repeaters: 1 }, has_more: false,
+      };
+    };
     ctx.invalidateApiCache = (path) => { invalidatedPaths.push(path); };
 
     // WS listener system (real debouncedOnWS from app.js, using our controllable setTimeout)
@@ -1732,6 +1745,7 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     let pageMod = null;
     ctx.registerPage = (name, handlers) => { pageMod = handlers; };
 
+    loadInCtx(ctx, 'public/rf-params.js');
     loadInCtx(ctx, 'public/nodes.js');
 
     // Create a mock app element and call init()
@@ -1752,14 +1766,21 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     };
   }
 
-  test('ADVERT packet triggers node list refresh via WS handler', () => {
+  test('ADVERT packet triggers node list refresh via WS handler', async () => {
     const env = makeNodesWsSandbox();
+    await new Promise(resolve => setImmediate(resolve));
+    const tbody = env.domElements.nodesBody;
+    assert.match(tbody.innerHTML, /TestNode/, 'initial load should render the node');
+    env.resetCounters();
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
     assert.strictEqual(env.timers.length, 1, 'debounce timer should be queued');
     assert.strictEqual(env.timers[0].ms, 5000, 'debounce should be 5000ms');
     env.fireTimers();
     assert.ok(env.getInvalidated().includes('/nodes'), 'should invalidate /nodes cache');
     assert.ok(env.getApiCalls() > 0, 'should call api() to re-fetch nodes');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(tbody.innerHTML, /RefreshedNode/, 'WS refresh should render the updated node');
+    assert.doesNotMatch(tbody.innerHTML, /TestNode/, 'WS refresh should replace the initial row');
   });
 
   test('non-ADVERT packet does NOT trigger refresh', () => {
@@ -1792,8 +1813,9 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.ok(env.getApiCalls() > 0, 'api called because _allNodes was reset to null');
   });
 
-  test('ADVERT for known node upserts in-place without API fetch', () => {
+  test('ADVERT for known node upserts in-place without API fetch', async () => {
     const env = makeNodesWsSandbox();
+    await new Promise(resolve => setImmediate(resolve));
     // Pre-populate _allNodes with a known node
     assert.ok(typeof env.ctx.window._nodesSetAllNodes === 'function', '_nodesSetAllNodes must be exposed');
     env.ctx.window._nodesSetAllNodes([
@@ -1812,12 +1834,14 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
       }
     });
     env.fireTimers();
+    await new Promise(resolve => setImmediate(resolve));
 
     assert.strictEqual(env.getApiCalls(), 0, 'known node upsert must NOT trigger API fetch');
     assert.strictEqual(env.getInvalidated().length, 0, 'no cache invalidation for known node upsert');
     const nodes = env.ctx.window._nodesGetAllNodes();
     assert.ok(nodes, '_nodesGetAllNodes must be exposed');
     assert.strictEqual(nodes[0].name, 'NewName', 'name must be updated in place');
+    assert.match(env.domElements.nodesBody.innerHTML, /NewName/, 'WS update should render the new name');
     assert.strictEqual(nodes[0].lat, 50.85, 'lat must be updated in place');
     assert.strictEqual(nodes[0].lon, 4.35, 'lon must be updated in place');
     assert.strictEqual(nodes[0].last_seen, '2024-06-01T12:00:00Z', 'last_seen must be updated from packet timestamp');
@@ -2230,8 +2254,10 @@ console.log('\n=== Relay airtime advert labels ===');
   ctx.getComputedStyle = () => ({ getPropertyValue: () => '' });
   ctx.esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const source = fs.readFileSync(REPO_ROOT + '/public/analytics.js', 'utf8');
-  vm.runInContext(source.replace("  registerPage('analytics',", "  window.testRelayRenderer = renderRelayAirtimeDumbbell;\n  registerPage('analytics',"), ctx);
-  const render = ctx.window.testRelayRenderer;
+  vm.runInContext(source.replace("  registerPage('analytics',", `
+    window.testRenderers = { renderRelayAirtimeDumbbell, renderOverview, renderRF, histogram };
+    registerPage('analytics',`), ctx);
+  const { renderRelayAirtimeDumbbell: render, renderOverview, renderRF, histogram } = ctx.window.testRenderers;
   const rows = [
     { payload_type: 'ADVERT', type: 4, advert_kind: 'flood', count: 1, count_pct: 20, score: 100, airtime_pct: 33.333 },
     { payload_type: 'ADVERT', type: 4, advert_kind: 'zero_hop', count: 1, count_pct: 20, score: 0, airtime_pct: 0 },
@@ -2266,6 +2292,46 @@ console.log('\n=== Relay airtime advert labels ===');
     assert.ok(!html.includes('all packets direct'), 'flood adverts can have no resolved relays');
     assert.ok(render({ rows: [] }).includes('No relay-airtime data'));
   });
+
+  console.log('\n=== analytics.js: missing signal readings (#2693) ===');
+  for (const values of [[0], [0, 0], [-90, -90]]) {
+    test(`Legacy RF histogram counts [${values}] in the first bucket`, () => {
+      const { buckets } = histogram(values, 20, 'currentColor');
+      assert.strictEqual(buckets[0], values.length);
+      assert.strictEqual(buckets.reduce((sum, count) => sum + count, 0), values.length);
+    });
+  }
+  // Both summaries are zero-filled. Only the samples distinguish measured zero from no reading.
+  const stats = { min: 0, max: 0, avg: 0, median: 0, stddev: 0 };
+  const empty = { bins: [], min: 0, max: 0 };
+  const zero = { bins: [{ x: 0, w: 0.05, count: 1 }], min: 0, max: 0 };
+  for (const [format, missing, measured] of [['histogram', empty, zero], ['raw array', [], [0]]]) {
+    for (const noSnr of [true, false]) {
+      const rfData = {
+        totalTransmissions: 7, totalPackets: noSnr ? 0 : 1, packetsPerHour: [], payloadTypes: [],
+        snr: stats, rssi: stats, snrValues: noSnr ? missing : measured, rssiValues: noSnr ? measured : missing,
+        scatterData: [], snrByType: [], signalOverTime: [], packetSizes: empty,
+      };
+      const absent = noSnr ? 'SNR' : 'RSSI';
+      const reading = noSnr ? '0 dBm' : '0.0 dB';
+      test(`Overview omits missing ${absent} average and range, keeps ${reading} (${format})`, () => {
+        const el = {};
+        renderOverview(el, { rfData, topoData: { hopDistribution: [] }, chanData: {} });
+        const cards = el.innerHTML.split('class="stat-card"');
+        const card = cards.find(c => c.includes(noSnr ? 'Avg Receive SNR' : 'Avg RSSI'));
+        assert.doesNotMatch(card.replace(/<[^>]*>/g, ''), /\d/);
+        const measuredCard = cards.find(c => c.includes(noSnr ? 'Avg RSSI' : 'Avg Receive SNR'));
+        assert.strictEqual(measuredCard.match(/class="stat-value">([^<]*)</)[1], reading);
+      });
+      test(`RF omits missing ${absent} statistics, keeps ${reading} (${format})`, () => {
+        const el = {};
+        renderRF(el, rfData);
+        const text = el.innerHTML.replace(/<[^>]*>/g, '');
+        assert.doesNotMatch(text, noSnr ? /\d dB\b/ : /\d dBm\b/);
+        assert.ok(text.includes('Mean: ' + reading));
+      });
+    }
+  }
 }
 // ===== ANALYTICS.JS: Channel Sort =====
 console.log('\n=== analytics.js: sortChannels ===');

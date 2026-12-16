@@ -99,6 +99,75 @@ func newReachIntegrationDB(t *testing.T, obsPath string) (*DB, string) {
 	return &DB{conn: conn, isV3: true}, n
 }
 
+func indexReachObservations(t *testing.T, db *DB) {
+	t.Helper()
+	if err := dbschema.EnsureObservationHopsSchema(db.conn, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbschema.IndexObservationHops(db.conn, 0, math.MaxInt64); err != nil {
+		t.Fatal(err)
+	}
+	mustExecDB(t, db, `UPDATE observation_hops_coverage SET since = 0`)
+}
+
+func TestNodeReach_WindowTruncation(t *testing.T) {
+	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
+	reachScanRowLimit = 1
+	db, n := newReachIntegrationDB(t, `["01FA"]`)
+	defer db.conn.Close()
+	// One matching reception in a day, two in a week. Either reception
+	// contributes the same evidence, regardless of scan order.
+	mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, path_json, timestamp) VALUES
+		(1,1,'tx','["01FA"]',unixepoch()),
+		(1,1,'rx','["01FA"]',unixepoch()-2*86400)`)
+	for _, mode := range []string{"path_json", "hop_index"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "hop_index" {
+				indexReachObservations(t, db)
+			}
+			cfg := &Config{}
+			srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
+			for _, days := range []int{1, 7} {
+				rr := serveReach(srv, "/api/nodes/"+n+"/reach?days="+strconv.Itoa(days))
+				var resp struct {
+					NodeReachResponse
+					Window struct {
+						Truncated *bool `json:"truncated"`
+					} `json:"window"`
+				}
+				if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &resp) != nil {
+					t.Fatalf("unexpected response %d: %s", rr.Code, rr.Body)
+				}
+				if want := days == 7; resp.Window.Truncated == nil || *resp.Window.Truncated != want {
+					t.Errorf("days=%d: want window.truncated=%t, got %s", days, want, rr.Body)
+				}
+				if resp.Importance.RelayObservations != 1 || len(resp.Links) != 1 || resp.Links[0].TheyHear != 1 ||
+					len(resp.DirectObservers) != 1 || resp.DirectObservers[0].Count != 1 {
+					t.Errorf("days=%d: want evidence from one reception, got %s", days, rr.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestNodeReach_DiscardedRowCountsTowardLimit(t *testing.T) {
+	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
+	reachScanRowLimit = 1
+	db, _ := newReachIntegrationDB(t, `[]`)
+	defer db.conn.Close()
+	mustExecDB(t, db, `INSERT INTO observations (id, path_json) VALUES (2, '["01FA"]')`)
+
+	srv := &Server{db: db}
+	rows, truncated, err := srv.readReachRows(t.Context(), `SELECT 'obs1', '', 1, 5, path_json, snr, rssi
+		FROM observations ORDER BY id LIMIT ?`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated || len(rows) != 0 {
+		t.Errorf("truncated=%t, rows=%d, want true and 0", truncated, len(rows))
+	}
+}
+
 func TestNodeReach_ExcludesTXObservations(t *testing.T) {
 	db, n := newReachIntegrationDB(t, `["AABB","01FA"]`)
 	defer db.conn.Close()
@@ -123,15 +192,9 @@ func TestNodeReach_ExcludesTXObservations(t *testing.T) {
 			cfg := &Config{}
 			srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
 			if mode == "hop_index" {
-				if err := dbschema.EnsureObservationHopsSchema(db.conn, nil); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := dbschema.IndexObservationHops(db.conn, 0, math.MaxInt64); err != nil {
-					t.Fatal(err)
-				}
-				mustExecDB(t, db, `UPDATE observation_hops_coverage SET since = 0`)
+				indexReachObservations(t, db)
 				// A broken indexed query would otherwise fall back to path_json.
-				rows, err := srv.scanReachRowsIndexed(t.Context(), map[string]bool{"01FA": true}, time.Now().Add(-24*time.Hour).Unix())
+				rows, _, err := srv.scanReachRowsIndexed(t.Context(), map[string]bool{"01FA": true}, time.Now().Add(-24*time.Hour).Unix())
 				if err != nil || len(rows) != 3 {
 					t.Errorf("indexed scan returned %d rows, err=%v; want 3 eligible rows", len(rows), err)
 				}

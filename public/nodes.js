@@ -119,7 +119,7 @@
 
   // #1470 followup, node-map light-tiles refactor: the node detail inset map
   // (and every page reusing this helper via window._applyTilesToNodeMap —
-  // node-reach-map.js, rx-coverage.js, home.js, analytics.js) resolves tiles through the shared
+  // node-reach-map.js, home.js, analytics.js) resolves tiles through the shared
   // MC_resolveTile() registry resolver, so light mode honours the same
   // provider pick / operator lightDefault as the main map, carries the Carto
   // key even when /api/config/client lands after the map is created, and
@@ -727,10 +727,12 @@
 
     api('/nodes/' + encodeURIComponent(pubkey) + '/neighbors', { ttl: CLIENT_TTL.nodeDetail }).then(function(data) {
       _neighborCache[pubkey] = { data: data, ts: Date.now() };
+      // Navigating to another node reuses the IDs but replaces the elements.
+      if (!spinnerEl || document.getElementById(containerId) !== spinnerEl) return;
       renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
     }).catch(function() {
-      var el = document.getElementById(containerId);
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
+      if (!spinnerEl || document.getElementById(containerId) !== spinnerEl) return;
+      spinnerEl.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
     });
   }
 
@@ -858,6 +860,7 @@
         <button class="btn-secondary nodes-export-btn" id="nodesExportBtn" disabled
           title="Download the visible nodes as a MeshCore companion config">Export JSON</button>
       </div>
+      ${window.LocationPrivacy ? window.LocationPrivacy.slotHtml('export') : ''}
       <div id="nodesRegionFilter" class="region-filter-container"></div>
       <div id="nodesAreaFilter" style="display:none"></div>
       <div class="split-layout">
@@ -866,6 +869,7 @@
       </div>
     </div>`;
 
+    if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
     RegionFilter.init(document.getElementById('nodesRegionFilter'));
     AreaFilter.init(document.getElementById('nodesAreaFilter'));
     regionChangeHandler = RegionFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
@@ -1104,7 +1108,7 @@
           <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(totalPackets)}${totalObservations !== null && totalObservations !== totalPackets ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(totalObservations) + '×)</span>' : ''}</td></tr>
           <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
-          ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
+          ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}${window.LocationPrivacy ? window.LocationPrivacy.slotHtml('location') : ''}</td></tr>` : ''}
           ${renderForeignAdvert(n, true)}
           ${renderHashPrefix(n, true)}
           ${renderNodeTemperature(n, true)}
@@ -1127,7 +1131,7 @@
               const signal = advertSignal(p, n.public_key);
               const obsBadge = p.observation_count > 1 ? ` <span class="badge badge-obs" title="Seen ${p.observation_count} times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${p.observation_count}</span>` : '';
               // Show hash size per advert if inconsistent
-              const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex) : '';
+              const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex || p.frame_head) : '';
               return `<div class="node-activity-item">
                 <span class="node-activity-time">${renderNodeTimestampHtml(p.timestamp)}</span>
                 <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${signal}</span>
@@ -1167,9 +1171,12 @@
         </div>
 
         <div class="node-full-card" id="node-affinity-debug" style="display:none">
-          <h4 style="cursor:pointer" onclick="var body=this.parentElement.querySelector('.affinity-debug-body'); var hidden=body.style.display==='none'; body.style.display=hidden?'block':'none'; this.querySelector('.toggle-icon').innerHTML=body.style.display==='none'?'<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>':'<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-up"/></svg>'"><span class="toggle-icon"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></span> <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Affinity Debug</h4>
-          <div class="affinity-debug-body" style="display:none">
-            <div id="affinityDebugContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading debug data…</div></div>
+          <h4><button type="button" class="btn-ghost" aria-expanded="false" aria-controls="affinityDebugBody">
+            <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>
+            <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Affinity Debug
+          </button></h4>
+          <div class="affinity-debug-body" id="affinityDebugBody" hidden>
+            <div id="affinityDebugContent"></div>
           </div>
         </div>
 
@@ -1183,6 +1190,8 @@
       if (window.CSNotify) window.CSNotify.mount(document.getElementById('nodeNotifySlotFull'), n.public_key);
       if (window.CSRepeaterInfo) window.CSRepeaterInfo.mount(document.getElementById('node-repeater-info'), n);
 
+      if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
+
       // Map
       if (hasLoc) {
         try {
@@ -1191,6 +1200,7 @@
           if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap);
           _applyTilesToNodeMap(detailMap);
           L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
+          if (window.LocationPrivacy) window.LocationPrivacy.drawUncertainty(detailMap, [n.lat, n.lon]);
           resizeDetailMapAfterLayout();
         } catch {}
       }
@@ -1207,7 +1217,7 @@
 
       // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
       // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = location.origin + '/#/nodes/' + n.public_key.slice(0, 8);
+      const shortUrl = nodeShortUrl(n.public_key);
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
         window.copyToClipboard(shortUrl, () => {
@@ -1259,21 +1269,33 @@
       loadClockSkewInto(document.getElementById('node-clock-skew'), n.public_key);
 
 
-      // Affinity debug panel — show if debugAffinity is enabled
-      (function loadAffinityDebug() {
-        var show = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
-        var panel = document.getElementById('node-affinity-debug');
-        if (!show || !panel) return;
+      // Each disclosure owns its request and its result, even across node changes (#2682).
+      const showAffinity = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
+      const panel = body.querySelector('#node-affinity-debug');
+      let affinityRequested = false;
+      if (showAffinity && panel) {
         panel.style.display = '';
-        var debugEl = document.getElementById('affinityDebugContent');
-        if (CSApi.anonymous) { if (debugEl) debugEl.innerHTML = CSBeta.classicOnlyHtml('Affinity debug'); return; }
+        const toggle = panel.querySelector('button');
+        const details = panel.querySelector('.affinity-debug-body');
+        const el = panel.querySelector('#affinityDebugContent');
+        toggle.addEventListener('click', function () {
+          details.hidden = !details.hidden;
+          toggle.setAttribute('aria-expanded', String(!details.hidden));
+          toggle.querySelector('use').setAttribute('href', '/icons/phosphor-sprite.svg#ph-caret-' + (details.hidden ? 'down' : 'up'));
+          if (details.hidden || affinityRequested) return;
+          affinityRequested = true;
+          if (CSApi.anonymous) { el.innerHTML = CSBeta.classicOnlyHtml('Affinity debug'); return; }
+          el.textContent = 'Loading debug data…';
+          loadAffinityDebug(el);
+        });
+      }
+
+      function loadAffinityDebug(el) {
         var apiKey = localStorage.getItem('meshcore-api-key') || '';
         CSApi.fetch('/api/debug/affinity?node=' + encodeURIComponent(n.public_key), { headers: { 'X-API-Key': apiKey } })
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
           .then(function (data) {
-            if (!currentView()) return;
-            var el = document.getElementById('affinityDebugContent');
-            if (!el) return;
+            if (!currentView() || !el.isConnected) return;
             var html = '';
 
             // Edges table
@@ -1343,11 +1365,11 @@
             el.innerHTML = html;
           })
           .catch(function (err) {
-            if (!currentView()) return;
-            var el = document.getElementById('affinityDebugContent');
-            if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
+            if (!currentView() || !el.isConnected) return;
+            affinityRequested = false; // Closing and opening again retries a failed request.
+            el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
           });
-      })();
+      }
 
       // Fetch paths through this node (full-screen view)
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
@@ -2198,7 +2220,7 @@
             <dt>${renderPacketCountLabel('nodePacketCountHelp')}</dt><dd>${formatNodeCount(totalPackets)}</dd>
             <dt>Packets Today (UTC)</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
             ${renderNodePathLength(stats)}
-            ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
+            ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}${window.LocationPrivacy ? window.LocationPrivacy.slotHtml('location') : ''}</dd>` : ''}
             ${renderForeignAdvert(n)}
             ${renderHashPrefix(n)}
             ${renderNodeTemperature(n)}
@@ -2269,6 +2291,8 @@
     if (window.CSNotify) window.CSNotify.mount(document.getElementById('nodeNotifySlot'), n.public_key);
     if (window.CSRepeaterInfo) window.CSRepeaterInfo.mount(document.getElementById('node-repeater-info-pane'), n);
 
+    if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
+
     // Init map
     if (hasLoc) {
       try {
@@ -2278,6 +2302,7 @@
         if (typeof window.MC_addAttribution === 'function') window.MC_addAttribution(detailMap, { compact: true, position: 'bottomleft' });
         _applyTilesToNodeMap(detailMap);
         L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
+        if (window.LocationPrivacy) window.LocationPrivacy.drawUncertainty(detailMap, [n.lat, n.lon]);
         resizeDetailMapAfterLayout();
       } catch {}
     }

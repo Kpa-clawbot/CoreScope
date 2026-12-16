@@ -42,7 +42,7 @@ func routeDescriptions() map[string]routeMeta {
 	return map[string]routeMeta{
 		// Config
 		"GET /api/config/cache":              {Summary: "Get cache configuration", Tag: "config"},
-		"GET /api/config/client":             {Summary: "Get client configuration", Description: "Frontend configuration. `clientRxAppUrl` is present only when clientRxCoverage is enabled and clientRxCoverage.appUrl is an absolute https URL; the coverage page shows it as a QR code.", Tag: "config"},
+		"GET /api/config/client":             {Summary: "Get client configuration", Description: "Frontend configuration. `clientRxAppUrl` is present only when clientRxCoverage is enabled and clientRxCoverage.appUrl is an absolute https URL; the coverage page shows it as a QR code. `locationPrivacy` ({enabled, radiusM}) is present only when location privacy is on: served node positions are then approximate, within radiusM metres.", Tag: "config"},
 		"GET /api/config/regions":            {Summary: "Get configured regions", Tag: "config"},
 		"GET /api/config/region-quick-picks": {Summary: "Get region quick picks", Description: "Named groups of region (IATA) codes from config regionQuickPicks, offered as one-tap choices by the region filter. Always a list; empty when none are configured.", Tag: "config"},
 		"GET /api/config/theme":              {Summary: "Get theme configuration", Description: "Returns color maps, CSS variables, and theme defaults.", Tag: "config"},
@@ -223,7 +223,7 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "days", Description: "Lookback window in days (default 7, clamped 1-365)", Type: "integer"},
 			}},
-		"GET /api/nodes/{pubkey}/reach": {Summary: "Get observed node reach", Description: "Directional links and direct observers for a 64-character hex public key. The observation scan is capped at 200,000 matching receptions and excludes TX reports. Hops count when they certainly name one relay (pathTrust applies). Neighbor degree and rank use every edge in the neighbour graph, whatever the window. Returns 400 for a malformed key, 404 for an unknown or hidden node, 429 with Retry-After when a cold report must be retried, or 500 when report computation fails.", Tag: "nodes",
+		"GET /api/nodes/{pubkey}/reach": {Summary: "Get observed node reach", Description: "Directional links and direct observers for a 64-character hex public key. The report uses up to 200,000 matching receptions and excludes TX reports. Check window.truncated for partial results. Hops count when they certainly name one relay (pathTrust applies). Neighbor degree and rank use every edge in the neighbour graph, whatever the window. Returns 400 for a malformed key, 404 for an unknown or hidden node, 429 with Retry-After when a cold report must be retried, or 500 when report computation fails.", Tag: "nodes",
 			QueryParams: []paramMeta{{Name: "days", Type: "integer", Description: "Lookback in days. Missing or non-integer values use 7. Parsed integers are clamped to 1–30."}}, Response: schemaRef("NodeReachResponse")},
 		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys: no candidate is picked. An edge over 100 km counts only with a 3-byte path hash or a direct reception.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
 
@@ -636,9 +636,10 @@ func componentSchemas() map[string]interface{} {
 						"configured_scope_at": {Type: "string", Description: "Time of the confirmed scope reading, when available."},
 					},
 				},
-				"window": {Type: "object", Required: []string{"days", "since"}, Properties: map[string]openAPISchema{
-					"days":  {Type: "integer", Description: "Lookback after clamping to 1–30 days."},
-					"since": {Type: "string", Format: "date-time", Description: "Inclusive UTC cutoff used to select observations. Retained history and the scan cap can limit the evidence available."},
+				"window": {Type: "object", Required: []string{"days", "since", "truncated"}, Properties: map[string]openAPISchema{
+					"days":      {Type: "integer", Description: "Lookback after clamping to 1–30 days."},
+					"since":     {Type: "string", Format: "date-time", Description: "Inclusive UTC cutoff used to select observations. Retained history and the scan cap can limit the evidence available."},
+					"truncated": {Type: "boolean", Description: "True only when more than 200,000 receptions matched. Links and counts may then omit observations from any part of the requested window."},
 				}},
 				"reliable_tokens":  {Type: "array", Items: &openAPISchema{Type: "string", Pattern: "^([0-9A-F]{2}){1,3}$"}, Description: "Sorted 1-, 2- or 3-byte uppercase hex prefixes that resolve uniquely to this node among relay-capable nodes."},
 				"min_prefix_bytes": {Type: "integer", Description: "Shortest path prefix, in bytes, that Reach accepts (pathTrust.minHashBytesForMapping; 1 = all lengths)."},

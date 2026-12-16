@@ -399,5 +399,32 @@ test('#1869: radio fields are listed in FIELDS', () => {
   ['radio', 'freq', 'bw', 'sf', 'cr'].forEach(f => assert(names.indexOf(f) !== -1, f + ' missing from FIELDS'));
 });
 
+// --- Hidden packets (location privacy): raw_hex null, frame_bytes/frame_head instead ---
+const hiddenPkt = { ...pkt, payload_type: 4, raw_hex: null, location_hidden: true, frame_bytes: 150, frame_head: '1100' };
+test('hidden packet: size filters use frame_bytes', () => {
+  assert(PF.compile('size > 100').filter(hiddenPkt));
+  assert(PF.compile('size == 150').filter(hiddenPkt));
+  assert(!PF.compile('size < 100').filter(hiddenPkt));
+});
+test('hidden packet: payload_bytes derives from frame_bytes', () => {
+  assert(PF.compile('payload_bytes == 148').filter(hiddenPkt));
+});
+test('hidden packet: payload_bytes skips the path read from frame_head', () => {
+  // Flood advert, two 2-byte hops: header, path byte, 4 path bytes = 6 bytes before the payload.
+  const twoHops = { ...hiddenPkt, frame_head: '11' + '42' + 'aaaa' + 'bbbb' };
+  assert(PF.compile('payload_bytes == 144').filter(twoHops));
+  assert(!PF.compile('payload_bytes == 0').filter({ ...twoHops, frame_bytes: undefined }), 'no length, no match');
+});
+test('hidden packet: transport codes come from frame_head', () => {
+  const tr = { ...hiddenPkt, route_type: 0, frame_head: '10' + '3412' + 'cdab' + '00' };
+  assert(PF.compile('code1 == "3412"').filter(tr));
+  assert(PF.compile('code2 == "CDAB"').filter(tr));
+});
+test('hidden packet: raw / payload_hex are empty, nothing throws', () => {
+  assert(!PF.compile('raw contains "aa"').filter(hiddenPkt));
+  assert(PF.compile('size == 0').filter({ ...hiddenPkt, frame_bytes: undefined }));
+  assert(PF.compile('size == 0').filter({ ...hiddenPkt, frame_bytes: 'x' }));
+});
+
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
 process.exit(fail > 0 ? 1 : 0);

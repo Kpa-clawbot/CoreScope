@@ -844,17 +844,23 @@ Per-node analytics over a time range.
   "packetTypeBreakdown": [
     { "payload_type": number, "count": number }
   ],
-  "observerCoverage": [              // deprecated: every observer that saw a
-                                     // packet attributed to this node, relayed
-                                     // or not. The analytics page uses heardBy.
+  "observerCoverage": [              // Deprecated. For each packet linked to this
+                                     // node, the server selects one report
+                                     // with the longest path, even if relayed.
+                                     // Ties go to whichever report comes first
+                                     // in memory. That order can change after
+                                     // a restart. The server skips the packet
+                                     // if that report has no observer ID. The
+                                     // analytics page uses heardBy for direct
+                                     // receptions.
     {
       "observer_id":   string,
       "observer_name": string | null,
-      "packetCount":   number,
-      "avgSnr":        number | null,
+      "packetCount":   number,        // includes TX reports
+      "avgSnr":        number | null, // both averages exclude TX reports
       "avgRssi":       number | null,
-      "firstSeen":     string (ISO),
-      "lastSeen":      string (ISO)
+      "firstSeen":     string (ISO),  // earliest and latest first-seen times
+      "lastSeen":      string (ISO)   // of packets credited to this observer
     }
   ],
   "hopDistribution": [
@@ -1027,7 +1033,7 @@ for the selected directions and window.
 {
   "node": { "pubkey": string, "name": string, "role": string,
             "lat": number | null, "lon": number | null, "first_seen": string (ISO) },
-  "window": { "days": number, "since": string (ISO) },
+  "window": { "days": number, "since": string (ISO), "truncated": boolean },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // from neighbor_edges, whatever the window
@@ -1065,9 +1071,13 @@ same link more than once. It counts once toward `relay_observations`.
 - **Response cache:** computed responses are cached for **5 minutes** per
   `pubkey|days`. Polling faster than that returns an identical body — clients
   should not expect sub-5-minute freshness.
-- **Scan cap:** the windowed path scan examines at most **200,000** matching
-  observations. Above that limit the counts describe the rows examined. The
-  scan has no guaranteed sampling order.
+- Reach uses up to **200,000** matching receptions whether it searches the
+  hop index or scans paths. `window.truncated` is `true` only when another
+  match exists. At exactly the limit it is `false`. When truncated, links,
+  direct observers and windowed counts are partial. An empty list cannot
+  rule out links elsewhere in the window. Neither scan guarantees a continuous
+  time range. `window.since` remains the requested cutoff. Try a shorter
+  window if possible.
 
 ### Response `400`
 

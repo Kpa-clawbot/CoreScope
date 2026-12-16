@@ -301,13 +301,17 @@ func (s *Server) certainHeardKeys(node string) []string {
 
 // queryCoverageRows returns the raw coverage rows of receptions that certainly
 // heard the node (heard_key in keys, see certainHeardKeys) since sinceISO (""
-// for all), within the bbox. Read-only (server RO connection).
+// for all), within the bbox. Read-only (server RO connection). With location
+// privacy on, the rows carry their privacy cell centres and the bbox applies
+// to those (binCoverageRows).
 func (s *Server) queryCoverageRows(keys []string, sinceISO string, b bbox) ([]coverageRow, error) {
+	grid := fixGridFor(s.cfg.LocationFuzzer())
+	qb := b.widenForFixCells(grid)
 	args := make([]interface{}, 0, len(keys)+5)
 	for _, c := range keys {
 		args = append(args, c)
 	}
-	args = append(args, sinceISO, b.MinLat, b.MaxLat, b.MinLon, b.MaxLon)
+	args = append(args, sinceISO, qb.MinLat, qb.MaxLat, qb.MinLon, qb.MaxLon)
 	rows, err := s.db.conn.Query(`
 		SELECT lat, lon, snr, rssi, heard_key, rx_at
 		FROM client_receptions
@@ -317,7 +321,17 @@ func (s *Server) queryCoverageRows(keys []string, sinceISO string, b bbox) ([]co
 		return nil, err
 	}
 	defer rows.Close()
-	return scanCoverageRows(rows)
+	out, err := scanCoverageRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return binCoverageRows(out, grid, b), nil
+}
+
+// binCoverageRows is binFixesInBBox for coverage rows; rows unchanged when
+// grid is nil (privacy off), so the SQL bbox alone decides as before.
+func binCoverageRows(rows []coverageRow, grid *fixGrid, b bbox) []coverageRow {
+	return binFixesInBBox(rows, grid, b, func(r *coverageRow) (*float64, *float64) { return &r.Lat, &r.Lon })
 }
 
 // mobileRxStats returns the mobile-client receptions of a node since sinceISO
@@ -351,6 +365,20 @@ func zoomToHexRes(z int) int {
 	default:
 		return z
 	}
+}
+
+// coverageHexRes is the hex resolution a GPS-fix layer (coverage, gaps, RF
+// noise) is served at for zoom z over the bbox b: zoomToHexRes, and with
+// location privacy on no finer than hexes of the radius at b's poleward
+// latitude (the binned fixes, hence the cells, lie inside b).
+func (s *Server) coverageHexRes(z int, b bbox) int {
+	res := zoomToHexRes(z)
+	if radius := s.cfg.LocationFuzzer().RadiusM(); radius > 0 {
+		if c := maxHexResForRadius(radius, math.Max(math.Abs(b.MinLat), math.Abs(b.MaxLat))); c < res {
+			res = c
+		}
+	}
+	return res
 }
 
 func parseBBox(s string) (bbox, bool) {
@@ -406,7 +434,7 @@ func (s *Server) handleNodeRxCoverage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	fc := aggregateCoverage(rows, zoomToHexRes(z), s.heardKeyResolverFor(rows))
+	fc := aggregateCoverage(rows, s.coverageHexRes(z, b), s.heardKeyResolverFor(rows))
 	// Attach the node-wide reception/contributor totals (#3): the bbox limits the
 	// hex features to the current view, but these summarise all of this node's
 	// mobile coverage in the window so the UI can show "heard by N clients" regardless of pan.
@@ -427,7 +455,8 @@ type MobileReceptionsSummary struct {
 
 // mobileReceptionsSummary reads this node's mobile receptions since fromISO.
 // SQL on the read-only connection, so callers run it outside s.mu (#2146).
-// nil when there are none or the query fails.
+// nil when there are none or the query fails. With location privacy on, the
+// distance is measured to each fix's privacy cell centre, never the fix.
 func (s *Server) mobileReceptionsSummary(pubkey, fromISO string, nodeLat, nodeLon *float64) *MobileReceptionsSummary {
 	if s.db == nil || s.db.conn == nil {
 		return nil
@@ -445,6 +474,7 @@ func (s *Server) mobileReceptionsSummary(pubkey, fromISO string, nodeLat, nodeLo
 		return nil
 	}
 	defer rows.Close()
+	grid := fixGridFor(s.cfg.LocationFuzzer())
 	var sum MobileReceptionsSummary
 	var snrs []float64
 	receivers := map[string]struct{}{}
@@ -461,7 +491,8 @@ func (s *Server) mobileReceptionsSummary(pubkey, fromISO string, nodeLat, nodeLo
 			snrs = append(snrs, snr.Float64)
 		}
 		if nodeLat != nil && nodeLon != nil && lat.Valid && lon.Valid {
-			maxKm = math.Max(maxKm, haversineKm(*nodeLat, *nodeLon, lat.Float64, lon.Float64))
+			fLat, fLon := grid.centre(lat.Float64, lon.Float64)
+			maxKm = math.Max(maxKm, haversineKm(*nodeLat, *nodeLon, fLat, fLon))
 		}
 	}
 	if rows.Err() != nil || sum.Receptions == 0 {

@@ -65,6 +65,23 @@ function pathHashSize(rawHex) {
   const size = (pathByte >> 6) + 1;
   return size > 3 ? 0 : size;
 }
+/**
+ * Frame bytes of a packet for header/path-byte reads: raw_hex, or frame_head
+ * (header, transport codes, path length and path bytes) when the server hid
+ * raw_hex for a located advert (location privacy). '' when neither is a string.
+ */
+function frameHex(p) {
+  if (!p) return '';
+  if (typeof p.raw_hex === 'string' && p.raw_hex) return p.raw_hex;
+  return typeof p.frame_head === 'string' ? p.frame_head : '';
+}
+/** Full frame length in bytes: from raw_hex, else the server's frame_bytes, else 0. */
+function frameSize(p) {
+  if (!p) return 0;
+  if (typeof p.raw_hex === 'string' && p.raw_hex) return Math.floor(p.raw_hex.length / 2);
+  const n = Number(p.frame_bytes);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
 function transportBadge(rt) { return isTransportRoute(rt) ? ' <span class="badge badge-transport" title="' + routeTypeName(rt) + '">T</span>' : ''; }
 
 /**
@@ -1429,6 +1446,44 @@ function closeMoreMenu() {
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
+// #2714: the short node URL of #772 (a pubkey prefix of 8+ hex chars),
+// optionally for a node subpage ("reach", "analytics"). The one place that
+// builds it: the node page and the Reach page both copy this.
+function nodeShortUrl(pubkey, subpage) {
+  return location.origin + '/#/nodes/' + String(pubkey).slice(0, 8) + (subpage ? '/' + subpage : '');
+}
+
+// A short URL for a node subpage, e.g. "48154de9/reach". Those pages call
+// /api/nodes/<key>/<page>, which takes only the full key, so the router
+// resolves the prefix first. A full 64-hex key returns null: no extra call.
+function shortNodeSubroute(routeParam) {
+  var m = /^([0-9a-fA-F]{8,63})\/(analytics|reach)$/.exec(routeParam || '');
+  return m ? { prefix: m[1], page: m[2] } : null;
+}
+
+function shortNodeMessage(text) {
+  document.getElementById('app').innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">' + escapeHtml(text) + '</div>';
+}
+
+// Resolves sub.prefix through /api/nodes/<prefix> (the #772 prefix
+// fallback), swaps the full key into the address and routes again.
+async function resolveShortNodeSubroute(sub, hash) {
+  var node;
+  try {
+    node = (await api('/nodes/' + encodeURIComponent(sub.prefix))).node;
+  } catch (e) {
+    if (location.hash !== '#/' + hash) return;
+    if (e.status === 409) shortNodeMessage('More than one node starts with ' + sub.prefix + '. Use a longer prefix.');
+    else if (e.status === 404) shortNodeMessage('No node found for ' + sub.prefix + '.');
+    else shortNodeMessage('Could not look up node ' + sub.prefix + ' (' + (e.message || 'error') + '). Reload to try again.');
+    return;
+  }
+  if (location.hash !== '#/' + hash) return;
+  var q = hash.indexOf('?');
+  history.replaceState(null, '', '#/nodes/' + encodeURIComponent(node.public_key) + '/' + sub.page + (q >= 0 ? hash.slice(q) : ''));
+  navigate();
+}
+
 function navigate() {
   closeNav();
 
@@ -1460,6 +1515,19 @@ function navigate() {
   if (slashIdx > 0) {
     basePage = route.substring(0, slashIdx);
     routeParam = decodeURIComponent(route.substring(slashIdx + 1));
+  }
+
+  const shortSub = basePage === 'nodes' ? shortNodeSubroute(routeParam) : null;
+  if (shortSub) {
+    // Leave the current page now, as a normal route change does, so it is
+    // not left running behind the lookup or its error message.
+    _viewGeneration++;
+    if (currentPage && pages[currentPage]?.destroy) pages[currentPage].destroy();
+    currentPage = null;
+    document.getElementById('app').classList.remove('app-fixed');
+    shortNodeMessage('Opening node ' + shortSub.prefix + '…');
+    resolveShortNodeSubroute(shortSub, hash);
+    return;
   }
 
   // Special route: nodes/PUBKEY/analytics → node-analytics page

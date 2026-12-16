@@ -60,6 +60,7 @@ node tests/unit/test-drag-manager.js
 node tests/unit/test-e2e-coverage.js
 node tests/unit/test-direct-rf-heard-by.js
 node tests/unit/test-embed-mode-1369.js
+node tests/unit/test-short-node-subroute-2714.js
 node tests/unit/test-software-render.js
 node tests/unit/test-static-build.js
 node tests/unit/test-web-container.js
@@ -99,6 +100,7 @@ node tests/unit/test-issue-1415-packets-layout.js
 node tests/unit/test-issue-1418-cb-preset-ramp.js
 node tests/unit/test-issue-1418-deeplink-hops-channels.js
 node tests/unit/test-map-deeplink-path-params.js
+node tests/unit/test-location-privacy.js
 node tests/unit/test-los.js
 node tests/unit/test-los-panel.js
 node tests/unit/test-route-view-ux-hints.js

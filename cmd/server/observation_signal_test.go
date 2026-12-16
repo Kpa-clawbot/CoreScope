@@ -184,7 +184,7 @@ func TestObservationSignalSQLReadersSkipEmptyPair(t *testing.T) {
 			VALUES (4, 2, 1, 0, 0, '["01FA","DD"]', 1000), (5, 2, 1, 0, -101, '["01FA","EE"]', 1000)`); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := (&Server{db: db}).scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
+		rows, _, err := (&Server{db: db}).scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

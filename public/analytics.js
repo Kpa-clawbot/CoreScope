@@ -144,6 +144,12 @@
     return svg;
   }
 
+  // The RF endpoint returns zero-filled statistics even when a metric has no samples.
+  function hasSignalSamples(values) {
+    if (Array.isArray(values)) return values.length > 0; // Legacy raw values, including [0].
+    return Array.isArray(values?.bins) && values.bins.some(bin => bin.count > 0);
+  }
+
   function histogram(data, bins, color, w = 800, h = 180) {
     // Support pre-computed histogram from server { bins: [{x, w, count}], min, max }
     if (data && data.bins && Array.isArray(data.bins)) {
@@ -154,7 +160,7 @@
     // Legacy: raw values array
     const values = data;
     const min = Math.min(...values), max = Math.max(...values);
-    const step = (max - min) / bins;
+    const step = (max === min ? 1 : max - min) / bins;
     const buckets = Array(bins).fill(0);
     const labels = [];
     for (let i = 0; i < bins; i++) labels.push((min + step * i).toFixed(1));
@@ -465,6 +471,8 @@
     // Only fall back to reports when the hash count is missing. Zero is valid.
     const showReports = rf.totalTransmissions == null && rf.totalAllPackets != null;
     const count = value => Number.isFinite(value) ? value.toLocaleString() : '—';
+    const hasSnr = hasSignalSamples(rf.snrValues);
+    const hasRssi = hasSignalSamples(rf.rssiValues);
     el.innerHTML = `
       <p class="text-muted mb-8">These counts come from observer reports, which can share a packet hash or have none. Repeater firmware counters can include traffic observers missed.</p>
       <div class="stats-grid">
@@ -483,14 +491,14 @@
           <div class="stat-detail">whole network</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">${sf(rf.snr.avg, 1)} dB</div>
+          <div class="stat-value">${hasSnr ? `${sf(rf.snr.avg, 1)} dB` : '—'}</div>
           <div class="stat-label">Avg Receive SNR</div>
-          <div class="stat-detail">${sf(rf.snr.min, 1)} to ${sf(rf.snr.max, 1)}</div>
+          <div class="stat-detail">${hasSnr ? `${sf(rf.snr.min, 1)} to ${sf(rf.snr.max, 1)}` : 'No SNR readings'}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">${sf(rf.rssi.avg, 0)} dBm</div>
+          <div class="stat-value">${hasRssi ? `${sf(rf.rssi.avg, 0)} dBm` : '—'}</div>
           <div class="stat-label">Avg RSSI</div>
-          <div class="stat-detail">${rf.rssi.min} to ${rf.rssi.max}</div>
+          <div class="stat-detail">${hasRssi ? `${rf.rssi.min} to ${rf.rssi.max}` : 'No RSSI readings'}</div>
         </div>
         <div class="stat-card">
           <div class="stat-value">${sf(topo.avgHops, 1)}</div>
@@ -683,36 +691,32 @@
   }
 
   // ===================== RF / SIGNAL =====================
-  function renderRF(el, rf) {
-    const snrHist = histogram(rf.snrValues, 20, statusGreen());
-    const rssiHist = histogram(rf.rssiValues, 20, accentColor());
+  function renderSignalDistribution(values, stats, color, { name, unit, decimals }) {
+    if (!hasSignalSamples(values)) return `<p class="text-muted">No ${name} readings in this window.</p>`;
+    const format = value => decimals ? sf(value, decimals) : value;
+    return `${histogram(values, 20, color).svg}
+      <div class="rf-stats">
+        <span>Min: <strong>${format(stats.min)} ${unit}</strong></span>
+        <span>Mean: <strong>${sf(stats.avg, decimals)} ${unit}</strong></span>
+        <span>Median: <strong>${format(stats.median)} ${unit}</strong></span>
+        <span>Max: <strong>${format(stats.max)} ${unit}</strong></span>
+        <span>σ: <strong>${sf(stats.stddev, 1)} ${unit}</strong></span>
+      </div>`;
+  }
 
+  function renderRF(el, rf) {
     el.innerHTML = `
       <p class="text-muted rf-scope-note">Observer reception: every value is an observer receiving the last transmitter of a packet (last hop → observer). It is not the signal of the node that sent the packet.</p>
       <div class="analytics-row">
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-cell-signal-high"/></svg> SNR Distribution</h3>
           <p class="text-muted">Signal-to-Noise Ratio (higher = cleaner signal)</p>
-          ${snrHist.svg}
-          <div class="rf-stats">
-            <span>Min: <strong>${sf(rf.snr.min, 1)} dB</strong></span>
-            <span>Mean: <strong>${sf(rf.snr.avg, 1)} dB</strong></span>
-            <span>Median: <strong>${sf(rf.snr.median, 1)} dB</strong></span>
-            <span>Max: <strong>${sf(rf.snr.max, 1)} dB</strong></span>
-            <span>σ: <strong>${sf(rf.snr.stddev, 1)} dB</strong></span>
-          </div>
+          ${renderSignalDistribution(rf.snrValues, rf.snr, statusGreen(), { name: 'SNR', unit: 'dB', decimals: 1 })}
         </div>
         <div class="analytics-card flex-1">
           <h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> RSSI Distribution</h3>
           <p class="text-muted">Received Signal Strength (closer to 0 = stronger)</p>
-          ${rssiHist.svg}
-          <div class="rf-stats">
-            <span>Min: <strong>${rf.rssi.min} dBm</strong></span>
-            <span>Mean: <strong>${sf(rf.rssi.avg, 0)} dBm</strong></span>
-            <span>Median: <strong>${rf.rssi.median} dBm</strong></span>
-            <span>Max: <strong>${rf.rssi.max} dBm</strong></span>
-            <span>σ: <strong>${sf(rf.rssi.stddev, 1)} dBm</strong></span>
-          </div>
+          ${renderSignalDistribution(rf.rssiValues, rf.rssi, accentColor(), { name: 'RSSI', unit: 'dBm', decimals: 0 })}
         </div>
       </div>
 
@@ -3233,7 +3237,7 @@
       }
 
       const s = data.summary;
-      let html = `<div class="analytics-grid">
+      let html = (window.LocationPrivacy ? window.LocationPrivacy.slotHtml('positions') : '') + `<div class="analytics-grid">
         <div class="stat-card"><div class="stat-value">${s.totalHops.toLocaleString()}</div><div class="stat-label">Total Hops Analyzed</div></div>
         <div class="stat-card"><div class="stat-value">${s.totalPaths.toLocaleString()}</div><div class="stat-label">Paths Analyzed</div></div>
         <div class="stat-card"><div class="stat-value">${formatDistance(s.avgDist)}</div><div class="stat-label">Avg Hop Distance</div></div>
@@ -3295,6 +3299,7 @@
       }
 
       el.innerHTML = html;
+      if (window.LocationPrivacy) window.LocationPrivacy.hydrate(el);
 
       // Wire up map buttons
       el.querySelectorAll('.dist-map-hop').forEach(btn => {
