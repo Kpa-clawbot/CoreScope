@@ -2547,15 +2547,25 @@ async function run() {
       const toggle = view.getByRole('button', { name: 'Affinity Debug' });
       const content = view.locator('#affinityDebugContent');
       const requested = () => view.evaluate(() => window.affinityRequests.map(r => r.key));
-      const reply = (index, status) => view.evaluate(([i, code]) => {
+      const retryEdges = ['11', '22'].map(prefix => ({
+        nodeA: b, nodeB: prefix.repeat(32), prefix, weight: 1, observationCount: 1,
+        score: 0.75, lastSeen: '2026-01-01T00:00:00Z', observers: ['observer'], ambiguous: false,
+      }));
+      const reply = (index, status, edges = []) => view.evaluate(([i, code, edges]) => {
+        const stats = {
+          totalEdges: edges.length, totalNodes: edges.length ? edges.length + 1 : 0,
+          resolvedCount: edges.length, ambiguousCount: 0, unresolvedCount: 0,
+          avgConfidence: edges.length ? edges[0].score : 0, coldStartCoverage: 0,
+        };
         window.affinityRequests[i].resolve({ ok: code === 200, status: code,
-          json: () => ({ edges: [], stats: { totalEdges: i } }) });
-      }, [index, status]);
-      async function visitNode(key) {
+          json: () => ({ edges, resolutions: [], stats }) });
+      }, [index, status, edges]);
+      const panel = view.locator('#node-affinity-debug');
+      async function visitNode(key, state = 'visible') {
         const old = await view.$('#affinityDebugContent');
         await view.evaluate(pk => { location.hash = '#/nodes/' + pk; }, key);
         if (old) await view.waitForFunction(el => !el.isConnected, old);
-        await view.locator('#node-affinity-debug').waitFor();
+        await panel.waitFor({ state });
       }
       for (const staleStatus of [200, 503]) {
         await view.evaluate(() => { window.affinityRequests = []; });
@@ -2575,7 +2585,7 @@ async function run() {
         await content.getByText(/Failed to load debug data/).waitFor();
         await toggle.click();
         await toggle.press('Space');
-        await reply(2, 200);
+        await reply(2, 200, retryEdges);
         await content.getByText(/Total edges: 2/).waitFor();
         await reply(0, staleStatus);
         assert(await toggle.getAttribute('aria-expanded') === 'true', 'Old response collapsed the panel');
@@ -2586,6 +2596,24 @@ async function run() {
         assert((await content.innerText()).includes('Total edges: 2'), 'Old response overwrote new node');
         assert((await requested()).join() === [a, b, b].join(), 'Only retry a failed request');
       }
+
+      await view.evaluate(() => {
+        window.affinityRequests = [];
+        window.CLIENT_CONFIG = { ...window.CLIENT_CONFIG, debugAffinity: false };
+        localStorage.removeItem('meshcore-affinity-debug');
+      });
+      await visitNode(a, 'attached');
+      assert(await panel.isHidden(), 'Disabled affinity debug must stay hidden');
+      assert((await requested()).length === 0, 'Disabled affinity debug must make no request');
+
+      await view.evaluate(() => {
+        localStorage.setItem('meshcore-affinity-debug', 'true');
+        CSApi.anonymous = true;
+      });
+      await visitNode(b);
+      await toggle.click();
+      await content.locator('.cs-classic-only', { hasText: 'Affinity debug is available on the classic site.' }).waitFor();
+      assert((await requested()).length === 0, 'Anonymous affinity debug must make no request');
     } finally {
       await view.close();
     }
