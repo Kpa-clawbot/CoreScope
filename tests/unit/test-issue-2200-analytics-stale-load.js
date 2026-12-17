@@ -116,6 +116,20 @@ function load(hash) {
     }
   }
 
+  // #2731: Hash Stats' packet counts follow the window; Hash Collisions is
+  // about node identity and spans all data.
+  console.log('Analytics: the window reaches hash-sizes but not hash-collisions');
+  {
+    const t = load();
+    await t.page.init(el());
+    t.changeWindow('7d');
+    const urls = t.batch(1).map((c) => c.url);
+    const hs = urls.find((u) => u.startsWith('/analytics/hash-sizes'));
+    const hc = urls.find((u) => u.startsWith('/analytics/hash-collisions'));
+    assert(hs === '/analytics/hash-sizes?window=7d', 'hash-sizes carries the window (got ' + hs + ')');
+    assert(hc === '/analytics/hash-collisions', 'hash-collisions carries no window (got ' + hc + ')');
+  }
+
   console.log('Analytics: a newer selection beats an older one');
   {
     const t = load();

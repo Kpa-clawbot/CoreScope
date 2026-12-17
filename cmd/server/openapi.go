@@ -268,7 +268,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis.", Tag: "analytics"},
 		"GET /api/analytics/channels":        {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
 		"GET /api/analytics/distance":        {Summary: "Distance analytics", Description: "Lengths of the links between consecutive nodes in flood paths whose hops are all certain. Takes region and area.", Tag: "analytics"},
-		"GET /api/analytics/hash-sizes":      {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network.", Tag: "analytics"},
+		"GET /api/analytics/hash-sizes":      {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network. window (or from/to) limits total, distribution, hourly and topHops; multiByteNodes and distributionByRepeaters always cover all retained data.", Tag: "analytics"},
 		"GET /api/analytics/hash-collisions": {Summary: "Hash collision detection", Description: "Identifies nodes sharing hash prefixes.", Tag: "analytics"},
 		"GET /api/analytics/subpaths":        {Summary: "Subpath analysis", Description: "The most travelled runs of relays in flood paths whose hops are all certain. Takes region and window (or from/to).", Tag: "analytics"},
 		"GET /api/analytics/subpaths-bulk":   {Summary: "Bulk subpath analysis", Description: "Several length ranges of /api/analytics/subpaths in one scan: groups=min-max:limit,... Takes region and window (or from/to).", Tag: "analytics"},

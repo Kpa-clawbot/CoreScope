@@ -33,7 +33,7 @@ func TestHashSizesFilteredReadsRecomputerSnapshot(t *testing.T) {
 	store.recompHashSizes = rc
 	store.analyticsRecomputerMu.Unlock()
 
-	res := store.computeAnalyticsHashSizesWithCapability("SJC", "")
+	res := store.computeAnalyticsHashSizesWithCapability("SJC", "", TimeWindow{})
 	caps, _ := res["multiByteCapability"].([]MultiByteCapEntry)
 	for _, c := range caps {
 		if c.PublicKey == ghost {
@@ -84,7 +84,7 @@ func TestHashSizesFilteredFromSnapshotKeepsSharedIndex(t *testing.T) {
 	store.mbCapIndex = marker
 	store.cacheMu.Unlock()
 
-	store.computeAnalyticsHashSizesWithCapability("SJC", "")
+	store.computeAnalyticsHashSizesWithCapability("SJC", "", TimeWindow{})
 
 	store.cacheMu.Lock()
 	_, kept := store.mbCapIndex["marker"]
@@ -102,7 +102,7 @@ func TestHashSizesFilteredSnapshotIsOnlyRead(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 	rc := newAnalyticsRecomputer("hash-sizes", time.Hour, func() interface{} {
-		return store.computeAnalyticsHashSizesWithCapability("", "")
+		return store.computeAnalyticsHashSizesWithCapability("", "", TimeWindow{})
 	})
 	rc.Start()
 	defer rc.Stop()
@@ -115,7 +115,7 @@ func TestHashSizesFilteredSnapshotIsOnlyRead(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			store.computeAnalyticsHashSizesWithCapability("SJC", "")
+			store.computeAnalyticsHashSizesWithCapability("SJC", "", TimeWindow{})
 		}()
 		go func() {
 			defer wg.Done()
@@ -178,12 +178,12 @@ func BenchmarkHashSizesFiltered(b *testing.B) {
 		store.recompHashSizes = nil
 		store.analyticsRecomputerMu.Unlock()
 		for i := 0; i < b.N; i++ {
-			store.computeAnalyticsHashSizesWithCapability(region, "")
+			store.computeAnalyticsHashSizesWithCapability(region, "", TimeWindow{})
 		}
 	})
 	b.Run("snapshot", func(b *testing.B) {
 		rc := newAnalyticsRecomputer("hash-sizes", time.Hour, func() interface{} {
-			return store.computeAnalyticsHashSizesWithCapability("", "")
+			return store.computeAnalyticsHashSizesWithCapability("", "", TimeWindow{})
 		})
 		rc.Start()
 		defer rc.Stop()
@@ -192,7 +192,7 @@ func BenchmarkHashSizesFiltered(b *testing.B) {
 		store.analyticsRecomputerMu.Unlock()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			store.computeAnalyticsHashSizesWithCapability(region, "")
+			store.computeAnalyticsHashSizesWithCapability(region, "", TimeWindow{})
 		}
 	})
 }

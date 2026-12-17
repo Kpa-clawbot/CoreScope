@@ -491,7 +491,7 @@ func TestMultiByteCapability_AdopterWithoutNodesRow(t *testing.T) {
 	addTestPacket(store, makeTestAdvert("aabbccdd11223344", 2))
 	addTestPacket(store, makeTestAdvert("eeff001122334455", 3)) // no nodes row
 
-	result := store.computeAnalyticsHashSizesWithCapability("", "")
+	result := store.computeAnalyticsHashSizesWithCapability("", "", TimeWindow{})
 	adopters, _ := result["multiByteNodes"].([]map[string]interface{})
 	caps, _ := result["multiByteCapability"].([]MultiByteCapEntry)
 	capByPK := map[string]MultiByteCapEntry{}
