@@ -83,7 +83,9 @@ func (db *DB) exactNodePositions(keys []string) (map[string]exactNodePos, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.conn.Query("SELECT public_key, lat, lon FROM nodes WHERE public_key IN (SELECT value FROM json_each(?))", string(keysJSON))
+	rows, err := db.conn.Query(db.sqlFor(
+		"SELECT public_key, lat, lon FROM nodes WHERE public_key IN (SELECT value FROM json_each(?))",
+		"SELECT public_key, lat, lon FROM nodes WHERE public_key IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb)))"), string(keysJSON))
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +190,7 @@ func (s *PacketStore) bulkHealthNodes(limit int, regionFilter bool, areaNodes ma
 	if filtered {
 		queryLimit = 10000
 	}
-	rows, err := s.db.conn.Query("SELECT public_key, name, role, lat, lon FROM nodes ORDER BY last_seen DESC LIMIT ?", queryLimit)
+	rows, err := s.db.conn.Query("SELECT public_key, name, role, lat, lon FROM nodes ORDER BY last_seen DESC NULLS LAST, public_key ASC LIMIT ?", queryLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +381,7 @@ func (db *DB) scanNodeRow(rows *sql.Rows) map[string]interface{} {
 // exact position (an operator-defined area, like the geo_filter): the
 // positions never leave this function.
 func (db *DB) GetNodePubkeysInArea(entry AreaEntry) ([]string, error) {
-	rows, err := db.conn.Query("SELECT public_key, lat, lon FROM nodes WHERE lat IS NOT NULL AND lon IS NOT NULL")
+	rows, err := db.conn.Query("SELECT public_key, lat, lon FROM nodes WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY public_key")
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +428,7 @@ type NodeForGeoPrune struct {
 // Read-only — safe on the server's mode=ro handle. Exact positions: the
 // geo-filter prune preview is admin-only and classifies by the geo_filter.
 func (db *DB) GetNodesForGeoPrune() ([]NodeForGeoPrune, error) {
-	rows, err := db.conn.Query("SELECT public_key, name, lat, lon FROM nodes ORDER BY name")
+	rows, err := db.conn.Query("SELECT public_key, name, lat, lon FROM nodes ORDER BY name NULLS FIRST, public_key")
 	if err != nil {
 		return nil, err
 	}

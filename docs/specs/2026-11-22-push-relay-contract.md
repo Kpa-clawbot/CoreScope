@@ -47,18 +47,18 @@ CoreScope acts on the status; codes are for logs and operators.
 
 ## Enrollment
 
-Enrollment gives CoreScope an `analyzer_id` and a `sender_credential` for one relay. CoreScope keeps both in a private file next to `users.db` (`<users.db>.push-relay.json`, mode 0600), never in `config.json`.
+Enrollment gives CoreScope an `analyzer_id` and a `sender_credential` for one relay. CoreScope keeps both in the accounts database (`users.db`, or schema `corescope_users` in PostgreSQL), shared by every server replica, never in `config.json`. The credential is stored encrypted (AES-256-GCM) with `userManagement.encryptionKey` when it is set; that key is required with the accounts in PostgreSQL. Older versions kept the enrollment in `<users.db>.push-relay*.json` files; the server imports them once at startup and deletes them.
 
 ### Self-service
 
 The admin picks the relay on **Admin → Notifications → Mobile push**: a preset (NodeScope) or a custom HTTPS origin. CoreScope proves it controls its own public origin (`userManagement.publicBaseUrl`, HTTPS on port 443).
 
-1. CoreScope generates a one-off Ed25519 key pair and a random sender credential. The credential is saved first (`<users.db>.push-relay-pending-<hash>.json`, named after the relay origin) so a retry reuses it.
+1. CoreScope generates a one-off Ed25519 key pair and a random sender credential. The credential is saved first, in the accounts database under the relay origin, so a retry reuses it, on any replica.
 2. CoreScope sends `POST /v1/analyzers/self-enroll`:
    ```json
    {"origin": "https://analyzer.example.org", "public_key": "<base64url Ed25519 public key>", "sender_credential": "<base64url 32 bytes>"}
    ```
-3. The relay generates a 32-byte challenge and fetches `GET <origin>/api/push-relay/enrollment-proof?challenge=<base64url>` from the analyzer. It requires a public DNS hostname with public addresses only and a valid certificate, and rejects redirects. CoreScope answers only while this admin request is waiting for the relay's answer; otherwise the route answers 404. While it does answer, the body is:
+3. The relay generates a 32-byte challenge and fetches `GET <origin>/api/push-relay/enrollment-proof?challenge=<base64url>` from the analyzer. It requires a public DNS hostname with public addresses only and a valid certificate, and rejects redirects. CoreScope answers only while this admin request is waiting for the relay's answer (for at most the relay client's timeout), on whichever server replica the relay reaches: the request stores the signing key in the accounts database for that long. Otherwise the route answers 404. While it does answer, the body is:
    ```json
    {"signature": "<base64url Ed25519 signature>"}
    ```

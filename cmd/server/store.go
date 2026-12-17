@@ -99,7 +99,7 @@ type StoreObs struct {
 	Direction      string
 	SNR            *float64
 	RSSI           *float64
-	Score          *int
+	Score          *float64
 	PathJSON       string
 	Timestamp      string
 	// Width in hex characters, only when PathJSON matches this observation's
@@ -447,7 +447,7 @@ type PacketStore struct {
 	// Snapshot from the last analytics cycle + O(1) index, both under cacheMu.
 	// Populated by analytics + pre-populated from DB on Load (read-only path).
 	// Persistence to the DB is owned by the ingestor (#1289/#1324): the
-	// analytics cycle publishes a snapshot file via internal/mbcapqueue
+	// analytics cycle publishes a snapshot via internal/mbcapqueue
 	// and the ingestor's RunMultibyteCapPersist applies it.
 	mbCapSnapshot []MultiByteCapEntry
 	mbCapIndex    map[string]MultiByteCapEntry
@@ -884,7 +884,7 @@ func (s *PacketStore) Load() error {
 	if maxPackets > 0 {
 		if s.db.hasLastSeen {
 			loadConditions = append(loadConditions, fmt.Sprintf(
-				"t.id IN (SELECT id FROM transmissions ORDER BY last_seen DESC LIMIT %d)", maxPackets))
+				"t.id IN (SELECT id FROM transmissions ORDER BY last_seen DESC, id DESC LIMIT %d)", maxPackets))
 		} else {
 			loadConditions = append(loadConditions, fmt.Sprintf(
 				"t.id IN (SELECT id FROM transmissions ORDER BY first_seen DESC LIMIT %d)", maxPackets))
@@ -899,11 +899,11 @@ func (s *PacketStore) Load() error {
 		loadSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, ` + s.db.obsTimestampISOSQL() + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx` + filterClause + `
-			ORDER BY t.first_seen ASC, o.timestamp DESC`
+			` + loadOrderByFirstSeen
 	} else {
 		loadSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
@@ -939,7 +939,7 @@ func (s *PacketStore) Load() error {
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score sql.NullFloat64
 	var obsRawHex sql.NullString
 	var scopeName sql.NullString
 
@@ -1013,7 +1013,7 @@ func (s *PacketStore) Load() error {
 				Direction:      internStr(nullStrVal(direction)),
 				SNR:            obsSNR(snr, rssi),
 				RSSI:           obsRSSI(snr, rssi),
-				Score:          nullIntPtr(score),
+				Score:          nullFloatPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				relayHopHexLen: n,
@@ -1177,11 +1177,11 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 		chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, ` + s.db.obsTimestampISOSQL() + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx` + filterClause + `
-			ORDER BY t.first_seen ASC, o.timestamp DESC`
+			` + loadOrderByFirstSeen
 	} else {
 		chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
@@ -1230,7 +1230,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score sql.NullFloat64
 	var obsRawHex sql.NullString
 	var scopeName sql.NullString
 
@@ -1296,7 +1296,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				Direction:      internStr(nullStrVal(direction)),
 				SNR:            obsSNR(snr, rssi),
 				RSSI:           obsRSSI(snr, rssi),
-				Score:          nullIntPtr(score),
+				Score:          nullFloatPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				relayHopHexLen: n,
@@ -2942,12 +2942,12 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		querySQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRHCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, ` + s.db.obsTimestampISOSQL() + obsRHCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
 			WHERE t.id > ?
-			ORDER BY t.id ASC, o.timestamp DESC`
+			` + loadOrderByTxID
 	} else {
 		querySQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
@@ -2977,7 +2977,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		reception                                                          advertReception
 		scopeName                                                          *string
 		snr, rssi                                                          *float64
-		score                                                              *int
+		score                                                              *float64
 		hidden                                                             *hiddenFrame
 	}
 
@@ -2998,7 +2998,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		var obsIDVal sql.NullInt64
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snrVal, rssiVal sql.NullFloat64
-		var scoreVal sql.NullInt64
+		var scoreVal sql.NullFloat64
 		var obsRawHex sql.NullString
 		var scopeName sql.NullString
 
@@ -3049,7 +3049,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			scopeName:      nullStrPtr(scopeName),
 			snr:            obsSNR(snrVal, rssiVal),
 			rssi:           obsRSSI(snrVal, rssiVal),
-			score:          nullIntPtr(scoreVal),
+			score:          nullFloatPtr(scoreVal),
 		}
 		if obsIDVal.Valid {
 			oid := int(obsIDVal.Int64)
@@ -3347,7 +3347,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 	}
 	if s.db.isV3 {
 		querySQL = `SELECT o.id, o.transmission_id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRHCol2 + `
+				o.snr, o.rssi, o.score, o.path_json, ` + s.db.obsTimestampISOSQL() + obsRHCol2 + `
 			FROM observations o
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
 			WHERE o.id > ?
@@ -3377,7 +3377,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		observerIATA   string
 		direction      string
 		snr, rssi      *float64
-		score          *int
+		score          *float64
 		pathJSON       string
 		relayHopHexLen uint8
 		reception      advertReception
@@ -3389,7 +3389,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		var oid, txID int
 		var observerID, observerName, observerIATA, direction, pathJSON, ts sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score sql.NullFloat64
 		var obsRawHex sql.NullString
 
 		scanArgs3 := []interface{}{&oid, &txID, &observerID, &observerName, &observerIATA, &direction,
@@ -3411,7 +3411,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			direction:      internStr(nullStrVal(direction)),
 			snr:            obsSNR(snr, rssi),
 			rssi:           obsRSSI(snr, rssi),
-			score:          nullIntPtr(score),
+			score:          nullFloatPtr(score),
 			pathJSON:       nullStrVal(pathJSON),
 			relayHopHexLen: n,
 			reception:      reception,
@@ -4201,7 +4201,7 @@ func enrichObsFields(obs *StoreObs, tx *StoreTx) map[string]interface{} {
 		"direction":     strOrNil(obs.Direction),
 		"snr":           floatPtrOrNil(obs.SNR),
 		"rssi":          floatPtrOrNil(obs.RSSI),
-		"score":         intPtrOrNil(obs.Score),
+		"score":         floatPtrOrNil(obs.Score),
 		"path_json":     strOrNil(obs.PathJSON),
 		"radio":         strOrNil(observationRadio(obs.ID, obs.ObserverID, obs.Timestamp)),
 	}
@@ -8820,17 +8820,23 @@ func (s *PacketStore) loadMultibyteCapFromDB() {
 	log.Printf("[multibyte] loaded %d capability entries from DB", len(entries))
 }
 
-// publishMultibyteCapSnapshot writes the analytics-cycle output to the
-// on-disk handoff (internal/mbcapqueue). The ingestor's
-// RunMultibyteCapPersist consumes the file and writes confirmed /
-// suspected entries to the DB.
+// publishMultibyteCapSnapshot publishes the analytics-cycle output through
+// the handoff to the ingestor (internal/mbcapqueue: a file on SQLite, a
+// control-table row on Postgres). The ingestor's RunMultibyteCapPersist
+// consumes it and writes confirmed / suspected entries to the DB. Skipped
+// when there is no handoff (on Postgres: the control tables are unavailable,
+// which was logged once at startup).
 //
 // INVARIANT (#1289/#1324): the server is the read path and opens
 // SQLite mode=ro. It MUST NOT execute any UPDATE on
 // nodes.multibyte_* — see readonly_invariant_test.go. This helper is
 // the only side-effect path for capability data leaving the server.
 func (s *PacketStore) publishMultibyteCapSnapshot(entries []MultiByteCapEntry) {
-	if s.db == nil || s.db.path == "" {
+	if s.db == nil {
+		return
+	}
+	dst := s.db.mbcapStore()
+	if dst == nil {
 		return
 	}
 	out := make([]mbcapqueue.Entry, 0, len(entries))
@@ -8841,7 +8847,7 @@ func (s *PacketStore) publishMultibyteCapSnapshot(entries []MultiByteCapEntry) {
 			Evidence:  e.Evidence,
 		})
 	}
-	if err := mbcapqueue.WriteSnapshot(s.db.path, mbcapqueue.Snapshot{Entries: out}); err != nil {
+	if err := dst.WriteSnapshot(mbcapqueue.Snapshot{Entries: out}); err != nil {
 		log.Printf("[multibyte] publish snapshot: %v", err)
 	}
 }

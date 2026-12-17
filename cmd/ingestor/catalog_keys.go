@@ -730,6 +730,8 @@ func (w *catalogKeyWorker) record(ctx context.Context, kind string, ev []catalog
 			status = catalogStatusPromoted
 		}
 		keep[e.name] = true
+		// updated_at is not inserted, so excluded.updated_at is its default,
+		// the current Unix time, on SQLite and Postgres alike.
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO catalog_keys(kind, name, key_hex, status, hits, threshold, window_n, candidates)
 			VALUES(?,?,?,?,?,?,?,?)
@@ -739,7 +741,7 @@ func (w *catalogKeyWorker) record(ctx context.Context, kind string, ev []catalog
 				threshold = excluded.threshold,
 				window_n = excluded.window_n,
 				candidates = excluded.candidates,
-				updated_at = CAST(strftime('%s','now') AS INTEGER),
+				updated_at = excluded.updated_at,
 				status = CASE WHEN catalog_keys.status IN ('promoted','rejected') THEN catalog_keys.status ELSE excluded.status END`,
 			kind, e.name, e.keyHex, status, e.hits, e.threshold, e.n, e.m); err != nil {
 			return fmt.Errorf("record %s %s: %w", kind, e.name, err)

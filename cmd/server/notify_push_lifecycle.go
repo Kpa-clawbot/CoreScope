@@ -1,16 +1,36 @@
 package main
 
+// Push relay delivery state, shared by every server replica through the
+// accounts store (users.RelayState, #2396): the enrollment made from the
+// admin page and the delivery phase (paused, disconnecting, revoked) of the
+// relay this analyzer uses, whether enrolled there or configured manually in
+// config.json. Each replica caches one read of it (relaySnapshot). The cache
+// is reloaded by reloadRelayState at startup, when a notification tick
+// begins, at the start of every push dispatch pass, by the admin and device
+// handlers, and after this replica's own writes.
+//
+// Invariants:
+//   - Every transition is a compare-and-set on the stored revision from a
+//     fresh read (writeRelayState); a lost race answers errRelayStateChanged.
+//   - A tick's push events are queued only if the revision read when the
+//     tick began is still stored and active when its states commit (the
+//     store checks it inside that transaction), so a pause or disconnect on
+//     any replica stops what a tick evaluated before it.
+//   - A dispatch pass sends only under the revision it read when it began,
+//     and stops as soon as this replica's cache holds another one.
+//   - Push state of the analyzer the shared state or the configuration
+//     names is never pruned: the store prunes the others only when the
+//     enrolled analyzer changes, and the manual-relay cleanup at startup
+//     skips when the shared state names another analyzer.
+
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
-	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/meshcore-analyzer/users"
 )
 
 var (
@@ -18,208 +38,248 @@ var (
 	errRelayManualEnrollment  = errors.New("push relay enrollment is configured on the server")
 	errRelayDisconnectPending = errors.New("push relay disconnect is pending")
 	errRelayRevoke            = errors.New("could not revoke the enrollment at the relay")
+	// errRelayStateChanged: another replica changed the push relay state
+	// between this replica's read and its write. The cache holds the new
+	// state; the admin decides again.
+	errRelayStateChanged = errors.New("the push relay state was changed by another server meanwhile")
 )
 
-type relayDeliveryPhase uint32
+type relayDeliveryPhase = users.RelayPhase
 
 const (
-	relayDeliveryActive relayDeliveryPhase = iota
-	relayDeliveryPaused
-	relayDeliveryDisconnecting
-	relayDeliveryRevoked
+	relayDeliveryActive        = users.RelayActive
+	relayDeliveryPaused        = users.RelayPaused
+	relayDeliveryDisconnecting = users.RelayDisconnecting
+	relayDeliveryRevoked       = users.RelayRevoked
 )
 
-// Lifecycle transitions take the write lock; queue commits and individual
-// relay operations take the read lock. An epoch also invalidates work that
-// began before the most recent transition, including ticks spanning a pause.
+// relaySnapshot is one read of the shared relay state as this replica uses
+// it. Never modified after it is cached.
+type relaySnapshot struct {
+	state users.RelayState
+	// settings is state's enrollment in the form this replica sends with:
+	// nil when there is none, when notifications are off, when config.json
+	// configures a manual relay, or when it was made for another public
+	// origin. relaySettings then falls back to the configuration.
+	settings *notifySettings
+	// failed: the last read failed. Delivery stays paused on this replica
+	// until a read succeeds.
+	failed bool
+}
+
+// relayDeliveryState caches the shared relay state. mu is held for writing
+// only while the cached snapshot is replaced, so a reader holding it for
+// reading sees relaySettings and the phase from one snapshot
+// (notify_handlers.go). reloadMu serializes reads and stores, so an older
+// read never replaces a newer one.
 type relayDeliveryState struct {
-	mu    sync.RWMutex
-	epoch atomic.Uint64
-	phase atomic.Uint32
+	mu       sync.RWMutex
+	reloadMu sync.Mutex
+	snap     atomic.Pointer[relaySnapshot]
+	// hold pauses delivery on this replica alone: set at startup when the
+	// legacy state files could not be imported (fail closed), cleared by a
+	// pause or resume from the admin page.
+	hold atomic.Bool
 }
 
-type relayLifecycleRecord struct {
-	PublicOrigin string             `json:"public_origin"`
-	RelayOrigin  string             `json:"relay_origin"`
-	AnalyzerID   string             `json:"analyzer_id"`
-	Phase        relayDeliveryPhase `json:"phase"`
+// relaySnap is the cached snapshot; before the first read, the zero state
+// (no row: revision 0, active, not enrolled).
+func (a *authService) relaySnap() *relaySnapshot {
+	if s := a.relayDelivery.snap.Load(); s != nil {
+		return s
+	}
+	return &relaySnapshot{}
 }
 
-func (a *authService) relayDeliveryPaused() bool {
-	return relayDeliveryPhase(a.relayDelivery.phase.Load()) != relayDeliveryActive
+// relayPausedIn reports whether s (or this replica's hold) stops delivery.
+func (a *authService) relayPausedIn(s *relaySnapshot) bool {
+	return s.failed || s.state.Phase != relayDeliveryActive || a.relayDelivery.hold.Load()
 }
+
+func (a *authService) relayDeliveryPaused() bool { return a.relayPausedIn(a.relaySnap()) }
 
 func (a *authService) relayDisconnectPending() bool {
-	return relayDeliveryPhase(a.relayDelivery.phase.Load()) >= relayDeliveryDisconnecting
+	return a.relaySnap().state.Phase >= relayDeliveryDisconnecting
 }
 
 func (a *authService) relayRevoked() bool {
-	return relayDeliveryPhase(a.relayDelivery.phase.Load()) == relayDeliveryRevoked
+	return a.relaySnap().state.Phase == relayDeliveryRevoked
 }
 
-func (a *authService) relayLifecyclePath() string {
-	return a.set.dbPath + ".push-relay-lifecycle.json"
+// exclusive is a.tryExclusive, or the store's for an authService built
+// without newAuthService.
+func (a *authService) exclusive() func(context.Context, string) (func(), bool, error) {
+	if a.tryExclusive != nil {
+		return a.tryExclusive
+	}
+	return a.st.TryExclusive
 }
 
-func (a *authService) relayLifecycleRecord(settings notifySettings, phase relayDeliveryPhase) relayLifecycleRecord {
-	publicOrigin := relayPublicOrigin(a.set.baseURL)
-	if publicOrigin == "" {
-		publicOrigin = strings.ToLower(a.set.baseURL.Scheme + "://" + a.set.baseURL.Host)
-	}
-	return relayLifecycleRecord{
-		PublicOrigin: publicOrigin,
-		RelayOrigin:  settings.relayOrigin, AnalyzerID: settings.relayAnalyzerID,
-		Phase: phase,
-	}
-}
-
-func (a *authService) restoreRelayLifecycle() {
-	settings := a.relaySettings()
-	if settings.relay == nil {
-		return
-	}
-	record, err := readRelayLifecycle(a.relayLifecyclePath())
-	if errors.Is(err, os.ErrNotExist) {
-		return
-	}
+// reloadRelayState reads the shared relay state and caches it. On failure
+// the cache keeps its last enrollment but is marked failed (delivery
+// paused here), and the error is returned for the caller to report.
+func (a *authService) reloadRelayState() (*relaySnapshot, error) {
+	d := &a.relayDelivery
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	prev := d.snap.Load()
+	st, err := a.st.RelayState()
 	if err != nil {
-		// Fail closed for delivery without disrupting the other destinations.
-		log.Printf("[notify] load push delivery state: %v; delivery paused", err)
-		a.relayDelivery.phase.Store(uint32(relayDeliveryPaused))
-		return
-	}
-	if record != a.relayLifecycleRecord(settings, record.Phase) {
-		return
-	}
-	a.relayDelivery.phase.Store(uint32(record.Phase))
-}
-
-func readRelayLifecycle(path string) (relayLifecycleRecord, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return relayLifecycleRecord{}, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return relayLifecycleRecord{}, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return relayLifecycleRecord{}, errors.New("push relay lifecycle file must be a private regular file")
-	}
-	const maxBytes = 8192
-	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
-	if err != nil {
-		return relayLifecycleRecord{}, err
-	}
-	var record relayLifecycleRecord
-	if len(data) > maxBytes || json.Unmarshal(data, &record) != nil ||
-		record.Phase < relayDeliveryPaused || record.Phase > relayDeliveryRevoked ||
-		record.PublicOrigin == "" || record.RelayOrigin == "" || record.AnalyzerID == "" {
-		return relayLifecycleRecord{}, errors.New("invalid push relay lifecycle file")
-	}
-	return record, nil
-}
-
-func (a *authService) setRelayPhaseLocked(settings notifySettings, phase relayDeliveryPhase) error {
-	if phase == relayDeliveryActive {
-		if err := removeRelayFile(a.relayLifecyclePath()); err != nil {
-			return err
+		failed := &relaySnapshot{failed: true}
+		if prev != nil {
+			failed.state, failed.settings = prev.state, prev.settings
 		}
-	} else if err := writePrivateRelayJSON(a.relayLifecyclePath(), a.relayLifecycleRecord(settings, phase)); err != nil {
-		return err
+		d.store(failed)
+		return nil, err
 	}
-	a.relayDelivery.phase.Store(uint32(phase))
-	a.relayDelivery.epoch.Add(1)
-	return nil
+	if prev != nil && !prev.failed && prev.state.Revision == st.Revision {
+		return prev, nil // unchanged since the last read
+	}
+	next := a.relaySnapshotFor(st, prev)
+	d.store(next)
+	return next, nil
 }
 
-func removeRelayFile(path string) error {
-	err := os.Remove(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// writeRelayState stores enrollment and phase if the shared state is still
+// at revision expect, caches the result unless a newer state is already
+// cached, and returns what was stored (for the caller's next transition).
+func (a *authService) writeRelayState(expect int64, enrollment *users.RelayEnrollment, phase relayDeliveryPhase) (*relaySnapshot, error) {
+	stored, err := a.st.SetRelayState(expect, users.RelayState{Enrollment: enrollment, Phase: phase}, a.now())
+	if errors.Is(err, users.ErrRelayStateChanged) {
+		_, _ = a.reloadRelayState() // a failure marks the cache failed: paused here
+		return nil, errRelayStateChanged
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	d := &a.relayDelivery
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	prev := d.snap.Load()
+	next := a.relaySnapshotFor(stored, prev)
+	if prev == nil || prev.failed || stored.Revision > prev.state.Revision {
+		d.store(next)
+	}
+	return next, nil
 }
 
-// setRelayDeliveryPaused is serialized with other admin mutations.
+func (d *relayDeliveryState) store(s *relaySnapshot) {
+	d.mu.Lock()
+	d.snap.Store(s)
+	d.mu.Unlock()
+}
+
+// relaySnapshotFor builds the snapshot of st. An enrollment equal to prev's
+// keeps prev's settings, and with them the relay client and its pooled
+// connections.
+func (a *authService) relaySnapshotFor(st users.RelayState, prev *relaySnapshot) *relaySnapshot {
+	next := &relaySnapshot{state: st}
+	e := st.Enrollment
+	if e == nil || !a.set.notify.enabled || a.set.notify.relay != nil ||
+		e.PublicOrigin == "" || e.PublicOrigin != relayPublicOrigin(a.set.baseURL) {
+		return next
+	}
+	if prev != nil && prev.settings != nil && prev.state.Enrollment != nil && sameRelayEnrollment(*prev.state.Enrollment, *e) {
+		next.settings = prev.settings
+		return next
+	}
+	settings, err := a.configuredRelayEnrollment(*e)
+	if err != nil {
+		logRelayUnusable(err)
+		return next
+	}
+	next.settings = settings
+	return next
+}
+
+func sameRelayEnrollment(x, y users.RelayEnrollment) bool {
+	if x.PublicOrigin != y.PublicOrigin || x.RelayOrigin != y.RelayOrigin || x.AnalyzerID != y.AnalyzerID ||
+		x.SenderCredential != y.SenderCredential || len(x.Platforms) != len(y.Platforms) {
+		return false
+	}
+	for i := range x.Platforms {
+		if x.Platforms[i] != y.Platforms[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// setRelayDeliveryPaused pauses or resumes delivery for the relay in use.
 // Resume clears any remaining deliveries before allowing dispatch again.
+// The caller holds the push relay change lock (lockRelayChange).
 func (a *authService) setRelayDeliveryPaused(paused bool) error {
-	a.relayDelivery.mu.Lock()
-	defer a.relayDelivery.mu.Unlock()
-	settings := a.relaySettings()
+	snap, err := a.reloadRelayState()
+	if err != nil {
+		return fmt.Errorf("read push relay state: %w", err)
+	}
+	settings := a.relaySettingsOf(snap)
 	if settings.relay == nil {
 		return errRelayNoEnrollment
 	}
-	if a.relayDisconnectPending() {
+	cur := snap.state
+	if cur.Phase >= relayDeliveryDisconnecting {
 		return errRelayDisconnectPending
 	}
-	if paused && !a.relayDeliveryPaused() {
-		if err := a.setRelayPhaseLocked(settings, relayDeliveryPaused); err != nil {
-			return fmt.Errorf("save push pause: %w", err)
+	if paused {
+		if cur.Phase == relayDeliveryActive {
+			if snap, err = a.writeRelayState(cur.Revision, cur.Enrollment, relayDeliveryPaused); err != nil {
+				return fmt.Errorf("save push pause: %w", err)
+			}
 		}
-	} else if !a.relayDeliveryPaused() {
+	} else if cur.Phase == relayDeliveryActive && !a.relayDelivery.hold.Load() {
 		return nil
 	}
 	if err := a.st.DropPushDeliveries(settings.relayAnalyzerID); err != nil {
 		return fmt.Errorf("clear queued push deliveries: %w", err)
 	}
 	if !paused {
-		return a.setRelayPhaseLocked(settings, relayDeliveryActive)
+		if _, err := a.writeRelayState(snap.state.Revision, snap.state.Enrollment, relayDeliveryActive); err != nil {
+			return fmt.Errorf("save push resume: %w", err)
+		}
 	}
+	a.relayDelivery.hold.Store(false)
 	return nil
 }
 
-// Disconnect is serialized with other admin mutations. A durable pending
-// phase prevents delivery after an uncertain revoke response or local failure.
+// disconnectRelayEnrollment revokes the enrollment at the relay and clears
+// it. A durable disconnecting phase prevents delivery after an uncertain
+// revoke response or a local failure; a retry resumes where it stopped. The
+// caller holds the push relay change lock (lockRelayChange).
 func (a *authService) disconnectRelayEnrollment(ctx context.Context) error {
 	if a.set.notify.relay != nil {
 		return errRelayManualEnrollment
 	}
-	settings := a.relaySettings()
-	if settings.relay == nil {
+	snap, err := a.reloadRelayState()
+	if err != nil {
+		return fmt.Errorf("read push relay state: %w", err)
+	}
+	if snap.settings == nil {
 		return errRelayNoEnrollment
 	}
-	a.relayDelivery.mu.Lock()
-	if !a.relayDisconnectPending() {
-		if err := a.setRelayPhaseLocked(settings, relayDeliveryDisconnecting); err != nil {
-			a.relayDelivery.mu.Unlock()
+	settings := *snap.settings
+	if snap.state.Phase < relayDeliveryDisconnecting {
+		if snap, err = a.writeRelayState(snap.state.Revision, snap.state.Enrollment, relayDeliveryDisconnecting); err != nil {
 			return fmt.Errorf("save pending push relay disconnect: %w", err)
 		}
 	}
-	a.relayDelivery.mu.Unlock()
-
-	if !a.relayRevoked() {
+	if snap.state.Phase != relayDeliveryRevoked {
 		if err := settings.relay.RevokeAnalyzer(ctx, settings.relayCredential); err != nil {
 			return fmt.Errorf("%w: %w", errRelayRevoke, err)
 		}
-	}
-
-	a.relayDelivery.mu.Lock()
-	defer a.relayDelivery.mu.Unlock()
-	if !a.relayRevoked() {
-		if err := a.setRelayPhaseLocked(settings, relayDeliveryRevoked); err != nil {
-			// The durable pending phase still prevents delivery on restart.
-			a.relayDelivery.phase.Store(uint32(relayDeliveryRevoked))
+		if snap, err = a.writeRelayState(snap.state.Revision, snap.state.Enrollment, relayDeliveryRevoked); err != nil {
+			// The durable disconnecting phase still prevents delivery.
 			return fmt.Errorf("save confirmed relay revocation: %w", err)
 		}
 	}
-	if err := pruneUnconfiguredPushState(a.st, ""); err != nil {
-		return err
-	}
-	if err := removeRelayFile(relayPendingPath(a.set.dbPath, settings.relayOrigin)); err != nil {
+	if err := a.st.DeleteRelayPending(settings.relayOrigin); err != nil {
 		return fmt.Errorf("remove pending relay credential: %w", err)
 	}
-	if err := removeRelayFile(a.relayEnrollmentPath()); err != nil {
-		return fmt.Errorf("remove relay credential: %w", err)
-	}
-	a.enrolledRelay.Store(nil)
-	if err := a.setRelayPhaseLocked(settings, relayDeliveryActive); err != nil {
-		// The marker can only apply to the former enrollment, whose
-		// credential is gone. A new analyzer ID will ignore it.
-		a.relayDelivery.phase.Store(uint32(relayDeliveryActive))
-		a.relayDelivery.epoch.Add(1)
-		log.Printf("[notify] remove retired push delivery state: %v", err)
+	// Clearing the enrollment prunes every analyzer's push state in the
+	// same transaction (users.SetRelayState); on failure the revoked phase
+	// stays and the next Disconnect only retries this step.
+	if _, err := a.writeRelayState(snap.state.Revision, nil, relayDeliveryActive); err != nil {
+		return fmt.Errorf("clear push relay enrollment: %w", err)
 	}
 	return nil
 }
