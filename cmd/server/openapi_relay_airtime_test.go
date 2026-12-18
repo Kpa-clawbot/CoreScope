@@ -28,6 +28,16 @@ func TestOpenAPIRelayAirtimeShare(t *testing.T) {
 		if p["in"] != "query" || p["required"] != false || asMap(t, p["schema"], name)["type"] != "string" {
 			t.Errorf("expected optional string query parameter, got %v", p)
 		}
+		if name == "from" || name == "to" {
+			description, _ := p["description"].(string)
+			if !strings.Contains(strings.ToLower(description), "fractional seconds are truncated") {
+				t.Errorf("%s must document fractional-second truncation, got %q", name, description)
+			}
+			window := ParseTimeWindow(httptest.NewRequest("GET", path+"?"+name+"=2026-01-01T00:00:00.900Z", nil))
+			if !window.Includes("2026-01-01T00:00:00Z") || window.Includes("2026-01-01T00:00:00.500Z") != (name == "from") {
+				t.Errorf("%s must be inclusive at the truncated second, got %+v", name, window)
+			}
+		}
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"from", "to", "window"}) {
@@ -63,6 +73,9 @@ func TestOpenAPIRelayAirtimeShare(t *testing.T) {
 			field := asMap(t, fields[name], name)
 			if field["type"] != kind || field["nullable"] == true || slices.Contains(required, any(name)) != (name != tc.optional) {
 				t.Errorf("wrong type, nullability or required status for %s: %v (required %v)", name, field, required)
+			}
+			if (name == "score" || name == "total_score") && field["format"] != "int64" {
+				t.Errorf("%s format = %v, want int64", name, field["format"])
 			}
 		}
 	}
