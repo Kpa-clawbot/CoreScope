@@ -264,8 +264,8 @@ func routeDescriptions() map[string]routeMeta {
 			Description: "Compares packet counts with estimated relay airtime. Filters packets by first-seen time, then counts each nonempty hash once. ADVERT rows split by routing evidence, which can include observations outside the window. If the packet store is unavailable, returns empty rows and zero totals without a preset.",
 			QueryParams: []paramMeta{
 				{Name: "window", Type: "string", Description: "Look back 1h, 24h (1d), 3d, 7d (1w) or 30d. An omitted or unrecognized value selects all retained data. A nonempty from or to overrides window even if invalid."},
-				{Name: "from", Type: "string", Description: "Inclusive RFC3339 start time. An omitted or invalid value leaves the absolute range open at the start."},
-				{Name: "to", Type: "string", Description: "Inclusive RFC3339 end time. An omitted or invalid value leaves the absolute range open at the end."},
+				{Name: "from", Type: "string", Description: "Inclusive RFC3339 start time. Fractional seconds are truncated, so the range starts at the beginning of that second. An omitted or invalid value leaves the absolute range open at the start."},
+				{Name: "to", Type: "string", Description: "Inclusive RFC3339 end time. Fractional seconds are truncated, so packets later in that second are excluded. An omitted or invalid value leaves the absolute range open at the end."},
 			},
 		},
 		"GET /api/analytics/observer-comparison": {
