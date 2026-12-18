@@ -382,6 +382,7 @@ type PacketStore struct {
 	regionObsMu        sync.Mutex
 	regionObsCache     map[string]map[string]bool
 	regionObsCacheTime time.Time
+	regionObsGen       atomic.Uint64
 	// Regions looked up since the last background refresh; that refresh
 	// re-queries only these.
 	regionObsUsed map[string]bool
@@ -687,6 +688,7 @@ type cachedResult struct {
 	data            map[string]interface{}
 	expiresAt       time.Time
 	regionObservers map[string]bool // Immutable snapshot for regional analytics.
+	regionObsGen    uint64          // Regional Hash Stats also depend on observers outside the selection.
 }
 
 // Keep the normalized codes for home attribution (#804) and use the same
@@ -4009,6 +4011,7 @@ func (s *PacketStore) refreshRegionObs() {
 	}
 	s.regionObsCache = fresh
 	s.regionObsCacheTime = time.Now()
+	s.regionObsGen.Add(1)
 	s.regionObsMu.Unlock()
 }
 
@@ -7804,6 +7807,9 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 // hourly, topHops); a node's hash size and the repeater counts still span all
 // retained data.
 func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+	// Repeater homes can change even when the selected observer IDs stay
+	// the same. Sample before resolving so a refresh cannot label old data new.
+	generation := s.regionObsGen.Load()
 	// A region can lose its last observer before its cache entry expires.
 	// Only capability is global. Never cache an unmatched selection.
 	r := s.resolveAnalyticsRegion(region)
@@ -7831,15 +7837,24 @@ func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, windo
 	if !window.IsZero() {
 		cacheKey += "|" + window.CacheKey()
 	}
-	if cached := s.cachedRegionalAnalytics(r, func() *cachedResult { return s.hashCache[cacheKey] }); cached != nil {
+	if cached := s.cachedRegionalAnalytics(r, func() *cachedResult {
+		entry := s.hashCache[cacheKey]
+		if r.codes != "" && entry != nil && entry.regionObsGen != generation {
+			return nil
+		}
+		return entry
+	}); cached != nil {
 		return cached.data
 	}
 
 	result := s.computeSelectedHashSizesWithCapability(r, area, window)
 
 	s.cacheMu.Lock()
-	result.expiresAt = time.Now().Add(s.rfCacheTTL)
-	s.hashCache[cacheKey] = result
+	if r.codes == "" || generation == s.regionObsGen.Load() {
+		result.regionObsGen = generation
+		result.expiresAt = time.Now().Add(s.rfCacheTTL)
+		s.hashCache[cacheKey] = result
+	}
 	s.cacheMu.Unlock()
 
 	return result.data
