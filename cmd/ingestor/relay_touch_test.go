@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Issue #1598 / #1611 — the relay-aware last_seen touch.
@@ -265,5 +269,61 @@ func TestBuildPacketData_CarriesDecodeError(t *testing.T) {
 	}
 	if pathHopsTransmitted(pd) {
 		t.Error("a corrupted frame's path counted as transmitted hops")
+	}
+}
+
+// A shifted copy (#2569): the live RESPONSE pair from packetpath's tests. The
+// corrupted copy's path byte read 0x36, so its hops D1 F9 AC … are the clean
+// payload's first bytes, and it decodes without error. Once the clean copy is
+// known, those "hops" must not refresh a relay whose prefix is D1.
+func TestInsertTransmission_ShiftedCopyTouchesNoRelay(t *testing.T) {
+	const (
+		clean   = "0542796C78E4D1F9ACFAEE8BDBDF83D850F76525873E76D21C48FDC782471299FE794B6B27201D2AE231C7537D2E2FBFA27FB9FED4303903F62C37433EB5A9EF0CA636EE9A14F1EC8E63"
+		corrupt = "0536EE6C78E4974AAA856C74D1F9ACFAEE8BDBDF83D850F76525873E76D21C48FDC782471299FE794B6B27201D2AE231C7537D2E2FBFA27FB9FED4303903F62C37433EB5A9EF0CA636EE9A14F1EC8E63"
+		relay   = "d1aa91e5d29f53738c0dbe013cb4aeb738955447a92465d9445e18d4099d940e"
+		before  = "2026-11-01T00:00:00Z"
+	)
+	pathJSON := func(raw string) string {
+		hops, err := packetpath.DecodePathFromRawHex(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(hops)
+		return string(b)
+	}
+	for _, withClean := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clean copy seen %v", withClean), func(t *testing.T) {
+			store := newTestStore(t)
+			seedRelayNode(t, store, relay, "D1 relay", before)
+			if err := store.RefreshPrefixIndex(); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertObserver("obs", "Observer", "", nil); err != nil {
+				t.Fatal(err)
+			}
+			if withClean {
+				if _, err := store.InsertTransmission(&PacketData{
+					Hash: "clean", RouteType: 1, PayloadType: 1, RawHex: clean,
+					PathJSON: pathJSON(clean), ObserverID: "obs", Timestamp: "2026-11-11T05:45:23Z",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const rxTime = "2026-11-11T05:45:38Z"
+			if _, err := store.InsertTransmission(&PacketData{
+				Hash: "corrupt", RouteType: 1, PayloadType: 1, RawHex: corrupt,
+				PathJSON: pathJSON(corrupt), ObserverID: "obs", Timestamp: rxTime,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want := before
+			if !withClean {
+				// Without the clean copy nothing proves the frame corrupted.
+				want = rxTime
+			}
+			if got := nodeLastSeen(t, store, relay); got != want {
+				t.Errorf("last_seen = %q, want %q", got, want)
+			}
+		})
 	}
 }

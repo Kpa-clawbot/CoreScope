@@ -101,9 +101,26 @@ func (tx *StoreTx) decodeFailed() bool {
 }
 
 // noEvidence reports a frame that proves nothing about who transmitted it:
-// undecodable (decodeFailed) or an advert with a failed signature.
+// undecodable (decodeFailed), a shifted copy (markShiftedCopy) or an advert
+// with a failed signature.
 func (tx *StoreTx) noEvidence() bool {
-	return tx.decodeFailed() || tx.signatureFailed()
+	return tx.shiftedCopy || tx.decodeFailed() || tx.signatureFailed()
+}
+
+// markShiftedCopy records tx's frame and marks it when it is a shifted copy
+// of a recent frame (#2569): its path-length byte over-claimed hops, so its
+// last hops are the start of the real payload, and what is left often
+// decodes cleanly, so decodeFailed misses it. Seen live: a RESPONSE whose
+// path byte read 0x36 instead of 0x45 read 44 payload bytes as one-byte
+// hops, 12 of them unique repeater prefixes. Call before tx is published
+// and before redaction blanks RawHex. The clean copy must come first; it
+// did 108 times in 110 (corrupted copies arrived 1-50 s later).
+func (s *PacketStore) markShiftedCopy(tx *StoreTx) {
+	at, err := time.Parse(time.RFC3339, tx.FirstSeen)
+	if err != nil {
+		at = time.Now().UTC()
+	}
+	tx.shiftedCopy = s.shiftedCopies.Observe(tx.RawHex, at)
 }
 
 // relayHopHexLen is the hex length of one relay hop in this frame, or 0 when

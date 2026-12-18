@@ -80,6 +80,10 @@ type StoreTx struct {
 	// hidden is set for a located advert served redacted (location privacy,
 	// packet_redact.go): RawHex is then "" and this keeps the frame header.
 	hidden *hiddenFrame
+	// shiftedCopy marks a frame whose path-length byte was corrupted: a
+	// shifted copy of a recent frame (#2569, markShiftedCopy). Set once,
+	// before the tx is published.
+	shiftedCopy bool
 }
 
 // isOwnTransmission reports whether the observation is the observer's own
@@ -284,6 +288,8 @@ func (tx *StoreTx) setDecodedJSON(decoded string) bool {
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
+	// shiftedCopies remembers recent frames for markShiftedCopy (#2569).
+	shiftedCopies *packetpath.ShiftedCopies
 	// Lock order: advertEvidenceMu -> mu -> cacheMu. The feed and mask
 	// loading share this gate, preventing a late event/chunk-merge race.
 	advertEvidenceMu       sync.Mutex
@@ -718,6 +724,7 @@ func cacheTTLSec(m map[string]interface{}, key string) (time.Duration, bool) {
 func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]interface{}) *PacketStore {
 	ps := &PacketStore{
 		db:            db,
+		shiftedCopies: packetpath.NewShiftedCopies(packetpath.ShiftedCapacity),
 		packets:       make([]*StoreTx, 0, 65536),
 		byHash:        make(map[string]*StoreTx, 65536),
 		byTxID:        make(map[int]*StoreTx, 65536),
@@ -974,6 +981,7 @@ func (s *PacketStore) Load() error {
 				DecodedJSON: nullStrVal(decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
+			s.markShiftedCopy(tx) // before redaction blanks RawHex
 			// Location privacy: keep only the served form (packet_redact.go).
 			redactStoreTx(s.db.locationFuzzer(), tx)
 			s.byHash[hashStr] = tx
@@ -1265,6 +1273,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				DecodedJSON: nullStrVal(decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
+			s.markShiftedCopy(tx) // before redaction blanks RawHex
 			// Location privacy: keep only the served form (packet_redact.go).
 			redactStoreTx(s.db.locationFuzzer(), tx)
 			localByHash[hashStr] = tx
@@ -3118,6 +3127,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				ScopeName:   r.scopeName,
 				hidden:      r.hidden,
 			}
+			s.markShiftedCopy(tx)
 			s.byHash[r.hash] = tx
 			s.packets = append(s.packets, tx) // oldest-first; new items go to tail
 			atomic.AddInt64(&s.insertCount, 1)
