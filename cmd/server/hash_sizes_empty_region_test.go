@@ -100,6 +100,36 @@ func TestHashSizesRegionWithoutObservers(t *testing.T) {
 	query("NEW", 1)
 }
 
+func TestHashSizesRegionRefreshChangesRepeaterHome(t *testing.T) {
+	store := newRegionTestStore(t, map[string]string{"north": "SEA", "south": "SJC", "other": "YVR"})
+	defer store.db.Close()
+	const pk = "ccdd112233445566"
+	mustExec(t, store.db, `INSERT INTO nodes (public_key, name, role) VALUES (?, 'Relay', 'repeater')`, pk)
+	direct := mkHomeRegionAdvert(1, pk, homeZeroHopDirect, "north", "south", "other")
+	for _, obs := range direct.Observations {
+		obs.PathJSON = "[]"
+		obs.relayHopHexLen, obs.reception = observedFrameEvidence(direct.RawHex, obs.PathJSON, "rx")
+	}
+	relayed := mkPathAdvert(2, pk, map[string]string{"north": `["AABB"]`})
+	relayed.PathJSON = relayed.Observations[0].PathJSON
+	addToStore(store, direct, relayed)
+
+	check := func(region string, want int) {
+		t.Helper()
+		got := store.GetAnalyticsHashSizes(region, "")
+		nodes := got["multiByteNodes"].([]map[string]any)
+		repeaters := got["distributionByRepeaters"].(map[string]int)["2"]
+		if got["total"] != 1 || len(nodes) != want || repeaters != want {
+			t.Errorf("%s: total=%v nodes=%v two-byte repeaters=%d, want one packet and %d repeaters", region, got["total"], nodes, repeaters, want)
+		}
+	}
+	// SEA wins the three-way tie. Its observers stay the same when SJC wins 2–1.
+	check("sea", 1)
+	mustExec(t, store.db, `UPDATE observers SET iata = 'SJC' WHERE id = 'other'`)
+	store.refreshRegionObs()
+	check("SEA", 0)
+}
+
 func TestHashSizesRegionWithoutObserversKeepsSnapshotCapability(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
