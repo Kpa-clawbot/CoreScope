@@ -97,7 +97,9 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 
 		idx, prefix, conflict := -1, "", false
 		for _, obs := range tx.Observations {
-			if obs.isOwnTransmission() {
+			// A flood can share its content hash with a DIRECT reception.
+			// Only legacy rows without a frame rely on the path alone.
+			if obs.isOwnTransmission() || (obs.reception.kind != advertMissingFrame && obs.relayHopHexLen == 0) {
 				continue
 			}
 			p := obs.PathJSON
