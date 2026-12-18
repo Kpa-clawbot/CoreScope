@@ -140,6 +140,38 @@ func TestNoteCertainRelays(t *testing.T) {
 	}
 }
 
+func TestCertainRelaysIgnoreObserverTX(t *testing.T) {
+	for _, direction := range []string{"rx", ""} {
+		s, pm := chStore(), chPM()
+		tx := chTx(1, 1, 5, 2, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC))
+		tx.Direction = "tx"
+		sent := chObservation(tx, chC)
+		sent.ObserverID, sent.Direction = "fixture", "tx"
+		sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
+		s.noteCertainRelays(tx, sent, pm)
+		if got := s.certainHeard[chC]; got != "" {
+			t.Errorf("observer TX alone marked the relay heard at %s", got)
+		}
+		assertCertainRelay(t, s, chC, "")
+		if certainForwarded(tx, chC, pm, true) {
+			t.Error("observer TX alone counted as forwarding")
+		}
+
+		// The same observer can later hear the same path, even on legacy rows without a direction.
+		received := &StoreObs{ObserverID: sent.ObserverID, PathJSON: sent.PathJSON, Direction: direction}
+		received.relayHopHexLen, received.reception = observedFrameEvidence(tx.RawHex, received.PathJSON, direction)
+		tx.addObservation(received)
+		s.noteCertainRelays(tx, received, pm)
+		if got := s.certainHeard[chC]; got != tx.FirstSeen {
+			t.Errorf("direction %q heard at %q, want %q", direction, got, tx.FirstSeen)
+		}
+		assertCertainRelay(t, s, chC, tx.FirstSeen)
+		if !certainForwarded(tx, chC, pm, true) {
+			t.Errorf("direction %q failed to establish forwarding", direction)
+		}
+	}
+}
+
 func TestIndexByNodeSenderIsCertain(t *testing.T) {
 	s := chStore()
 	at := time.Date(2026, 10, 18, 16, 45, 51, 0, time.UTC)
