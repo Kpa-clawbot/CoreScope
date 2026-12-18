@@ -126,6 +126,56 @@ func TestNodeHopPackets_OneEventPerPacketAcrossObservations(t *testing.T) {
 	}
 }
 
+func TestNodeHopPackets_ObserverTXIsNotForwardingEvidence(t *testing.T) {
+	const first, second, elsewhere = `["AB12"]`, `["77AA","AB12"]`, `["77AA"]`
+	for _, tc := range []struct {
+		name       string
+		paths      []string
+		directions []string
+		want       []int
+		ambiguous  int
+	}{
+		{"tx only", []string{first}, []string{"tx"}, []int{}, 0},
+		{"shared prefix on tx only", []string{`["AB"]`}, []string{"tx"}, []int{}, 0},
+		{"only tx matches", []string{elsewhere, second}, []string{"rx", "tx"}, []int{}, 0},
+		{"tx conflicts with rx", []string{first, second}, []string{"tx", "rx"}, []int{1}, 0},
+		{"legacy reception", []string{first, second}, []string{"", "tx"}, []int{0}, 0},
+		{"conflicting receptions", []string{first, second}, []string{"rx", "rx"}, []int{}, 1},
+	} {
+		tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, tc.paths...)
+		for i, direction := range tc.directions {
+			tx.Observations[i].Direction = direction
+		}
+		packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
+		if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
+			t.Errorf("%s: hops=%v ambiguous=%d, want %v and %d", tc.name, got, ambiguous, tc.want, tc.ambiguous)
+		}
+	}
+}
+
+func TestNodeHopPackets_ReceivedRouteWithFloodTX(t *testing.T) {
+	const payload = "00112233445566778899AABBCCDDEEFF0011"
+	for _, tc := range []struct {
+		name, raw string
+		want      []int
+	}{
+		{"direct", "164277AAAB12" + payload, []int{}},
+		{"flood", "154277AAAB12" + payload, []int{1}},
+		{"legacy", "", []int{1}},
+	} {
+		tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, `["AB12"]`, `["77AA","AB12"]`)
+		sent, received := tx.Observations[0], tx.Observations[1]
+		tx.RawHex, tx.PathJSON = "1541AB12"+payload, sent.PathJSON
+		sent.Direction, received.Direction = "tx", "rx"
+		sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
+		received.relayHopHexLen, received.reception = observedFrameEvidence(tc.raw, received.PathJSON, received.Direction)
+		packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
+		if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != 0 {
+			t.Errorf("%s reception: hops=%v ambiguous=%d, want %v and 0", tc.name, got, ambiguous, tc.want)
+		}
+	}
+}
+
 func TestNodeHopPackets_NotInPathIsNeitherCountedNorAmbiguous(t *testing.T) {
 	txs := []*StoreTx{hopTx(1, "h1", RouteFlood, PayloadGRP_TXT, `["77AA"]`, `[]`)}
 	packets, ambiguous := computeNodeHopPackets(hopTarget, txs, "", hopPM())

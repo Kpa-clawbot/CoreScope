@@ -42,7 +42,7 @@ var (
 // array and the offset after it, or ok=false when no hop is left. path_json
 // is a JSON array of hex hop strings, which carry no escapes, so hops are read
 // between quotes without unmarshalling and without allocating: the scan runs
-// under s.mu.RLock for every observation in the window.
+// under s.mu.RLock for receptions in the window.
 func nextPathHop(p string, pos int) (hop string, next int, ok bool) {
 	open := strings.IndexByte(p[pos:], '"')
 	if open < 0 {
@@ -61,19 +61,19 @@ func nextPathHop(p string, pos int) (hop string, next int, ok bool) {
 // prefix without being certainly its own.
 //
 // A packet counts when the node's prefix sits at exactly one index across all
-// its observations and certainly names the node (certainHopNode). Everything
+// its receptions and certainly names the node (certainHopNode). Everything
 // else with the node's prefix is counted as ambiguous and left out. A frame
 // that is no evidence (noEvidence) and a TRACE, whose path holds SNR values,
 // are skipped. The answer depends only on the observed paths and
 // the prefix map, so it is the same after a restart as after live ingest.
 //
-// Every observation is read, not an index: byPathHop only indexes the raw hops
+// The scan reads every received path. byPathHop only indexes the raw hops
 // of each packet's longest path, which for a busy relay often runs through another
 // branch of the flood (on a live 7-day sample it held 9,995 of the 23,081
 // attributable packets of one repeater, skewed towards higher hop counts).
 //
 // txs must be deduplicated. Cost is linear in the observations of the flood
-// packets in the window: a substring test per observation, and the hop scan only
+// packets in the window: a substring test per reception, and the hop scan only
 // for observations that contain the node's first prefix byte.
 func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *prefixMap) ([]NodeHopPacket, int) {
 	lowerPK := strings.ToLower(pubkey)
@@ -97,6 +97,11 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 
 		idx, prefix, conflict := -1, "", false
 		for _, obs := range tx.Observations {
+			// A flood can share its content hash with a DIRECT reception.
+			// Only legacy rows without a frame rely on the path alone.
+			if obs.isOwnTransmission() || (obs.reception.kind != advertMissingFrame && obs.relayHopHexLen == 0) {
+				continue
+			}
 			p := obs.PathJSON
 			if !strings.Contains(p, quotedFirstByte) {
 				continue
