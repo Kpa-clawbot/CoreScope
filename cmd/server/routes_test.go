@@ -3427,6 +3427,10 @@ func TestHashCollisionsUnmatchedRegionAllocations(t *testing.T) {
 	defer db.Close()
 	store := NewPacketStore(db, nil)
 	allocs := testing.AllocsPerRun(10, func() {
+		// Keep the AllocsPerRun warm-up from hiding allocations on a cache miss.
+		store.cacheMu.Lock()
+		clear(store.collisionCache)
+		store.cacheMu.Unlock()
 		store.GetAnalyticsHashCollisions("XXX", "")
 	})
 	// Allow region parsing and lookup, but not one allocation per prefix.
