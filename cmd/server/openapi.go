@@ -259,6 +259,15 @@ func routeDescriptions() map[string]routeMeta {
 		// Analytics
 		"GET /api/analytics/roles": {Summary: "Node roles and clock-skew statistics", Description: "Groups this instance's cached node roster by role. Query parameters do not filter the result. Results may lag newly loaded data. An unavailable store or empty roster returns totalNodes: 0 and roles: []. Responses use Cache-Control: no-store.", Tag: "analytics", Response: schemaRef("RoleAnalyticsResponse")},
 		"GET /api/analytics/rf":    {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
+		"GET /api/analytics/relay-airtime-share": {
+			Summary: "Estimated relay airtime by payload type", Tag: "analytics", Response: schemaRef("RelayAirtimeShareResponse"),
+			Description: "Compares packet counts with estimated relay airtime. Filters packets by first-seen time, then counts each nonempty hash once. ADVERT rows split by routing evidence, which can include observations outside the window. If the packet store is unavailable, returns empty rows and zero totals without a preset.",
+			QueryParams: []paramMeta{
+				{Name: "window", Type: "string", Description: "Look back 1h, 24h (1d), 3d, 7d (1w) or 30d. An omitted or unrecognized value selects all retained data. A nonempty from or to overrides window even if invalid."},
+				{Name: "from", Type: "string", Description: "Inclusive RFC3339 start time. An omitted or invalid value leaves the absolute range open at the start."},
+				{Name: "to", Type: "string", Description: "Inclusive RFC3339 end time. An omitted or invalid value leaves the absolute range open at the end."},
+			},
+		},
 		"GET /api/analytics/observer-comparison": {
 			Summary: "Compare receivers with a reference observer", Tag: "analytics",
 			Description: "Distinct received transmissions during the last 24 hours. Regions share a reference snapshot for up to 30 seconds. Cold comparisons and Reach reports share two scan slots and eight queue places. A full queue or a three-second wait without a slot returns HTTP 429 with Retry-After. Shared counts include transmissions with missing SNR. snrDelta is the mean peer minus reference SNR in dB over snrPairs shared transmissions with both measurements, averaging each receiver's repeated receptions first. Returns an empty peers array when only the reference is visible.",
@@ -498,6 +507,38 @@ func componentSchemas() map[string]interface{} {
 						"noClockCount":     {Type: "integer", Description: "Nodes whose clock-skew severity is no_clock. Does not count nodes with missing clock-skew data."},
 					},
 				}},
+			},
+		},
+		"RelayAirtimeShareResponse": openAPISchema{
+			Type: "object", Required: []string{"rows", "total_count", "total_score", "window", "cached"},
+			Properties: map[string]openAPISchema{
+				"rows": {Type: "array", Description: "Groups ordered by descending airtime_pct. Empty when no packets qualify.", Items: &openAPISchema{
+					Type: "object", Required: []string{"payload_type", "type", "count", "count_pct", "score", "airtime_pct"},
+					Properties: map[string]openAPISchema{
+						"payload_type": {Type: "string", Description: "Payload type name, or UNK for an unknown code."},
+						"type":         {Type: "integer", Description: "Numeric payload type code."},
+						"advert_kind":  {Type: "string", Enum: []string{"flood", "zero_hop", "mixed", "other"}, Description: "Routing evidence for ADVERT packets. Omitted for other payload types."},
+						"count":        {Type: "integer", Description: "Packets in this group, including those with no observed relays."},
+						"count_pct":    {Type: "number", Description: "Group count as a percentage of total_count."},
+						"score":        {Type: "integer", Format: "int64", Description: "Estimated relay airtime in nanoseconds. Each packet contributes its LoRa time on air multiplied by the number of distinct hop prefixes across its observed paths. The originating transmission is excluded."},
+						"airtime_pct":  {Type: "number", Description: "Group score as a percentage of total_score, or zero when total_score is zero."},
+					},
+				}},
+				"total_count": {Type: "integer", Description: "Packet count across all groups."},
+				"total_score": {Type: "integer", Format: "int64", Description: "Sum of all group scores in nanoseconds."},
+				"window":      {Type: "string", Description: "Requested relative window label, preserving aliases. Empty for absolute or unbounded ranges and when the store is unavailable."},
+				"cached":      {Type: "boolean", Description: "True when the server reused a cached result for this time window."},
+				"preset": {Type: "object", Description: "LoRa settings assumed for the airtime estimate. Omitted when the store is unavailable.",
+					Required: []string{"freq_hz", "bw_khz", "sf", "cr", "preamble", "source"},
+					Properties: map[string]openAPISchema{
+						"freq_hz":  {Type: "number", Description: "Radio frequency in Hz."},
+						"bw_khz":   {Type: "number", Description: "Bandwidth in kHz."},
+						"sf":       {Type: "integer", Description: "Spreading factor."},
+						"cr":       {Type: "integer", Description: "Denominator of the 4/N coding rate."},
+						"preamble": {Type: "integer", Description: "Preamble length in symbols."},
+						"source":   {Type: "string", Enum: []string{presetSourceConfig, presetSourceObservers, presetSourceDefault}, Description: "Source of the airtime settings. A frequency override alone leaves the source unchanged."},
+					},
+				},
 			},
 		},
 		"FleetClockSkewResponse": openAPISchema{
