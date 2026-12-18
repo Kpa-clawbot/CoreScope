@@ -27,13 +27,18 @@ type routeMeta struct {
 	// generic {"type":"object"} placeholder. Use schemaRef(...) to point
 	// at a named entry in components/schemas (see componentSchemas).
 	Response map[string]interface{} `json:"-"`
+	// JSONErrors maps status codes to the fixed messages sent by writeError.
+	JSONErrors map[string]string `json:"-"`
 }
 
 type paramMeta struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Required    bool   `json:"required,omitempty"`
-	Type        string `json:"type"` // "string", "integer", "boolean"
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	Required        bool     `json:"required,omitempty"`
+	AllowEmptyValue bool     `json:"allowEmptyValue,omitempty"`
+	Type            string   `json:"type"` // "string", "integer", "boolean"
+	Enum            []string `json:"enum,omitempty"`
+	Default         string   `json:"default,omitempty"`
 }
 
 // routeDescriptions returns metadata for all known API routes.
@@ -257,6 +262,12 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 
 		// Analytics
+		"GET /api/scope-stats": {
+			Summary: "Get transmission counts by scope", Tag: "analytics", Response: schemaRef("ScopeStatsResponse"),
+			Description: "Counts transmissions by first-seen time across all regions. Results are cached for 30 seconds per window. If no transmissions were first seen during the selected period, the response contains zero counts and empty arrays. An invalid window returns 400. Database errors, including a missing scope_name migration, return 500.",
+			QueryParams: []paramMeta{{Name: "window", Type: "string", Enum: []string{"1h", "24h", "7d"}, Default: "24h", AllowEmptyValue: true, Description: "Lookback duration. An omitted or empty value selects 24h."}},
+			JSONErrors:  map[string]string{"400": "window must be 1h, 24h, or 7d", "500": "internal error"},
+		},
 		"GET /api/analytics/roles": {Summary: "Node roles and clock-skew statistics", Description: "Groups this instance's cached node roster by role. Query parameters do not filter the result. Results may lag newly loaded data. An unavailable store or empty roster returns totalNodes: 0 and roles: []. Responses use Cache-Control: no-store.", Tag: "analytics", Response: schemaRef("RoleAnalyticsResponse")},
 		"GET /api/analytics/rf":    {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
 		"GET /api/analytics/observer-comparison": {
@@ -325,12 +336,18 @@ type openAPISchema struct {
 	Description          string                   `json:"description,omitempty"`
 	Nullable             bool                     `json:"nullable,omitempty"`
 	Enum                 []string                 `json:"enum,omitempty"`
+	Default              string                   `json:"default,omitempty"`
 	Items                *openAPISchema           `json:"items,omitempty"`
 	MinItems             int                      `json:"minItems,omitempty"`
 	MaxItems             int                      `json:"maxItems,omitempty"`
 	Properties           map[string]openAPISchema `json:"properties,omitempty"`
 	Required             []string                 `json:"required,omitempty"`
 	AdditionalProperties *openAPISchema           `json:"additionalProperties,omitempty"`
+}
+
+type openAPIErrorResponse struct {
+	Description string                              `json:"description"`
+	Content     map[string]map[string]openAPISchema `json:"content"`
 }
 
 // schemaRef returns an OpenAPI $ref pointing at a named component schema.
@@ -475,6 +492,49 @@ func componentSchemas() map[string]interface{} {
 				"thresholds": {Type: "object", Required: []string{"low_mv", "critical_mv"}, Properties: map[string]openAPISchema{
 					"low_mv":      {Type: "integer", Description: "Configured low-battery threshold in millivolts; default 3300."},
 					"critical_mv": {Type: "integer", Description: "Configured critical-battery threshold in millivolts; default 3000."},
+				}},
+			},
+		},
+		"ScopeStatsResponse": openAPISchema{
+			Type: "object", Required: []string{"window", "summary", "byRegion", "timeSeries", "advertsByRole"},
+			Properties: map[string]openAPISchema{
+				"window": {Type: "string", Enum: []string{"1h", "24h", "7d"}, Description: "Effective lookback duration."},
+				"summary": {
+					Type: "object", Description: "Transmission counts over the window. Use total for the overall scoped share and floodTotal for the scoped share of floods.",
+					Required: []string{"total", "transportTotal", "scoped", "unscoped", "unscopedTransport", "unscopedFlood", "unscopedDirect", "unknownScope", "floodTotal", "scopedFlood"},
+					Properties: map[string]openAPISchema{
+						"total":             {Type: "integer", Description: "All transmissions on routes 0 through 3, equal to scoped plus unscoped."},
+						"transportTotal":    {Type: "integer", Description: "Transport routes 0 and 3, equal to scoped plus unscopedTransport."},
+						"scoped":            {Type: "integer", Description: "Transport transmissions with a scope, including unknownScope."},
+						"unscoped":          {Type: "integer", Description: "Sum of unscopedTransport, unscopedFlood and unscopedDirect."},
+						"unscopedTransport": {Type: "integer", Description: "Transport transmissions without a scope on routes 0 and 3."},
+						"unscopedFlood":     {Type: "integer", Description: "All FLOOD transmissions on route 1."},
+						"unscopedDirect":    {Type: "integer", Description: "All DIRECT transmissions on route 2."},
+						"unknownScope":      {Type: "integer", Description: "Scoped transmissions without a matching region name."},
+						"floodTotal":        {Type: "integer", Description: "All flood transmissions on routes 0 and 1."},
+						"scopedFlood":       {Type: "integer", Description: "Scoped TRANSPORT_FLOOD transmissions on route 0."},
+					},
+				},
+				"byRegion": {Type: "array", Description: "Named regions only, ordered by descending transmission count.", Items: &openAPISchema{
+					Type: "object", Required: []string{"name", "count"}, Properties: map[string]openAPISchema{
+						"name":  {Type: "string", Description: "Matched region name."},
+						"count": {Type: "integer", Description: "Transport transmissions scoped to this region."},
+					},
+				}},
+				"timeSeries": {Type: "array", Description: "Nonempty UTC buckets in chronological order. The 1h window uses 5-minute buckets, 24h uses 1-hour buckets and 7d uses 6-hour buckets.", Items: &openAPISchema{
+					Type: "object", Required: []string{"t", "scoped", "unscoped"}, Properties: map[string]openAPISchema{
+						"t":        {Type: "string", Format: "date-time", Description: "Start of the bucket in UTC."},
+						"scoped":   {Type: "integer", Description: "Scoped transmissions in the bucket, including unknown scopes."},
+						"unscoped": {Type: "integer", Description: "Unscoped transmissions in the bucket across all four routes."},
+					},
+				}},
+				"advertsByRole": {Type: "array", Description: "Flood adverts on routes 0 and 1 grouped by the sender's current role, ordered by descending advert count then role.", Items: &openAPISchema{
+					Type: "object", Required: []string{"role", "unscoped", "unknownScope", "named"}, Properties: map[string]openAPISchema{
+						"role":         {Type: "string", Description: "Sender role, or unknown when the sender or role is unavailable."},
+						"unscoped":     {Type: "integer", Description: "Flood adverts without a scope."},
+						"unknownScope": {Type: "integer", Description: "Scoped flood adverts without a matching region name."},
+						"named":        {Type: "integer", Description: "Flood adverts scoped to a named region."},
+					},
 				}},
 			},
 		},
@@ -758,6 +818,26 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 			respSchema = meta.Response
 		}
 
+		responses := map[string]interface{}{
+			"200": map[string]interface{}{
+				"description": "Success",
+				"content": map[string]interface{}{
+					"application/json": map[string]interface{}{
+						"schema": respSchema,
+					},
+				},
+			},
+		}
+		for status, message := range meta.JSONErrors {
+			body := openAPISchema{Type: "object", Required: []string{"error"}, Properties: map[string]openAPISchema{
+				"error": {Type: "string", Enum: []string{message}},
+			}}
+			responses[status] = openAPIErrorResponse{
+				Description: message,
+				Content:     map[string]map[string]openAPISchema{"application/json": {"schema": body}},
+			}
+		}
+
 		// Build operation
 		op := map[string]interface{}{
 			"summary": func() string {
@@ -766,16 +846,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 				}
 				return ri.path
 			}(),
-			"responses": map[string]interface{}{
-				"200": map[string]interface{}{
-					"description": "Success",
-					"content": map[string]interface{}{
-						"application/json": map[string]interface{}{
-							"schema": respSchema,
-						},
-					},
-				},
-			},
+			"responses": responses,
 		}
 
 		if hasMeta {
@@ -805,10 +876,13 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 						"name":     qp.Name,
 						"in":       "query",
 						"required": qp.Required,
-						"schema":   map[string]interface{}{"type": qp.Type},
+						"schema":   openAPISchema{Type: qp.Type, Enum: qp.Enum, Default: qp.Default},
 					}
 					if qp.Description != "" {
 						p["description"] = qp.Description
+					}
+					if qp.AllowEmptyValue {
+						p["allowEmptyValue"] = true
 					}
 					params = append(params, p)
 				}
