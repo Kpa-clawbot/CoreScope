@@ -176,10 +176,11 @@ const (
 // Read the two observation-level facts while raw_hex is in the scan window.
 // Validated relay paths already establish the flood hop count.
 func observedFrameEvidence(raw, path, direction string) (uint8, advertReception) {
-	width := observedRelayHopHexLen(raw, path)
-	if direction == "tx" {
-		return width, advertReception{kind: advertTX}
+	if isObserverTX(direction) {
+		// An outgoing copy alone cannot prove that a listed hop relayed the packet.
+		return 0, advertReception{kind: advertTX}
 	}
+	width := observedRelayHopHexLen(raw, path)
 	if raw == "" {
 		return width, advertReception{kind: advertMissingFrame}
 	}
