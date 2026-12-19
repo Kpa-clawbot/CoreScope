@@ -325,11 +325,29 @@
     return isNaN(heardMs) ? null : new Date(heardMs).toISOString();
   }
 
-  function renderNodeTimestampHtml(isoString) {
+  function renderNodeTimestampHtml(isoString, wrap = true) {
     if (typeof renderTimestampHtml !== 'function') {
       return escapeHtml(typeof timeAgo === 'function' ? timeAgo(isoString) : '—');
     }
-    return renderTimestampHtml(isoString);
+    const html = renderTimestampHtml(isoString);
+    if (!wrap || !isoString || !Number.isFinite(Date.parse(isoString))) return html;
+    return `<time class="node-time" datetime="${escapeHtml(isoString)}">${html}</time>`;
+  }
+
+  function timestampPreferences() {
+    if (typeof getTimestampMode !== 'function') return;
+    return JSON.stringify([getTimestampMode(), getTimestampTimezone(), getTimestampFormatPreset(), getTimestampCustomFormat()]);
+  }
+
+  // The server's timestamp defaults can arrive after the first render.
+  // The tablet preview lives outside #app, in the shared slide-over.
+  function refreshNodeTimes() {
+    document.querySelectorAll('time.node-time, .slide-over-content dd[data-node-time]').forEach(el => {
+      el.innerHTML = renderTimestampHtml(el.dateTime || el.dataset.nodeTime);
+    });
+    document.querySelectorAll('#node-clock-skew .skew-time').forEach(el => {
+      el.textContent = formatTimestamp(el.title);
+    });
   }
 
   // SNR and RSSI of a recent advert, only from a reception of the node
@@ -540,10 +558,37 @@
     return { status, statusLabel, statusTooltip, statusAge, explanation, roleColor, lastHeardMs, role };
   }
 
+  function roleBadgeStyle(color) {
+    return (window.aaBadgeStyle && window.aaBadgeStyle(color)) || ('background:' + color + ';color:#fff');
+  }
+
+  function renderRoleBadge(role, color) {
+    const label = escapeHtml(role);
+    return `<span class="badge" data-node-role-badge="${label}" style="${roleBadgeStyle(color)}">${label}</span>`;
+  }
+
+  // #2584: A theme can arrive before or after the node data. Only touch
+  // rendered colors here. Pending responses read the live palette at render.
+  function refreshNodeColors(app) {
+    const colors = ROLE_COLORS;
+    const styles = new Map();
+    app.querySelectorAll('[data-node-role-badge]').forEach(badge => {
+      const color = colors[badge.dataset.nodeRoleBadge];
+      if (!color) return;
+      if (!styles.has(color)) styles.set(color, roleBadgeStyle(color));
+      const style = styles.get(color);
+      if (badge.getAttribute('style') !== style) badge.setAttribute('style', style);
+    });
+    app.querySelectorAll('[data-node-role-bg]').forEach(el => {
+      const color = colors[el.dataset.nodeRoleBg];
+      if (color) el.style.backgroundColor = color;
+    });
+  }
+
   function renderNodeBadges(n, roleColor) {
     // Returns HTML for: role badge, hash prefix badge, hash inconsistency link, status label
     const info = getStatusInfo(n);
-    let html = `<span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span>`;
+    let html = renderRoleBadge(n.role, roleColor);
     if (n.hash_size) {
       html += ` <span class="badge pubkey-prefix-badge">${n.public_key.slice(0, n.hash_size * 2).toUpperCase()}</span>`;
     }
@@ -661,6 +706,7 @@
       return (b.count || 0) - (a.count || 0);
     });
     var items = limit ? sorted.slice(0, limit) : sorted;
+    const colors = ROLE_COLORS;
     return items.map(function(nb) {
       var conf = getConfidenceIndicator(nb);
       var name = nb.name || (nb.prefix + '… (unknown)');
@@ -669,7 +715,7 @@
         : '<span class="text-muted">' + escapeHtml(name) + '</span>';
       var role = nb.role || '—';
       var roleBadge = nb.role
-        ? '<span class="badge" style="background:' + (ROLE_COLORS[nb.role] || 'var(--surface-2)') + ';color:#fff;font-size:10px">' + escapeHtml(role) + '</span>'
+        ? '<span class="badge" data-node-role-bg="' + escapeHtml(role) + '" style="background:' + (colors[role] || 'var(--surface-2)') + ';color:#fff;font-size:10px">' + escapeHtml(role) + '</span>'
         : '<span class="text-muted">—</span>';
       var scoreTitle = 'Observations: ' + nb.count + neighborModeText(nb.counts_by_mode);
       if (nb.avg_snr != null) scoreTitle += ' · Avg SNR: ' + Number(nb.avg_snr).toFixed(1) + ' dB';
@@ -1575,7 +1621,7 @@
             if (!hash) return '';
             var iso = bs.advertTS ? new Date(bs.advertTS * 1000).toISOString() : '';
             var label = iso ? formatTimestamp(iso) : '—';
-            return '<li><a href="#/packets/' + encodeURIComponent(hash) + '">' + escapeHtml(hash.slice(0, 8)) + '</a> → <span title="' + escapeHtml(iso) + '">' + escapeHtml(label) + '</span></li>';
+            return '<li><a href="#/packets/' + encodeURIComponent(hash) + '">' + escapeHtml(hash.slice(0, 8)) + '</a> → <span class="skew-time" title="' + escapeHtml(iso) + '">' + escapeHtml(label) + '</span></li>';
           }).filter(Boolean).join('');
           if (items) {
             badList = '<ul style="margin:4px 0 0 18px;padding:0;font-size:11px;color:var(--text-muted)">' + items + '</ul>';
@@ -1787,12 +1833,10 @@
   function renderCounts() {
     const el = document.getElementById('nodeCounts');
     if (!el) return;
-    el.innerHTML = [
-      { k: 'repeaters', l: 'Repeaters', c: ROLE_COLORS.repeater },
-      { k: 'rooms', l: 'Rooms', c: ROLE_COLORS.room || '#6b7280' },
-      { k: 'companions', l: 'Companions', c: ROLE_COLORS.companion },
-      { k: 'sensors', l: 'Sensors', c: ROLE_COLORS.sensor },
-    ].map(r => `<span class="node-count-pill" style="background:${r.c}">${counts[r.k] || 0} ${r.l}</span>`).join('');
+    const colors = ROLE_COLORS;
+    el.innerHTML = TABS.filter(t => t.key !== 'all').map(({ key, label }) =>
+      `<span class="node-count-pill" data-node-role-bg="${key}" style="background:${colors[key]}">${counts[key + 's'] || 0} ${label}</span>`
+    ).join('');
   }
 
   function renderLeft() {
@@ -2017,7 +2061,7 @@
 
     const dupMap = buildDupNameMap(_allNodes);
     // #1616 followup: capture the focused row's data-key BEFORE we replace
-    // the tbody — async events (`theme-refresh`, ws node updates, etc.)
+    // the tbody — async events (timestamp changes, ws node updates, etc.)
     // can fire renderRows() while the user is keyboard-navigating. Without
     // restoration, focus drops to <body> on every re-render and the
     // slide-over close-path focus-restore loses the race.
@@ -2026,8 +2070,9 @@
       ? (document.activeElement.closest('tr[data-key]') || {}).getAttribute &&
         document.activeElement.closest('tr[data-key]').getAttribute('data-key')
       : null;
+    const colors = ROLE_COLORS;
     tbody.innerHTML = sorted.map(n => {
-      const roleColor = ROLE_COLORS[n.role] || '#6b7280';
+      const roleColor = colors[n.role] || colors.unknown;
       const isClaimed = myKeys.has(n.public_key);
       const lastSeenTime = n.last_heard || n.last_seen;
       const status = getNodeStatus(n); // #1598: relay-aware for infra
@@ -2037,7 +2082,7 @@
       return `<tr data-key="${n.public_key}" data-action="select" data-value="${n.public_key}" tabindex="0" role="row" class="${selectedKey === n.public_key ? 'selected' : ''}${isClaimed ? ' claimed-row' : ''}">
         <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${dupNameBadge(n.name, n.public_key, dupMap)}${skewBadgeHtml}${RfParams.deviationBadge(rfFor(n), rfDev(n))}</td>
         <td class="mono col-pubkey">${truncate(n.public_key, 16)}</td>
-        <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span></td>
+        <td>${renderRoleBadge(n.role, roleColor)}</td>
         <td style="font-family:var(--mono);font-size:12px">${n.default_scope ? escapeHtml(n.default_scope) : ''}</td>
         <td class="${lastSeenClass}">${renderNodeTimestampHtml(n.last_heard || n.last_seen)}</td>
         <td>${n.first_seen ? renderNodeTimestampHtml(n.first_seen) : '<span class="text-muted">—</span>'}</td>
@@ -2053,7 +2098,7 @@
     }
     // #1616 followup: re-land focus on the replacement <tr> with the
     // same data-key, if the prior tbody had focus. Without this, an
-    // async re-render (theme-refresh, ws node update) blurs the row
+    // async re-render (timestamp change, ws node update) blurs the row
     // the user just keyboard-navigated to.
     if (focusedKey) {
       try {
@@ -2124,7 +2169,7 @@
             '<dt>Name</dt><dd>' + escapeHtml(name || '—') + '</dd>' +
             '<dt>Role</dt><dd>' + escapeHtml(role || '—') + '</dd>' +
             '<dt>Public key</dt><dd class="mono" style="word-break:break-all">' + escapeHtml(n.public_key || '—') + '</dd>' +
-            '<dt>Last Heard</dt><dd>' + renderNodeTimestampHtml(lastHeard) + '</dd>' +
+            '<dt>Last Heard</dt><dd>' + renderNodeTimestampHtml(lastHeard, false) + '</dd>' +
             renderLastRelayed(n) +
             renderTrafficShare(n) +
             '<dt>Adverts</dt><dd>' + (n.advert_count != null ? formatNodeCount(n.advert_count) : '—') + '</dd>' +
@@ -2134,6 +2179,8 @@
           '</dl>' +
           '<p class="node-quick-actions" style="margin:14px 0 6px"><a class="btn-primary node-detail-btn" href="#/nodes/' + encodeURIComponent(pubkey) + '">Open full detail →</a></p>' +
           renderNodeQuickActions(n);
+        const heard = so.querySelector('dd > .timestamp-text')?.parentElement;
+        if (heard && lastHeard) heard.dataset.nodeTime = lastHeard;
         so.querySelector('.node-detail-btn').addEventListener('click', function (e) {
           if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
@@ -2244,7 +2291,7 @@
               const detail = decoded?.text ? ': ' + escapeHtml(truncate(decoded.text, 50)) : decoded?.name ? ' — ' + escapeHtml(decoded.name) : '';
               const obs = a.observer_name || a.observer_id;
               return `<div class="advert-entry">
-                <span class="advert-dot" style="background:${roleColor}"></span>
+                <span class="advert-dot" data-node-role-bg="${escapeHtml(n.role)}" style="background:${roleColor}"></span>
                 <div class="advert-info">
                   <strong>${renderNodeTimestampHtml(a.timestamp)}</strong> ${icon} ${pType}${detail}
                   ${a.observation_count > 1 ? ' <span class="badge badge-obs"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + a.observation_count + '</span>' : ''}
@@ -2395,7 +2442,15 @@
 
   registerPage('nodes', {
     init: function(app, routeParam) {
-      _themeRefreshHandler = () => {
+      let preferences = timestampPreferences();
+      _themeRefreshHandler = event => {
+        const previous = preferences;
+        preferences = timestampPreferences();
+        if (!event.detail?.timestampsChanged) {
+          refreshNodeColors(app);
+          if (preferences !== previous) refreshNodeTimes();
+          return;
+        }
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
