@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 func TestChannelStoreRegions(t *testing.T) {
 	db := setupTestDB(t)
@@ -48,4 +51,33 @@ func TestChannelStoreRegions(t *testing.T) {
 	srv.store.refreshRegionObs()
 	check("NEW,SFO", 0, 0) // SFO still has an observer, but it heard neither channel.
 	check("SJC", 2, 1)
+}
+
+func TestChannelStoreEncryptedAppendsAreRequestLocal(t *testing.T) {
+	pkt := makeGrpTx(198, "general", "Join #mesh and #radio", "sender")
+	store := newChannelTestStore([]*StoreTx{pkt})
+	want := map[string]bool{"general": false, "#mesh": true, "#radio": true}
+
+	// Mirror handleChannels appending an encrypted row to each response.
+	response := func(region, hash string) channelRows {
+		t.Helper()
+		rows := store.GetChannels(region)
+		discovered := make(map[string]bool)
+		for _, row := range rows {
+			if name, ok := row["name"].(string); ok {
+				discovered[name] = row["discovered"] == true
+			}
+		}
+		if len(rows) != len(want) || !maps.Equal(discovered, want) {
+			t.Fatalf("region %q: expected general and two discovered channels, got %v", region, rows)
+		}
+		return append(rows, channelRows{{"hash": hash, "encrypted": true}}...)
+	}
+
+	first := response("", "first")
+	second := response("All", "second")
+	third := response("All", "third")
+	if first[3]["hash"] != "first" || second[3]["hash"] != "second" || third[3]["hash"] != "third" {
+		t.Fatalf("requests overwrote encrypted rows: %v, %v, %v", first[3], second[3], third[3])
+	}
 }
