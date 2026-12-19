@@ -2106,7 +2106,7 @@
         <td>${n.advert_count || 0}</td>
       </tr>`;
     }).join('');
-    bindFavStars(tbody);
+    bindFavStars(tbody, () => { renderedPins = null; });
     makeColumnsResizable('#nodesTable', 'meshcore-nodes-col-widths');
     // #1056: fluid columns + +N hidden pill
     if (window.TableResponsive) {
