@@ -8,7 +8,6 @@
     "/api/dropped-packets",
     "/api/nodes/{pubkey}/rx-coverage",
     "/api/paths/inspect",
-    "/api/rx-leaderboard",
     "/api/scope-stats",
     "/api/spec"
   ]

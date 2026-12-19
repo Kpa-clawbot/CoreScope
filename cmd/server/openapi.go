@@ -248,6 +248,14 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "rx", Description: "Only this companion's receptions (and, with gaps=1, its own track)", Type: "string"},
 				{Name: "gaps", Description: "1 = add cells driven through with nothing received", Type: "string"},
 			}},
+		"GET /api/rx-leaderboard": {
+			Summary: "Rank mobile observers by RX coverage", Tag: "coverage", Response: schemaRef("RxLeaderboardResponse"),
+			Description: "Rankings use at most the 500,000 most recent receptions in the window, so results can be partial. The server omits entries on the observer blacklist before applying the limit. " +
+				"Errors use text/plain. The server returns 404 when clientRxCoverage is disabled, 503 when the database is unavailable and 500 when the query fails.",
+			QueryParams: []paramMeta{
+				{Name: "days", Type: "integer", Description: "Lookback in days. Missing or non-integer values use 7. Parsed integers are clamped to 1–30."},
+				{Name: "limit", Type: "integer", Description: "Maximum observers to return (1–100). Missing, non-integer or out-of-range values use 20."},
+			}},
 		"GET /api/scope-audit": {Summary: "Network-wide scope audit", Description: "For every repeater that has answered a declared-regions request: the regions it declares, which of those it has NOT been observed forwarding in the window, which scopes it forwards without declaring, and whether it forwards unscoped floods while omitting the '*' wildcard. '*' is never listed as a region — it governs unscoped floods, not a scope. Repeaters never successfully asked are absent rather than shown as declaring nothing. Rows with missing regions sort first; a short window is weak evidence, since a quiet region simply has no traffic.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "Time window: 1h, 24h, or 7d (default 24h)", Type: "string"},
@@ -379,6 +387,23 @@ func componentSchemas() map[string]interface{} {
 						"id": {Type: "string"}, "name": {Type: "string"},
 						"total": {Type: "integer"}, "shared": {Type: "integer"},
 						"snrPairs": {Type: "integer"}, "snrDelta": {Type: "number", Nullable: true},
+					},
+				}},
+			},
+		},
+		"RxLeaderboardResponse": openAPISchema{
+			Type: "object", Required: []string{"days", "observers"},
+			Properties: map[string]openAPISchema{
+				"days": {Type: "integer", Description: "Effective lookback window in days."},
+				"observers": {Type: "array", MaxItems: 100, Description: "Sorted by score descending, then receptions descending, then pubkey ascending. Empty array when no observers qualify.", Items: &openAPISchema{
+					Type: "object", Required: []string{"pubkey", "name", "receptions", "nodes", "cells", "score"},
+					Properties: map[string]openAPISchema{
+						"pubkey":     {Type: "string", Description: "Observer public key."},
+						"name":       {Type: "string", Description: "Advertised name or, if absent, the companion's reported name. Empty when unknown, hidden or on the node blacklist."},
+						"receptions": {Type: "integer", Description: "Receptions counted for this observer."},
+						"nodes":      {Type: "integer", Description: "Distinct nodes identified with certainty."},
+						"cells":      {Type: "integer", Description: "Distinct hex cells covered. Location privacy groups fixes at privacy cell centres and caps the hex resolution."},
+						"score":      {Type: "number", Format: "double", Description: "Each covered cell adds 1/N, where N counts observers in that cell before limiting results, excluding those on the observer or node blacklist. Cells with N = 0 add nothing."},
 					},
 				}},
 			},
