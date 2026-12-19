@@ -25,6 +25,7 @@ const (
 	hopCollider  = "ab99ffee00112233" // shares the 1-byte prefix "ab" with hopTarget
 	hopListener  = "ab12ffff00000000" // shares the 2-byte prefix "ab12", listener only
 	hopTimestamp = "2026-09-10T10:00:00Z"
+	hopPayload   = "00112233445566778899AABBCCDDEEFF0011"
 )
 
 func hopTx(id int, hash string, routeType, payloadType int, paths ...string) *StoreTx {
@@ -126,53 +127,59 @@ func TestNodeHopPackets_OneEventPerPacketAcrossObservations(t *testing.T) {
 	}
 }
 
-func TestNodeHopPackets_ObserverTXIsNotForwardingEvidence(t *testing.T) {
-	const first, second, elsewhere = `["AB12"]`, `["77AA","AB12"]`, `["77AA"]`
+// A forwarding observer appends its own hash after the hops it heard.
+func TestNodeHopPackets_ObserverFloodTX(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		paths      []string
-		directions []string
-		want       []int
-		ambiguous  int
+		name, path, raw string
+		want            []int
+		ambiguous       int
 	}{
-		{"tx only", []string{first}, []string{"tx"}, []int{}, 0},
-		{"shared prefix on tx only", []string{`["AB"]`}, []string{"tx"}, []int{}, 0},
-		{"only tx matches", []string{elsewhere, second}, []string{"rx", "tx"}, []int{}, 0},
-		{"tx conflicts with rx", []string{first, second}, []string{"tx", "rx"}, []int{1}, 0},
-		{"legacy reception", []string{first, second}, []string{"", "tx"}, []int{0}, 0},
-		{"conflicting receptions", []string{first, second}, []string{"rx", "rx"}, []int{}, 1},
+		{name: "Observer", path: `["77AA","AB12"]`, raw: "154277AAAB12", want: []int{1}},
+		{name: "EarlierHop", path: `["AB12","77AA"]`, raw: "1542AB1277AA", want: []int{0}},
+		{name: "SharedPrefix", path: `["AB","77"]`, raw: "1502AB77", want: []int{}, ambiguous: 1},
 	} {
-		tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, tc.paths...)
-		for i, direction := range tc.directions {
-			tx.Observations[i].Direction = direction
-		}
-		packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
-		if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
-			t.Errorf("%s: hops=%v ambiguous=%d, want %v and %d", tc.name, got, ambiguous, tc.want, tc.ambiguous)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, tc.path)
+			tx.RawHex, tx.PathJSON = tc.raw+hopPayload, tc.path
+			sent := tx.Observations[0]
+			sent.Direction = "tx"
+			sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
+			packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
+			if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
+				t.Errorf("computeNodeHopPackets(%s) hops=%v ambiguous=%d, want %v and %d", tc.path, got, ambiguous, tc.want, tc.ambiguous)
+			}
+		})
 	}
 }
 
-func TestNodeHopPackets_ReceivedRouteWithFloodTX(t *testing.T) {
-	const payload = "00112233445566778899AABBCCDDEEFF0011"
+// Only another observed flood hop can conflict with the TX at index zero.
+// DIRECT copies share the payload hash, but their hops are still to come.
+func TestNodeHopPackets_ObservedRouteWithFloodTX(t *testing.T) {
 	for _, tc := range []struct {
-		name, raw string
-		want      []int
+		name, node, direction, raw string
+		want                       []int
+		ambiguous                  int
 	}{
-		{"direct", "164277AAAB12" + payload, []int{}},
-		{"flood", "154277AAAB12" + payload, []int{1}},
-		{"legacy", "", []int{1}},
+		{name: "DirectRX", node: hopTarget, direction: "rx", raw: "164277AAAB12" + hopPayload, want: []int{0}},
+		{name: "DirectTX", node: hopTarget, direction: "tx", raw: "164277AAAB12" + hopPayload, want: []int{0}},
+		{name: "OnlyOnDirectPath", node: hopOther, direction: "rx", raw: "164277AAAB12" + hopPayload, want: []int{}},
+		{name: "MismatchedPath", node: hopTarget, direction: "rx", raw: "154277AAAB99" + hopPayload, want: []int{0}},
+		{name: "ConflictingFloodRX", node: hopTarget, direction: "rx", raw: "154277AAAB12" + hopPayload, want: []int{}, ambiguous: 1},
+		{name: "ConflictingLegacyRX", node: hopTarget, direction: "rx", want: []int{}, ambiguous: 1},
+		{name: "OnlyOnLegacyRX", node: hopOther, direction: "rx", want: []int{0}},
 	} {
-		tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, `["AB12"]`, `["77AA","AB12"]`)
-		sent, received := tx.Observations[0], tx.Observations[1]
-		tx.RawHex, tx.PathJSON = "1541AB12"+payload, sent.PathJSON
-		sent.Direction, received.Direction = "tx", "rx"
-		sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
-		received.relayHopHexLen, received.reception = observedFrameEvidence(tc.raw, received.PathJSON, received.Direction)
-		packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
-		if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != 0 {
-			t.Errorf("%s reception: hops=%v ambiguous=%d, want %v and 0", tc.name, got, ambiguous, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, `["AB12"]`, `["77AA","AB12"]`)
+			sent, other := tx.Observations[0], tx.Observations[1]
+			tx.RawHex, tx.PathJSON = "1541AB12"+hopPayload, sent.PathJSON
+			sent.Direction, other.Direction = "tx", tc.direction
+			sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
+			other.relayHopHexLen, other.reception = observedFrameEvidence(tc.raw, other.PathJSON, other.Direction)
+			packets, ambiguous := computeNodeHopPackets(tc.node, []*StoreTx{tx}, "", hopPM())
+			if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
+				t.Errorf("computeNodeHopPackets(%s) hops=%v ambiguous=%d, want %v and %d", tc.node, got, ambiguous, tc.want, tc.ambiguous)
+			}
+		})
 	}
 }
 
