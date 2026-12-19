@@ -113,8 +113,8 @@ class Verdict(unittest.TestCase):
         self.assertEqual(stats.quantile([5], 0.5), 5)
 
 
-def fake_side(ref, ms, error=None, retries=0):
-    entry = {"cold": ms * 2, "warm": [ms] * 4, "bytes": 1, "retries": retries, "error": error}
+def fake_side(ref, ms, error=None, retries=0, size=1000):
+    entry = {"cold": ms * 2, "warm": [ms] * 4, "bytes": size, "retries": retries, "error": error}
     return {"ref": ref, "commit": ref, "rounds": [
         {"startup_ms": 1000.0, "peak_mib": None, "settled": True, "endpoints": {"nodes": entry}}] * 5}
 
@@ -139,8 +139,25 @@ class Report(unittest.TestCase):
         self.assertIn("0 faster, 3 failed", text)
         self.assertIn("- head, nodes: HTTP 500", text)
 
+    def test_quicker_with_less_data_is_not_faster(self):
+        text = self.render(fake_side("a", 20.0), fake_side("b", 10.0, size=500))
+        self.assertIn("**0 slower, 0 faster, 0 failed**, 3 quicker with a smaller answer", text)
+        self.assertIn("| nodes | 1.0 | 0.5 | -50% |", text)
+        self.assertIn("3 faster", self.render(fake_side("a", 20.0), fake_side("b", 10.0, size=960)))
+
+    def test_slower_stays_slower_whatever_the_size(self):
+        self.assertIn("**3 slower", self.render(fake_side("a", 10.0), fake_side("b", 20.0, size=500)))
+
+    def test_exit_status(self):
+        def status(*verdicts):
+            return stats.exit_status([{"verdict": v} for v in verdicts])
+        self.assertEqual(status(stats.SAME, stats.NOISE, stats.FASTER, stats.SMALLER), 0)
+        self.assertEqual(status(stats.SAME, stats.SLOWER), 1)
+        self.assertEqual(status(stats.SLOWER, stats.FAILED), 2)
+
     def test_caveats_are_shown(self):
         text = self.render(fake_side("a", 10.0), fake_side("b", 10.0, retries=2), rounds=2)
+        self.assertIn("**0 slower, 0 faster, 0 failed**", text)
         self.assertIn("not reliable", text)
         self.assertIn("## Not ready at the first request", text)
 
@@ -184,6 +201,8 @@ class Measure(unittest.TestCase):
                          (200, {}, b'{"nodes":[1]}'))
         self.assertIsNone(r["error"])
         self.assertEqual(r["retries"], 2)
+        self.assertGreaterEqual(r["cold"], 2 * run.POLL * 1000 * 0.9)  # the wait counts
+        self.assertEqual(r["bytes"], len(b'{"nodes":[1]}'))
 
     def test_empty_and_failing_answers_are_errors(self):
         self.assertEqual(self.measure((200, {}, b'{"nodes":[]}'))["error"], "empty answer (nodes)")

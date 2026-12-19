@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -25,6 +26,7 @@ EXE = ".exe" if os.name == "nt" else ""
 GO_TAGS = "netgo,osusergo,sqlite_omit_load_extension"
 START_TIMEOUT = 600
 REQUEST_TIMEOUT = 120
+POLL = 0.25
 
 
 def endpoints(facts):
@@ -96,23 +98,28 @@ def measure(client, path, field, warm, retry_for=60):
     """Time one cold and `warm` repeated requests for one URL.
 
     202, and 429 or 503 with Retry-After, mean "still computing": they are
-    waited out and counted, and the first real answer is the cold sample.
+    asked again every POLL seconds, and the cold sample runs until the first
+    complete answer: work moved to the background is not work saved.
     """
     out = {"cold": None, "warm": [], "bytes": 0, "retries": 0, "error": None}
     deadline = time.monotonic() + retry_for
     try:
+        t0 = time.perf_counter()
         while True:
             status, body, ms, retry = client.get(path)
             waiting = status == 202 or (status in (429, 503) and retry is not None)
             if not waiting or time.monotonic() > deadline:
                 break
             out["retries"] += 1
-            time.sleep(min(float(retry or 1), 5))
+            time.sleep(POLL)
+        if out["retries"]:
+            ms = (time.perf_counter() - t0) * 1000
         out["cold"], out["bytes"] = ms, len(body)
         out["error"] = check_body(status, body, field)
         while not out["error"] and len(out["warm"]) < warm:
             status, body, ms, _ = client.get(path)
             out["warm"].append(ms)
+            out["bytes"] = len(body)
             out["error"] = check_body(status, body, field)
     except (OSError, http.client.HTTPException) as e:
         out["error"] = "%s: %s" % (type(e).__name__, e)
@@ -158,10 +165,11 @@ def process_usage(pid):
 
 
 def settle(pid, limit=120):
-    """Wait until startup work is done: 3 s in a row under 5% of one core."""
+    """Wait until startup work is done: 3 s in a row under 5% of one core.
+    Returns whether that happened, or None where it cannot be measured."""
     if process_usage(pid)[0] is None:
         time.sleep(15)
-        return False
+        return None
     quiet, deadline = 0, time.monotonic() + limit
     while quiet < 3 and time.monotonic() < deadline:
         cpu, t0 = process_usage(pid)[0], time.monotonic()
@@ -202,6 +210,10 @@ def run_round(side, facts, args, log_path):
         # The whole dataset fits, so both versions serve the same packets.
         "packetStore": {"maxMemoryMB": args.store_mb, "retentionHours": (args.days + 7) * 24,
                         "hotStartupHours": 0}}))
+    with socket.socket() as s:
+        # A leftover server would otherwise answer for this one.
+        if s.connect_ex(("127.0.0.1", args.port)) == 0:
+            raise SystemExit("error: port %d is in use; stop that server or pass --port" % args.port)
     env = {k: v for k, v in os.environ.items() if k not in ("GOMEMLIMIT", "GOGC", "DB_PATH")}
     with open(log_path, "w") as log:
         t0 = time.monotonic()
@@ -218,8 +230,8 @@ def run_round(side, facts, args, log_path):
             if proc.poll() is not None:
                 raise RuntimeError("server exited during the measurement")
             peak = process_usage(proc.pid)[1]
-        except RuntimeError as e:
-            raise SystemExit("error: %s: %s (log: %s)" % (side["ref"], e, log_path))
+        except (RuntimeError, KeyError, ValueError) as e:
+            raise SystemExit("error: %s: %r (log: %s)" % (side["ref"], e, log_path))
         finally:
             proc.terminate()
             try:
@@ -231,20 +243,25 @@ def run_round(side, facts, args, log_path):
             "endpoints": results}
 
 
+def command(*args, **kwargs):
+    """Run a command and return its output; on failure show what it said."""
+    r = subprocess.run([str(a) for a in args], capture_output=True, **kwargs)
+    if r.returncode:
+        raise SystemExit("error: %s\n%s" % (" ".join(map(str, args)), r.stderr.decode(errors="replace")))
+    return r.stdout
+
+
 def git(*args):
-    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
+    return command("git", "-C", ROOT, *args)
 
 
 def prepare_source(ref, work):
     """Return (source dir, commit label, bin dir) for a ref or "worktree"."""
     if ref == "worktree":
         sha = git("rev-parse", "HEAD").decode().strip()
-        dirty = git("status", "--porcelain", "--untracked-files=no").strip()
+        dirty = git("status", "--porcelain", "--", "cmd", "internal", "public").strip()
         return ROOT, sha + (" + uncommitted changes" if dirty else ""), work / "bin-worktree"
-    try:
-        sha = git("rev-parse", "--verify", "--quiet", ref + "^{commit}").decode().strip()
-    except subprocess.CalledProcessError:
-        raise SystemExit("error: unknown ref %s (fetch it first)" % ref)
+    sha = git("rev-parse", "--verify", ref + "^{commit}").decode().strip()
     src = work / ("src-" + sha[:12])
     if not src.exists():
         tmp = work / ("tmp-" + sha[:12])
@@ -260,8 +277,8 @@ def build(ref, work):
     out.mkdir(parents=True, exist_ok=True)
     for cmd in ("server", "migrate"):
         target = out / (cmd + EXE)
-        if ref != "worktree" and target.exists():
-            continue
+        # Always build: Go's own cache makes a repeat cheap, and a binary kept
+        # from an older toolchain would skew the comparison.
         print("building %s %s" % (ref, cmd), flush=True)
         subprocess.run(["go", "build", "-tags", GO_TAGS, "-trimpath", "-buildvcs=false", "-o", str(target), "."],
                        cwd=src / "cmd" / cmd, check=True, env={**os.environ, "CGO_ENABLED": "1"})
@@ -318,8 +335,7 @@ def main(argv=None):
         side["dir"].mkdir()
         side["db"] = side["dir"] / "bench.db"
         shutil.copyfile(seed_db, side["db"])
-        subprocess.run([str(side["bin"] / ("migrate" + EXE)), "-db", str(side["db"])], check=True,
-                       capture_output=True)
+        command(side["bin"] / ("migrate" + EXE), "-db", side["db"])
         dataset.finish_migrated(str(side["db"]))
         side["rounds"] = []
 
@@ -335,19 +351,17 @@ def main(argv=None):
         "date": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
         "params": {**facts, "rounds": args.rounds, "warm": args.warm, "store_mb": args.store_mb},
         "environment": {"platform": platform.platform(), "cpu": cpu_name(), "cpus": os.cpu_count(),
-                        "go": subprocess.run(["go", "version"], check=True, capture_output=True,
-                                             text=True).stdout.strip(),
+                        "go": command("go", "version").decode().strip(),
                         "python": platform.python_version()},
         **{n: {k: s[k] for k in ("ref", "commit", "rounds")} for n, s in sides.items()}}
     result["comparison"] = stats.compare(result["base"], result["head"])
     (args.out / "results.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(stats.report(result), encoding="utf-8")
-    verdicts = [r["verdict"] for r in result["comparison"]]
     for r in result["comparison"]:
         if r["verdict"] in (stats.SLOWER, stats.FASTER, stats.FAILED):
             print("%-7s %s %s" % (r["verdict"], r["name"], r["kind"]))
     print("report: %s" % (args.out / "report.md"))
-    return 2 if stats.FAILED in verdicts else 1 if stats.SLOWER in verdicts else 0
+    return stats.exit_status(result["comparison"])
 
 
 if __name__ == "__main__":
