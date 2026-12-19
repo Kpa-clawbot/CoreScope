@@ -1857,7 +1857,8 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 	s.addToResolvedPubkeyIndex(tx.ID, pks)
 }
 
-// indexByNode extracts pubkeys from decoded_json and indexes the transmission.
+var payloadNodeFields = []string{"pubKey", "destPubKey", "srcPubKey"}
+
 // indexByNode indexes a transmission under all pubkeys found in its decoded
 // JSON. Resolved path pubkeys are handled separately via the decode-window.
 // Returns true if any genuinely new node was discovered.
@@ -1869,7 +1870,7 @@ func (s *PacketStore) indexByNode(tx *StoreTx) bool {
 	// Index by decoded JSON fields (pubKey, destPubKey, srcPubKey).
 	if tx.DecodedJSON != "" && strings.Contains(tx.DecodedJSON, "ubKey") {
 		if decoded := tx.ParsedDecoded(); decoded != nil {
-			for _, field := range []string{"pubKey", "destPubKey", "srcPubKey"} {
+			for _, field := range payloadNodeFields {
 				if v, ok := decoded[field].(string); ok && v != "" {
 					if s.addToByNode(tx, v) {
 						foundNew = true
@@ -9045,9 +9046,40 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 
 // --- Bulk Health (in-memory) ---
 
-// addReceivingObservers records every receiver for node health. The longest
-// path chosen for display can be a TX report and hide shorter receptions.
-func (tx *StoreTx) addReceivingObservers(seen map[string]struct{}) {
+func (tx *StoreTx) payloadNamesNode(pk string) bool {
+	if !strings.Contains(tx.DecodedJSON, "ubKey") {
+		return false
+	}
+	decoded := tx.ParsedDecoded()
+	for _, field := range payloadNodeFields {
+		if v, _ := decoded[field].(string); v != "" && strings.EqualFold(v, pk) {
+			return true
+		}
+	}
+	return false
+}
+
+// Check only matching hops, using the lower-case node prefix for lookup
+// so an upper-case path needs no allocation.
+func (obs *StoreObs) pathContainsRelay(pk string, pm *prefixMap) bool {
+	for pos := 0; ; {
+		hop, next, ok := nextPathHop(obs.PathJSON, pos)
+		if !ok {
+			return false
+		}
+		pos = next
+		if len(hop) > len(pk) || !strings.EqualFold(hop, pk[:len(hop)]) {
+			continue
+		}
+		if n := certainHopNode(pk[:len(hop)], pm); n != nil && strings.EqualFold(n.PublicKey, pk) {
+			return true
+		}
+	}
+}
+
+// byNode combines the payload participants and relays from every branch.
+// A receiver saw the payload, but only the relays on its own branch.
+func (tx *StoreTx) addReceivingObservers(seen map[string]struct{}, pk string, pm *prefixMap) {
 	if len(tx.Observations) == 0 {
 		// Legacy transmissions may have only the display fields.
 		if tx.ObserverID != "" && !isObserverTX(tx.Direction) {
@@ -9055,8 +9087,18 @@ func (tx *StoreTx) addReceivingObservers(seen map[string]struct{}) {
 		}
 		return
 	}
+	participant := tx.payloadNamesNode(pk)
+	if !participant && (!tx.hopsTransmitted() || tx.noEvidence()) {
+		return
+	}
 	for _, obs := range tx.Observations {
-		if obs.ObserverID != "" && !obs.isOwnTransmission() {
+		if obs.ObserverID == "" || obs.isOwnTransmission() {
+			continue
+		}
+		if _, counted := seen[obs.ObserverID]; counted {
+			continue
+		}
+		if participant || obs.pathContainsRelay(pk, pm) {
 			seen[obs.ObserverID] = struct{}{}
 		}
 	}
@@ -9089,6 +9131,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 	// Loaded before s.mu so the lock order stays s.mu → analyticsRecomputerMu.
 	directHeard := s.loadDirectHeard()
 	nonRelaySet, seenSet := s.canRelaySets()
+	_, pm := s.getCachedNodesAndPM()
 
 	// SQL, so before s.mu (#2146). The region filter needs the store, so it
 	// is applied to these rows under the lock below.
@@ -9144,6 +9187,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 
 	for _, n := range nodes {
 		packets := s.byNode[n.pk]
+		pk := strings.ToLower(n.pk)
 		var packetsToday int
 		// Certain evidence only (#2260): packets merely attributed to the node
 		// (an ambiguous 1-byte hop) still count in the stats below.
@@ -9162,10 +9206,10 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 			if pkt.FirstSeen > todayStart {
 				packetsToday++
 			}
-			pkt.addReceivingObservers(relayObservers)
+			pkt.addReceivingObservers(relayObservers, pk, pm)
 		}
 
-		directByObs := directHeard[strings.ToLower(n.pk)]
+		directByObs := directHeard[pk]
 		observerRows := buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
 		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs, n.pk)
 
@@ -9259,6 +9303,8 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 	directHeard := s.loadDirectHeard()
 	// SQL, so also before s.mu (#2146).
 	nonRelaySet, seenSet := s.canRelaySets()
+	_, pm := s.getCachedNodesAndPM()
+	pk := strings.ToLower(pubkey)
 
 	var (
 		packets             []*StoreTx
@@ -9308,10 +9354,10 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 				totalHops += length
 				hopCount++
 			}
-			pkt.addReceivingObservers(relayObservers)
+			pkt.addReceivingObservers(relayObservers, pk, pm)
 		}
 
-		directByObs := directHeard[strings.ToLower(pubkey)]
+		directByObs := directHeard[pk]
 		observerRows = buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
 		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs, pubkey)
 
