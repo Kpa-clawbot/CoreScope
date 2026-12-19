@@ -3421,6 +3421,29 @@ async function run() {
     assert(hasStripe, 'At least one .live-feed-item should have hash-color border-left stripe when toggle ON');
   });
 
+  await test('#2756 Analytics returns to Overview after leaving Roles via Home', async () => {
+    const p = await browser.newPage();
+    const roles = '#analyticsContent #rolesTable, #analyticsContent:has-text("No roles to show")';
+    const cards = '#analyticsContent .stat-card';
+    try {
+      await p.goto(BASE + '/#/analytics');
+      await p.waitForSelector(cards);
+      for (const hash of ['#/analytics', '#/analytics?tab=unknown']) {
+        await p.click('#analyticsTabs [data-tab="roles"]');
+        await p.waitForSelector(roles);
+        await p.evaluate(() => { location.hash = '#/home'; });
+        await p.waitForSelector('#analyticsTabs', { state: 'detached' });
+        await p.evaluate(route => { location.hash = route; }, hash);
+        await p.waitForSelector(`${cards}, ${roles}`);
+        const active = await p.getAttribute('#analyticsTabs .tab-btn.active', 'data-tab');
+        assert(active === 'overview', `${hash} should select Overview, got ${active}`);
+        assert(await p.isVisible(cards), `${hash} should show Overview cards, got Roles`);
+      }
+    } finally {
+      await p.close();
+    }
+  });
+
   // --- Roles folded into Analytics (issue #1085) ---
   // Acceptance criteria:
   //   1. "Roles" link does NOT exist in top nav
