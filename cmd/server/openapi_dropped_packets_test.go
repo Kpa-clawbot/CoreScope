@@ -31,7 +31,7 @@ func TestOpenAPIDroppedPackets(t *testing.T) {
 			t.Errorf("unexpected dropped packets parameter %v", p)
 		}
 		if name == "limit" {
-			for _, term := range []string{"100", "listLimits.packetsMax", "500"} {
+			for _, term := range []string{"use 100.", "listLimits.packetsMax", "exceeds 500,", "resets to 100."} {
 				if !strings.Contains(desc, term) {
 					t.Errorf("limit description missing %q, got %q", term, desc)
 				}
