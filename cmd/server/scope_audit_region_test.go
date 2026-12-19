@@ -96,7 +96,12 @@ func TestScopeAudit_RegionCountsOnlyHopsHeardThere(t *testing.T) {
 	}
 }
 
-func TestScopeAudit_ForwardingExcludesObserverTX(t *testing.T) {
+// An observer's TX copy of a flood is forwarding evidence. Firmware starts a
+// flood with no hops (Mesh::sendFlood) and a node adds its own hash only when
+// it forwards (Mesh::routeRecvPacket), and the TX is logged after the send.
+// So every hop in a TX path transmitted the packet: the hops the observer
+// received it through, then the observer itself.
+func TestScopeAudit_ForwardingCountsObserverTX(t *testing.T) {
 	srv, _ := setupScopeRegionServer(t)
 	// SFO transmitted both packets. Only the #be packet was also heard in BRU.
 	seedHeard(t, srv, testFullPubkeyA[:4], scopeMatched("#be"), 1)
@@ -112,21 +117,27 @@ func TestScopeAudit_ForwardingExcludesObserverTX(t *testing.T) {
 	for _, tc := range []struct {
 		regions []string
 		wantBE  int
+		wantDE  int
 	}{
-		{nil, 2},
-		{[]string{"SFO"}, 1},
-		{[]string{"BRU"}, 1},
+		{nil, 2, 1},
+		{[]string{"SFO"}, 2, 1},
+		{[]string{"BRU"}, 1, 0},
 	} {
 		got, evidence, err := srv.store.ScopeAuditForwardingHeardIn(since, []string{testFullPubkeyA, testFullPubkeyB}, tc.regions)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got[testFullPubkeyB] != nil || evidence["de"] != 0 {
-			t.Errorf("regions=%v: TX-only #de credited B or supplied scope evidence: B=%+v evidence=%v", tc.regions, got[testFullPubkeyB], evidence)
-		}
 		a := got[testFullPubkeyA]
 		if a == nil || a.scopes["be"] == nil || a.scopes["be"].Packets != int64(tc.wantBE) || evidence["be"] != tc.wantBE {
 			t.Errorf("regions=%v: want %d #be packets and matching evidence, got A=%+v evidence=%v", tc.regions, tc.wantBE, a, evidence)
+		}
+		b := got[testFullPubkeyB]
+		var gotDE int64
+		if b != nil && b.scopes["de"] != nil {
+			gotDE = b.scopes["de"].Packets
+		}
+		if gotDE != int64(tc.wantDE) || evidence["de"] != tc.wantDE {
+			t.Errorf("regions=%v: want %d #de packets from the TX-only copy, got B=%+v evidence=%v", tc.regions, tc.wantDE, b, evidence)
 		}
 	}
 }
