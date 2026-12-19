@@ -325,13 +325,22 @@
     return isNaN(heardMs) ? null : new Date(heardMs).toISOString();
   }
 
-  function renderNodeTimestampHtml(isoString, wrap = true) {
+  function renderNodeTimestampHtml(isoString) {
     if (typeof renderTimestampHtml !== 'function') {
       return escapeHtml(typeof timeAgo === 'function' ? timeAgo(isoString) : '—');
     }
-    const html = renderTimestampHtml(isoString);
-    if (!wrap || !isoString || !Number.isFinite(Date.parse(isoString))) return html;
-    return `<time class="node-time" datetime="${escapeHtml(isoString)}">${html}</time>`;
+    return renderTimestampHtml(isoString);
+  }
+
+  // Keep the raw timestamp on its cell. Only inline times need a separate
+  // container so a format change leaves surrounding text and links alone.
+  function nodeTimeAttr(isoString) {
+    return isoString ? ` data-node-time="${escapeHtml(isoString)}"` : '';
+  }
+
+  function renderInlineNodeTime(isoString) {
+    const html = renderNodeTimestampHtml(isoString);
+    return isoString ? `<time class="node-time" datetime="${escapeHtml(isoString)}">${html}</time>` : html;
   }
 
   function timestampPreferences() {
@@ -342,8 +351,8 @@
   // The server's timestamp defaults can arrive after the first render.
   // The tablet preview lives outside #app, in the shared slide-over.
   function refreshNodeTimes() {
-    document.querySelectorAll('time.node-time, .slide-over-content dd[data-node-time]').forEach(el => {
-      el.innerHTML = renderTimestampHtml(el.dateTime || el.dataset.nodeTime);
+    document.querySelectorAll('time.node-time, [data-node-time]').forEach(el => {
+      el.innerHTML = renderNodeTimestampHtml(el.dateTime || el.dataset.nodeTime);
     });
     document.querySelectorAll('#node-clock-skew .skew-time').forEach(el => {
       el.textContent = formatTimestamp(el.title);
@@ -433,7 +442,7 @@
     const hasCertainRelay = Number.isFinite(certainMs);
     const certainAge = Date.now() - certainMs;
     let value = hasRelay
-      ? renderNodeTimestampHtml(n.last_relayed)
+      ? renderInlineNodeTime(n.last_relayed)
       : '<span style="color:var(--text-muted)">' + (hasCertainRelay ? 'no non-advert relay' : 'never observed as relay hop') + '</span>';
     if (hasCertainRelay && certainAge >= 0 && certainAge < HEALTH_THRESHOLDS.relayActiveMs) {
       value += ' <span data-certain-relay-active style="color:var(--status-green-text);font-size:11px">actively relaying</span>';
@@ -543,7 +552,7 @@
 
     let explanation = '';
     if (status === 'active') {
-      explanation = 'Last heard ' + (lastHeardTime ? renderNodeTimestampHtml(lastHeardTime) : 'unknown');
+      explanation = 'Last heard ' + (lastHeardTime ? renderInlineNodeTime(lastHeardTime) : 'unknown');
     } else {
       const ageDays = Math.floor(statusAge / 86400000);
       const ageHours = Math.floor(statusAge / 3600000);
@@ -732,7 +741,7 @@
         '<td data-value="' + escapeHtml(role.toLowerCase()) + '">' + roleBadge + '</td>' +
         '<td data-value="' + Number(nb.score || 0) + '" title="' + escapeHtml(scoreTitle) + '">' + Number(nb.score).toFixed(2) + '</td>' +
         '<td data-value="' + (nb.count || 0) + '">' + nb.count + '</td>' +
-        '<td data-value="' + lastSeenVal + '">' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
+        '<td data-value="' + lastSeenVal + '"' + nodeTimeAttr(nb.last_seen) + '>' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
         '<td data-value="' + distanceVal + '">' + distanceCell + '</td>' +
         '<td><span title="' + conf.label + '">' + conf.icon + '</span></td>' +
         '<td class="col-action">' + showOnMap + '</td>' +
@@ -1086,7 +1095,7 @@
       const observers = h.observers || [];
       const relayObserverCount = Number(h.relayObserverCount) || 0;
       const recent = h.recentPackets || [];
-      const lastHeard = effectiveLastHeardIso(n, stats);
+      const lastHeard = effectiveLastHeardIso(n, stats) || n.last_seen;
       const si = getStatusInfo(n);
       const roleColor = si.roleColor;
       const statusLabel = si.statusLabel;
@@ -1127,7 +1136,7 @@
 
         <table class="node-stats-table" id="node-stats">
           <tr><td>Status</td><td><span title="${si.statusTooltip}">${statusLabel}</span> <span style="font-size:11px;color:var(--text-muted);margin-left:4px">${statusExplanation}</span></td></tr>
-          <tr><td>Last Heard</td><td>${renderNodeTimestampHtml(lastHeard || n.last_seen)}</td></tr>
+          <tr><td>Last Heard</td><td${nodeTimeAttr(lastHeard)}>${renderNodeTimestampHtml(lastHeard)}</td></tr>
           ${renderLastRelayed(n, true)}
           ${renderTrafficShare(n, true)}
           ${(n.role === 'repeater' || n.role === 'room') && n.bridge_score != null ? (() => {
@@ -1150,7 +1159,7 @@
           })() : ''}
           ${(n.role === 'repeater' || n.role === 'room') && Array.isArray(n.transported_scopes) && n.transported_scopes.length ? `<tr id="row-transported-scopes"><td title="Distinct region scopes (transmissions.scope_name) of the non-advert packets whose path names this repeater by its full pubkey. Shows which regions' traffic it has carried (#1751). Packets that only carry a 1-byte hop are excluded: that byte is shared by every node with the same pubkey prefix, so it cannot say which of them relayed (#1902).">Transported scopes</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:3px;vertical-align:middle">${n.transported_scopes.map(sc => '<span class="badge">' + escapeHtml(String(sc)) + '</span>').join('')}</span></td></tr>` : ''}
           ${'configured_scope' in n && n.configured_scope !== null ? `<tr id="row-configured-scope"><td title="Region scopes this node has CONFIGURED, confirmed via an observer /neighbors report (status=responded) — concrete evidence, distinct from observed default scope and transported scopes (#1865).${n.configured_scope_at ? ' Last confirmed ' + escapeHtml(String(n.configured_scope_at)) + '.' : ''}">Configured scope <span style="color:var(--status-green-text)" role="img" aria-label="confirmed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg></span></td><td>${n.configured_scope === '' ? '<span style="color:var(--text-muted)">none configured</span>' : `<code style="color:var(--link-color)">${escapeHtml(n.configured_scope)}</code>`}</td></tr>` : ''}
-          <tr><td>First Seen</td><td>${renderNodeTimestampHtml(n.first_seen)}</td></tr>
+          <tr><td>First Seen</td><td${nodeTimeAttr(n.first_seen)}>${renderNodeTimestampHtml(n.first_seen)}</td></tr>
           <tr><td>${renderPacketCountLabel('fullNodePacketCountHelp')}</td><td>${formatNodeCount(totalPackets)}${totalObservations !== null && totalObservations !== totalPackets ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + formatNodeCount(totalObservations) + '×)</span>' : ''}</td></tr>
           <tr><td>Packets Today (UTC)</td><td>${formatNodeCount(stats.packetsToday || 0)}</td></tr>
           ${renderNodePathLength(stats, true)}
@@ -1179,7 +1188,7 @@
               // Show hash size per advert if inconsistent
               const hashSizeBadge = n.hash_size_inconsistent && p.payload_type === 4 ? advertHashSizeBadge(p.raw_hex || p.frame_head) : '';
               return `<div class="node-activity-item">
-                <span class="node-activity-time">${renderNodeTimestampHtml(p.timestamp)}</span>
+                <span class="node-activity-time"${nodeTimeAttr(p.timestamp)}>${renderNodeTimestampHtml(p.timestamp)}</span>
                 <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${signal}</span>
                 <a href="#/packets/${p.hash}" class="ch-analyze-link" style="margin-left:8px;font-size:0.8em">Analyze →</a>
               </div>`;
@@ -1441,7 +1450,7 @@
             }).join(' → ');
             return `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
               <div>${chain}</div>
-              <div style="color:var(--text-muted);margin-top:2px">${formatNodeCount(p.count)}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
+              <div style="color:var(--text-muted);margin-top:2px">${formatNodeCount(p.count)}× · last ${renderInlineNodeTime(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
             </div>`;
           }).join('');
         }
@@ -2084,8 +2093,8 @@
         <td class="mono col-pubkey">${truncate(n.public_key, 16)}</td>
         <td>${renderRoleBadge(n.role, roleColor)}</td>
         <td style="font-family:var(--mono);font-size:12px">${n.default_scope ? escapeHtml(n.default_scope) : ''}</td>
-        <td class="${lastSeenClass}">${renderNodeTimestampHtml(n.last_heard || n.last_seen)}</td>
-        <td>${n.first_seen ? renderNodeTimestampHtml(n.first_seen) : '<span class="text-muted">—</span>'}</td>
+        <td class="${lastSeenClass}"${nodeTimeAttr(lastSeenTime)}>${renderNodeTimestampHtml(lastSeenTime)}</td>
+        <td${nodeTimeAttr(n.first_seen)}>${n.first_seen ? renderNodeTimestampHtml(n.first_seen) : '<span class="text-muted">—</span>'}</td>
         <td>${n.advert_count || 0}</td>
       </tr>`;
     }).join('');
@@ -2169,7 +2178,7 @@
             '<dt>Name</dt><dd>' + escapeHtml(name || '—') + '</dd>' +
             '<dt>Role</dt><dd>' + escapeHtml(role || '—') + '</dd>' +
             '<dt>Public key</dt><dd class="mono" style="word-break:break-all">' + escapeHtml(n.public_key || '—') + '</dd>' +
-            '<dt>Last Heard</dt><dd>' + renderNodeTimestampHtml(lastHeard, false) + '</dd>' +
+            '<dt>Last Heard</dt><dd>' + renderNodeTimestampHtml(lastHeard) + '</dd>' +
             renderLastRelayed(n) +
             renderTrafficShare(n) +
             '<dt>Adverts</dt><dd>' + (n.advert_count != null ? formatNodeCount(n.advert_count) : '—') + '</dd>' +
@@ -2223,7 +2232,7 @@
     const hasLoc = n.lat != null && n.lon != null;
     const nodeUrl = location.origin + '/#/nodes/' + encodeURIComponent(n.public_key);
 
-    const lastHeard = effectiveLastHeardIso(n, stats);
+    const lastHeard = effectiveLastHeardIso(n, stats) || n.last_seen;
     const si = getStatusInfo(n);
     const roleColor = si.roleColor;
     const totalPackets = nodePacketTotal(stats, n.advert_count);
@@ -2260,10 +2269,10 @@
         <div class="node-detail-section">
           <h4>Overview</h4>
           <dl class="detail-meta">
-            <dt>Last Heard</dt><dd>${renderNodeTimestampHtml(lastHeard || n.last_seen)}</dd>
+            <dt>Last Heard</dt><dd${nodeTimeAttr(lastHeard)}>${renderNodeTimestampHtml(lastHeard)}</dd>
             ${renderLastRelayed(n)}
             ${renderTrafficShare(n)}
-            <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
+            <dt>First Seen</dt><dd${nodeTimeAttr(n.first_seen)}>${renderNodeTimestampHtml(n.first_seen)}</dd>
             <dt>${renderPacketCountLabel('nodePacketCountHelp')}</dt><dd>${formatNodeCount(totalPackets)}</dd>
             <dt>Packets Today (UTC)</dt><dd>${formatNodeCount(stats.packetsToday || 0)}</dd>
             ${renderNodePathLength(stats)}
@@ -2293,7 +2302,7 @@
               return `<div class="advert-entry">
                 <span class="advert-dot" data-node-role-bg="${escapeHtml(n.role)}" style="background:${roleColor}"></span>
                 <div class="advert-info">
-                  <strong>${renderNodeTimestampHtml(a.timestamp)}</strong> ${icon} ${pType}${detail}
+                  <strong${nodeTimeAttr(a.timestamp)}>${renderNodeTimestampHtml(a.timestamp)}</strong> ${icon} ${pType}${detail}
                   ${a.observation_count > 1 ? ' <span class="badge badge-obs"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + a.observation_count + '</span>' : ''}
                   ${obs ? ' via ' + escapeHtml(obs) : ''}
                   ${advertSignal(a, n.public_key)}
@@ -2423,7 +2432,7 @@
           }).join(' → ');
           return `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
             <div>${chain}</div>
-            <div style="color:var(--text-muted);margin-top:2px">${formatNodeCount(p.count)}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
+            <div style="color:var(--text-muted);margin-top:2px">${formatNodeCount(p.count)}× · last ${renderInlineNodeTime(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">View example packet →</a></div>
           </div>`;
         }).join('');
       }
