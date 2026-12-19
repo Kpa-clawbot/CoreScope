@@ -36,7 +36,10 @@
   // #1085 — auto-refresh timer for the Roles tab. Started when the Roles
   // tab is rendered, cleared on tab switch and destroy.
   var _rolesRefreshTimer = null;
+  var _rolesGen = 0;
   function _stopRolesRefresh() {
+    // A load can still be pending before the first interval starts (#1710).
+    _rolesGen++;
     if (_rolesRefreshTimer) { clearInterval(_rolesRefreshTimer); _rolesRefreshTimer = null; }
   }
   var _scopesRefreshTimer = null;
@@ -435,7 +438,9 @@
       case 'neighbor-rank': NeighborRank.render(el); break;
       case 'rf-health': await renderRFHealthTab(el); break;
       case 'clock-health': await renderClockHealthTab(el); break;
-      case 'roles': await renderRolesTab(el); break;
+      case 'roles':
+        if (!(await renderRolesTab(el))) return;
+        break;
       case 'prefix-tool': await renderPrefixTool(el); break;
       case 'scopes': await renderScopesTab(el); break;
     }
@@ -5345,22 +5350,23 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
   // Auto-refreshes every 60s while the Roles tab is active (matches the
   // behavior of the former standalone roles-page.js).
   async function renderRolesTab(el) {
-    el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading roles…</div>';
-    await _renderRolesTabBody(el);
-    // (Re)start the 60s auto-refresh.
     _stopRolesRefresh();
+    const gen = _rolesGen;
+    el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading roles…</div>';
+    await _renderRolesTabBody(el, gen);
+    if (gen !== _rolesGen) return false;
     _rolesRefreshTimer = setInterval(function () {
-      // Bail if the user navigated away from the Roles tab.
-      if (_currentTab !== 'roles') { _stopRolesRefresh(); return; }
-      var cur = document.getElementById('analyticsContent');
-      if (!cur) { _stopRolesRefresh(); return; }
-      _renderRolesTabBody(cur);
+      if (gen !== _rolesGen) return;
+      if (_currentTab !== 'roles' || !el.isConnected) { _stopRolesRefresh(); return; }
+      _renderRolesTabBody(el, gen);
     }, 60000);
+    return true;
   }
 
-  async function _renderRolesTabBody(el) {
+  async function _renderRolesTabBody(el, gen) {
     try {
       var data = await api('/analytics/roles', { ttl: CLIENT_TTL.analyticsRF });
+      if (gen !== _rolesGen) return;
       var roles = (data && data.roles) || [];
       var total = (data && data.totalNodes) || 0;
       if (!roles.length) {
@@ -5412,6 +5418,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
           '<tbody>' + rows + '</tbody>' +
         '</table>';
     } catch (err) {
+      if (gen !== _rolesGen) return;
       el.innerHTML = '<div class="text-center" style="color:var(--status-red);padding:40px">Failed to load roles: ' + esc(String(err.message || err)) + '</div>';
     }
   }
