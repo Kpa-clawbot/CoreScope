@@ -396,6 +396,10 @@ func scopeAuditPrefixIndex(targets []string) map[int]map[string][]string {
 // (ScopeAuditForwarding), against the small in-memory prefix index built by
 // scopeAuditPrefixIndex, so the SQL cost stays O(rows in window) regardless
 // of len(targets).
+//
+// An observer's TX copies count too: a flood starts with no hops and a node
+// adds its own hash only when it forwards (firmware Mesh::sendFlood and
+// Mesh::routeRecvPacket), so every hop in a TX path transmitted the packet.
 var scopeAuditForwarderScanQuery = `
 	SELECT t.id, je.value
 	FROM transmissions t
