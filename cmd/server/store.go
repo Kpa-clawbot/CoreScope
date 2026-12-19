@@ -3534,8 +3534,8 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		// Decode-window discipline: decode, feed consumers, don't store on struct.
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" {
-			// A shorter reception can change pathScope's route while
-			// the longer TX remains the display and index path.
+			// A reception can change pathScope's signal (TX reports
+			// carry none) while the longer TX remains the display path.
 			if isObserverTX(tx.Direction) && !obs.isOwnTransmission() && tx.hopsTransmitted() {
 				newRXForTXDisplay = true
 			}
@@ -4497,34 +4497,45 @@ type receivedPath struct {
 	snr, rssi  *float64
 }
 
-// path returns the path tx counts with: the longest one received within the
+// path returns the path tx counts with: the longest one reported within the
 // scope. Another region's observer may hold a longer path of the same packet,
-// over relays this region never heard. ok is false when tx is outside the
-// scope or its path lists no relays that transmitted: a direct route is the
-// remaining route and TRACE path bytes are SNR values. The hops are valid until
-// the next call. Callers hold s.mu.RLock.
+// over relays this region never heard. An observer's TX report counts: a node
+// adds its own hash only when it forwards (firmware Mesh::routeRecvPacket), so
+// every hop of a TX flood path transmitted the packet. TX reports carry no
+// SNR or RSSI, so the signal comes from the longest reception in the scope,
+// and a reception wins a tie with a TX report. ok is false when tx is outside
+// the scope or its path lists no relays that transmitted: a direct route is
+// the remaining route and TRACE path bytes are SNR values. The hops are valid
+// until the next call. Callers hold s.mu.RLock.
 func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 	if !tx.hopsTransmitted() || !sc.window.Includes(tx.FirstSeen) {
 		return p, false
 	}
-	// The longest display path can be a TX report, masking a shorter reception.
 	if sc.regionObs == nil && !isObserverTX(tx.Direction) {
 		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI}, true
 	}
-	var best *StoreObs
-	bestLen := 0
+	var best, bestRX *StoreObs
+	bestLen, bestRXLen := 0, 0
 	for _, obs := range tx.Observations {
-		if obs.isOwnTransmission() || (sc.regionObs != nil && !sc.regionObs[obs.ObserverID]) {
+		if sc.regionObs != nil && !sc.regionObs[obs.ObserverID] {
 			continue
 		}
-		if l := pathLen(obs.PathJSON); best == nil || l > bestLen {
+		l := pathLen(obs.PathJSON)
+		rx := !obs.isOwnTransmission()
+		if best == nil || l > bestLen || (l == bestLen && rx && best.isOwnTransmission()) {
 			best, bestLen = obs, l
+		}
+		if rx && (bestRX == nil || l > bestRXLen) {
+			bestRX, bestRXLen = obs, l
 		}
 	}
 	if best == nil {
 		return p, false
 	}
-	p = receivedPath{observerID: best.ObserverID, observer: best.ObserverName, snr: best.SNR, rssi: best.RSSI}
+	p = receivedPath{observerID: best.ObserverID, observer: best.ObserverName}
+	if bestRX != nil {
+		p.snr, p.rssi = bestRX.SNR, bestRX.RSSI
+	}
 	if best.PathJSON == tx.PathJSON {
 		p.hops = txGetParsedPath(tx)
 	} else {

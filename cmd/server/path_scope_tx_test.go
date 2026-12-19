@@ -5,55 +5,73 @@ import (
 	"testing"
 )
 
-// The longest report may be a transmission. Route statistics should still
-// use the longest reception, including reports recorded before direction.
-func TestRoutePatternsExcludeObserverTX(t *testing.T) {
-	srv := routeServer(t, [][3]interface{}{{1, 2, `["0735","99aa"]`}}, insGamma,
-		`INSERT INTO observers (id, name, iata) VALUES
-			('obs1', 'Obs1', 'BRU'), ('obs2', 'Obs2', 'BRU'), ('obs3', 'Obs3', 'AMS')`,
+// An observer's TX report is route evidence: it forwarded the flood, so its
+// path is the path it received plus its own hash. TX reports carry no SNR or
+// RSSI, so the signal comes from the longest reception in the scope.
+// GAMMA (cc33) is the observer in AMS that forwards; AQUA → BETA is what it
+// and the BRU observer received.
+func TestRoutePatternsCountObserverTX(t *testing.T) {
+	srv := routeServer(t, nil, insGamma,
+		`INSERT INTO observers (id, name, iata) VALUES ('obs1', 'Obs1', 'BRU'), ('obs3', 'Obs3', 'AMS')`,
 		`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json) VALUES
-			(2, 'aabb', 'h0002', '2026-01-01T00:02:00Z', 1, 2, 1, '{}'),
-			(3, 'aabb', 'h0003', '2026-01-01T00:03:00Z', 1, 2, 1, '{}')`,
+			(1, 'aabb', 'h0001', '2026-01-01T00:01:00Z', 1, 2, 1, '{}'),
+			(2, 'aabb', 'h0002', '2026-01-01T00:02:00Z', 1, 2, 1, '{}')`,
 		`INSERT INTO observations (id, transmission_id, observer_id, observer_name, direction, snr, rssi, score, path_json, timestamp) VALUES
-			(2, 1, 'obs2', 'Obs2', 'tx', 7, -60, 5, '["0735","cc33","99aa"]', '2026-01-01T00:01:01Z'),
-			(3, 2, 'obs2', 'Obs2', 'tx', 9, -50, 5, '["0735","99aa"]', '2026-01-01T00:02:00Z'),
-			(4, 3, 'obs1', 'Obs1', NULL, -6, -90, 5, '["0735","99aa"]', '2026-01-01T00:03:00Z'),
-			(5, 3, 'obs3', 'Obs3', 'tx', 8, -55, 5, '["0735","99aa","cc33"]', '2026-01-01T00:03:01Z'),
-			(6, 3, 'obs2', 'Obs2', 'rx', -4, -75, 5, '["0735"]', '2026-01-01T00:03:02Z')`)
+			(1, 1, 'obs3', 'Obs3', 'tx', NULL, NULL, 5, '["0735","99aa","cc33"]', '2026-01-01T00:01:01Z'),
+			(2, 2, 'obs1', 'Obs1', NULL, -6, -90, 5, '["0735","99aa"]', '2026-01-01T00:02:00Z'),
+			(3, 2, 'obs3', 'Obs3', 'tx', NULL, NULL, 5, '["0735","99aa","cc33"]', '2026-01-01T00:02:01Z')`)
 
-	for _, query := range []string{"", "region=BRU"} {
-		got := getRoutes(t, srv, query)
-		if got.TotalPaths != 2 || len(got.Subpaths) != 1 || got.Subpaths[0].Path != "AQUA → BETA" || got.Subpaths[0].Count != 2 {
-			t.Errorf("%q routes = %+v, want only AQUA → BETA twice", query, got)
+	for _, tc := range []struct {
+		query         string
+		paths         int
+		samples       int
+		observer      string
+		withGammaHops bool
+	}{
+		{"", 2, 1, "Obs3", true},
+		{"region=AMS", 2, 0, "Obs3", true},
+		{"region=BRU", 1, 1, "Obs1", false},
+	} {
+		got := getRoutes(t, srv, tc.query)
+		if got.TotalPaths != tc.paths {
+			t.Errorf("%q totalPaths = %d, want %d: %+v", tc.query, got.TotalPaths, tc.paths, got)
 		}
-		d := getRouteDetail(t, srv, []string{"0735", "99aa"}, query)
-		if d.TotalMatches != 2 || d.Signal.Samples != 2 || d.Signal.AvgSnr == nil || *d.Signal.AvgSnr != -8 {
-			t.Errorf("%q detail = %+v, want two receptions averaging -8 dB", query, d)
+		gamma := false
+		for _, r := range got.Subpaths {
+			if r.Path == "AQUA → BETA → GAMMA" && r.Count == tc.paths {
+				gamma = true
+			}
 		}
-		if len(d.Observers) != 1 || d.Observers[0] != (SubpathObserver{Name: "Obs1", Count: 2}) {
-			t.Errorf("%q observers = %+v, want Obs1 twice", query, d.Observers)
+		if gamma != tc.withGammaHops {
+			t.Errorf("%q AQUA → BETA → GAMMA counted = %v, want %v: %+v", tc.query, gamma, tc.withGammaHops, got.Subpaths)
 		}
-	}
-	if got := getRoutes(t, srv, "region=AMS"); got.TotalPaths != 0 || len(got.Subpaths) != 0 {
-		t.Errorf("TX-only region counted routes: %+v", got)
-	}
-
-	srv.store.mu.RLock()
-	defer srv.store.mu.RUnlock()
-	if tx := srv.store.byTxID[1]; tx == nil || tx.Direction != "tx" || tx.PathJSON != `["0735","cc33","99aa"]` || len(tx.Observations) != 2 {
-		t.Error("the packet should retain both reports and display the longer TX path")
+		d := getRouteDetail(t, srv, []string{"0735", "99aa"}, tc.query)
+		if d.TotalMatches != tc.paths || d.Signal.Samples != tc.samples {
+			t.Errorf("%q detail matches=%d samples=%d, want %d and %d", tc.query, d.TotalMatches, d.Signal.Samples, tc.paths, tc.samples)
+		}
+		if tc.samples > 0 && (d.Signal.AvgSnr == nil || *d.Signal.AvgSnr != -6) {
+			t.Errorf("%q avgSnr = %v, want -6 from the reception", tc.query, d.Signal.AvgSnr)
+		}
+		if len(d.Observers) != 1 || d.Observers[0] != (SubpathObserver{Name: tc.observer, Count: tc.paths}) {
+			t.Errorf("%q observers = %+v, want %s %d times", tc.query, d.Observers, tc.observer, tc.paths)
+		}
 	}
 }
 
-func TestRoutePatternsShowLateRXDespiteLongerTX(t *testing.T) {
+// A reception that arrives after a TX report adds the signal the TX report
+// lacks, so the route caches must refresh although the displayed path stays.
+func TestRoutePatternsLateRXAddsSignalToTX(t *testing.T) {
 	srv := routeServer(t, nil, insGamma,
 		`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type)
 			VALUES (1, 'aabb', 'h0001', '2026-01-01T00:01:00Z', 1, 2)`,
 		`INSERT INTO observations (id, transmission_id, observer_id, direction, path_json, timestamp)
-			VALUES (1, 1, 'obs1', 'tx', '["0735","cc33","99aa"]', '2026-01-01T00:01:00Z')`)
+			VALUES (1, 1, 'obs1', 'tx', '["0735","99aa","cc33"]', '2026-01-01T00:01:00Z')`)
 	srv.store.invCooldown = 0
-	if got := getRoutes(t, srv, ""); got.TotalPaths != 0 || len(got.Subpaths) != 0 {
-		t.Fatalf("TX-only routes = %+v, want none", got)
+	if got := getRoutes(t, srv, ""); got.TotalPaths != 1 {
+		t.Fatalf("TX-only routes = %+v, want the TX path counted", got)
+	}
+	if d := getRouteDetail(t, srv, []string{"0735", "99aa"}, ""); d.Signal.Samples != 0 {
+		t.Fatalf("TX-only signal samples = %d, want 0", d.Signal.Samples)
 	}
 
 	writer, err := sql.Open("sqlite3", srv.store.db.path)
@@ -61,20 +79,20 @@ func TestRoutePatternsShowLateRXDespiteLongerTX(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	if _, err := writer.Exec(`INSERT INTO observations (id, transmission_id, observer_id, direction, path_json, timestamp)
-		VALUES (2, 1, 'obs2', 'rx', '["0735","99aa"]', '2026-01-01T00:01:01Z')`); err != nil {
+	if _, err := writer.Exec(`INSERT INTO observations (id, transmission_id, observer_id, direction, snr, path_json, timestamp)
+		VALUES (2, 1, 'obs2', 'rx', -4, '["0735","99aa"]', '2026-01-01T00:01:01Z')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := srv.store.ingestNewObservations(1, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	got := getRoutes(t, srv, "")
-	if got.TotalPaths != 1 || len(got.Subpaths) != 1 || got.Subpaths[0].Path != "AQUA → BETA" || got.Subpaths[0].Count != 1 {
-		t.Errorf("routes after late RX = %+v, want AQUA → BETA once", got)
+	d := getRouteDetail(t, srv, []string{"0735", "99aa"}, "")
+	if d.TotalMatches != 1 || d.Signal.Samples != 1 || d.Signal.AvgSnr == nil || *d.Signal.AvgSnr != -4 {
+		t.Errorf("detail after late RX = %+v, want one match with the reception's -4 dB", d)
 	}
 	srv.store.mu.RLock()
 	defer srv.store.mu.RUnlock()
-	if tx := srv.store.byTxID[1]; tx == nil || tx.Direction != "tx" || tx.PathJSON != `["0735","cc33","99aa"]` {
+	if tx := srv.store.byTxID[1]; tx == nil || tx.Direction != "tx" || tx.PathJSON != `["0735","99aa","cc33"]` {
 		t.Error("the longer TX path should still be displayed")
 	}
 }
