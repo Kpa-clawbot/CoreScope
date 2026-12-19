@@ -3424,23 +3424,23 @@ async function run() {
   await test('#2756 Analytics returns to Overview after leaving Roles via Home', async () => {
     const p = await browser.newPage();
     const roles = '#analyticsContent #rolesTable, #analyticsContent:has-text("No roles to show")';
-    const cards = '#analyticsContent .stat-card';
+    const overview = '#analyticsContent .stat-label:has-text("Reports with SNR")';
     async function returnFromHome(hash) {
       await p.evaluate(() => { location.hash = '#/home'; });
       await p.waitForSelector('#analyticsTabs', { state: 'detached' });
       await p.evaluate(route => { location.hash = route; }, hash);
-      await p.waitForSelector(`${cards}, ${roles}`);
+      await p.waitForSelector(`#analyticsContent .stat-card, ${roles}`);
       return p.getAttribute('#analyticsTabs .tab-btn.active', 'data-tab');
     }
     try {
       await p.goto(BASE + '/#/analytics');
-      await p.waitForSelector(cards);
+      await p.waitForSelector(overview);
       for (const hash of ['#/analytics', '#/analytics?tab=unknown', '#/analytics?tab=roles%22']) {
         await p.click('#analyticsTabs [data-tab="roles"]');
         await p.waitForSelector(roles);
         const active = await returnFromHome(hash);
         assert(active === 'overview', `${hash} should select Overview, got ${active}`);
-        assert(await p.isVisible(cards), `${hash} should show Overview cards, got Roles`);
+        assert(await p.isVisible(overview), `${hash} should show the "Reports with SNR" label on Overview`);
       }
       const linked = await returnFromHome('#/analytics?tab=roles');
       assert(linked === 'roles', `A Roles bookmark should select Roles, got ${linked}`);
