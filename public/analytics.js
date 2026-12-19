@@ -269,7 +269,8 @@
     const hashParams = location.hash.split('?')[1] || '';
     const _ap = new URLSearchParams(hashParams);
     const urlTab = _ap.get('tab');
-    if (urlTab) {
+    _currentTab = 'overview'; // Match the newly rendered tab bar on every visit.
+    if (urlTab && /^[a-z0-9-]+$/.test(urlTab)) {
       const tabBtn = analyticsTabs.querySelector(`[data-tab="${urlTab}"]`);
       if (tabBtn) {
         analyticsTabs.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
