@@ -6,7 +6,6 @@
     "/api/admin/prune-geo-filter/status",
     "/api/docs",
     "/api/dropped-packets",
-    "/api/nodes/{pubkey}/rx-coverage",
     "/api/paths/inspect",
     "/api/scope-stats",
     "/api/spec"
