@@ -12,18 +12,17 @@ Self-hosted, open-source MeshCore packet analyzer. Collects MeshCore packets via
 
 ## ⚡ Performance
 
-The Go backend serves its packet and analytics API from an in-memory packet store with 7 indexes (hash, txID, obsID, observer, node, path hop, payload type). SQLite is for persistence only — reads never touch disk.
+The Go backend answers packet queries from an in-memory packet store with 7 indexes (hash, txID, obsID, observer, node, path hop, payload type). Nodes, observers and channel history are read from SQLite.
 
 | Metric | Value |
 |--------|-------|
 | Packet queries | **< 1 ms** (in-memory) |
-| All API endpoints | **< 100 ms** |
 | Memory (56K packets) | **~300 MB** (vs 1.3 GB on Node.js) |
 | WebSocket broadcast | **Real-time** to all connected browsers |
 | Channel decryption | **AES-128-ECB** with rainbow table |
 | GOMEMLIMIT (memory-constrained hosts) | **set to ≥1.5× working set** (e.g. 1536 MiB on a 2 GB Pi for a ~1 GB store). Lower values trigger a GC death-spiral. Configure via the `GOMEMLIMIT` env var or `runtime.maxMemoryMB` in `config.json`; env wins. Applies to both server and ingestor. See [#1010](https://github.com/Kpa-clawbot/CoreScope/issues/1010). |
 
-See [PERFORMANCE.md](PERFORMANCE.md) for full benchmarks.
+See [docs/performance/](docs/performance/) for benchmark reports.
 For peak server memory during startup on databases with 150,000 to 7.3 million observations, see [Cold-start memory](docs/deployment.md#cold-start-memory).
 
 ## ✨ Features
