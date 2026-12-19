@@ -5585,6 +5585,8 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		})
 	}
 
+	// Force each handler's encrypted-channel append to allocate its own backing array.
+	channels = slices.Clip(channels)
 	s.channelsCacheMu.Lock()
 	s.channelsCacheRes = channels
 	s.channelsCacheKey = regionObs
