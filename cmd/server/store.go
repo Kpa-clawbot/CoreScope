@@ -381,7 +381,7 @@ type PacketStore struct {
 	groupedCacheTotal int
 	// Short-lived cache for GetChannels (avoids repeated full scan + JSON unmarshal)
 	channelsCacheMu  sync.Mutex
-	channelsCacheKey string
+	channelsCacheKey map[string]bool // Immutable observer set, nil for all regions.
 	channelsCacheExp time.Time
 	channelsCacheRes []map[string]interface{}
 	// Cached region → observer ID mapping (30s TTL, avoids repeated DB queries)
@@ -5464,27 +5464,39 @@ func hasGarbageChars(s string) bool {
 	return s != "" && (!utf8.ValidString(s) || countNonPrintable(s) > 2)
 }
 
+type channelRows = []map[string]interface{}
+
+// channelRegionObservers reserves nil, true for an unfiltered request.
+// A selection with no observers cannot match any channel traffic.
+func (s *PacketStore) channelRegionObservers(region string) (map[string]bool, bool) {
+	region = strings.Join(normalizeRegionCodes(region), ",")
+	if region == "" {
+		return nil, true
+	}
+	obs := s.resolveRegionObservers(region)
+	return obs, len(obs) > 0
+}
+
 // GetChannels returns channel list from in-memory packets (payload_type 5, decoded type CHAN).
 func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
-	cacheKey := region
-
-	s.channelsCacheMu.Lock()
-	if s.channelsCacheRes != nil && s.channelsCacheKey == cacheKey && time.Now().Before(s.channelsCacheExp) {
-		res := s.channelsCacheRes
-		s.channelsCacheMu.Unlock()
-		return res
+	regionObs, ok := s.channelRegionObservers(region)
+	if !ok {
+		return channelRows{}
 	}
+
+	// The same region codes can cover different observers after a refresh.
+	// Compare immutable snapshots outside the cache lock.
+	s.channelsCacheMu.Lock()
+	cached, observers, expiry := s.channelsCacheRes, s.channelsCacheKey, s.channelsCacheExp
 	s.channelsCacheMu.Unlock()
+	if cached != nil && time.Now().Before(expiry) && maps.Equal(observers, regionObs) {
+		return cached
+	}
 
 	type txSnapshot struct {
 		firstSeen   string
 		decodedJSON string
 		hasRegion   bool
-	}
-
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
 	}
 
 	// Copy only the fields needed — release the lock before JSON unmarshal.
@@ -5575,7 +5587,7 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		}
 	}
 
-	channels := make([]map[string]interface{}, 0, len(channelMap))
+	channels := make(channelRows, 0, len(channelMap))
 	for _, ch := range channelMap {
 		channels = append(channels, map[string]interface{}{
 			"hash": ch.Hash, "name": ch.Name,
@@ -5629,9 +5641,11 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		})
 	}
 
+	// Force each handler's encrypted-channel append to allocate its own backing array.
+	channels = slices.Clip(channels)
 	s.channelsCacheMu.Lock()
 	s.channelsCacheRes = channels
-	s.channelsCacheKey = cacheKey
+	s.channelsCacheKey = regionObs
 	s.channelsCacheExp = time.Now().Add(15 * time.Second)
 	s.channelsCacheMu.Unlock()
 
@@ -5640,9 +5654,9 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 
 // GetEncryptedChannels returns undecryptable GRP_TXT channels from in-memory packets.
 func (s *PacketStore) GetEncryptedChannels(region string) []map[string]interface{} {
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
+	regionObs, ok := s.channelRegionObservers(region)
+	if !ok {
+		return channelRows{}
 	}
 	type encInfo struct {
 		hash         string
@@ -5703,7 +5717,7 @@ func (s *PacketStore) GetEncryptedChannels(region string) []map[string]interface
 		}
 	}()
 
-	channels := make([]map[string]interface{}, 0, len(channelMap))
+	channels := make(channelRows, 0, len(channelMap))
 	for _, ch := range channelMap {
 		channels = append(channels, map[string]interface{}{
 			"hash":         "enc_" + ch.hash,
@@ -5724,7 +5738,10 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 	if len(region) > 0 {
 		regionParam = region[0]
 	}
-	regionObs := s.resolveRegionObservers(regionParam)
+	regionObs, ok := s.channelRegionObservers(regionParam)
+	if !ok {
+		return channelRows{}, 0
+	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -5895,7 +5912,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 	}
 	end := total - offset
 
-	messages := make([]map[string]interface{}, 0, end-start)
+	messages := make(channelRows, 0, end-start)
 	for i := start; i < end; i++ {
 		e := msgMap[msgOrder[i]]
 		// Every observer that heard the message, and the reception with the
