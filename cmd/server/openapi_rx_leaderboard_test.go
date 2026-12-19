@@ -22,18 +22,36 @@ func TestOpenAPIRxLeaderboard(t *testing.T) {
 	}
 	schemas := asMap(t, asMap(t, spec["components"], "components")["schemas"], "schemas")
 	// Check required fields, types and nullability recursively against the wire structs.
-	checkReachSchema(t, asMap(t, schemas["RxLeaderboardResponse"], "RxLeaderboardResponse"), reflect.TypeOf(RxLeaderboardResp{}), "leaderboard")
+	leaderboard := asMap(t, schemas["RxLeaderboardResponse"], "RxLeaderboardResponse")
+	checkReachSchema(t, leaderboard, reflect.TypeOf(RxLeaderboardResp{}), "leaderboard")
+	props := asMap(t, leaderboard["properties"], "leaderboard properties")
+	observers := asMap(t, props["observers"], "observers")
+	if got := observers["maxItems"]; got != float64(100) {
+		t.Errorf("observers.maxItems = %v, want 100", got)
+	}
+	item := asMap(t, observers["items"], "observer")
+	fields := asMap(t, item["properties"], "observer properties")
+	if got := asMap(t, fields["score"], "score")["format"]; got != "double" {
+		t.Errorf("observer score format = %v, want double", got)
+	}
 
 	if !reflect.DeepEqual(op["tags"], []any{"coverage"}) || op["security"] != nil || spec["security"] != nil {
 		t.Errorf("expected a public coverage operation, got %v", op)
 	}
 	desc, _ := op["description"].(string)
-	for _, term := range []string{"clientRxCoverage", "404", "500", "503", "text/plain"} {
+	for _, term := range []string{
+		"at most the 500,000 most recent receptions", "results can be partial",
+		"Errors use text/plain", "404 when clientRxCoverage is disabled",
+		"503 when the database is unavailable", "500 when the query fails",
+	} {
 		if !strings.Contains(desc, term) {
 			t.Errorf("leaderboard description missing %q", term)
 		}
 	}
-	want := map[string][]string{"days": {"1", "30", "7"}, "limit": {"1", "100", "20"}}
+	want := map[string][]string{
+		"days":  {"clamped to 1–30.", "Missing or non-integer values use 7."},
+		"limit": {"(1–100)", "Missing, non-integer or out-of-range values use 20."},
+	}
 	params, _ := op["parameters"].([]any)
 	for _, raw := range params {
 		p := asMap(t, raw, "parameter")
@@ -42,9 +60,9 @@ func TestOpenAPIRxLeaderboard(t *testing.T) {
 			t.Errorf("unexpected leaderboard parameter: %v", p)
 		}
 		description, _ := p["description"].(string)
-		for _, value := range want[name] {
-			if !strings.Contains(description, value) {
-				t.Errorf("%s must document its range and default, got %q", name, description)
+		for _, phrase := range want[name] {
+			if !strings.Contains(description, phrase) {
+				t.Errorf("%s description missing %q, got %q", name, phrase, description)
 			}
 		}
 		delete(want, name)
