@@ -2786,7 +2786,7 @@ func (s *PacketStore) GetTransmissionByID(id int) (m map[string]interface{}) {
 		}
 		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
-	s.applyResolvedPaths(jobs)
+	s.applyPacketDetailPaths(jobs)
 	return m
 }
 
@@ -2802,7 +2802,7 @@ func (s *PacketStore) GetPacketByHash(hash string) (m map[string]interface{}) {
 		}
 		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
-	s.applyResolvedPaths(jobs)
+	s.applyPacketDetailPaths(jobs)
 	return m
 }
 
@@ -2844,7 +2844,7 @@ func (s *PacketStore) GetObservationsForHash(hash string) (result []map[string]i
 			jobs = append(jobs, job)
 		}
 	}()
-	s.applyResolvedPaths(jobs)
+	s.applyPacketDetailPaths(jobs)
 	return result
 }
 
@@ -4334,8 +4334,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 
 // txToMapRPJobs is txToMap plus the resolved_path lookups for the
 // transmission and, when included, its observation sub-maps, appended to
-// jobs. Caller holds s.mu; run the jobs with applyResolvedPaths after
-// releasing it.
+// jobs. Caller holds s.mu and runs the jobs after releasing it.
 func txToMapRPJobs(jobs []rpJob, tx *StoreTx, includeObservations ...bool) (map[string]interface{}, []rpJob) {
 	m := txToMap(tx, includeObservations...)
 	jobs = append(jobs, txRPJob(m, tx))

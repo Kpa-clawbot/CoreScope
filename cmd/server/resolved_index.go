@@ -205,8 +205,8 @@ func (s *PacketStore) cachedObservationPath(id int) ([]*string, bool) {
 }
 
 // applyObservationPathMisses reads the exact reports selected for observer
-// analytics (#2675). Unlike a canonical path, a missing path must never
-// fall back to a sibling observation of the same transmission.
+// analytics (#2675) and packet detail (#2746). A missing report path must
+// never fall back to a sibling observation of the same transmission.
 func (s *PacketStore) applyObservationPathMisses(jobs []rpJob) {
 	for chunk := range slices.Chunk(jobs, resolvedPathBatchSize) {
 		ids := make([]int, len(chunk))
@@ -496,9 +496,9 @@ func (s *PacketStore) bestResolvedPath(txID int, observations []rpObs) []*string
 	return bestRP
 }
 
-// rpJob is one resolved_path lookup for a response map. Code holding s.mu
-// collects jobs; applyResolvedPaths runs them after s.mu is released, so the
-// SQL never waits for a pool connection while the store lock is held (#2146).
+// rpJob is one resolved_path lookup for a response map. Collect jobs under
+// s.mu and run them after releasing it so SQL never waits for a pool
+// connection while the store lock is held (#2146).
 type rpJob struct {
 	m map[string]interface{}
 	// forTx picks the best observation of transmission txID from txObs;
@@ -515,6 +515,33 @@ func txRPJob(m map[string]interface{}, tx *StoreTx) rpJob {
 
 func obsRPJob(m map[string]interface{}, obsID int) rpJob {
 	return rpJob{m: m, obsID: obsID}
+}
+
+// applyPacketDetailPaths consumes one packet's private job slice after s.mu
+// is released. Only the optional first job may fall back to a sibling's path.
+func (s *PacketStore) applyPacketDetailPaths(jobs []rpJob) {
+	if len(jobs) == 0 || s.db == nil || s.db.conn == nil {
+		return
+	}
+	if jobs[0].forTx {
+		s.applyResolvedPaths(jobs[:1])
+		jobs = jobs[1:]
+	}
+	if len(jobs) <= 2 {
+		s.applyResolvedPaths(jobs)
+		return
+	}
+
+	// Compact misses in place so a fully cached response needs no batch storage.
+	misses := jobs[:0]
+	for _, job := range jobs {
+		if rp, ok := s.cachedObservationPath(job.obsID); !ok {
+			misses = append(misses, job)
+		} else if rp != nil {
+			job.m["resolved_path"] = rp
+		}
+	}
+	s.applyObservationPathMisses(misses)
 }
 
 // applyResolvedPaths sets "resolved_path" on each job's map. Must be called
