@@ -3534,8 +3534,9 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		// Decode-window discipline: decode, feed consumers, don't store on struct.
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" {
-			// A reception can change pathScope's signal (TX reports
-			// carry none) while the longer TX remains the display path.
+			// A reception can change pathScope's route (it wins a tie
+			// with a TX report) or its signal while the TX remains the
+			// display path.
 			if isObserverTX(tx.Direction) && !obs.isOwnTransmission() && tx.hopsTransmitted() {
 				newRXForTXDisplay = true
 			}
@@ -4489,21 +4490,25 @@ func (s *PacketStore) newPathScope(region string, window TimeWindow) pathScope {
 	return sc
 }
 
-// receivedPath is the path of one transmission as one observer received it.
+// receivedPath is the path of one transmission as one observer reported it.
+// ownTX marks an observer's TX report: its last hop is the observer itself,
+// forwarding, and the signal is that observer's own reception, if any.
 type receivedPath struct {
 	hops       []string
 	observerID string
 	observer   string // name
 	snr, rssi  *float64
+	ownTX      bool
 }
 
 // path returns the path tx counts with: the longest one reported within the
 // scope. Another region's observer may hold a longer path of the same packet,
 // over relays this region never heard. An observer's TX report counts: a node
 // adds its own hash only when it forwards (firmware Mesh::routeRecvPacket), so
-// every hop of a TX flood path transmitted the packet. TX reports carry no
-// SNR or RSSI, so the signal comes from the longest reception in the scope,
-// and a reception wins a tie with a TX report. ok is false when tx is outside
+// every hop of a TX flood path transmitted the packet. A reception wins a tie
+// with a TX report. TX reports carry no SNR or RSSI, so a counted TX report
+// takes the signal of the same observer's reception, the packet as it heard
+// it before forwarding, or none. ok is false when tx is outside
 // the scope or its path lists no relays that transmitted: a direct route is
 // the remaining route and TRACE path bytes are SNR values. The hops are valid
 // until the next call. Callers hold s.mu.RLock.
@@ -4512,29 +4517,32 @@ func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 		return p, false
 	}
 	if sc.regionObs == nil && !isObserverTX(tx.Direction) {
-		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI}, true
+		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI, false}, true
 	}
-	var best, bestRX *StoreObs
-	bestLen, bestRXLen := 0, 0
+	var best *StoreObs
+	bestLen := 0
 	for _, obs := range tx.Observations {
 		if sc.regionObs != nil && !sc.regionObs[obs.ObserverID] {
 			continue
 		}
 		l := pathLen(obs.PathJSON)
-		rx := !obs.isOwnTransmission()
-		if best == nil || l > bestLen || (l == bestLen && rx && best.isOwnTransmission()) {
+		if best == nil || l > bestLen || (l == bestLen && !obs.isOwnTransmission() && best.isOwnTransmission()) {
 			best, bestLen = obs, l
-		}
-		if rx && (bestRX == nil || l > bestRXLen) {
-			bestRX, bestRXLen = obs, l
 		}
 	}
 	if best == nil {
 		return p, false
 	}
-	p = receivedPath{observerID: best.ObserverID, observer: best.ObserverName}
-	if bestRX != nil {
-		p.snr, p.rssi = bestRX.SNR, bestRX.RSSI
+	p = receivedPath{observerID: best.ObserverID, observer: best.ObserverName, snr: best.SNR, rssi: best.RSSI}
+	if best.isOwnTransmission() {
+		p.ownTX = true
+		p.snr, p.rssi = nil, nil
+		for _, obs := range tx.Observations {
+			if obs.ObserverID == best.ObserverID && !obs.isOwnTransmission() {
+				p.snr, p.rssi = obs.SNR, obs.RSSI
+				break
+			}
+		}
 	}
 	if best.PathJSON == tx.PathJSON {
 		p.hops = txGetParsedPath(tx)
@@ -7551,7 +7559,15 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 				longestHop[pk] = hops[i]
 			}
 			nodeCount[pk]++
+			// A TX report ends with the observer itself: reach counts the
+			// hops it received the packet through.
 			dist := n - i
+			if p.ownTX {
+				dist--
+			}
+			if dist <= 0 {
+				continue
+			}
 			t := reach[pk]
 			if t == nil {
 				t = &reachTally{dist, dist, 0}
