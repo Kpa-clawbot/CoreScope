@@ -18,8 +18,7 @@ type routeMeta struct {
 	Auth        bool   `json:"auth,omitempty"`
 	// Session marks routes that also accept the user-management session
 	// cookie (optional feature). With Auth too, either credential works.
-	// Set on the 3 documented requireAdmin routes (Auth: true) and on the
-	// user-management routes; other requireAdmin routes are undocumented.
+	// Set both flags for requireAdmin routes.
 	Session     bool        `json:"session,omitempty"`
 	QueryParams []paramMeta `json:"queryParams,omitempty"`
 	// Response, when non-nil, is the OpenAPI schema object for the 200
@@ -65,6 +64,18 @@ func routeDescriptions() map[string]routeMeta {
 		// "POST /api/admin/prune" removed in #1283 (ingestor owns prune).
 		"GET /api/debug/affinity": {Summary: "Debug neighbor affinity scores", Tag: "admin", Auth: true, Session: true},
 		"GET /api/backup":         {Summary: "Download SQLite backup", Description: "Streams a consistent SQLite snapshot of the analyzer DB (VACUUM INTO). Response is application/octet-stream with attachment filename corescope-backup-<unix>.db.", Tag: "admin", Auth: true, Session: true},
+		"GET /api/dropped-packets": {
+			Summary: "List recently dropped packets", Tag: "admin", Auth: true, Session: true,
+			Description: "Returns matching packets newest first, or an empty array if none match. Both filters apply when supplied. " +
+				"Requires a strong API key. With user management enabled, an admin session also works if the key header is absent or empty. " +
+				"Access failures return 401 or 403. A database query failure returns 500.",
+			QueryParams: []paramMeta{
+				{Name: "limit", Type: "integer", Description: "Missing, invalid or non-positive values use 100. Positive values are capped at listLimits.packetsMax (default 10000). If the result exceeds 500, the limit resets to 100."},
+				{Name: "observer", Type: "string", Description: "Exact observer_id to match. Empty values are ignored."},
+				{Name: "pubkey", Type: "string", Description: "Exact node_pubkey to match. Empty values are ignored."},
+			},
+			Response: schemaRef("DroppedPacketsResponse"),
+		},
 
 		// User management (optional; routes exist only when userManagement.enabled)
 		"POST /api/auth/register":                              {Summary: "Register an account", Description: "Creates a pending account and mails an activation link. The response is identical whether or not the address is already registered.", Tag: "users"},
@@ -414,6 +425,22 @@ func componentSchemas() map[string]interface{} {
 				Properties: map[string]openAPISchema{
 					"key":   {Type: "string", Description: "Area configuration map key, preserved verbatim."},
 					"label": {Type: "string", Description: "Non-empty configured display label, preserved verbatim."},
+				},
+			},
+		},
+		"DroppedPacketsResponse": openAPISchema{
+			Type: "array", MaxItems: 500, Items: &openAPISchema{
+				Type: "object", Required: []string{"id", "hash", "reason", "observer_id", "observer_name", "node_pubkey", "node_name", "dropped_at"},
+				Properties: map[string]openAPISchema{
+					"id":            {Type: "integer"},
+					"hash":          {Type: "string", Nullable: true},
+					"raw_hex":       {Type: "string", Description: "Raw packet bytes in hex. Omitted when unavailable."},
+					"reason":        {Type: "string", Nullable: true, Description: "The ingestor records a reason for each drop."},
+					"observer_id":   {Type: "string", Nullable: true},
+					"observer_name": {Type: "string", Nullable: true},
+					"node_pubkey":   {Type: "string", Nullable: true},
+					"node_name":     {Type: "string", Nullable: true},
+					"dropped_at":    {Type: "string", Format: "date-time", Nullable: true},
 				},
 			},
 		},
