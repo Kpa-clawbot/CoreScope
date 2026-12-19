@@ -9045,6 +9045,23 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 
 // --- Bulk Health (in-memory) ---
 
+// addReceivingObservers records every receiver for node health. The longest
+// path chosen for display can be a TX report and hide shorter receptions.
+func (tx *StoreTx) addReceivingObservers(seen map[string]struct{}) {
+	if len(tx.Observations) == 0 {
+		// Legacy transmissions may have only the display fields.
+		if tx.ObserverID != "" && !isObserverTX(tx.Direction) {
+			seen[tx.ObserverID] = struct{}{}
+		}
+		return
+	}
+	for _, obs := range tx.Observations {
+		if obs.ObserverID != "" && !obs.isOwnTransmission() {
+			seen[obs.ObserverID] = struct{}{}
+		}
+	}
+}
+
 // bulkHealthNode is one nodes-table row for GetBulkHealth.
 type bulkHealthNode struct {
 	pk, name, role string
@@ -9145,9 +9162,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 			if pkt.FirstSeen > todayStart {
 				packetsToday++
 			}
-			if pkt.ObserverID != "" {
-				relayObservers[pkt.ObserverID] = struct{}{}
-			}
+			pkt.addReceivingObservers(relayObservers)
 		}
 
 		directByObs := directHeard[strings.ToLower(n.pk)]
@@ -9293,9 +9308,7 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 				totalHops += length
 				hopCount++
 			}
-			if pkt.ObserverID != "" {
-				relayObservers[pkt.ObserverID] = struct{}{}
-			}
+			pkt.addReceivingObservers(relayObservers)
 		}
 
 		directByObs := directHeard[strings.ToLower(pubkey)]
