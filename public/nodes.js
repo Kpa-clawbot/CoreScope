@@ -742,7 +742,7 @@
         '<td data-value="' + Number(nb.score || 0) + '" title="' + escapeHtml(scoreTitle) + '">' + Number(nb.score).toFixed(2) + '</td>' +
         '<td data-value="' + (nb.count || 0) + '">' + nb.count + '</td>' +
         '<td data-value="' + lastSeenVal + '"' + nodeTimeAttr(nb.last_seen) + '>' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
-        '<td data-value="' + distanceVal + '">' + distanceCell + '</td>' +
+        '<td data-node-distance data-value="' + distanceVal + '">' + distanceCell + '</td>' +
         '<td><span title="' + conf.label + '">' + conf.icon + '</span></td>' +
         '<td class="col-action">' + showOnMap + '</td>' +
         '</tr>';
@@ -2043,6 +2043,13 @@
     });
   }
 
+  // Customize imports can change both pin groups with just a theme refresh.
+  let renderedPins;
+  function savedPins() {
+    const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
+    return { claimed: myNodes.map(n => n.pubkey), favs: getFavorites() };
+  }
+
   function renderRows() {
     renderReported();
     const tbody = document.getElementById('nodesBody');
@@ -2054,9 +2061,10 @@
     }
 
     // Claimed ("My Mesh") nodes always on top, then favorites, then sort
-    const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
-    const myKeys = new Set(myNodes.map(n => n.pubkey));
-    const favs = getFavorites();
+    const pins = savedPins();
+    renderedPins = JSON.stringify(pins);
+    const myKeys = new Set(pins.claimed);
+    const favs = pins.favs;
     const sorted = sortNodes([...nodes]);
     // Stable re-sort: claimed first, then favorites, preserving sort within each group
     sorted.sort((a, b) => {
@@ -2452,12 +2460,22 @@
   registerPage('nodes', {
     init: function(app, routeParam) {
       let preferences = timestampPreferences();
+      let distanceUnit = window.getDistanceUnit?.();
       _themeRefreshHandler = event => {
         const previous = preferences;
         preferences = timestampPreferences();
+        const previousUnit = distanceUnit;
+        distanceUnit = window.getDistanceUnit?.();
         if (!event.detail?.timestampsChanged) {
+          if (!directNode && nodes.length && renderedPins !== JSON.stringify(savedPins())) renderRows();
           refreshNodeColors(app);
           if (preferences !== previous) refreshNodeTimes();
+          // The distance selector saves its new unit after the initial redraw.
+          if (distanceUnit !== previousUnit) {
+            app.querySelectorAll('[data-node-distance]').forEach(cell => {
+              if (cell.dataset.value !== '') cell.textContent = formatDistance(Number(cell.dataset.value));
+            });
+          }
           return;
         }
         if (directNode) loadFullNode(directNode);
