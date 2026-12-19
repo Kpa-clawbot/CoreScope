@@ -123,6 +123,11 @@ type Store struct {
 	// pubkey -> rxTime of the last last_seen write (#1598). Guarded by
 	// writerMu, which InsertTransmission holds for its whole body.
 	relayTouched map[string]time.Time
+
+	// shiftedCopies remembers recent payloads to spot a frame whose
+	// path-length byte was corrupted (#2569). Created on first use under
+	// writerMu; safe for concurrent use itself.
+	shiftedCopies *packetpath.ShiftedCopies
 }
 
 // relayTouchDebounce is the minimum interval between two last_seen writes
@@ -1206,6 +1211,10 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		rxTime = ingestNow
 	}
 
+	// Record every copy, so the clean one is known when a shifted copy
+	// arrives (#2569); a shifted copy's hops are payload bytes.
+	shifted := s.shiftedCopyLocked(data, rxTime)
+
 	var txID int64
 	isNew := false
 
@@ -1323,7 +1332,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		// #2329: only a unique prefix proves which node transmitted. Liveness
 		// takes one of any length, pathTrust limits mapping evidence only,
 		// with the same prefix snapshot as the stored path.
-		if pathHopsTransmitted(data) {
+		if pathHopsTransmitted(data) && !shifted {
 			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
 		}
 		// #1690: bump transmissions.last_seen so cold-load can filter on
@@ -2227,6 +2236,25 @@ func pathHopsTransmitted(data *PacketData) bool {
 		return false
 	}
 	return packetpath.PathHopsTransmitted(data.RouteType, byte(data.PayloadType))
+}
+
+// shiftedCopyLocked records data's frame and reports whether it is a shifted
+// copy of a recent one: its path-length byte over-claimed hops, so its last
+// hops are the start of the real payload (#2569, packetpath.ShiftedCopies).
+// Such a frame often decodes cleanly, which decodeError cannot catch.
+// MUST be called with writerMu held (lazy init).
+func (s *Store) shiftedCopyLocked(data *PacketData, rxTime string) bool {
+	if data.RawHex == "" {
+		return false
+	}
+	if s.shiftedCopies == nil {
+		s.shiftedCopies = packetpath.NewShiftedCopies(packetpath.ShiftedCapacity)
+	}
+	at, err := time.Parse(time.RFC3339, rxTime)
+	if err != nil {
+		at = time.Now().UTC()
+	}
+	return s.shiftedCopies.Observe(data.RawHex, at)
 }
 
 // touchRelayNodesLocked refreshes nodes.last_seen for nodes observed as
