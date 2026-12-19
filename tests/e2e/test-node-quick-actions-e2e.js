@@ -210,6 +210,13 @@ async function test(name, run) {
         await importSettings(page, { favorites: [favorite.public_key] });
         assert.deepEqual(await names(), ['Favorite', 'Selected', 'Mine']);
         assert.equal(await rows.first().locator('.fav-star').getAttribute('aria-pressed'), 'true');
+        assert.ok(await control.evaluate(el => document.activeElement === el));
+        const star = rows.locator('.fav-star[data-fav="' + favorite.public_key + '"]');
+        await star.click();
+        assert.equal(await star.getAttribute('aria-pressed'), 'false');
+        await control.focus();
+        await importSettings(page, { favorites: [favorite.public_key] });
+        assert.equal(await star.getAttribute('aria-pressed'), 'true');
         await importSettings(page, { myNodes: [{ pubkey: mine.public_key }] });
         assert.deepEqual(await names(), ['Mine', 'Favorite', 'Selected']);
         assert.ok(await rows.first().locator('.claimed-badge').isVisible());
