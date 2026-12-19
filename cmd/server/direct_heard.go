@@ -318,8 +318,8 @@ func (s *PacketStore) canRelaySets() (nonRelay, seen map[string]struct{}) {
 }
 
 // relayOnlyObserverCount counts observers that saw traffic involving the node
-// without hearing it on air. seenObservers is the set the health builders
-// already collect from each transmission's representative observation.
+// without hearing it directly. The health builders collect all receiving
+// observers across copies of each transmission.
 func relayOnlyObserverCount(seenObservers map[string]struct{}, direct map[string]*directHeardAgg, nodePubkey string) int {
 	n := 0
 	for id := range seenObservers {

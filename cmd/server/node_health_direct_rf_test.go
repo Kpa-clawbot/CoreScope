@@ -86,6 +86,105 @@ func TestNodeHealth_RelayedObserverIsNotHeardBy(t *testing.T) {
 	}
 }
 
+func TestNodeHealth_RelayObserverCountUsesReceptions(t *testing.T) {
+	const pk = "aabbccdd11223344" // seeded repeater
+	type health struct {
+		PublicKey          string `json:"public_key"`
+		RelayObserverCount int
+		Observers          []HealthObserverRow
+		Stats              struct{ TotalTransmissions, TotalObservations int }
+	}
+
+	// The longest path makes the TX report the display copy.
+	txReport := &StoreObs{ObserverID: "sender", Direction: "tx", PathJSON: `["AABB","1234","5678"]`}
+	otherBranch := &StoreObs{ObserverID: "other", Direction: "rx", PathJSON: `["1234","5678"]`}
+	for _, tc := range []struct {
+		name                  string
+		decoded               string
+		obs                   []*StoreObs
+		wantRelay, wantDirect int
+	}{
+		{"tx only", "", []*StoreObs{txReport}, 0, 0},
+		{"relay only on tx branch", "", []*StoreObs{txReport, otherBranch}, 0, 0},
+		{"payload destination on all branches", `{"destPubKey":"` + pk + `"}`, []*StoreObs{
+			txReport, otherBranch,
+			{ObserverID: "receiver", Direction: "rx", PathJSON: `["AABB","1234"]`},
+		}, 2, 0},
+		{"mixed", "", []*StoreObs{
+			txReport,
+			{ObserverID: "receiver", Direction: "rx", PathJSON: `["AABB","1234"]`},
+			{ObserverID: "receiver", Direction: "rx", PathJSON: `["AABB","5678"]`},
+			{ObserverID: "legacy", PathJSON: `["AABB","1234"]`},
+			{ObserverID: "direct", Direction: "rx", PathJSON: `["AABB"]`},
+			{ObserverID: "direct", Direction: "rx", PathJSON: `["AABB","1234"]`},
+			{ObserverID: pk, Direction: "rx", PathJSON: `["AABB","1234"]`},
+		}, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, router := setupTestServer(t)
+			tx := dhTx(RouteFlood, PayloadTXT_MSG, tc.decoded)
+			tx.Hash, tx.FirstSeen = "relay-receptions", time.Now().UTC().Format(time.RFC3339)
+			tx.Observations, tx.ObservationCount = tc.obs, len(tc.obs)
+			pickBestObservation(tx)
+			srv.store.mu.Lock()
+			srv.store.packets = []*StoreTx{tx}
+			srv.store.byNode[pk] = srv.store.packets
+			srv.store.mu.Unlock()
+			srv.store.publishDirectHeard(srv.store.computeDirectHeard())
+
+			check := func(endpoint string, got health) {
+				t.Helper()
+				if got.RelayObserverCount != tc.wantRelay {
+					t.Errorf("%s relayObserverCount = %d, want %d", endpoint, got.RelayObserverCount, tc.wantRelay)
+				}
+				if len(got.Observers) != tc.wantDirect || (tc.wantDirect == 1 && got.Observers[0].ObserverID != "direct") {
+					t.Errorf("%s unexpected direct listeners: %+v", endpoint, got.Observers)
+				}
+				if got.Stats.TotalTransmissions != 1 || got.Stats.TotalObservations != len(tc.obs) {
+					t.Errorf("%s stats = %+v, want 1 transmission and %d observations", endpoint, got.Stats, len(tc.obs))
+				}
+			}
+			var detail health
+			getJSON(t, router, "/api/nodes/"+pk+"/health", &detail)
+			check("health", detail)
+			var bulk []health
+			getJSON(t, router, "/api/nodes/bulk-health", &bulk)
+			for _, row := range bulk {
+				if row.PublicKey == pk {
+					check("bulk-health", row)
+					return
+				}
+			}
+			t.Fatalf("bulk-health missing node %s", pk)
+		})
+	}
+}
+
+func TestNodeHealth_DisplayOnlyReceiver(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	const pk = "aabbccdd11223344" // seeded repeater
+	for _, tc := range []struct {
+		id, direction string
+		want          int
+	}{
+		{"display", "tx", 0},
+		{"display", "rx", 1},
+		{"display", "", 1},
+		{"", "rx", 0},
+	} {
+		srv.store.mu.Lock()
+		srv.store.byNode[pk] = []*StoreTx{{ObserverID: tc.id, Direction: tc.direction}}
+		srv.store.mu.Unlock()
+		health, err := srv.store.GetNodeHealth(pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := health["relayObserverCount"]; got != tc.want {
+			t.Errorf("display observer %q direction %q relayObserverCount = %v, want %d", tc.id, tc.direction, got, tc.want)
+		}
+	}
+}
+
 // The node-level stats.avgSnr on /health and /bulk-health must come from
 // direct receptions only. A relayed copy carries the SNR of whichever node
 // last transmitted it, so adding one with an extreme SNR must not move the
