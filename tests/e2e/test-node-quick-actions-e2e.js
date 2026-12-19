@@ -55,8 +55,7 @@ async function test(name, run) {
       await page.route(url => url.pathname === '/api/nodes/' + encodeURIComponent(node.public_key),
         route => route.fulfill({ json: { ...detail, node: current } }));
       await page.goto(BASE + '/#/nodes' + (surface.full ? '/' + encodeURIComponent(node.public_key) : ''), { waitUntil: 'domcontentloaded' });
-      // The startup theme response refreshes the Nodes renderer. Open the
-      // slide-over after that refresh, so it cannot replace a link mid-click.
+      // Let the startup theme settle before testing a specific interaction.
       await page.waitForFunction(() => window.SITE_CONFIG && window.SITE_CONFIG.timestamps && _themeRefreshTimer === null);
       if (list) return { ctx, page }; // Let the test choose the first row.
       if (!surface.full) await page.locator('#nodesBody tr[data-action="select"]').first().click();
@@ -167,6 +166,47 @@ async function test(name, run) {
     }
 
     for (const surface of surfaces) {
+      await test('#2584 ' + surface.name + ' applies role colors without replacing or refetching the selection', async () => {
+        const { ctx, page, host, current } = await open(surface, { role: 'repeater' });
+        try {
+          const path = '/api/nodes/' + encodeURIComponent(current.public_key);
+          const requests = [];
+          page.on('request', request => {
+            const url = new URL(request.url());
+            if (url.pathname === path) requests.push('detail');
+            if (url.pathname === path + '/health') requests.push('health');
+          });
+          // The tablet preview has a plain-text role and no packet count.
+          const tablet = surface.name === 'tablet-slide-over';
+          const target = host.locator(tablet ? '.node-detail-btn' : '.node-packet-count-help');
+          await target.focus();
+          const before = await target.evaluateHandle(control => {
+            const row = document.querySelector('#nodesBody tr.selected');
+            const badges = [...document.querySelectorAll('#nodeFullBody > .node-full-card:first-child .badge, .node-detail-role .badge, #nodesBody tr.selected .badge')]
+              .filter(b => b.textContent === 'repeater');
+            const style = document.createElement('span').style;
+            window.ROLE_COLORS.repeater = '#cceeff';
+            style.cssText = window.aaBadgeStyle(window.ROLE_COLORS.repeater);
+            invalidateApiCache('/nodes');
+            window.dispatchEvent(new Event('theme-refresh'));
+            return { control, row, badges, bg: style.backgroundColor, fg: style.color };
+          });
+          // Full detail redraws asynchronously once its requests finish.
+          await page.waitForFunction(({ control, badges, bg }) =>
+            !control.isConnected || badges.every(b => getComputedStyle(b).backgroundColor === bg), before);
+          const state = await before.evaluate(({ control, row, badges, bg, fg }) => ({
+            attached: control.isConnected,
+            focused: document.activeElement === control,
+            selected: row && row.isConnected && row.classList.contains('selected'),
+            recolored: badges.filter(b => getComputedStyle(b).backgroundColor === bg && getComputedStyle(b).color === fg).length,
+          }));
+          assert.deepEqual({ ...state, requests }, {
+            attached: true, focused: true, selected: surface.full ? null : true,
+            recolored: surface.name === 'desktop-side' ? 2 : 1, requests: [],
+          });
+        } finally { await ctx.close(); }
+      });
+
       await test('#2623 ' + surface.name + ' explains a past foreign advert', async () => {
         const { ctx, host } = await open(surface, { foreign: true });
         try {
