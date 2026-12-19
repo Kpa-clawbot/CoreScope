@@ -12,18 +12,17 @@ Self-hosted, open-source MeshCore packet analyzer. Collects MeshCore packets via
 
 ## ⚡ Performance
 
-The Go backend serves its packet and analytics API from an in-memory packet store with 7 indexes (hash, txID, obsID, observer, node, path hop, payload type). SQLite is for persistence only — reads never touch disk.
+The Go backend answers packet queries from an in-memory packet store with 7 indexes (hash, txID, obsID, observer, node, path hop, payload type). Nodes, observers, channel history and single packets no longer in memory are read from SQLite.
 
 | Metric | Value |
 |--------|-------|
 | Packet queries | **< 1 ms** (in-memory) |
-| All API endpoints | **< 100 ms** |
 | Memory (56K packets) | **~300 MB** (vs 1.3 GB on Node.js) |
 | WebSocket broadcast | **Real-time** to all connected browsers |
 | Channel decryption | **AES-128-ECB** with rainbow table |
 | GOMEMLIMIT (memory-constrained hosts) | **set to ≥1.5× working set** (e.g. 1536 MiB on a 2 GB Pi for a ~1 GB store). Lower values trigger a GC death-spiral. Configure via the `GOMEMLIMIT` env var or `runtime.maxMemoryMB` in `config.json`; env wins. Applies to both server and ingestor. See [#1010](https://github.com/Kpa-clawbot/CoreScope/issues/1010). |
 
-See [PERFORMANCE.md](PERFORMANCE.md) for full benchmarks.
+See [docs/performance/](docs/performance/) for benchmark reports as they are added.
 For peak server memory during startup on databases with 150,000 to 7.3 million observations, see [Cold-start memory](docs/deployment.md#cold-start-memory).
 
 ## ✨ Features
@@ -193,7 +192,7 @@ Observer → USB →           │  Mosquitto ──→ Go Ingestor ──→ SQ
                                              Browser
 ```
 
-**Two-process model:** The Go ingestor handles MQTT ingestion and packet decoding. The Go HTTP server loads all packets into an in-memory store on startup (5 indexes for fast lookups) and serves the REST API + WebSocket broadcast. Both are managed by supervisord inside a single container with Caddy for HTTPS and Mosquitto for local MQTT.
+**Two-process model:** The Go ingestor handles MQTT ingestion and packet decoding. The Go HTTP server loads all packets into an in-memory store on startup (7 indexes for fast lookups) and serves the REST API + WebSocket broadcast. Both are managed by supervisord inside a single container with Caddy for HTTPS and Mosquitto for local MQTT.
 
 ## MQTT Setup
 
@@ -212,7 +211,7 @@ corescope/
 │   ├── server/              # Go HTTP server + WebSocket + REST API
 │   │   ├── main.go          # Entry point
 │   │   ├── routes.go        # 40+ API endpoint handlers
-│   │   ├── store.go         # In-memory packet store (5 indexes)
+│   │   ├── store.go         # In-memory packet store (7 indexes)
 │   │   ├── db.go            # SQLite persistence layer
 │   │   ├── decoder.go       # MeshCore packet decoder
 │   │   ├── websocket.go     # WebSocket broadcast

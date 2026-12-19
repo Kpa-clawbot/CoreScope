@@ -9,6 +9,5 @@ config.json
 *.bak
 benchmark*.sh
 benchmark*.js
-PERFORMANCE.md
 docs/
 .gitignore
