@@ -95,15 +95,22 @@ func TestNodeHealth_RelayObserverCountUsesReceptions(t *testing.T) {
 		Stats              struct{ TotalTransmissions, TotalObservations int }
 	}
 
-	// The longest path makes a TX report the display copy in both cases.
+	// The longest path makes the TX report the display copy.
 	txReport := &StoreObs{ObserverID: "sender", Direction: "tx", PathJSON: `["AABB","1234","5678"]`}
+	otherBranch := &StoreObs{ObserverID: "other", Direction: "rx", PathJSON: `["1234","5678"]`}
 	for _, tc := range []struct {
 		name                  string
+		decoded               string
 		obs                   []*StoreObs
 		wantRelay, wantDirect int
 	}{
-		{"tx only", []*StoreObs{txReport}, 0, 0},
-		{"mixed", []*StoreObs{
+		{"tx only", "", []*StoreObs{txReport}, 0, 0},
+		{"relay only on tx branch", "", []*StoreObs{txReport, otherBranch}, 0, 0},
+		{"payload destination on all branches", `{"destPubKey":"` + pk + `"}`, []*StoreObs{
+			txReport, otherBranch,
+			{ObserverID: "receiver", Direction: "rx", PathJSON: `["AABB","1234"]`},
+		}, 2, 0},
+		{"mixed", "", []*StoreObs{
 			txReport,
 			{ObserverID: "receiver", Direction: "rx", PathJSON: `["AABB","1234"]`},
 			{ObserverID: "receiver", Direction: "rx", PathJSON: `["AABB","5678"]`},
@@ -115,7 +122,7 @@ func TestNodeHealth_RelayObserverCountUsesReceptions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
-			tx := dhTx(RouteFlood, PayloadTXT_MSG, "")
+			tx := dhTx(RouteFlood, PayloadTXT_MSG, tc.decoded)
 			tx.Hash, tx.FirstSeen = "relay-receptions", time.Now().UTC().Format(time.RFC3339)
 			tx.Observations, tx.ObservationCount = tc.obs, len(tc.obs)
 			pickBestObservation(tx)
@@ -150,6 +157,31 @@ func TestNodeHealth_RelayObserverCountUsesReceptions(t *testing.T) {
 			}
 			t.Fatalf("bulk-health missing node %s", pk)
 		})
+	}
+}
+
+func TestNodeHealth_DisplayOnlyReceiver(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	const pk = "aabbccdd11223344" // seeded repeater
+	for _, tc := range []struct {
+		id, direction string
+		want          int
+	}{
+		{"display", "tx", 0},
+		{"display", "rx", 1},
+		{"display", "", 1},
+		{"", "rx", 0},
+	} {
+		srv.store.mu.Lock()
+		srv.store.byNode[pk] = []*StoreTx{{ObserverID: tc.id, Direction: tc.direction}}
+		srv.store.mu.Unlock()
+		health, err := srv.store.GetNodeHealth(pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := health["relayObserverCount"]; got != tc.want {
+			t.Errorf("display observer %q direction %q relayObserverCount = %v, want %d", tc.id, tc.direction, got, tc.want)
+		}
 	}
 }
 
