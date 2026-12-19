@@ -45,3 +45,5 @@ docs/superpowers/
 deploy-live.sh
 deploy-staging.sh
 test-results/map-perf/
+test-results/api-bench/
+scripts/api-bench/__pycache__/
