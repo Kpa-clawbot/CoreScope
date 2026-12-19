@@ -344,6 +344,44 @@ func hopAnalytics(t *testing.T, store *PacketStore, pk string) *NodeHopAnalytics
 	return resp
 }
 
+// A v2 store can fold distinct reports from the same observer and path.
+// Only an entirely unframed pair may rely on the stored path alone.
+func TestNodeHopAnalytics_DuplicateLegacyReceptions(t *testing.T) {
+	const direct = "164277AAAB12" + hopPayload
+	for _, tc := range []struct {
+		name         string
+		newer, older any
+		want         []int
+	}{
+		{"BothUnframed", nil, nil, []int{1}},
+		{"DirectFirst", direct, nil, []int{}},
+		{"DirectLast", nil, direct, []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDBV2(t)
+			defer db.Close()
+			db.hasObsRawHex = true
+			hopInsertNode(t, db, hopTarget, "Target", 1)
+			at := time.Now().UTC().Add(-time.Hour)
+			mustExec(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type)
+				VALUES (1, ?, 'flood', ?, ?, ?)`, "154277AAAB12"+hopPayload, at.Format(time.RFC3339), RouteFlood, PayloadGRP_TXT)
+			// Load processes the newest report first.
+			mustExec(t, db, `INSERT INTO observations (id, transmission_id, observer_id, direction, path_json, raw_hex, timestamp) VALUES
+				(1, 1, 'receiver', 'rx', '["77AA","AB12"]', ?, ?),
+				(2, 1, 'receiver', 'rx', '["77AA","AB12"]', ?, ?)`,
+				tc.older, at.Format(time.RFC3339), tc.newer, at.Add(time.Second).Format(time.RFC3339))
+			store := hopLoadedStore(t, db)
+			if len(store.packets) != 1 || len(store.packets[0].Observations) != 1 {
+				t.Fatal("expected both reports to fold into one observation")
+			}
+			resp := hopAnalytics(t, store, hopTarget)
+			if got := hopsOf(resp.Packets); !reflect.DeepEqual(got, tc.want) || resp.Ambiguous != 0 {
+				t.Errorf("hops=%v ambiguous=%d, want %v and 0", got, resp.Ambiguous, tc.want)
+			}
+		})
+	}
+}
+
 // Review repro: live ingest resolves a colliding hop with a tiebreak (here the
 // advert count). That pick must not become a hop count.
 func TestNodeHopAnalytics_LiveIngestDoesNotTrustResolverPick(t *testing.T) {
