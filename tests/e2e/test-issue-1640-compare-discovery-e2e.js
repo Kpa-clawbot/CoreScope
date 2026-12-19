@@ -191,6 +191,34 @@ async function run() {
     }
   });
 
+  for (const action of ['click', 'Enter', 'Space']) {
+    await step('Compare packet rows navigate with ' + action + ' when inline handlers are blocked', async () => {
+      const pair = await ctx.newPage();
+      const packets = ['ABCDEF1234560001', 'ABCDEF1234560002'].map(hash => ({ hash, payload_type: 4, route_type: 1 }));
+      try {
+        await pair.route('**/api/packets?**', route => route.fulfill({ json: { packets } }));
+        await pair.goto(BASE + '/#/compare?a=' + encodeURIComponent(idA) + '&b=' + encodeURIComponent(idB), { waitUntil: 'domcontentloaded' });
+        await pair.evaluate(() => {
+          const meta = document.createElement('meta');
+          meta.httpEquiv = 'Content-Security-Policy';
+          meta.content = "script-src-attr 'none'";
+          document.head.appendChild(meta);
+        });
+        await pair.locator('[data-cview="both"]').click();
+        // Rows display only the first 12 characters, which these packets share.
+        const row = pair.locator('#compareDetail tbody tr').nth(1);
+        const inlineRows = await pair.locator('#compareDetail tbody tr[onclick]').count();
+        if (action === 'click') await row.locator('.payload-badge').click();
+        else await row.press(action);
+        const actual = await pair.evaluate(() => location.hash.split('?')[0]);
+        assert(actual === '#/packets/' + packets[1].hash, 'expected the second packet deep link, got ' + actual);
+        if (action === 'click') assert(inlineRows === 0, 'Compare packet rows must not emit inline click handlers');
+      } finally {
+        await pair.close();
+      }
+    });
+  }
+
   for (const invalidB of ['', idA]) {
     await step((invalidB ? 'Duplicating' : 'Clearing') + ' a pending pair clears obsolete results and updates its bookmark', async () => {
       const pair = await ctx.newPage();
