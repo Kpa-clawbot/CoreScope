@@ -3470,6 +3470,56 @@ async function run() {
     assert(/[?&]tab=roles(&|$)/.test(hash), 'Redirect must carry tab=roles, got ' + hash);
   });
 
+  await test('Late Roles results leave Overview intact and do not restart refresh after navigation (#1710)', async () => {
+    const p = await browser.newPage();
+    try {
+      await p.goto(BASE + '/#/analytics', { waitUntil: 'domcontentloaded' });
+      const overview = p.locator('#analyticsContent .stat-card').first();
+      await overview.waitFor();
+      // Hold the Roles promise in the browser, including on repeat visits that api() would cache.
+      const pending = await p.evaluateHandle(() => {
+        const get = window.api;
+        let release;
+        window.api = (path, options) => {
+          if (path !== '/analytics/roles') return get(path, options);
+          return new Promise((resolve, reject) => {
+            release = fail => fail ? reject(new Error('late error'))
+              : resolve({ totalNodes: 1, roles: [{ role: 'repeater', nodeCount: 1 }] });
+          });
+        };
+        return async fail => {
+          release(fail);
+          await new Promise(requestAnimationFrame);
+        };
+      });
+      const roles = p.locator('#analyticsTabs [data-tab="roles"]');
+      for (const fail of [false, true]) {
+        await roles.click();
+        await p.click('#analyticsTabs [data-tab="overview"]');
+        await overview.waitFor();
+        await pending.evaluate((release, fail) => release(fail), fail);
+        assert(await overview.isVisible(), `Late Roles ${fail ? 'error' : 'response'} replaced Overview`);
+      }
+
+      await roles.click();
+      await p.goto(BASE + '/#/home');
+      await p.locator('#analyticsContent').waitFor({ state: 'detached' });
+      const restarted = await pending.evaluate(async release => {
+        const start = window.setInterval;
+        let refresh = false;
+        window.setInterval = (fn, ms, ...args) => {
+          if (ms === 60000) refresh = true;
+          return start(fn, ms, ...args);
+        };
+        await release(false);
+        return refresh;
+      });
+      assert(!restarted, 'Late Roles response restarted the refresh interval after leaving Analytics');
+    } finally {
+      await p.close();
+    }
+  });
+
   // --- Geofilter draft: save/load/download buttons (issue #819, rule 18) ---
   await test('Geofilter draft: save → reload → load → download round-trip', async () => {
     // Open the geofilter builder page and clear any prior draft.
