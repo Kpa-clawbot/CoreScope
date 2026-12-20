@@ -1,0 +1,75 @@
+name: API benchmark
+
+# Compares the API latency of two versions on one runner, see
+# scripts/api-bench/README.md. Started by hand: before a release is tagged, or
+# for a pull request that makes a performance claim. A slower endpoint is a
+# warning in the summary, not a failed run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Version to compare against: a tag, origin/<branch>, a commit or pull/<number>/head'
+        required: true
+        type: string
+      head:
+        description: 'Version to judge, same forms. Equal to base shows how noisy the runner is'
+        required: true
+        default: origin/master
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  api-bench:
+    name: API benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BASE: ${{ inputs.base }}
+      HEAD: ${{ inputs.head }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+          # deploy.yml restores the Go cache of the default branch. This job may
+          # run the code of a pull request, so it must not be able to save one.
+          cache: false
+
+      - name: Run the benchmark
+        run: |
+          for ref in "$BASE" "$HEAD"; do
+            case "$ref" in
+              # A checkout holds branches and tags, not pull requests.
+              pull/*) git fetch origin "+refs/$ref:refs/$ref" ;;
+            esac
+          done
+          status=0
+          python3 scripts/api-bench/run.py --base "$BASE" --head "$HEAD" || status=$?
+          report=test-results/api-bench/report.md
+          if [ ! -f "$report" ]; then
+            echo "::error::The benchmark stopped before it had a result"
+            exit 1
+          fi
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -eq 1 ]; then
+            echo "::warning::At least 1 metric is slower, see the summary. Run again before acting on it."
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Keep the report, raw samples and server logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: api-bench
+          path: test-results/api-bench/
+          if-no-files-found: ignore
