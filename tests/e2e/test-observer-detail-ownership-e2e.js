@@ -201,6 +201,7 @@ test('window-direction-counts', async h => {
   await h.page.evaluate(() => window.MeshConfigReady);
   await h.open('A');
   const counts = h.page.locator('#obsDirectionCounts');
+  const total = h.page.locator('.obs-info-grid .stat-card').filter({ hasText: 'Total Packets' });
   const range = h.page.locator('#obsDaysSelect');
   for (const [days, label, rx, tx, unknown] of [
     [7, '7 Days', 22, 1, 2],
@@ -216,6 +217,8 @@ test('window-direction-counts', async h => {
     assert.strictEqual(await counts.count(), 1, 'show the full window direction counts');
     assert.strictEqual(await counts.innerText(),
       `Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}`);
+    assert.strictEqual(await total.locator('.stat-value').innerText(), '5', 'the window leaves Total Packets unchanged');
+    assert.match(await total.innerText(), /running count of packet reports.*independent of the selected window/i);
   }
   assert.strictEqual(h.network.filter(url => url.includes('/analytics?')).length, 3, 'one analytics request per selection');
 }, { packetRetentionHours: 336 });
