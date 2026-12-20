@@ -1,9 +1,10 @@
+//go:build unix
+
 package users
 
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"testing"
 )
@@ -11,9 +12,6 @@ import (
 // users.db and its -wal/-shm are owner-only after Open under umask 022,
 // for a new file and for one that already existed world-readable.
 func TestOpenRestrictsFileMode(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix file modes")
-	}
 	old := syscall.Umask(0o022)
 	t.Cleanup(func() { syscall.Umask(old) })
 	dir := t.TempDir()

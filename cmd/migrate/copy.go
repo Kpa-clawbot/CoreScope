@@ -10,7 +10,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -663,7 +662,7 @@ func (j *copyJob) intoSQLite(ctx context.Context, to dbRef) (err error) {
 
 	// Create the work file ourselves: O_EXCL fails on anything already at
 	// the name, a symlink included, so SQLite never writes through one.
-	f, err := os.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
+	f, err := os.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL|oNoFollow, 0o644)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", partial, err)
 	}

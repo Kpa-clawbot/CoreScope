@@ -880,27 +880,6 @@ func TestCopyE2EFixtureToSQLite(t *testing.T) {
 
 // ── file and schema safety ───────────────────────────────────────────────
 
-func TestDanglingSymlinkRefused(t *testing.T) {
-	dir := t.TempDir()
-	src, dst := filepath.Join(dir, "src.db"), filepath.Join(dir, "dst.db")
-	newSource(t, src, srcMigrations())
-	elsewhere := filepath.Join(dir, "elsewhere.db")
-
-	for _, link := range []string{dst + ".partial", dst + ".partial-wal", dst} {
-		if err := os.Symlink(elsewhere, link); err != nil {
-			t.Fatal(err)
-		}
-		code, out := run(t, "copy", "-from", "sqlite:"+src, "-to", "sqlite:"+dst)
-		wantFail(t, code, out)
-		if _, err := os.Lstat(elsewhere); !os.IsNotExist(err) {
-			t.Fatalf("copy wrote through the dangling symlink %s", link)
-		}
-		if err := os.Remove(link); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestTargetAppearingBeforePublishIsKept(t *testing.T) {
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "src.db"), filepath.Join(dir, "dst.db")

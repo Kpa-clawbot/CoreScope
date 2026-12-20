@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -227,23 +226,9 @@ func TestSQLiteGuardPaths(t *testing.T) {
 	}
 }
 
-// A FIFO or device at a guard path must be refused, and opening it must
-// never block the ingestor's startup.
-func TestSQLiteTransmissionCountRefusesNonRegular(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "meshcore.db")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("mkfifo: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := sqliteTransmissionCount(fifo); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Fatalf("FIFO: err = %v; want a not-a-regular-file refusal", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("sqliteTransmissionCount blocked on a FIFO")
-	}
+// A missing guard path counts as empty. The FIFO refusal is Unix-only:
+// safe_open_unix_test.go.
+func TestSQLiteTransmissionCountAbsent(t *testing.T) {
 	if n, err := sqliteTransmissionCount(filepath.Join(t.TempDir(), "absent.db")); n != 0 || err != nil {
 		t.Fatalf("absent: %d, %v", n, err)
 	}

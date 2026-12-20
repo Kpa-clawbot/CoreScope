@@ -5,9 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 )
 
 func TestUsersDBReadOnlyDSNRefusesInjection(t *testing.T) {
@@ -54,6 +52,8 @@ func TestUsersDBReadOnlyDSNRoundTripsAwkwardPaths(t *testing.T) {
 	}
 }
 
+// The symlink and FIFO refusals are Unix-only (O_NOFOLLOW, O_NONBLOCK and
+// mkfifo do not exist on Windows): safe_open_unix_test.go.
 func TestReadRegularFile(t *testing.T) {
 	dir := t.TempDir()
 	normal := filepath.Join(dir, "keys.json")
@@ -68,14 +68,6 @@ func TestReadRegularFile(t *testing.T) {
 		t.Fatalf("absent: want IsNotExist, got %v", err)
 	}
 
-	link := filepath.Join(dir, "link.json")
-	if err := os.Symlink(normal, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readRegularFile(link, 1024); err == nil {
-		t.Fatal("symlink was followed")
-	}
-
 	big := filepath.Join(dir, "big.json")
 	if err := os.WriteFile(big, make([]byte, 2048), 0o600); err != nil {
 		t.Fatal(err)
@@ -84,18 +76,4 @@ func TestReadRegularFile(t *testing.T) {
 		t.Fatalf("oversize: %v", err)
 	}
 
-	fifo := filepath.Join(dir, "fifo.json")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("mkfifo: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := readRegularFile(fifo, 1024); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Fatalf("fifo: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("readRegularFile blocked on a FIFO")
-	}
 }
