@@ -16,6 +16,17 @@ It needs Go, a C compiler (the SQLite driver is cgo) and Python 3.9 or newer. Th
 | `stats.py` | Verdicts and the report |
 | `test_api_bench.py` | Tests, run by `test-all.sh` through `tests/unit/test-api-bench.js` |
 
+## On GitHub Actions
+
+The **API benchmark** workflow (`.github/workflows/api-bench.yml`) runs the same script on a GitHub runner. Start it before you tag a release, with the previous tag as base:
+
+```bash
+gh workflow run api-bench.yml -f base=v3.21.0                          # against master
+gh workflow run api-bench.yml -f base=origin/master -f head=pull/123/head
+```
+
+The report is in the summary of the run. The raw samples and the server logs are in its `api-bench` artifact. A slower metric gives a warning. The run fails only when an endpoint failed or the benchmark could not finish.
+
 ## What it does
 
 1. Builds the server and `corescope-migrate` of both refs. Sources, binaries and databases stay in `~/.cache/corescope-api-bench`; delete it to free the space. Run 1 benchmark at a time, because runs share that directory and the port.
@@ -40,7 +51,7 @@ python3 scripts/api-bench/run.py --base v3.21.0 --head v3.21.0
 - **Cold** means the first request after a server start, including the wait when the server first answers "still computing". The file cache of the operating system is not cleared. The server precomputes some analytics by itself, so their cold request is already warm. The `24h` variants are not precomputed.
 - Not measured: MQTT ingest, concurrent clients, WebSocket and the browser.
 - Absolute times belong to 1 machine. Compare versions within a report, not numbers between reports.
-- The mesh is synthetic: uniform traffic and flood routes only. A change that depends on the traffic of a real mesh needs a measurement on real data.
+- The mesh is synthetic: uniform traffic and flood routes only. `resolved_path` is filled by the rule of the ingestor, also for a version that stored it by another rule. A change that depends on the traffic of a real mesh needs a measurement on real data.
 - Peak memory is measured on Linux and Windows. Elsewhere it is left out, and a fixed wait replaces the idle check.
 
 To keep a result, copy `report.md` to `docs/performance/api-<base>-vs-<head>.md`.
