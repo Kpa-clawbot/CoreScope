@@ -107,6 +107,44 @@ const BASE = process.env.BASE_URL || 'http://localhost:13581';
     else pass(`bar width ${info.rect.width} spans >50% viewport`);
   }
 
+  // #2769: show and clear a stale-feed warning on the mounted page without a resize.
+  await page.waitForFunction(() => !window.__warmupBanner._state.inflight);
+  let stale = true;
+  await page.route('**/api/healthz*', route => route.fulfill({
+    headers: { 'X-Corescope-Load-Status': 'ready' },
+    json: { ready: true, ingest_liveness: {
+      fixture: { lastReceiptUnix: Math.floor(Date.now() / 1000) - (stale ? 3600 : 0) }
+    } }
+  }));
+  await page.evaluate(() => window.__warmupBanner._pollOnce());
+  await page.waitForFunction(() => {
+    const { el, inflight } = window.__warmupBanner._state;
+    return !inflight && el.textContent.includes('No packets from fixture') &&
+      el.getBoundingClientRect().height > 0 && getComputedStyle(el).opacity === '1';
+  });
+  const warning = await page.evaluate(() => {
+    const pause = document.querySelector('#vcrPauseBtn');
+    const r = pause.getBoundingClientRect();
+    return {
+      bottom: document.querySelector('#vcrBar').getBoundingClientRect().bottom,
+      navTop: document.querySelector('.bottom-nav').getBoundingClientRect().top,
+      reachable: pause.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    };
+  });
+  if (warning.bottom > warning.navTop + 0.5) fail(`With warning, bar bottom ${warning.bottom} overlaps nav top ${warning.navTop}`);
+  else pass('VCR bar clears bottom-nav with warning');
+  if (!warning.reachable) fail('Pause centre is covered with warning');
+  else pass('Pause centre is reachable with warning');
+
+  stale = false;
+  await page.evaluate(() => window.__warmupBanner._pollOnce());
+  await page.waitForFunction(navTop => {
+    const { el, inflight } = window.__warmupBanner._state;
+    const bottom = document.querySelector('#vcrBar').getBoundingClientRect().bottom;
+    return !inflight && el.getBoundingClientRect().height === 0 && Math.abs(bottom - navTop) <= 0.5;
+  }, warning.navTop);
+  pass('VCR bar reclaims space after warning clears');
+
   await browser.close();
   process.exit(failed ? 1 : 0);
 })().catch(err => { console.error(err); process.exit(2); });
