@@ -2380,7 +2380,7 @@ does not resolve prefixes.
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | none    | Comma-separated IATA codes; only observations from the region's observers feed the union, events none of them heard are skipped. Events are split before this filter. A region with no known observers is not filtered and returns network-wide data, as `/api/analytics/rf` does |
+| `region` | string | none    | Comma-separated IATA codes; only observations from the region's observers feed the union, events none of them heard are skipped. Events are split before this filter. A region without observers gives an empty result; blank or `All` selects the whole network |
 | `window` | string | none    | `1h`, `24h`, `3d`, `7d` or `30d` (relative to now) |
 | `from`, `to` | string (ISO) | none | Absolute window bounds, take precedence over `window` |
 | `bucket` | string | `1h`    | `5m`, `15m`, `1h`, `6h` or `1d`; other values fall back to `1h` |
@@ -2391,7 +2391,7 @@ does not resolve prefixes.
 {
   "bucket_seconds": number,
   "window":         string,          // window label, "" for all data
-  "region":         string,
+  "region":         string,          // the selected codes, upper case, "" for the whole network
   "summary": {
     "packets":             number,   // flood events that started in the window
     "avg_repeaters":       number,   // mean distinct repeaters per event

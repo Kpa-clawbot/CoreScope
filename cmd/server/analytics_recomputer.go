@@ -385,7 +385,7 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	s.recompRetransmissions = newAnalyticsRecomputer(
 		"retransmissions", defaultInterval,
 		func() interface{} {
-			return s.computeRetransmissionPressure("", TimeWindow{}, retransmissionDefaultBucket)
+			return s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, retransmissionDefaultBucket)
 		},
 	)
 	// Feeds the node-health "Heard By" card. Not an analytics endpoint,
