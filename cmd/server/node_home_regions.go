@@ -258,6 +258,13 @@ func (o *StoreObs) mergeAdvertReception(id int, b advertReception) {
 		return
 	}
 	a := &o.reception
+	// Unframed receptions with the same valid, nonempty path still supply
+	// that path to hop analytics. Empty paths must not borrow a DIRECT frame.
+	if a.kind == advertMissingFrame && b.kind == advertMissingFrame {
+		if n, ok := o.regionHopCount(); ok && n > 0 {
+			return
+		}
+	}
 	if a.kind == advertMissingFrame {
 		a.kind = advertReceived
 	}

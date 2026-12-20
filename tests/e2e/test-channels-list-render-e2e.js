@@ -216,6 +216,47 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       'sidebar width should be >= 180, got: ' + result.stored);
   });
 
+  // #2748: exercise both row renderers and a tab opened in the background.
+  for (const [width, selector, initiallyHidden] of [
+    [1280, '.ch-item-time', false],
+    [390, '.ch-row-time', true],
+  ]) {
+    await step(`channel time pauses while hidden and catches up on return (${width}px)`, async () => {
+      const tab = await browser.newPage({ viewport: { width, height: 800 } });
+      try {
+        const now = Date.parse('2026-01-01T00:01:00Z');
+        await tab.clock.install({ time: new Date(now - 60000) });
+        await tab.clock.pauseAt(new Date(now));
+        await tab.route('**/api/channels*', route => route.fulfill({
+          json: { channels: [{ hash: 'clock', name: 'Clock', lastActivity: new Date(now - 5000).toISOString() }] },
+        }));
+        await tab.addInitScript(hidden => {
+          Object.defineProperty(document, 'hidden', { get: () => hidden });
+          window.setTabHidden = value => {
+            hidden = value;
+            document.dispatchEvent(new Event('visibilitychange'));
+          };
+        }, initiallyHidden);
+        await tab.goto(BASE + '/#/channels', { waitUntil: 'domcontentloaded' });
+        const label = tab.locator('#chList ' + selector);
+        async function expectAge(seconds, phase) {
+          const actual = await label.textContent({ timeout: 8000 });
+          assert(actual === seconds + 's ago', `${phase}: expected ${seconds}s ago, got ${actual}`);
+        }
+        await expectAge(5, 'initial render');
+        if (!initiallyHidden) await tab.evaluate(() => window.setTabHidden(true));
+        await tab.clock.runFor(3000);
+        await expectAge(5, 'hidden');
+        await tab.evaluate(() => window.setTabHidden(false));
+        await expectAge(8, 'before next tick');
+        await tab.clock.runFor(1000);
+        await expectAge(9, 'visible tick');
+      } finally {
+        await tab.close();
+      }
+    });
+  }
+
   await browser.close();
   console.log(`\n=== B3 list-render: ${passed} passed, ${failed} failed ===\n`);
   process.exit(failed === 0 ? 0 : 1);

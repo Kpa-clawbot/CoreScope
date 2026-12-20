@@ -97,6 +97,12 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 
 		idx, prefix, conflict := -1, "", false
 		for _, obs := range tx.Observations {
+			// DIRECT copies can share a flood's hash but list planned hops.
+			// Validated flood paths count on both RX and TX. Only legacy
+			// receptions without a frame rely on the stored path alone.
+			if obs.reception.kind != advertMissingFrame && obs.relayHopHexLen == 0 {
+				continue
+			}
 			p := obs.PathJSON
 			if !strings.Contains(p, quotedFirstByte) {
 				continue

@@ -1831,8 +1831,25 @@
       _chMobileMQ.addEventListener('change', function () { renderChannelList(); });
     }
 
-    // Tick relative timestamps every 1s — iterates channels array, updates DOM text only
-    timeAgoTimer = setInterval(function () {
+    document.addEventListener('visibilitychange', syncTimeAgoTimer);
+    syncTimeAgoTimer();
+  }
+
+  var timeAgoTimer = null;
+
+  function stopTimeAgoTimer() {
+    if (timeAgoTimer !== null) clearInterval(timeAgoTimer);
+    timeAgoTimer = null;
+  }
+
+  function syncTimeAgoTimer() {
+    if (document.hidden) {
+      stopTimeAgoTimer();
+      return;
+    }
+    if (timeAgoTimer !== null) return;
+
+    function tick() {
       var now = Date.now();
       for (var i = 0; i < channels.length; i++) {
         var ch = channels[i];
@@ -1844,16 +1861,16 @@
         var rowEl = document.querySelector('.ch-row[data-hash="' + attrSel(ch.hash) + '"] .ch-row-time');
         if (rowEl) rowEl.textContent = text;
       }
-    }, 1000);
+    }
+    tick();
+    timeAgoTimer = setInterval(tick, 1000);
   }
-
-  var timeAgoTimer = null;
 
   function destroy() {
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
-    if (timeAgoTimer) clearInterval(timeAgoTimer);
-    timeAgoTimer = null;
+    document.removeEventListener('visibilitychange', syncTimeAgoTimer);
+    stopTimeAgoTimer();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
     regionChangeHandler = null;
     channels = [];

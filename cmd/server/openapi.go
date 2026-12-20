@@ -27,13 +27,18 @@ type routeMeta struct {
 	// generic {"type":"object"} placeholder. Use schemaRef(...) to point
 	// at a named entry in components/schemas (see componentSchemas).
 	Response map[string]interface{} `json:"-"`
+	// JSONErrors maps status codes to the fixed messages sent by writeError.
+	JSONErrors map[string]string `json:"-"`
 }
 
 type paramMeta struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Required    bool   `json:"required,omitempty"`
-	Type        string `json:"type"` // "string", "integer", "boolean"
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	Required        bool     `json:"required,omitempty"`
+	AllowEmptyValue bool     `json:"allowEmptyValue,omitempty"`
+	Type            string   `json:"type"` // "string", "integer", "boolean"
+	Enum            []string `json:"enum,omitempty"`
+	Default         string   `json:"default,omitempty"`
 }
 
 // routeDescriptions returns metadata for all known API routes.
@@ -219,7 +224,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/nodes/{pubkey}/health":    {Summary: "Get node health", Description: "Each stored transmission involving this node contributes its longest observed nonempty path. stats.pathHops contains the median and nearest-rank p90 of these lengths in hops. With no samples, pathHops is omitted and the rounded stats.avgHops is zero.", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/paths":     {Summary: "Get node routing paths", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/analytics": {Summary: "Get node analytics", Description: "Per-node packet counts, timing, and RF stats.", Tag: "nodes"},
-		"GET /api/nodes/{pubkey}/hop_analytics": {Summary: "Get node hop counts", Description: "One entry per flood packet the node forwarded in the window, with the hop count its flood.max check saw (the node's zero-based index in the path) and tags (flood, scoped or unscoped, advert). DIRECT packets are excluded. Every observation in the window is read. A packet counts when the path prefix certainly names this node: no other known relay has it, none with it was retired in the last 14 days, and it meets pathTrust.minHashBytesForMapping. Other packets carrying this node's prefix are counted in `ambiguous`.", Tag: "nodes",
+		"GET /api/nodes/{pubkey}/hop_analytics": {Summary: "Get node hop counts", Description: "One entry per flood packet the node forwarded in the window, with the hop count its flood.max check saw (the node's zero-based index in the path) and tags (flood, scoped or unscoped, advert). The scan uses RX and TX paths that match their flood frames. Legacy receptions without a frame use the stored path. DIRECT paths are excluded even when they share a flood's packet hash. A packet counts when the node's prefix appears at a single index across these paths, belongs to no other known relay or relay retired in the last 14 days, and meets pathTrust.minHashBytesForMapping. Other packets carrying this node's prefix are counted in `ambiguous`.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "days", Description: "Lookback window in days (default 7, clamped 1-365)", Type: "integer"},
 			}},
@@ -248,6 +253,18 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "rx", Description: "Only this companion's receptions (and, with gaps=1, its own track)", Type: "string"},
 				{Name: "gaps", Description: "1 = add cells driven through with nothing received", Type: "string"},
 			}},
+		"GET /api/nodes/{pubkey}/rx-coverage": {
+			Summary: "Get mobile RX coverage for one node", Tag: "coverage", Response: schemaRef("NodeRxCoverageResponse"),
+			Description: "GeoJSON hex cells show where mobile clients heard the node identified by the 64-character hex public key. " +
+				"The server matches the full key and its 8-byte prefix. Shorter path prefixes count only when they uniquely identify the node under the path trust rules. " +
+				"The bbox limits the cells. The node-wide mobile_receptions and mobile_clients totals cover the same time window across all locations. " +
+				"Errors use text/plain. HTTP 400 indicates a malformed key or a missing or invalid bbox. HTTP 404 means clientRxCoverage is disabled or the node is hidden or blacklisted. " +
+				"HTTP 503 means the database is unavailable. HTTP 500 indicates a failed coverage query.",
+			QueryParams: []paramMeta{
+				{Name: "bbox", Type: "string", Required: true, Description: "Bounding box as minLat,minLon,maxLat,maxLon. With location privacy enabled, the bounds apply to privacy cell centres."},
+				{Name: "days", Type: "integer", Description: "Positive lookback windows are capped at 30 days. Missing, non-integer, zero or negative values select all retained history."},
+				{Name: "z", Type: "integer", Description: "Leaflet zoom sets the hex resolution. The server clamps it to the range 3 to 18. Missing or non-integer values use 3. Location privacy can further limit resolution."},
+			}},
 		"GET /api/rx-leaderboard": {
 			Summary: "Rank mobile observers by RX coverage", Tag: "coverage", Response: schemaRef("RxLeaderboardResponse"),
 			Description: "Rankings use at most the 500,000 most recent receptions in the window, so results can be partial. The server omits entries on the observer blacklist before applying the limit. " +
@@ -265,6 +282,12 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 
 		// Analytics
+		"GET /api/scope-stats": {
+			Summary: "Get transmission counts by scope", Tag: "analytics", Response: schemaRef("ScopeStatsResponse"),
+			Description: "Counts transmissions by first-seen time across all regions. Results are cached for 30 seconds per window. If no transmissions were first seen during the selected period, the response contains zero counts and empty arrays. An invalid window returns 400. Database errors, including a missing scope_name migration, return 500.",
+			QueryParams: []paramMeta{{Name: "window", Type: "string", Enum: []string{"1h", "24h", "7d"}, Default: "24h", AllowEmptyValue: true, Description: "Lookback duration. An omitted or empty value selects 24h."}},
+			JSONErrors:  map[string]string{"400": "window must be 1h, 24h, or 7d", "500": "internal error"},
+		},
 		"GET /api/analytics/roles": {Summary: "Node roles and clock-skew statistics", Description: "Groups this instance's cached node roster by role. Query parameters do not filter the result. Results may lag newly loaded data. An unavailable store or empty roster returns totalNodes: 0 and roles: []. Responses use Cache-Control: no-store.", Tag: "analytics", Response: schemaRef("RoleAnalyticsResponse")},
 		"GET /api/analytics/rf":    {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
 		"GET /api/analytics/relay-airtime-share": {
@@ -342,6 +365,7 @@ type openAPISchema struct {
 	Description          string                   `json:"description,omitempty"`
 	Nullable             bool                     `json:"nullable,omitempty"`
 	Enum                 []string                 `json:"enum,omitempty"`
+	Default              string                   `json:"default,omitempty"`
 	Items                *openAPISchema           `json:"items,omitempty"`
 	MinItems             int                      `json:"minItems,omitempty"`
 	MaxItems             int                      `json:"maxItems,omitempty"`
@@ -350,9 +374,69 @@ type openAPISchema struct {
 	AdditionalProperties *openAPISchema           `json:"additionalProperties,omitempty"`
 }
 
+type openAPIErrorResponse struct {
+	Description string                              `json:"description"`
+	Content     map[string]map[string]openAPISchema `json:"content"`
+}
+
 // schemaRef returns an OpenAPI $ref pointing at a named component schema.
 func schemaRef(name string) map[string]interface{} {
 	return map[string]interface{}{"$ref": "#/components/schemas/" + name}
+}
+
+// nodeRxCoverageSchema describes the per-node GeoJSON collection. Only the
+// global coverage endpoint can include gaps and gaps_truncated.
+func nodeRxCoverageSchema() openAPISchema {
+	position := openAPISchema{
+		Type: "array", MinItems: 2, MaxItems: 2, Description: "[longitude, latitude] in degrees.",
+		Items: &openAPISchema{Type: "number", Format: "double"},
+	}
+	ring := openAPISchema{Type: "array", MinItems: 7, MaxItems: 7, Items: &position, Description: "Six vertices and the first vertex repeated to close the hexagon."}
+	polygon := openAPISchema{
+		Type: "object", Required: []string{"type", "coordinates"},
+		Properties: map[string]openAPISchema{
+			"type":        {Type: "string", Enum: []string{"Polygon"}},
+			"coordinates": {Type: "array", MinItems: 1, MaxItems: 1, Items: &ring},
+		},
+	}
+	node := openAPISchema{
+		Type: "object", Required: []string{"prefix", "snr", "count"},
+		Properties: map[string]openAPISchema{
+			"prefix": {Type: "string", Description: "Heard key prefix or full public key."},
+			"name":   {Type: "string", Description: "Resolved display name, omitted when unavailable."},
+			"snr":    {Type: "number", Format: "double", Nullable: true, Description: "SNR of the latest reception, or null if it lacked an SNR reading."},
+			"count":  {Type: "integer", Description: "Receptions attributed to this entry in the cell."},
+		},
+	}
+	cell := openAPISchema{
+		Type: "object", Required: []string{"cell", "count", "best_snr", "has_sig", "nodes"},
+		Properties: map[string]openAPISchema{
+			"cell":            {Type: "string", Description: "Hex cell identifier."},
+			"count":           {Type: "integer", Description: "Total receptions in this cell."},
+			"best_snr":        {Type: "number", Format: "double", Nullable: true, Description: "Highest SNR in the cell, or null if none was recorded."},
+			"has_sig":         {Type: "boolean", Description: "True if at least one reception had an SNR reading."},
+			"nodes":           {Type: "array", MaxItems: coverageCellNodeCap, Items: &node, Description: "Sorted by latest SNR descending, with missing readings last."},
+			"nodes_truncated": {Type: "boolean", Description: "Present and true only when more entries matched than were returned."},
+		},
+	}
+	feature := openAPISchema{
+		Type: "object", Required: []string{"type", "geometry", "properties"},
+		Properties: map[string]openAPISchema{
+			"type":       {Type: "string", Enum: []string{"Feature"}},
+			"geometry":   polygon,
+			"properties": cell,
+		},
+	}
+	return openAPISchema{
+		Type: "object", Required: []string{"type", "features"},
+		Properties: map[string]openAPISchema{
+			"type":              {Type: "string", Enum: []string{"FeatureCollection"}},
+			"features":          {Type: "array", MaxItems: coverageFeatureCap, Items: &feature, Description: "Cells sorted by identifier. Empty when no receptions match the view."},
+			"truncated":         {Type: "boolean", Description: "Present and true only when the server kept just the cells with the most receptions."},
+			"mobile_receptions": {Type: "integer", Description: "Total receptions of this node across all locations in the window. Omitted when zero."},
+			"mobile_clients":    {Type: "integer", Description: "Distinct mobile clients that heard this node across all locations in the window. Omitted when zero."},
+		},
+	}
 }
 
 // componentSchemas returns the reusable OpenAPI schemas surfaced under
@@ -391,6 +475,7 @@ func componentSchemas() map[string]interface{} {
 				}},
 			},
 		},
+		"NodeRxCoverageResponse": nodeRxCoverageSchema(),
 		"RxLeaderboardResponse": openAPISchema{
 			Type: "object", Required: []string{"days", "observers"},
 			Properties: map[string]openAPISchema{
@@ -509,6 +594,49 @@ func componentSchemas() map[string]interface{} {
 				"thresholds": {Type: "object", Required: []string{"low_mv", "critical_mv"}, Properties: map[string]openAPISchema{
 					"low_mv":      {Type: "integer", Description: "Configured low-battery threshold in millivolts; default 3300."},
 					"critical_mv": {Type: "integer", Description: "Configured critical-battery threshold in millivolts; default 3000."},
+				}},
+			},
+		},
+		"ScopeStatsResponse": openAPISchema{
+			Type: "object", Required: []string{"window", "summary", "byRegion", "timeSeries", "advertsByRole"},
+			Properties: map[string]openAPISchema{
+				"window": {Type: "string", Enum: []string{"1h", "24h", "7d"}, Description: "Effective lookback duration."},
+				"summary": {
+					Type: "object", Description: "Transmission counts over the window. Use total for the overall scoped share and floodTotal for the scoped share of floods.",
+					Required: []string{"total", "transportTotal", "scoped", "unscoped", "unscopedTransport", "unscopedFlood", "unscopedDirect", "unknownScope", "floodTotal", "scopedFlood"},
+					Properties: map[string]openAPISchema{
+						"total":             {Type: "integer", Description: "All transmissions on routes 0 through 3, equal to scoped plus unscoped."},
+						"transportTotal":    {Type: "integer", Description: "Transport routes 0 and 3, equal to scoped plus unscopedTransport."},
+						"scoped":            {Type: "integer", Description: "Transport transmissions with a scope, including unknownScope."},
+						"unscoped":          {Type: "integer", Description: "Sum of unscopedTransport, unscopedFlood and unscopedDirect."},
+						"unscopedTransport": {Type: "integer", Description: "Transport transmissions without a scope on routes 0 and 3."},
+						"unscopedFlood":     {Type: "integer", Description: "All FLOOD transmissions on route 1."},
+						"unscopedDirect":    {Type: "integer", Description: "All DIRECT transmissions on route 2."},
+						"unknownScope":      {Type: "integer", Description: "Scoped transmissions without a matching region name."},
+						"floodTotal":        {Type: "integer", Description: "All flood transmissions on routes 0 and 1."},
+						"scopedFlood":       {Type: "integer", Description: "Scoped TRANSPORT_FLOOD transmissions on route 0."},
+					},
+				},
+				"byRegion": {Type: "array", Description: "Named regions only, ordered by descending transmission count.", Items: &openAPISchema{
+					Type: "object", Required: []string{"name", "count"}, Properties: map[string]openAPISchema{
+						"name":  {Type: "string", Description: "Matched region name."},
+						"count": {Type: "integer", Description: "Transport transmissions scoped to this region."},
+					},
+				}},
+				"timeSeries": {Type: "array", Description: "Nonempty UTC buckets in chronological order. The 1h window uses 5-minute buckets, 24h uses 1-hour buckets and 7d uses 6-hour buckets.", Items: &openAPISchema{
+					Type: "object", Required: []string{"t", "scoped", "unscoped"}, Properties: map[string]openAPISchema{
+						"t":        {Type: "string", Format: "date-time", Description: "Start of the bucket in UTC."},
+						"scoped":   {Type: "integer", Description: "Scoped transmissions in the bucket, including unknown scopes."},
+						"unscoped": {Type: "integer", Description: "Unscoped transmissions in the bucket across all four routes."},
+					},
+				}},
+				"advertsByRole": {Type: "array", Description: "Flood adverts on routes 0 and 1 grouped by the sender's current role, ordered by descending advert count then role.", Items: &openAPISchema{
+					Type: "object", Required: []string{"role", "unscoped", "unknownScope", "named"}, Properties: map[string]openAPISchema{
+						"role":         {Type: "string", Description: "Sender role, or unknown when the sender or role is unavailable."},
+						"unscoped":     {Type: "integer", Description: "Flood adverts without a scope."},
+						"unknownScope": {Type: "integer", Description: "Scoped flood adverts without a matching region name."},
+						"named":        {Type: "integer", Description: "Flood adverts scoped to a named region."},
+					},
 				}},
 			},
 		},
@@ -824,6 +952,26 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 			respSchema = meta.Response
 		}
 
+		responses := map[string]interface{}{
+			"200": map[string]interface{}{
+				"description": "Success",
+				"content": map[string]interface{}{
+					"application/json": map[string]interface{}{
+						"schema": respSchema,
+					},
+				},
+			},
+		}
+		for status, message := range meta.JSONErrors {
+			body := openAPISchema{Type: "object", Required: []string{"error"}, Properties: map[string]openAPISchema{
+				"error": {Type: "string", Enum: []string{message}},
+			}}
+			responses[status] = openAPIErrorResponse{
+				Description: message,
+				Content:     map[string]map[string]openAPISchema{"application/json": {"schema": body}},
+			}
+		}
+
 		// Build operation
 		op := map[string]interface{}{
 			"summary": func() string {
@@ -832,16 +980,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 				}
 				return ri.path
 			}(),
-			"responses": map[string]interface{}{
-				"200": map[string]interface{}{
-					"description": "Success",
-					"content": map[string]interface{}{
-						"application/json": map[string]interface{}{
-							"schema": respSchema,
-						},
-					},
-				},
-			},
+			"responses": responses,
 		}
 
 		if hasMeta {
@@ -871,10 +1010,13 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 						"name":     qp.Name,
 						"in":       "query",
 						"required": qp.Required,
-						"schema":   map[string]interface{}{"type": qp.Type},
+						"schema":   openAPISchema{Type: qp.Type, Enum: qp.Enum, Default: qp.Default},
 					}
 					if qp.Description != "" {
 						p["description"] = qp.Description
+					}
+					if qp.AllowEmptyValue {
+						p["allowEmptyValue"] = true
 					}
 					params = append(params, p)
 				}
