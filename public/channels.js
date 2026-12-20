@@ -113,6 +113,7 @@
   let selectedNode = null;
   let observerIataById = {};
   let observerIataByName = {};
+  let directoryRequestId = 0;
   let messageRequestId = 0;
   var _nodeCacheTTL = 5 * 60 * 1000; // 5 minutes
 
@@ -279,7 +280,9 @@
     _nodePanelTrigger = document.activeElement;
     if (_focusTrapCleanup) { _focusTrapCleanup(); _focusTrapCleanup = null; }
     var _capturedHash = selectedHash;
+    const directoryId = directoryRequestId;
     const node = await lookupNode(name);
+    if (directoryId !== directoryRequestId || _capturedHash !== selectedHash) return;
     selectedNode = name;
     var _chBase = _capturedHash ? '#/channels/' + encodeURIComponent(_capturedHash) : '#/channels';
     history.replaceState(null, '', _chBase + '?node=' + encodeURIComponent(name));
@@ -1049,9 +1052,16 @@
     // placeholders. Default is OFF (hidden); a future user-facing toggle
     // writes the flag explicitly.
 
+    // init() applies a region from the URL synchronously, then announces it
+    // after the region list loads. Keep the initial deep link for that request.
+    let directoryRegion = RegionFilter.getRegionParam();
     regionChangeHandler = RegionFilter.onChange(function () {
-      loadChannels(true).then(async function () {
-        if (!selectedHash) return;
+      const region = RegionFilter.getRegionParam();
+      if (region === directoryRegion) return;
+      directoryRegion = region;
+      const selection = messageRequestId;
+      loadChannels(true).then(async function (directoryId) {
+        if (directoryId !== directoryRequestId || selection !== messageRequestId || !selectedHash) return;
         await refreshMessages({ regionSwitch: true, forceNoCache: true });
       });
     });
@@ -1333,7 +1343,9 @@
     });
 
     loadObserverRegions();
-    loadChannels().then(async function () {
+    const initialSelection = messageRequestId;
+    loadChannels().then(async function (directoryId) {
+      if (directoryId !== directoryRequestId || initialSelection !== messageRequestId) return;
       // Also load user-added encrypted channels into the sidebar.
       // mergeUserChannels() mutates `channels` (marks userAdded, appends
       // PSK-only entries) AFTER loadChannels() already rendered — so we
@@ -1343,15 +1355,14 @@
       mergeUserChannels();
       renderChannelList();
       if (routeParam) await selectChannel(routeParam);
+      if (directoryId !== directoryRequestId || selectedHash !== (routeParam || null)) return;
       if (_pendingNode && _pendingNode.length < 200) await showNodeDetail(_pendingNode);
     });
 
     // #1454 — customizer flips the "show encrypted channels" toggle, which
     // writes localStorage and fires this event. Re-fetch the list live so
     // the operator sees the change without a page reload.
-    window.addEventListener('mc-channels-show-encrypted-changed', function () {
-      loadChannels(true);
-    });
+    window.addEventListener('mc-channels-show-encrypted-changed', onEncryptedChannelsChanged);
 
     // #89: Sidebar resize handle
     (function () {
@@ -1850,6 +1861,7 @@
   var timeAgoTimer = null;
 
   function destroy() {
+    ++directoryRequestId;
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
     if (timeAgoTimer) clearInterval(timeAgoTimer);
@@ -1863,9 +1875,17 @@
     hideNodeTooltip();
     const panel = document.getElementById('chNodePanel');
     if (panel) panel.remove();
+    window.removeEventListener('mc-channels-show-encrypted-changed', onEncryptedChannelsChanged);
+  }
+
+  function onEncryptedChannelsChanged() {
+    loadChannels(true);
   }
 
   async function loadChannels(silent) {
+    // #2764: only the latest directory may replace rows, reconcile the
+    // selection or continue with a deep link or region message refresh.
+    const directoryId = ++directoryRequestId;
     try {
       const rp = RegionFilter.getRegionParam();
       var showEnc = localStorage.getItem('channels-show-encrypted') === 'true';
@@ -1874,6 +1894,7 @@
       if (showEnc) params.push('includeEncrypted=true');
       const qs = params.length ? '?' + params.join('&') : '';
       const data = await api('/channels' + qs, { ttl: CLIENT_TTL.channels });
+      if (directoryId !== directoryRequestId) return;
       const fresh = (data.channels || []).map(ch => {
         ch.lastActivityMs = ch.lastActivity ? new Date(ch.lastActivity).getTime() : 0;
         return ch;
@@ -1892,11 +1913,15 @@
       renderChannelList();
       reconcileSelectionAfterChannelRefresh();
     } catch (e) {
+      if (directoryId !== directoryRequestId) return;
       if (!silent) {
         const el = document.getElementById('chList');
         if (el) el.innerHTML = `<div class="ch-empty">Failed to load channels</div>`;
+        return;
       }
+      // A current region switch can still refresh the open conversation.
     }
+    return directoryId;
   }
 
   // #1041: single source of truth for the user-facing placeholder shown
