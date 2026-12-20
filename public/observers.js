@@ -183,6 +183,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     stopRefresh = startRefresh();
     // The router reuses #app across visits. Delegate to this visit's page.
     const page = app.querySelector('.observers-page');
+    function activationRow(target) {
+      // Leave the whole comparison cell to the checkbox and its native change event.
+      if (target.closest('td.col-compare-select')) return null;
+      return target.closest('tr[data-action="navigate"]');
+    }
     page.addEventListener('click', function (e) {
       var btn = e.target.closest('[data-action]');
       if (btn && btn.dataset.action === 'obs-refresh') loadObservers({ bust: true });
@@ -197,22 +202,14 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         }
         return;
       }
-      // #1640 — per-row checkbox: toggle, update compare-selected button state.
-      var cb = e.target.closest('input[data-compare-select]');
-      if (cb) {
-        updateCompareSelectedState();
-        return;
-      }
-      var row = e.target.closest('tr[data-action="navigate"]');
+      var row = activationRow(e.target);
       if (row) {
-        // #1056 AC#4: at narrow widths, open detail in slide-over instead of
-        // navigating to a separate page.
+        // Narrow clicks navigate beneath the preview. Keyboard activation keeps the list.
+        location.hash = row.dataset.value;
         if (window.SlideOver && window.SlideOver.shouldUse()) {
           e.preventDefault();
           openObserverSlideOver(row.dataset.value);
-          return;
         }
-        location.hash = row.dataset.value;
       }
     });
     // #209 — Keyboard accessibility for observer rows
@@ -225,7 +222,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         loadObservers({ bust: true });
         return;
       }
-      var row = e.target.closest('tr[data-action="navigate"]');
+      var row = activationRow(e.target);
       if (!row) return;
       if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
@@ -457,7 +454,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           const _healthRank = h.cls === 'health-green' ? 2 : (h.cls === 'health-yellow' ? 1 : 0);
           const _packetCount = (o.packet_count != null) ? o.packet_count : '';
           const _packetsHour = (o.packetsLastHour != null) ? o.packetsLastHour : '';
-          return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/observers/${encodeURIComponent(o.id)}" data-observer-id="${escapeHtml(o.id)}" onclick="location.hash='#/observers/${encodeURIComponent(o.id)}'">
+          return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/observers/${encodeURIComponent(o.id)}" data-observer-id="${escapeHtml(o.id)}">
             <td data-value="${_healthRank}"><span class="health-dot ${h.cls}" title="${h.label}">${shapeIcon}</span> ${h.label}</td>
             <td data-testid="obs-cell-name" data-value="${escapeHtml(String(o.name || o.id))}" class="mono">${escapeHtml(o.name || o.id)}${window.ObserversNaiveChip.render(o)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — listener-only; excluded from path-hop disambiguator (issue #1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}</td>
             <td data-value="${escapeHtml(o.iata || '')}">${o.iata ? `<span class="badge-region">${escapeHtml(o.iata)}</span>` : '—'}</td>
@@ -477,10 +474,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
             <td data-value="${_uptimeMs}">${uptimeStr(o.first_seen)}</td>
             <td data-testid="obs-cell-firmware" data-value="${escapeHtml(String(o.firmware || ''))}" class="mono"${o.firmware ? ` title="${escapeHtml(String(o.firmware))}"` : ''}>${o.firmware ? escapeHtml(truncateBuildSuffix(String(o.firmware))) : '<span class="text-muted">—</span>'}</td>
             <td data-testid="obs-cell-client-version" data-value="${escapeHtml(String(o.client_version || ''))}" class="mono"${o.client_version ? ` title="${escapeHtml(String(o.client_version))}"` : ''}>${o.client_version ? escapeHtml(String(o.client_version)) : '<span class="text-muted">—</span>'}</td>
-            <td class="col-compare-select" onclick="event.stopPropagation()" style="text-align:center">
+            <td class="col-compare-select" style="text-align:center">
               <input type="checkbox" data-compare-select value="${escapeHtml(o.id)}"
-                     aria-label="Select ${escapeHtml(o.name || o.id)} for comparison"
-                     onclick="event.stopPropagation()" />
+                     aria-label="Select ${escapeHtml(o.name || o.id)} for comparison" />
             </td>
           </tr>`;
         }).join('')}</tbody>
