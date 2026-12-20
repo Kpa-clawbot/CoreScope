@@ -870,19 +870,32 @@
     </div>`;
 
     if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
-    RegionFilter.init(document.getElementById('nodesRegionFilter'));
+    const regionPicker = document.getElementById('nodesRegionFilter');
+    RegionFilter.init(regionPicker);
     const areaPicker = document.getElementById('nodesAreaFilter');
     if (areaPicker) AreaFilter.init(areaPicker);
     function reloadForFilters() {
-      _allNodes = null;
-      _fleetSkew = null;
+      // A different page may have changed either filter since our last visit.
+      const region = RegionFilter.getRegionParam();
+      const area = AreaFilter.getAreaParam();
+      if (region !== _listRegion || area !== _listArea) {
+        _listRegion = region;
+        _listArea = area;
+        _allNodes = null;
+        _fleetSkew = null;
+        counts = {};
+      }
       loadNodes();
     }
     RegionFilter.onChange(reloadForFilters);
     AreaFilter.onChange(reloadForFilters);
+    let disposed = false;
     filterCleanup = () => {
+      disposed = true;
+      _listGeneration++;
       RegionFilter.offChange(reloadForFilters);
       AreaFilter.offChange(reloadForFilters);
+      if (regionPicker && RegionFilter.destroy) RegionFilter.destroy(regionPicker);
       if (areaPicker && AreaFilter.destroy) AreaFilter.destroy(areaPicker);
     };
 
@@ -892,6 +905,7 @@
     }
 
     document.getElementById('nodeSearch').addEventListener('input', debounce(e => {
+      if (disposed) return;
       search = e.target.value;
       updateNodesUrl();
       loadNodes();
@@ -903,10 +917,11 @@
       window.NodesExport.download(nodes, AreaFilter.getSelected());
     });
 
-    loadNodes();
+    reloadForFilters();
     if (directNode) selectNode(directNode);
     // Auto-refresh when ADVERT packets arrive via WebSocket (fixes #131)
     wsHandler = debouncedOnWS(function (msgs) {
+      if (disposed) return;
       const advertMsgs = msgs.filter(isAdvertMessage);
       if (!advertMsgs.length) return;
 
@@ -1484,15 +1499,20 @@
   let _themeRefreshHandler = null;
 
   let _allNodes = null; // cached full node list
+  let _listRegion = '', _listArea = '';
+  let _listGeneration = 0;
   let _fleetSkew = null; // cached clock skew map: pubkey → {severity, recentMedianSkewSec, medianSkewSec, ...}
   let _rfParams = null; // #1268 /api/rf-params body: {enabled, presets, nodes: pubkey → {freq, sf, bw, cr, last_advert}}
 
   // #1268 — one bulk fetch of the MeshCore map's radio settings for the
   // detail views (api() caches it 5 min); a failure leaves the row off.
-  function loadRfParams() {
+  function loadRfParams(generation = _listGeneration) {
     return api('/rf-params', { ttl: 300000 })
       .catch(function () { return null; })
-      .then(function (d) { _rfParams = d; return d; });
+      .then(function (d) {
+        if (generation === _listGeneration) _rfParams = d;
+        return d;
+      });
   }
   // Off until the server has fetched the map once: before that every node
   // would wrongly read as "not on the map".
@@ -1612,16 +1632,14 @@
   /** Fetch fleet clock skew once, return map keyed by pubkey */
   async function getFleetSkew() {
     if (_fleetSkew) return _fleetSkew;
+    const skew = {};
     try {
       const data = await api('/nodes/clock-skew', { ttl: 30000 });
-      _fleetSkew = {};
       (Array.isArray(data) ? data : []).forEach(function(cs) {
-        if (cs && cs.pubkey) _fleetSkew[cs.pubkey] = cs;
+        if (cs && cs.pubkey) skew[cs.pubkey] = cs;
       });
-    } catch (e) {
-      _fleetSkew = {};
-    }
-    return _fleetSkew;
+    } catch (e) { return {}; }
+    return skew;
   }
 
   const DUP_NAME_PREVIEW_LIMIT = 5;
@@ -1657,6 +1675,7 @@
   }
 
   async function loadNodes(refreshOnly) {
+    const generation = ++_listGeneration;
     try {
       // Fetch all nodes via pagination loop — server clamps /api/nodes ?limit
       // to 500 (PR #1540 / v3.8.3 DoS guard), so a single fetch silently
@@ -1668,13 +1687,12 @@
         const PAGE_SIZE = 500;
         const SAFETY_CAP = 10000; // hard ceiling to bound runaway loops
         const baseParams = new URLSearchParams({ limit: String(PAGE_SIZE) });
-        const rp = RegionFilter.getRegionParam();
-        if (rp) baseParams.set('region', rp);
-        const ap = AreaFilter.getAreaParam();
-        if (ap) baseParams.set('area', ap);
+        if (_listRegion) baseParams.set('region', _listRegion);
+        if (_listArea) baseParams.set('area', _listArea);
 
         // B1 fix: use local accumulator; only assign _allNodes on full success.
         const accumulated = [];
+        let pageCounts;
         let offset = 0;
         let firstTotal = null; // informational only (M1: not used as loop bound)
         // Kick off fleet skew in parallel with the first page only.
@@ -1684,9 +1702,10 @@
         while (offset < SAFETY_CAP) {
           baseParams.set('offset', String(offset));
           const data = await api('/nodes?' + baseParams, { ttl: CLIENT_TTL.nodeList });
+          if (generation !== _listGeneration) return;
           if (!data || !Array.isArray(data.nodes)) break;
           accumulated.push.apply(accumulated, data.nodes);
-          counts = data.counts || counts || {};
+          pageCounts = data.counts || pageCounts;
           if (firstTotal === null && typeof data.total === 'number') firstTotal = data.total;
           // M2: progress feedback between pages
           if (nodesBody && offset > 0) {
@@ -1709,10 +1728,11 @@
         for (let i = 0; i < accumulated.length; i++) {
           seen.set(accumulated[i].public_key, accumulated[i]);
         }
+        const [skew] = await Promise.all([skewPromise, rfPromise]);
+        if (generation !== _listGeneration) return;
+        _fleetSkew = skew;
+        counts = pageCounts || counts;
         _allNodes = Array.from(seen.values());
-        // m3: counts from first response only (subsequent pages may differ)
-        await skewPromise;
-        await rfPromise;
       }
 
       // Client-side filtering
@@ -1759,19 +1779,22 @@
 
       renderCounts();
       updateExportBtn();
-      if (refreshOnly) {
+      if (refreshOnly && document.getElementById('nodesBody')) {
         renderRows();
       } else {
         renderLeft();
       }
     } catch (e) {
+      if (generation !== _listGeneration) return;
       console.error('Failed to load nodes:', e);
       const tbody = document.getElementById('nodesBody');
       if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div></td></tr>';
     } finally {
-      // Always signal data-loaded — even on error — so E2E tests can proceed.
-      var nodesContainer = document.getElementById('nodesLeft') || document.getElementById('nodesBody');
-      if (nodesContainer) nodesContainer.setAttribute('data-loaded', 'true');
+      // Only the current load can mark this visit complete, even on error.
+      if (generation === _listGeneration) {
+        const nodesContainer = document.getElementById('nodesLeft') || document.getElementById('nodesBody');
+        if (nodesContainer) nodesContainer.setAttribute('data-loaded', 'true');
+      }
     }
   }
 

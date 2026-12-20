@@ -573,7 +573,15 @@ async function run() {
         window.api = (path, options) => {
           const url = new URL(path, location.origin);
           if (url.pathname === '/nodes' && url.searchParams.get('offset') === '0') {
-            areas.push(url.searchParams.get('area'));
+            const area = url.searchParams.get('area');
+            areas.push(area);
+            if (area) {
+              const node = {
+                name: area + ' relay', public_key: (area === 'north' ? 'AA' : 'BB').repeat(32),
+                role: 'repeater', last_heard: new Date().toISOString(),
+              };
+              return Promise.resolve({ nodes: [node], total: 1, has_more: false });
+            }
           }
           return get(path, options);
         };
@@ -593,6 +601,7 @@ async function run() {
         await view.locator('#nodesLeft[data-loaded="true"]').waitFor();
         const loads = await selectArea('#nodesAreaFilter', key);
         assert(loads.length === 1 && loads[0] === key, `Expected one ${key} load, got ${JSON.stringify(loads)}`);
+        await view.locator('#nodesBody').getByText(key + ' relay', { exact: true }).waitFor();
         lastTrigger = await view.locator('#nodesAreaFilter .region-dropdown-trigger').elementHandle();
         await lastTrigger.click();
         await view.goto(BASE + '/#/home');
@@ -611,6 +620,17 @@ async function run() {
       });
       const inactive = await selectArea('#otherAreaFilter', 'north');
       assert(inactive.length === 0, `Expected no Nodes loads on Home, got ${inactive.length}`);
+      await view.evaluate(() => {
+        const previous = window.RegionFilter.getSelected();
+        window.RegionFilter.setSelected(previous ? null : ['SFO']);
+        window.RegionFilter.setSelected(previous);
+      });
+      assert((await calls.jsonValue()).length === 0, 'Changing regions on Home must not reload Nodes');
+      await view.goto(BASE + '/#/nodes');
+      await view.locator('#nodesLeft[data-loaded="true"]').waitFor();
+      const rows = await view.locator('#nodesBody').innerText();
+      assert(rows.includes('north relay') && !rows.includes('south relay'),
+        'Returning to Nodes must show the area selected on Home');
     } finally {
       await view.close();
     }
