@@ -2,8 +2,11 @@ package main
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Coverage for the direct-RF attribution rule behind the node detail
@@ -389,17 +392,92 @@ func TestBuildDirectHeardIndex_ObserverNotHeardByItself(t *testing.T) {
 	}
 }
 
-// The repeater's own observer is not counted as a relay-only observer of it
-// either, now that it is out of its own Heard By.
-func TestRelayOnlyObserverCount_SkipsTheNodeItself(t *testing.T) {
-	seen := map[string]struct{}{
-		"BB11220000000000000000000000000000000000000000000000000000000003": {},
-		"cc00000000000000000000000000000000000000000000000000000000000004": {},
-		"dd00000000000000000000000000000000000000000000000000000000000005": {},
+// A relay-only observer of a node received its traffic, did not hear it
+// directly, is not the node itself, and for a relay its own copy must name
+// the node as a certain hop.
+func TestRelayOnlyCounts(t *testing.T) {
+	pm := buildPrefixMap(directHeardNodes)
+	for _, tc := range []struct {
+		name    string
+		decoded string
+		obs     []*StoreObs
+		want    int
+	}{
+		{"behind the node on the path", "", []*StoreObs{
+			{ObserverID: "far1", PathJSON: `["BB11","9999"]`},
+			{ObserverID: "far2", PathJSON: `["9999","bb11","9999"]`},
+			{ObserverID: "far2", PathJSON: `["BB11","9999"]`},
+		}, 2},
+		{"direct listener also behind another branch", "", []*StoreObs{
+			{ObserverID: "near", PathJSON: `["BB11"]`},
+			{ObserverID: "near", PathJSON: `["BB11","9999"]`},
+		}, 0},
+		{"the node itself", "", []*StoreObs{{ObserverID: strings.ToUpper(dhUnique), PathJSON: `["BB11","9999"]`}}, 0},
+		{"own transmission", "", []*StoreObs{{ObserverID: "far1", Direction: "tx", PathJSON: `["BB11","9999"]`}}, 0},
+		{"branch without the node", "", []*StoreObs{{ObserverID: "far1", PathJSON: `["9999","9998"]`}}, 0},
+		{"1-byte hop is not certain", "", []*StoreObs{{ObserverID: "far1", PathJSON: `["BB","99"]`}}, 0},
+		{"payload destination counts on every branch", `{"destPubKey":"` + strings.ToUpper(dhUnique) + `"}`,
+			[]*StoreObs{{ObserverID: "far1", PathJSON: `["9999"]`}, {ObserverID: "far2", PathJSON: `[]`}}, 2},
+		{"undecodable frame is no evidence for a relay", `{"error":"too short"}`,
+			[]*StoreObs{{ObserverID: "far1", PathJSON: `["BB11","9999"]`}}, 0},
+		{"observation without an observer", "", []*StoreObs{{PathJSON: `["BB11","9999"]`}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := dhTx(RouteFlood, PayloadTXT_MSG, tc.decoded)
+			tx.Observations = tc.obs
+			packets := []*StoreTx{tx}
+			got := collectTrafficReceivers(packets, pm).relayOnlyCounts(buildDirectHeardIndex(packets, pm))
+			if got[dhUnique] != tc.want {
+				t.Errorf("relay-only observers = %d, want %d", got[dhUnique], tc.want)
+			}
+		})
 	}
-	direct := map[string]*directHeardAgg{"cc00000000000000000000000000000000000000000000000000000000000004": {Count: 1}}
-	if got := relayOnlyObserverCount(seen, direct, dhUnique); got != 1 {
-		t.Fatalf("relay-only observers = %d, want 1 (the node itself and the direct one left out)", got)
+}
+
+// A hop that two nodes share names neither, also when the path trust setting
+// accepts its size.
+func TestRelayOnlyCounts_SharedPrefix(t *testing.T) {
+	pm := buildPrefixMap(directHeardNodes)
+	pm.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 1}
+	tx := dhTx(RouteFlood, PayloadTXT_MSG, "")
+	tx.Observations = []*StoreObs{{ObserverID: "far1", PathJSON: `["A4","BB","99"]`}}
+	got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil)
+	if len(got) != 1 || got[dhUnique] != 1 {
+		t.Fatalf("counts = %v, want only %s (BB is unique, A4 is shared)", got, dhUnique)
+	}
+}
+
+// The path of a direct route is the route still to travel, and a TRACE path
+// holds SNR values: neither names a relay that transmitted.
+func TestRelayOnlyCounts_PathThatNamesNoRelay(t *testing.T) {
+	pm := buildPrefixMap(directHeardNodes)
+	for name, tx := range map[string]*StoreTx{
+		"direct route": dhTx(RouteDirect, PayloadTXT_MSG, ""),
+		"trace":        dhTx(RouteFlood, PayloadTRACE, ""),
+	} {
+		tx.Observations = []*StoreObs{{ObserverID: "far1", PathJSON: `["BB11","9999"]`}}
+		if got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil); len(got) != 0 {
+			t.Errorf("%s: counts = %v, want none", name, got)
+		}
+	}
+}
+
+// More than 64 observers need a second word in a node's bit set.
+func TestRelayOnlyCounts_ManyObservers(t *testing.T) {
+	pm := buildPrefixMap(directHeardNodes)
+	tx := dhTx(RouteFlood, PayloadTXT_MSG, "")
+	for i := 0; i < 130; i++ {
+		path := `["9999","9998"]`
+		if i%2 == 1 {
+			path = `["BB11","9999"]`
+		}
+		tx.Observations = append(tx.Observations, &StoreObs{ObserverID: "obs" + strconv.Itoa(i), PathJSON: path})
+	}
+	// collideA is first received by an observer two words into the set.
+	tx.Observations = append(tx.Observations, &StoreObs{ObserverID: "last", PathJSON: `["A433","9999"]`})
+	got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil)
+	if got[dhUnique] != 65 || got[dhCollideA] != 1 {
+		t.Fatalf("relay-only observers = %d and %d, want 65 and 1", got[dhUnique], got[dhCollideA])
 	}
 }
 

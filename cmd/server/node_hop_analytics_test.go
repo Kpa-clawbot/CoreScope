@@ -25,6 +25,7 @@ const (
 	hopCollider  = "ab99ffee00112233" // shares the 1-byte prefix "ab" with hopTarget
 	hopListener  = "ab12ffff00000000" // shares the 2-byte prefix "ab12", listener only
 	hopTimestamp = "2026-09-10T10:00:00Z"
+	hopPayload   = "00112233445566778899AABBCCDDEEFF0011"
 )
 
 func hopTx(id int, hash string, routeType, payloadType int, paths ...string) *StoreTx {
@@ -123,6 +124,62 @@ func TestNodeHopPackets_OneEventPerPacketAcrossObservations(t *testing.T) {
 	}
 	if ambiguous != 0 {
 		t.Errorf("ambiguous = %d, want 0", ambiguous)
+	}
+}
+
+// A forwarding observer appends its own hash after the hops it heard.
+func TestNodeHopPackets_ObserverFloodTX(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, raw string
+		want            []int
+		ambiguous       int
+	}{
+		{name: "Observer", path: `["77AA","AB12"]`, raw: "154277AAAB12", want: []int{1}},
+		{name: "EarlierHop", path: `["AB12","77AA"]`, raw: "1542AB1277AA", want: []int{0}},
+		{name: "SharedPrefix", path: `["AB","77"]`, raw: "1502AB77", want: []int{}, ambiguous: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, tc.path)
+			tx.RawHex, tx.PathJSON = tc.raw+hopPayload, tc.path
+			sent := tx.Observations[0]
+			sent.Direction = "tx"
+			sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
+			packets, ambiguous := computeNodeHopPackets(hopTarget, []*StoreTx{tx}, "", hopPM())
+			if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
+				t.Errorf("computeNodeHopPackets(%s) hops=%v ambiguous=%d, want %v and %d", tc.path, got, ambiguous, tc.want, tc.ambiguous)
+			}
+		})
+	}
+}
+
+// Only another observed flood hop can conflict with the TX at index zero.
+// DIRECT copies share the payload hash, but their hops are still to come.
+func TestNodeHopPackets_ObservedRouteWithFloodTX(t *testing.T) {
+	for _, tc := range []struct {
+		name, node, direction, raw string
+		want                       []int
+		ambiguous                  int
+	}{
+		{name: "DirectRX", node: hopTarget, direction: "rx", raw: "164277AAAB12" + hopPayload, want: []int{0}},
+		{name: "DirectTX", node: hopTarget, direction: "tx", raw: "164277AAAB12" + hopPayload, want: []int{0}},
+		{name: "OnlyOnDirectPath", node: hopOther, direction: "rx", raw: "164277AAAB12" + hopPayload, want: []int{}},
+		{name: "MismatchedPath", node: hopTarget, direction: "rx", raw: "154277AAAB99" + hopPayload, want: []int{0}},
+		{name: "ConflictingFloodRX", node: hopTarget, direction: "rx", raw: "154277AAAB12" + hopPayload, want: []int{}, ambiguous: 1},
+		{name: "ConflictingLegacyRX", node: hopTarget, direction: "rx", want: []int{}, ambiguous: 1},
+		{name: "OnlyOnLegacyRX", node: hopOther, direction: "rx", want: []int{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := hopTx(1, "h", RouteFlood, PayloadGRP_TXT, `["AB12"]`, `["77AA","AB12"]`)
+			sent, other := tx.Observations[0], tx.Observations[1]
+			tx.RawHex, tx.PathJSON = "1541AB12"+hopPayload, sent.PathJSON
+			sent.Direction, other.Direction = "tx", tc.direction
+			sent.relayHopHexLen, sent.reception = observedFrameEvidence(tx.RawHex, sent.PathJSON, sent.Direction)
+			other.relayHopHexLen, other.reception = observedFrameEvidence(tc.raw, other.PathJSON, other.Direction)
+			packets, ambiguous := computeNodeHopPackets(tc.node, []*StoreTx{tx}, "", hopPM())
+			if got := hopsOf(packets); !reflect.DeepEqual(got, tc.want) || ambiguous != tc.ambiguous {
+				t.Errorf("computeNodeHopPackets(%s) hops=%v ambiguous=%d, want %v and %d", tc.node, got, ambiguous, tc.want, tc.ambiguous)
+			}
+		})
 	}
 }
 
@@ -285,6 +342,44 @@ func hopAnalytics(t *testing.T, store *PacketStore, pk string) *NodeHopAnalytics
 	}
 	sort.Slice(resp.Packets, func(i, j int) bool { return resp.Packets[i].Hash < resp.Packets[j].Hash })
 	return resp
+}
+
+// A v2 store can fold distinct reports from the same observer and path.
+// Only an entirely unframed pair may rely on the stored path alone.
+func TestNodeHopAnalytics_DuplicateLegacyReceptions(t *testing.T) {
+	const direct = "164277AAAB12" + hopPayload
+	for _, tc := range []struct {
+		name         string
+		newer, older any
+		want         []int
+	}{
+		{"BothUnframed", nil, nil, []int{1}},
+		{"DirectFirst", direct, nil, []int{}},
+		{"DirectLast", nil, direct, []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDBV2(t)
+			defer db.Close()
+			db.hasObsRawHex = true
+			hopInsertNode(t, db, hopTarget, "Target", 1)
+			at := time.Now().UTC().Add(-time.Hour)
+			mustExec(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type)
+				VALUES (1, ?, 'flood', ?, ?, ?)`, "154277AAAB12"+hopPayload, at.Format(time.RFC3339), RouteFlood, PayloadGRP_TXT)
+			// Load processes the newest report first.
+			mustExec(t, db, `INSERT INTO observations (id, transmission_id, observer_id, direction, path_json, raw_hex, timestamp) VALUES
+				(1, 1, 'receiver', 'rx', '["77AA","AB12"]', ?, ?),
+				(2, 1, 'receiver', 'rx', '["77AA","AB12"]', ?, ?)`,
+				tc.older, at.Format(time.RFC3339), tc.newer, at.Add(time.Second).Format(time.RFC3339))
+			store := hopLoadedStore(t, db)
+			if len(store.packets) != 1 || len(store.packets[0].Observations) != 1 {
+				t.Fatal("expected both reports to fold into one observation")
+			}
+			resp := hopAnalytics(t, store, hopTarget)
+			if got := hopsOf(resp.Packets); !reflect.DeepEqual(got, tc.want) || resp.Ambiguous != 0 {
+				t.Errorf("hops=%v ambiguous=%d, want %v and 0", got, resp.Ambiguous, tc.want)
+			}
+		})
+	}
 }
 
 // Review repro: live ingest resolves a colliding hop with a tiebreak (here the

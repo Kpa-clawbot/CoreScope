@@ -363,7 +363,7 @@ type PacketStore struct {
 	recompNodesClockSkew     *analyticsRecomputer
 	recompRetransmissions    *analyticsRecomputer
 	recompDirectHeard        *analyticsRecomputer
-	// directHeardSnap holds the latest directHeardIndex published by
+	// directHeardSnap holds the latest directHeardSnapshot published by
 	// recompDirectHeard. Separate from the recomputer's own cache so
 	// readers never touch analyticsRecomputerMu. See direct_heard.go.
 	directHeardSnap atomic.Value
@@ -1910,8 +1910,6 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 	s.addToResolvedPubkeyIndex(tx.ID, pks)
 }
 
-var payloadNodeFields = []string{"pubKey", "destPubKey", "srcPubKey"}
-
 // indexByNode indexes a transmission under all pubkeys found in its decoded
 // JSON. Resolved path pubkeys are handled separately via the decode-window.
 // Returns true if any genuinely new node was discovered.
@@ -2786,7 +2784,7 @@ func (s *PacketStore) GetTransmissionByID(id int) (m map[string]interface{}) {
 		}
 		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
-	s.applyResolvedPaths(jobs)
+	s.applyPacketDetailPaths(jobs)
 	return m
 }
 
@@ -2802,7 +2800,7 @@ func (s *PacketStore) GetPacketByHash(hash string) (m map[string]interface{}) {
 		}
 		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
-	s.applyResolvedPaths(jobs)
+	s.applyPacketDetailPaths(jobs)
 	return m
 }
 
@@ -2844,7 +2842,7 @@ func (s *PacketStore) GetObservationsForHash(hash string) (result []map[string]i
 			jobs = append(jobs, job)
 		}
 	}()
-	s.applyResolvedPaths(jobs)
+	s.applyPacketDetailPaths(jobs)
 	return result
 }
 
@@ -4335,8 +4333,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 
 // txToMapRPJobs is txToMap plus the resolved_path lookups for the
 // transmission and, when included, its observation sub-maps, appended to
-// jobs. Caller holds s.mu; run the jobs with applyResolvedPaths after
-// releasing it.
+// jobs. Caller holds s.mu and runs the jobs after releasing it.
 func txToMapRPJobs(jobs []rpJob, tx *StoreTx, includeObservations ...bool) (map[string]interface{}, []rpJob) {
 	m := txToMap(tx, includeObservations...)
 	jobs = append(jobs, txRPJob(m, tx))
@@ -9180,64 +9177,6 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 
 // --- Bulk Health (in-memory) ---
 
-func (tx *StoreTx) payloadNamesNode(pk string) bool {
-	if !strings.Contains(tx.DecodedJSON, "ubKey") {
-		return false
-	}
-	decoded := tx.ParsedDecoded()
-	for _, field := range payloadNodeFields {
-		if v, _ := decoded[field].(string); v != "" && strings.EqualFold(v, pk) {
-			return true
-		}
-	}
-	return false
-}
-
-// Check only matching hops, using the lower-case node prefix for lookup
-// so an upper-case path needs no allocation.
-func (obs *StoreObs) pathContainsRelay(pk string, pm *prefixMap) bool {
-	for pos := 0; ; {
-		hop, next, ok := nextPathHop(obs.PathJSON, pos)
-		if !ok {
-			return false
-		}
-		pos = next
-		if len(hop) > len(pk) || !strings.EqualFold(hop, pk[:len(hop)]) {
-			continue
-		}
-		if n := certainHopNode(pk[:len(hop)], pm); n != nil && strings.EqualFold(n.PublicKey, pk) {
-			return true
-		}
-	}
-}
-
-// byNode combines the payload participants and relays from every branch.
-// A receiver saw the payload, but only the relays on its own branch.
-func (tx *StoreTx) addReceivingObservers(seen map[string]struct{}, pk string, pm *prefixMap) {
-	if len(tx.Observations) == 0 {
-		// Legacy transmissions may have only the display fields.
-		if tx.ObserverID != "" && !isObserverTX(tx.Direction) {
-			seen[tx.ObserverID] = struct{}{}
-		}
-		return
-	}
-	participant := tx.payloadNamesNode(pk)
-	if !participant && (!tx.hopsTransmitted() || tx.noEvidence()) {
-		return
-	}
-	for _, obs := range tx.Observations {
-		if obs.ObserverID == "" || obs.isOwnTransmission() {
-			continue
-		}
-		if _, counted := seen[obs.ObserverID]; counted {
-			continue
-		}
-		if participant || obs.pathContainsRelay(pk, pm) {
-			seen[obs.ObserverID] = struct{}{}
-		}
-	}
-}
-
 // bulkHealthNode is one nodes-table row for GetBulkHealth.
 type bulkHealthNode struct {
 	pk, name, role string
@@ -9263,9 +9202,8 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 	}
 
 	// Loaded before s.mu so the lock order stays s.mu → analyticsRecomputerMu.
-	directHeard := s.loadDirectHeard()
+	heard := s.loadDirectHeard()
 	nonRelaySet, seenSet := s.canRelaySets()
-	_, pm := s.getCachedNodesAndPM()
 
 	// SQL, so before s.mu (#2146). The region filter needs the store, so it
 	// is applied to these rows under the lock below.
@@ -9326,10 +9264,6 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 		// Certain evidence only (#2260): packets merely attributed to the node
 		// (an ambiguous 1-byte hop) still count in the stats below.
 		lastHeard := s.certainHeard[n.pk]
-		// See GetNodeHealth: this set is "saw traffic involving the node",
-		// which is not "heard the node". Only the direct-RF rows below carry
-		// signal numbers.
-		relayObservers := map[string]struct{}{}
 		totalObservations := 0
 
 		for _, pkt := range packets {
@@ -9340,12 +9274,10 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 			if pkt.FirstSeen > todayStart {
 				packetsToday++
 			}
-			pkt.addReceivingObservers(relayObservers, pk, pm)
 		}
 
-		directByObs := directHeard[pk]
+		directByObs := heard.direct[pk]
 		observerRows := buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
-		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs, n.pk)
 
 		// Direct receptions only, see direct_heard.go.
 		avgSnr := directAvgSNR(directByObs)
@@ -9369,7 +9301,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 				"lastHeard":          lhVal,
 			},
 			"observers":          observerRows,
-			"relayObserverCount": relayObserverCount,
+			"relayObserverCount": heard.relayOnly[pk],
 		})
 	}
 
@@ -9434,10 +9366,9 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 
 	// Loaded before taking s.mu so the lock order stays s.mu →
 	// analyticsRecomputerMu everywhere (computeDirectHeard takes s.mu).
-	directHeard := s.loadDirectHeard()
+	heard := s.loadDirectHeard()
 	// SQL, so also before s.mu (#2146).
 	nonRelaySet, seenSet := s.canRelaySets()
-	_, pm := s.getCachedNodesAndPM()
 	pk := strings.ToLower(pubkey)
 
 	var (
@@ -9448,7 +9379,6 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 		longerHops          map[int]int
 		totalObservations   int
 		observerRows        []HealthObserverRow
-		relayObserverCount  int
 		avgSnr              *float64
 		lhVal               interface{}
 		rpJobs              []rpJob
@@ -9466,13 +9396,6 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 		// Certain evidence only (#2260): see GetBulkHealth.
 		lastHeard := s.certainHeard[pubkey]
 
-		// Observers that saw traffic involving this node — as originator, as a
-		// destination, or as a resolved relay hop. Seeing a packet is not
-		// hearing the node: the SNR/RSSI on such a transmission belongs to
-		// whichever node last transmitted the copy this observer received. Only
-		// the direct-RF set below may carry signal numbers. See direct_heard.go.
-		relayObservers := map[string]struct{}{}
-
 		for _, pkt := range packets {
 			totalObservations += pkt.ObservationCount
 			if pkt.FirstSeen > todayStart {
@@ -9488,12 +9411,10 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 				totalHops += length
 				hopCount++
 			}
-			pkt.addReceivingObservers(relayObservers, pk, pm)
 		}
 
-		directByObs := directHeard[pk]
+		directByObs := heard.direct[pk]
 		observerRows = buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
-		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs, pubkey)
 
 		// Direct receptions only, see direct_heard.go.
 		avgSnr = directAvgSNR(directByObs)
@@ -9536,7 +9457,7 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 		// Observers that saw traffic through this node without hearing it.
 		// The stats below count that relayed traffic too, so the card needs
 		// the number to stay consistent with them.
-		"relayObserverCount": relayObserverCount,
+		"relayObserverCount": heard.relayOnly[pk],
 		"stats":              stats,
 		"recentPackets":      recentPackets,
 	}, nil
@@ -9636,7 +9557,7 @@ func (s *PacketStore) GetNodeAnalytics(pubkey string, days int) (*NodeAnalyticsR
 	// Before s.mu: its rare inline rebuild must not run under the read lock.
 	_, pm := s.getCachedNodesAndPM()
 	// Also before s.mu, so the lock order stays s.mu → analyticsRecomputerMu.
-	directByObs := directHeardFor(s.loadDirectHeard(), pubkey)
+	directByObs := directHeardFor(s.loadDirectHeard().direct, pubkey)
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()

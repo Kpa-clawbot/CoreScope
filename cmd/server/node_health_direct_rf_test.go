@@ -160,31 +160,6 @@ func TestNodeHealth_RelayObserverCountUsesReceptions(t *testing.T) {
 	}
 }
 
-func TestNodeHealth_DisplayOnlyReceiver(t *testing.T) {
-	srv, _ := setupTestServer(t)
-	const pk = "aabbccdd11223344" // seeded repeater
-	for _, tc := range []struct {
-		id, direction string
-		want          int
-	}{
-		{"display", "tx", 0},
-		{"display", "rx", 1},
-		{"display", "", 1},
-		{"", "rx", 0},
-	} {
-		srv.store.mu.Lock()
-		srv.store.byNode[pk] = []*StoreTx{{ObserverID: tc.id, Direction: tc.direction}}
-		srv.store.mu.Unlock()
-		health, err := srv.store.GetNodeHealth(pk)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := health["relayObserverCount"]; got != tc.want {
-			t.Errorf("display observer %q direction %q relayObserverCount = %v, want %d", tc.id, tc.direction, got, tc.want)
-		}
-	}
-}
-
 // The node-level stats.avgSnr on /health and /bulk-health must come from
 // direct receptions only. A relayed copy carries the SNR of whichever node
 // last transmitted it, so adding one with an extreme SNR must not move the

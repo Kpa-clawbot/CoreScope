@@ -1658,7 +1658,7 @@ window.addEventListener('theme-changed', () => {
   }, 300);
 });
 window.addEventListener('timestamp-mode-changed', () => {
-  window.dispatchEvent(new CustomEvent('theme-refresh'));
+  window.dispatchEvent(new CustomEvent('theme-refresh', { detail: { timestampsChanged: true } }));
 });
 window.addEventListener('DOMContentLoaded', () => {
   connectWS();

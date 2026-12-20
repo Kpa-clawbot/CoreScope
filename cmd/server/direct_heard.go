@@ -61,6 +61,15 @@ type directHeardAgg struct {
 // directHeardIndex maps node pubkey (lowercase) to observer id to aggregate.
 type directHeardIndex map[string]map[string]*directHeardAgg
 
+// directHeardSnapshot is what one recompute publishes: who heard each node,
+// and how many more observers only received traffic involving it.
+type directHeardSnapshot struct {
+	direct directHeardIndex
+	// relayOnly maps node pubkey (lowercase) to the number of observers that
+	// received traffic involving the node without hearing it directly.
+	relayOnly map[string]int
+}
+
 // HealthObserverRow is one row of the node-health "Heard By" table.
 //
 // Field names and null semantics are unchanged from the map-based rows this
@@ -256,40 +265,49 @@ func (a *directHeardAgg) trimRecent() {
 //
 // Rebuilding wholesale also means eviction needs no bookkeeping — a pass
 // simply does not see transmissions that are gone.
-func (s *PacketStore) computeDirectHeard() directHeardIndex {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *PacketStore) computeDirectHeard() directHeardSnapshot {
+	// One prefix map for both passes, loaded before s.mu: its rare inline
+	// rebuild must not run under the read lock.
 	_, pm := s.getCachedNodesAndPM()
-	return buildDirectHeardIndex(s.packets, pm)
+	// Two passes with the lock released in between, so a writer waits for one
+	// at most. Receivers first: a listener heard in between is then already
+	// in direct and left out of relayOnly. A listener whose only direct
+	// reception is evicted in between counts as relay-only until the next pass.
+	receivers := func() *trafficReceivers {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return collectTrafficReceivers(s.packets, pm)
+	}()
+	direct := func() directHeardIndex {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return buildDirectHeardIndex(s.packets, pm)
+	}()
+	return directHeardSnapshot{direct: direct, relayOnly: receivers.relayOnlyCounts(direct)}
 }
 
 // publishDirectHeard installs a snapshot for readers. Called by the
-// recomputer after each pass; a nil-safe no-op for callers that have nothing
-// to publish.
-func (s *PacketStore) publishDirectHeard(idx directHeardIndex) {
-	if idx == nil {
-		idx = directHeardIndex{}
-	}
-	s.directHeardSnap.Store(idx)
+// recomputer after each pass.
+func (s *PacketStore) publishDirectHeard(snap directHeardSnapshot) {
+	s.directHeardSnap.Store(snap)
 }
 
-// loadDirectHeard returns the latest snapshot, or nil before the first
-// compute has published one. A nil index simply yields empty direct rows:
-// the card degrades to "nobody hears this node" until the first pass lands,
-// never to a wrong attribution.
+// loadDirectHeard returns the latest snapshot, or an empty one before the
+// first compute has published one: the card degrades to "nobody hears this
+// node" until the first pass lands, never to a wrong attribution.
 //
 // It counts as a read of the direct-heard recomputer, so with pauseWhenIdle
 // on the card keeps it refreshing (the snapshot is read here, not through
 // the recomputer's Load).
-func (s *PacketStore) loadDirectHeard() directHeardIndex {
+func (s *PacketStore) loadDirectHeard() directHeardSnapshot {
 	s.analyticsRecomputerMu.RLock()
 	rc := s.recompDirectHeard
 	s.analyticsRecomputerMu.RUnlock()
 	if rc != nil {
 		rc.markRead()
 	}
-	idx, _ := s.directHeardSnap.Load().(directHeardIndex)
-	return idx
+	snap, _ := s.directHeardSnap.Load().(directHeardSnapshot)
+	return snap
 }
 
 // canRelaySets fetches the two inputs behind the can_relay tri-state badge
@@ -317,21 +335,99 @@ func (s *PacketStore) canRelaySets() (nonRelay, seen map[string]struct{}) {
 	return nonRelay, seen
 }
 
-// relayOnlyObserverCount counts observers that saw traffic involving the node
-// without hearing it directly. The health builders collect all receiving
-// observers across copies of each transmission.
-func relayOnlyObserverCount(seenObservers map[string]struct{}, direct map[string]*directHeardAgg, nodePubkey string) int {
-	n := 0
-	for id := range seenObservers {
-		// The node's own observer reports are no relay reception of it.
-		if strings.EqualFold(id, nodePubkey) {
+// payloadNodeFields are the decoded fields that name a node in full: the
+// sender or the destination of the payload.
+var payloadNodeFields = []string{"pubKey", "destPubKey", "srcPubKey"}
+
+// trafficReceivers holds, per node pubkey (lowercase), the observers that
+// received traffic involving the node: one bit per position in observers.
+type trafficReceivers struct {
+	observers []string
+	byNode    map[string][]uint64
+}
+
+// collectTrafficReceivers finds the receivers of each node's traffic.
+//
+// A node is involved as sender or destination of the payload, and then every
+// observer that received a copy counts, or as a relay, and then only the
+// observers whose own copy names it as a certain hop: another branch of the
+// flood did not pass it. An observer's own transmission is no reception.
+//
+// Background work: one node's share alone can be 1.45M observations, too many
+// to walk per request.
+func collectTrafficReceivers(packets []*StoreTx, pm *prefixMap) *trafficReceivers {
+	r := &trafficReceivers{byNode: map[string][]uint64{}}
+	numbers := map[string]int{}
+	relays := newRelayLoader(pm)
+	var named []string
+	for _, tx := range packets {
+		named = named[:0]
+		if strings.Contains(tx.DecodedJSON, "ubKey") {
+			decoded := tx.ParsedDecoded()
+			for _, field := range payloadNodeFields {
+				if pk, _ := decoded[field].(string); pk != "" {
+					named = append(named, strings.ToLower(pk))
+				}
+			}
+		}
+		hops := pm != nil && tx.hopsTransmitted() && !tx.noEvidence()
+		if len(named) == 0 && !hops {
 			continue
 		}
-		if _, isDirect := direct[id]; !isDirect {
-			n++
+		for _, obs := range tx.Observations {
+			if obs.ObserverID == "" || obs.isOwnTransmission() {
+				continue
+			}
+			n, ok := numbers[obs.ObserverID]
+			if !ok {
+				n = len(r.observers)
+				numbers[obs.ObserverID] = n
+				r.observers = append(r.observers, obs.ObserverID)
+			}
+			for _, pk := range named {
+				r.mark(pk, n)
+			}
+			for pos := 0; hops; {
+				hop, next, ok := nextPathHop(obs.PathJSON, pos)
+				// All hops of a path have the same size.
+				if !ok || !packetpath.MeetsPathTrust(len(hop)/2, pm.trust) {
+					break
+				}
+				pos = next
+				if pk, certain := relays.node(hop); certain {
+					r.mark(pk, n)
+				}
+			}
 		}
 	}
-	return n
+	return r
+}
+
+// relayOnlyCounts counts each node's receivers that did not hear it directly
+// and are not the node itself.
+func (r *trafficReceivers) relayOnlyCounts(direct directHeardIndex) map[string]int {
+	counts := make(map[string]int, len(r.byNode))
+	for pk, set := range r.byNode {
+		for n, id := range r.observers {
+			if n/64 >= len(set) || set[n/64]&(1<<(n%64)) == 0 || strings.EqualFold(id, pk) {
+				continue
+			}
+			if _, isDirect := direct[pk][id]; !isDirect {
+				counts[pk]++
+			}
+		}
+	}
+	return counts
+}
+
+// mark records observer number n as a receiver of pk's traffic.
+func (r *trafficReceivers) mark(pk string, n int) {
+	set := r.byNode[pk]
+	if n/64 >= len(set) {
+		set = append(set, make([]uint64, n/64+1-len(set))...)
+		r.byNode[pk] = set
+	}
+	set[n/64] |= 1 << (n % 64)
 }
 
 // buildDirectObserverRows renders one node's aggregate as sorted API rows.
