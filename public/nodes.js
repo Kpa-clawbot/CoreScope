@@ -797,7 +797,7 @@
 
   let directNode = null; // set when navigating directly to #/nodes/:pubkey
 
-  let regionChangeHandler = null;
+  let filterCleanup = null;
   let packetCountHelpCleanup = null;
 
   function init(app, routeParam) {
@@ -871,9 +871,20 @@
 
     if (window.LocationPrivacy) window.LocationPrivacy.hydrate(document);
     RegionFilter.init(document.getElementById('nodesRegionFilter'));
-    AreaFilter.init(document.getElementById('nodesAreaFilter'));
-    regionChangeHandler = RegionFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
-    AreaFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
+    const areaPicker = document.getElementById('nodesAreaFilter');
+    if (areaPicker) AreaFilter.init(areaPicker);
+    function reloadForFilters() {
+      _allNodes = null;
+      _fleetSkew = null;
+      loadNodes();
+    }
+    RegionFilter.onChange(reloadForFilters);
+    AreaFilter.onChange(reloadForFilters);
+    filterCleanup = () => {
+      RegionFilter.offChange(reloadForFilters);
+      AreaFilter.offChange(reloadForFilters);
+      if (areaPicker && AreaFilter.destroy) AreaFilter.destroy(areaPicker);
+    };
 
     if (search) {
       var _si = document.getElementById('nodeSearch');
@@ -1465,8 +1476,7 @@
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
     removeDetailMap();
-    if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
-    regionChangeHandler = null;
+    if (filterCleanup) { filterCleanup(); filterCleanup = null; }
     nodes = [];
     selectedKey = null;
   }
