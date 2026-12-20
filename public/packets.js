@@ -4469,8 +4469,6 @@
 
   let _themeRefreshHandler = null;
 
-  window.__meshcorePacketsInternals = { rawBytesHtml: rawBytesHtml };
-
   registerPage('packets', {
     init: function(app, routeParam) {
       _themeRefreshHandler = () => { if (typeof renderTableRows === 'function') renderTableRows(); };
