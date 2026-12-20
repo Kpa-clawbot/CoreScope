@@ -1077,7 +1077,7 @@ Paginated packet (transmission) list with filtering.
 | `offset`     | number | `0`     | Pagination offset                                  |
 | `type`       | string | —       | Filter by payload type (number or name)            |
 | `route`      | string | —       | Filter by route type                               |
-| `region`     | string | —       | Filter by region (IATA code substring)             |
+| `region`     | string | —       | Comma-separated IATA codes of the receiving observers; blank or `All` selects the whole network |
 | `observer`   | string | —       | Filter by observer ID                              |
 | `excludeTx`  | boolean | `false` | Set exactly `true` to exclude TX-only evidence for the selected observer(s) |
 | `hash`       | string | —       | Filter by packet hash                              |
@@ -2241,7 +2241,7 @@ Network topology analytics.
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | —       | Comma-separated IATA codes          |
+| `region` | string | —       | Comma-separated IATA codes; blank or `All` selects the whole network |
 | `area`   | string | —       | Area key — only hops that resolve to nodes inside the area are counted in repeater/pair frequency tables |
 
 ### Response `200`
@@ -2464,7 +2464,7 @@ only when a packet with 3-byte prefixes in the same selection took it. Answers
 
 | Param    | Type   | Default | Description                         |
 |----------|--------|---------|-------------------------------------|
-| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them; blank or `All` selects the whole network |
 | `area`   | string | —       | Area key — restricts distance calculations to paths where the transmitter GPS falls in the area |
 
 ### Response `200`
@@ -2649,7 +2649,7 @@ Subpath frequency analysis.
 | `minLen` | number | `2`     | Minimum subpath length (≥2)            |
 | `maxLen` | number | `8`     | Maximum subpath length                 |
 | `limit`  | number | `100`   | Max results                            |
-| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them |
+| `region` | string | —       | Comma-separated IATA codes: the paths as these regions' own observers received them; blank or `All` selects the whole network |
 | `window` | string | —       | `1h`, `24h`, `3d`, `7d` or `30d`; or `from` / `to` (RFC 3339) |
 
 Counts flood paths of which every hop names one known relay. A path with an
