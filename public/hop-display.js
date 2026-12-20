@@ -91,7 +91,7 @@ window.HopDisplay = (function() {
     const pill = `<span class="hop hop-unlisted${n ? ' hop-ambiguous' : ''}" title="${escapeHtml(title)}">${escapeHtml(h)}</span>`;
     if (!n || opts.badge === false) return pill;
     const data = escapeHtml(JSON.stringify({ h, candidates }));
-    return withBadge(pill, ` <button class="hop-conflict-btn status-warn" data-conflict='${data}' onclick="event.preventDefault();event.stopPropagation();HopDisplay._showFromBtn(this)" title="${plural(n, 'candidate')} — click for details"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>${n}</button>`);
+    return withBadge(pill, ` <button class="hop-conflict-btn status-warn" data-conflict='${data}' title="${plural(n, 'candidate')} — click for details"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>${n}</button>`);
   }
 
   // #2097 — a badge is a sibling of its pill, so in "A [8] → B [6]" nothing
@@ -102,7 +102,17 @@ window.HopDisplay = (function() {
     return badge ? `<span class="hop-group">${pill}${badge}</span>` : pill;
   }
 
-  // Called from inline onclick
+  // Capture native clicks (including Enter and Space) before enclosing rows handle them.
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('button.hop-conflict-btn[data-conflict]');
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      _showFromBtn(btn);
+    }, true);
+  }
+
   function _showFromBtn(btn) {
     try {
       const data = JSON.parse(btn.dataset.conflict);
