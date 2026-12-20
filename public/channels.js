@@ -1346,14 +1346,6 @@
     const initialSelection = messageRequestId;
     loadChannels().then(async function (directoryId) {
       if (directoryId !== directoryRequestId || initialSelection !== messageRequestId) return;
-      // Also load user-added encrypted channels into the sidebar.
-      // mergeUserChannels() mutates `channels` (marks userAdded, appends
-      // PSK-only entries) AFTER loadChannels() already rendered — so we
-      // MUST re-render here, otherwise the My Channels section never
-      // appears on first load when the route has no specific channel
-      // hash (regression caught by test-channel-issue-1111-e2e.js, case 2).
-      mergeUserChannels();
-      renderChannelList();
       if (routeParam) await selectChannel(routeParam);
       if (directoryId !== directoryRequestId || selectedHash !== (routeParam || null)) return;
       if (_pendingNode && _pendingNode.length < 200) await showNodeDetail(_pendingNode);
@@ -1915,11 +1907,15 @@
     } catch (e) {
       if (directoryId !== directoryRequestId) return;
       if (!silent) {
-        const el = document.getElementById('chList');
-        if (el) el.innerHTML = `<div class="ch-empty">Failed to load channels</div>`;
-        return;
+        // My Channels is available from browser storage even during an outage.
+        if (typeof ChannelDecrypt !== 'undefined' && ChannelDecrypt) mergeUserChannels();
+        if (channels.length) renderChannelList();
+        else {
+          const el = document.getElementById('chList');
+          if (el) el.innerHTML = `<div class="ch-empty">Failed to load channels</div>`;
+        }
       }
-      // A current region switch can still refresh the open conversation.
+      // Current deep links and region switches can still load messages.
     }
     return directoryId;
   }
@@ -2314,7 +2310,8 @@
     // #1367: mobile slide-in — flip the layout into detail mode so CSS
     // can swap the visible pane. Desktop is a no-op (rule matches mobile).
     document.querySelector('.ch-layout')?.classList.add('ch-detail-open');
-    renderChannelList();
+    // A deep link can open without rows. Keep any directory error visible.
+    if (channels.length) renderChannelList();
     const ch = channels.find(c => c.hash === hash);
     // #1041: never show raw "psk:<hex>" prefixes in the header — use the
     // user-supplied label or "Private Channel".

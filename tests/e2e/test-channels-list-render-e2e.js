@@ -182,6 +182,44 @@ async function withPendingDirectory(browser, run) {
     }
   });
 
+  for (const outcome of ['success', 'failure']) {
+    await step(`#2764: late All Regions ${outcome} preserves the selected North channel`, () =>
+      withPendingDirectory(browser, async tab => {
+        await tab.click('#chRegionFilter [data-region="AAA"]');
+        await tab.click('#chList .ch-item[data-hash="ab"]');
+        await tab.waitForSelector('#chList [data-hash="ab"][aria-selected="true"]');
+        await tab.evaluate(fail => window.releaseAll(fail), outcome === 'failure');
+        const rows = await tab.$$eval('#chList .ch-item', items => items.map(item => item.dataset.hash));
+        assert(rows.join() === 'ab', 'expected only North, got ' + JSON.stringify(rows));
+        assert(new URL(tab.url()).hash === '#/channels/ab', 'old deep link replaced the selected channel');
+        assert((await tab.textContent('#chHeader')).includes('#north'), 'North conversation must stay open');
+      }));
+  }
+
+  await step('#2764: leaving Channels retires the pending deep link and encrypted toggle', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.goto(BASE + '/#/tools');
+      await tab.waitForSelector('.tools-landing');
+      await tab.evaluate(() => window.releaseAll(false));
+      assert(new URL(tab.url()).hash === '#/tools', 'pending channel link rewrote the Tools URL');
+      const requests = await tab.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('mc-channels-show-encrypted-changed'));
+        return window.directoryRequests.length;
+      });
+      assert(requests === 1, 'encrypted toggle reloaded a departed Channels page');
+    }));
+
+  await step('#2764: a current directory failure keeps My Channels and opens the requested channel', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => {
+        window.ChannelDecrypt.storeKey('#saved', '00'.repeat(16));
+        return window.releaseAll(true);
+      });
+      assert(await tab.locator('.ch-section-mychannels [data-hash="user:#saved"]').isVisible(),
+        'the saved channel should remain available during a directory outage');
+      assert((await tab.textContent('#chHeader')).includes('Channel cd'), 'current deep link did not open');
+    }));
+
   await step('empty-state branch renders when channels array cleared', async () => {
     // Drive renderChannelList's empty branch via the test hook.
     await page.evaluate(() => {
@@ -254,33 +292,6 @@ async function withPendingDirectory(browser, run) {
     assert(parseInt(result.stored, 10) >= 180,
       'sidebar width should be >= 180, got: ' + result.stored);
   });
-
-  for (const outcome of ['success', 'failure']) {
-    await step(`#2764: late All Regions ${outcome} preserves the selected North channel`, () =>
-      withPendingDirectory(browser, async tab => {
-        await tab.click('#chRegionFilter [data-region="AAA"]');
-        await tab.click('#chList .ch-item[data-hash="ab"]');
-        await tab.waitForSelector('#chList [data-hash="ab"][aria-selected="true"]');
-        await tab.evaluate(fail => window.releaseAll(fail), outcome === 'failure');
-        const rows = await tab.$$eval('#chList .ch-item', items => items.map(item => item.dataset.hash));
-        assert(rows.join() === 'ab', 'expected only North, got ' + JSON.stringify(rows));
-        assert(new URL(tab.url()).hash === '#/channels/ab', 'old deep link replaced the selected channel');
-        assert((await tab.textContent('#chHeader')).includes('#north'), 'North conversation must stay open');
-      }));
-  }
-
-  await step('#2764: leaving Channels retires the pending deep link and encrypted toggle', () =>
-    withPendingDirectory(browser, async tab => {
-      await tab.goto(BASE + '/#/tools');
-      await tab.waitForSelector('.tools-landing');
-      await tab.evaluate(() => window.releaseAll(false));
-      assert(new URL(tab.url()).hash === '#/tools', 'pending channel link rewrote the Tools URL');
-      const requests = await tab.evaluate(() => {
-        window.dispatchEvent(new CustomEvent('mc-channels-show-encrypted-changed'));
-        return window.directoryRequests.length;
-      });
-      assert(requests === 1, 'encrypted toggle reloaded a departed Channels page');
-    }));
 
   await browser.close();
   console.log(`\n=== B3 list-render: ${passed} passed, ${failed} failed ===\n`);
