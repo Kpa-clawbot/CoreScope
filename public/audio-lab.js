@@ -64,7 +64,9 @@
       .alab-stat { font-size: 12px; }
       .alab-stat .label { color: var(--text-muted); }
       .alab-stat .value { font-weight: 600; font-family: var(--mono); }
-      .alab-hex { font-family: var(--mono); font-size: 11px; word-break: break-all; line-height: 1.6;
+      .alab-hex { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit;
+        text-align: left; white-space: normal; user-select: text; cursor: pointer;
+        font-family: var(--mono); font-size: 11px; word-break: break-all; line-height: 1.6;
         max-height: 80px; overflow: hidden; transition: max-height 0.3s; }
       .alab-hex.expanded { max-height: none; }
       .alab-hex .sampled { background: var(--accent); color: #fff; border-radius: 2px; padding: 0 1px; }
@@ -210,7 +212,7 @@
           <div class="alab-stat"><span class="label">Hash</span><br><span class="value">${pkt.hash || '—'}</span></div>
         </div>
         <div style="margin-top:10px">
-          <div class="alab-hex" id="alabHex" onclick="this.classList.toggle('expanded')" title="Click to expand">${hexHtml}</div>
+          <button type="button" class="alab-hex" id="alabHex" aria-label="Raw hex" aria-expanded="false" title="Expand raw hex">${hexHtml}</button>
         </div>
       </div>
 
@@ -287,6 +289,13 @@
         <div class="alab-byte-viz" id="alabByteViz"></div>
       </div>
     `;
+
+    const hex = document.getElementById('alabHex');
+    hex.addEventListener('click', () => {
+      const expanded = hex.classList.toggle('expanded');
+      hex.setAttribute('aria-expanded', String(expanded));
+      hex.title = expanded ? 'Collapse raw hex' : 'Expand raw hex';
+    });
 
     // Render byte visualizer
     const viz = document.getElementById('alabByteViz');
