@@ -373,23 +373,23 @@
       const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
       const aqs = AreaFilter.areaQueryString();     // "&area=..." or ""
       // Time window picker (#842) — append &window=… when set.
-      // NOTE: only the three window-aware endpoints (rf/topology/channels)
-      // receive ?window=…; hash-sizes and hash-collisions are about node
-      // identity / hash-byte distribution and intentionally span all data.
+      // NOTE: hash-collisions gets no ?window=…: collisions are about node
+      // identity and span all data. hash-sizes gets it for its packet counts
+      // (#2731); its per-repeater sizes still span all data.
       const twEl = document.getElementById('analyticsTimeWindow');
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
-      // hash-sizes / hash-collisions: region + area, no window
+      // hash-collisions: region + area, no window
       const baseQS = (rqs + aqs).slice(1);
       const sepBase = baseQS ? '?' + baseQS : '';
-      // rf / topology: region + area + window
+      // rf / topology / hash-sizes: region + area + window
       const windowedQS = (rqs + aqs + tws).slice(1);
       const sepWin = windowedQS ? '?' + windowedQS : '';
       // channels: region + window (no area per original PR intent)
       const chanQS = (rqs + tws).slice(1);
       const sepChan = chanQS ? '?' + chanQS : '';
       const [hashData, rfData, topoData, chanData, collisionData, airtimeData] = await Promise.all([
-        api('/analytics/hash-sizes' + sepBase, { ttl: CLIENT_TTL.analyticsRF }),
+        api('/analytics/hash-sizes' + sepWin, { ttl: CLIENT_TTL.analyticsRF }),
         api('/analytics/rf' + sepWin, { ttl: CLIENT_TTL.analyticsRF }),
         api('/analytics/topology' + sepWin, { ttl: CLIENT_TTL.analyticsRF }),
         api('/analytics/channels' + sepChan, { ttl: CLIENT_TTL.analyticsRF }),
@@ -1601,7 +1601,7 @@
             const maxRepeaters = Math.max(dr[1] || 0, dr[2] || 0, dr[3] || 0, 1);
             const colors = { 1: '#ef4444', 2: '#22c55e', 3: '#3b82f6' };
             return `<h4 style="margin:16px 0 4px">By Repeaters</h4>
-              <p class="text-muted">${totalRepeaters.toLocaleString()} unique repeaters</p>
+              <p class="text-muted">${totalRepeaters.toLocaleString()} unique repeaters, from all retained data (not the time window)</p>
               <div class="hash-bars">
                 ${[1, 2, 3].map(size => {
                   const count = dr[size] || 0;
@@ -1727,7 +1727,7 @@
           '<p class="text-muted" style="margin:4px 0 0;font-size:0.8em">Nodes advertising with 2+ byte hash paths. ' +
           '<strong>Confirmed</strong> = seen advertising with multi-byte hash. ' +
           '<strong>Suspected</strong> = prefix appeared in a multi-byte path. ' +
-          '<strong>Unknown</strong> = no multi-byte evidence yet.</p>' +
+          '<strong>Unknown</strong> = no multi-byte evidence yet. From all retained data, not the time window.</p>' +
         '</div>' +
         '<div style="display:flex;gap:4px;flex-wrap:wrap" id="mbCapFilters">' +
           '<button class="tab-btn active" data-mb-filter="all">All (' + rows.length + ')</button>' +

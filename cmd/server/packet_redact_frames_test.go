@@ -165,7 +165,7 @@ func TestRedactAnalyticsParity(t *testing.T) {
 		s.mu.RLock()
 		put("nodeHashSizeInfo", s.computeNodeHashSizeInfo())
 		s.mu.RUnlock()
-		hs := s.computeAnalyticsHashSizes("", "")
+		hs := s.computeAnalyticsHashSizes("", "", TimeWindow{})
 		// multiByteNodes and topHops are sorted by count only; order ties so
 		// the comparison is of the numbers, not of map iteration order.
 		for _, k := range [][2]string{{"multiByteNodes", "pubkey"}, {"topHops", "hex"}} {

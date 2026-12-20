@@ -2586,6 +2586,8 @@ Hash size analysis across the network.
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
 | `area`   | string | —       | Area key — restricts to packets from nodes in the area |
+| `window` | string | none    | `1h`, `24h`, `3d`, `7d` or `30d` (relative to now). Limits `total`, `distribution`, `hourly` and `topHops` to packets first seen in the window. `multiByteNodes` and `distributionByRepeaters` always cover all retained data: a node's hash size does not depend on the window |
+| `from`, `to` | string (ISO) | none | Absolute window bounds, take precedence over `window` |
 
 ### Response `200`
 

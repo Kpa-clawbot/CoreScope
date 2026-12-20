@@ -2639,7 +2639,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 	if s.store != nil {
 		region := r.URL.Query().Get("region")
 		area := s.areaParam(r)
-		writeJSON(w, s.store.GetAnalyticsHashSizes(region, area))
+		writeJSON(w, s.store.GetAnalyticsHashSizesWithWindow(region, area, ParseTimeWindow(r)))
 		return
 	}
 	writeJSON(w, map[string]interface{}{
