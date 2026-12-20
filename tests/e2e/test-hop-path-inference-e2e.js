@@ -10,6 +10,7 @@
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-hop-path-inference-e2e.js
  */
 'use strict';
+const fs = require('fs');
 const { chromium } = require('playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -36,6 +37,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   page.on('pageerror', (e) => { pageErrors.push(e.message); console.error('[pageerror]', e.message); });
 
   console.log(`\n=== Hop path inference E2E against ${BASE} ===`);
+
+  await step('hop-display.js has no inline event attributes', () => {
+    const source = fs.readFileSync(require.resolve('../../public/hop-display.js'), 'utf8');
+    const handlers = source.match(/\son[a-z]+\s*=/gi) || [];
+    assert(!handlers.length, 'inline event attributes: ' + handlers.join(', '));
+  });
 
   let detailHops = [];
   await step('the detail pane renders the observation\'s 22 hops', async () => {
