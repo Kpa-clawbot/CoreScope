@@ -362,6 +362,7 @@ window.ObserverDetailNaiveBanner = {
         <div class="stat-card">
           <div class="stat-label">Total Packets</div>
           <div class="stat-value">${(obs.packet_count || 0).toLocaleString()}</div>
+          <div class="text-muted" style="font-size:12px;margin-top:4px">CoreScope’s running count of packet reports, independent of the selected window.</div>
         </div>
         <div class="stat-card">
           <div class="stat-label" title="Reports in the last hour: a packet heard over two paths counts twice, and the observer's own transmissions count too">Reports/Hour</div>
