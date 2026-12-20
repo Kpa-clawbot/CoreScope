@@ -266,19 +266,21 @@ func (a *directHeardAgg) trimRecent() {
 // Rebuilding wholesale also means eviction needs no bookkeeping — a pass
 // simply does not see transmissions that are gone.
 func (s *PacketStore) computeDirectHeard() directHeardSnapshot {
+	// One prefix map for both passes, loaded before s.mu: its rare inline
+	// rebuild must not run under the read lock.
+	_, pm := s.getCachedNodesAndPM()
 	// Two passes with the lock released in between, so a writer waits for one
 	// at most. Receivers first: a listener heard in between is then already
-	// in direct and left out of relayOnly.
+	// in direct and left out of relayOnly. A listener whose only direct
+	// reception is evicted in between counts as relay-only until the next pass.
 	receivers := func() *trafficReceivers {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		_, pm := s.getCachedNodesAndPM()
 		return collectTrafficReceivers(s.packets, pm)
 	}()
 	direct := func() directHeardIndex {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		_, pm := s.getCachedNodesAndPM()
 		return buildDirectHeardIndex(s.packets, pm)
 	}()
 	return directHeardSnapshot{direct: direct, relayOnly: receivers.relayOnlyCounts(direct)}

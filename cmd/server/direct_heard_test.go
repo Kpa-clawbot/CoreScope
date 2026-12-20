@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Coverage for the direct-RF attribution rule behind the node detail
@@ -418,6 +420,7 @@ func TestRelayOnlyCounts(t *testing.T) {
 			[]*StoreObs{{ObserverID: "far1", PathJSON: `["9999"]`}, {ObserverID: "far2", PathJSON: `[]`}}, 2},
 		{"undecodable frame is no evidence for a relay", `{"error":"too short"}`,
 			[]*StoreObs{{ObserverID: "far1", PathJSON: `["BB11","9999"]`}}, 0},
+		{"observation without an observer", "", []*StoreObs{{PathJSON: `["BB11","9999"]`}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx := dhTx(RouteFlood, PayloadTXT_MSG, tc.decoded)
@@ -428,6 +431,34 @@ func TestRelayOnlyCounts(t *testing.T) {
 				t.Errorf("relay-only observers = %d, want %d", got[dhUnique], tc.want)
 			}
 		})
+	}
+}
+
+// A hop that two nodes share names neither, also when the path trust setting
+// accepts its size.
+func TestRelayOnlyCounts_SharedPrefix(t *testing.T) {
+	pm := buildPrefixMap(directHeardNodes)
+	pm.trust = &packetpath.TrustConfig{MinHashBytesForMapping: 1}
+	tx := dhTx(RouteFlood, PayloadTXT_MSG, "")
+	tx.Observations = []*StoreObs{{ObserverID: "far1", PathJSON: `["A4","BB","99"]`}}
+	got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil)
+	if len(got) != 1 || got[dhUnique] != 1 {
+		t.Fatalf("counts = %v, want only %s (BB is unique, A4 is shared)", got, dhUnique)
+	}
+}
+
+// The path of a direct route is the route still to travel, and a TRACE path
+// holds SNR values: neither names a relay that transmitted.
+func TestRelayOnlyCounts_PathThatNamesNoRelay(t *testing.T) {
+	pm := buildPrefixMap(directHeardNodes)
+	for name, tx := range map[string]*StoreTx{
+		"direct route": dhTx(RouteDirect, PayloadTXT_MSG, ""),
+		"trace":        dhTx(RouteFlood, PayloadTRACE, ""),
+	} {
+		tx.Observations = []*StoreObs{{ObserverID: "far1", PathJSON: `["BB11","9999"]`}}
+		if got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil); len(got) != 0 {
+			t.Errorf("%s: counts = %v, want none", name, got)
+		}
 	}
 }
 
@@ -442,8 +473,11 @@ func TestRelayOnlyCounts_ManyObservers(t *testing.T) {
 		}
 		tx.Observations = append(tx.Observations, &StoreObs{ObserverID: "obs" + strconv.Itoa(i), PathJSON: path})
 	}
-	if got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil)[dhUnique]; got != 65 {
-		t.Fatalf("relay-only observers = %d, want 65", got)
+	// collideA is first received by an observer two words into the set.
+	tx.Observations = append(tx.Observations, &StoreObs{ObserverID: "last", PathJSON: `["A433","9999"]`})
+	got := collectTrafficReceivers([]*StoreTx{tx}, pm).relayOnlyCounts(nil)
+	if got[dhUnique] != 65 || got[dhCollideA] != 1 {
+		t.Fatalf("relay-only observers = %d and %d, want 65 and 1", got[dhUnique], got[dhCollideA])
 	}
 }
 
