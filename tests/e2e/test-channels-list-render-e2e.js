@@ -19,6 +19,45 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
+// #2764: hold the initial All Regions directory until the user has moved on.
+async function withPendingDirectory(browser, run) {
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(8000);
+  try {
+    await tab.route('**/api/config/regions', route => route.fulfill({ json: { AAA: 'North', BBB: 'South' } }));
+    await tab.goto(BASE + '/#/tools');
+    await tab.waitForSelector('.tools-landing');
+    await tab.evaluate(() => {
+      const read = window.api;
+      const north = { hash: 'ab', name: '#north', messageCount: 3 };
+      const south = { hash: 'cd', name: '#south', messageCount: 1 };
+      window.directoryRequests = [];
+      window.api = (path, options) => {
+        const url = new URL(path, location.origin);
+        if (url.pathname === '/observers') return Promise.resolve({ observers: [] });
+        if (url.pathname.endsWith('/messages')) return Promise.resolve({ messages: [], total: 0 });
+        if (url.pathname !== '/channels') return read(path, options);
+        const region = url.searchParams.get('region');
+        window.directoryRequests.push(region);
+        if (region === 'AAA') return Promise.resolve({ channels: [north] });
+        return new Promise((resolve, reject) => {
+          window.releaseAll = fail => {
+            if (fail) reject(new Error('All Regions failed'));
+            else resolve({ channels: [north, south] });
+            // Drain the load and its deep-link continuation before checking the DOM.
+            return new Promise(requestAnimationFrame);
+          };
+        });
+      };
+      location.hash = '#/channels/cd';
+    });
+    await tab.waitForFunction(() => typeof window.releaseAll === 'function');
+    await run(tab);
+  } finally {
+    await tab.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -215,6 +254,33 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(parseInt(result.stored, 10) >= 180,
       'sidebar width should be >= 180, got: ' + result.stored);
   });
+
+  for (const outcome of ['success', 'failure']) {
+    await step(`#2764: late All Regions ${outcome} preserves the selected North channel`, () =>
+      withPendingDirectory(browser, async tab => {
+        await tab.click('#chRegionFilter [data-region="AAA"]');
+        await tab.click('#chList .ch-item[data-hash="ab"]');
+        await tab.waitForSelector('#chList [data-hash="ab"][aria-selected="true"]');
+        await tab.evaluate(fail => window.releaseAll(fail), outcome === 'failure');
+        const rows = await tab.$$eval('#chList .ch-item', items => items.map(item => item.dataset.hash));
+        assert(rows.join() === 'ab', 'expected only North, got ' + JSON.stringify(rows));
+        assert(new URL(tab.url()).hash === '#/channels/ab', 'old deep link replaced the selected channel');
+        assert((await tab.textContent('#chHeader')).includes('#north'), 'North conversation must stay open');
+      }));
+  }
+
+  await step('#2764: leaving Channels retires the pending deep link and encrypted toggle', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.goto(BASE + '/#/tools');
+      await tab.waitForSelector('.tools-landing');
+      await tab.evaluate(() => window.releaseAll(false));
+      assert(new URL(tab.url()).hash === '#/tools', 'pending channel link rewrote the Tools URL');
+      const requests = await tab.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('mc-channels-show-encrypted-changed'));
+        return window.directoryRequests.length;
+      });
+      assert(requests === 1, 'encrypted toggle reloaded a departed Channels page');
+    }));
 
   await browser.close();
   console.log(`\n=== B3 list-render: ${passed} passed, ${failed} failed ===\n`);
