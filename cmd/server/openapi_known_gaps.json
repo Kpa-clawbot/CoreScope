@@ -7,7 +7,6 @@
     "/api/docs",
     "/api/dropped-packets",
     "/api/paths/inspect",
-    "/api/scope-stats",
     "/api/spec"
   ]
 }
