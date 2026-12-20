@@ -281,17 +281,17 @@ func TestHandleMessageDisabledClientFilters(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(orig)
 
-	// Even with every handler off, valid JSON still reaches each filter.
-	for _, payload := range []string{`{}`, `{`} {
+	// With every handler off, only valid JSON should reach the filters.
+	for want, payload := range []string{`{`, `{}`} {
 		msg := clientTopicMsg(testUnlinkedPK, "packets", payload)
 		handleMessage(linked, "test", MQTTSource{}, msg, nil, nil, &Config{})
 		handleMessage(blacklisted, "test", MQTTSource{}, msg, nil, nil, cfg)
-	}
-	if got := linked.Stats.ClientUnlinkedDropped.Load(); got != 1 {
-		t.Errorf("unlinked drops = %d, want 1", got)
-	}
-	if got := strings.Count(buf.String(), "client "+testUnlinkedPK[:8]+" blacklisted, dropping"); got != 1 {
-		t.Errorf("client blacklist logs = %d, want 1", got)
+		if got := linked.Stats.ClientUnlinkedDropped.Load(); got != int64(want) {
+			t.Errorf("payload %q: unlinked drops = %d, want %d", payload, got, want)
+		}
+		if got := strings.Count(buf.String(), "client "+testUnlinkedPK[:8]+" blacklisted, dropping"); got != want {
+			t.Errorf("payload %q: client blacklist logs = %d, want %d", payload, got, want)
+		}
 	}
 }
 
