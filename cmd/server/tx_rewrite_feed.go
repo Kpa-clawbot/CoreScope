@@ -50,8 +50,14 @@ func (s *PacketStore) pollTxRewrites(limit int) error {
 	if s.db.hasScopeName {
 		scopeCol = "t.scope_name"
 	}
+	// Only redaction needs the frame. NULLs keep the scan order unchanged.
+	locFuzz := s.db.locationFuzzer()
+	frameCols := "NULL, NULL"
+	if locFuzz != nil {
+		frameCols = "t.payload_type, t.raw_hex"
+	}
 	rows, err := s.db.conn.Query(`
-		SELECT f.id, f.tx_id, t.decoded_json, `+scopeCol+`, t.payload_type, t.raw_hex
+		SELECT f.id, f.tx_id, t.decoded_json, `+scopeCol+`, `+frameCols+`
 		FROM tx_rewrite_feed f LEFT JOIN transmissions t ON t.id = f.tx_id
 		WHERE f.id > ? ORDER BY f.id LIMIT ?`, s.txRewriteCursor, limit)
 	if err != nil {
@@ -68,7 +74,6 @@ func (s *PacketStore) pollTxRewrites(limit int) error {
 		// before s.mu is taken.
 		hidden *hiddenFrame
 	}
-	locFuzz := s.db.locationFuzzer()
 	var batch []rewrite
 	for rows.Next() {
 		var r rewrite
