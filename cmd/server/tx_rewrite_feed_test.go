@@ -107,10 +107,10 @@ func TestTxRewriteFeedSkipsFrameColumnsWithoutLocationPrivacy(t *testing.T) {
 	}
 }
 
-func TestTxRewriteFeedRedactsFromFrameWithLocationPrivacy(t *testing.T) {
+func pollAdvertRewrite(t *testing.T, raw, initial, updated string) string {
+	t.Helper()
 	db, w := txRewriteFixture(t, true)
-	raw, dec := redactTestAdvert(t, RouteFlood, nil, 0, nil, 0x92, 0, 0, "Rpt")
-	if _, err := w.Exec(`UPDATE transmissions SET payload_type=?, raw_hex=?, decoded_json=? WHERE id=1`, PayloadADVERT, raw, dec); err != nil {
+	if _, err := w.Exec(`UPDATE transmissions SET payload_type=?, raw_hex=?, decoded_json=? WHERE id=1`, PayloadADVERT, raw, initial); err != nil {
 		t.Fatal(err)
 	}
 	db.setLocationFuzzer(redactTestFuzzer(t))
@@ -118,15 +118,29 @@ func TestTxRewriteFeedRedactsFromFrameWithLocationPrivacy(t *testing.T) {
 	if err := s.Load(); err != nil {
 		t.Fatal(err)
 	}
-
-	// Only the frame flag reveals that this signature covers a location.
-	backfillRewrite(t, w, `{"type":"ADVERT","name":"Updated","signature":"00"}`, "")
+	backfillRewrite(t, w, updated, "")
 	if err := s.pollTxRewrites(500); err != nil {
 		t.Fatal(err)
 	}
-	m := decodedKeys(t, s.byTxID[1].DecodedJSON)
+	return s.byTxID[1].DecodedJSON
+}
+
+func TestTxRewriteFeedRedactsFromFrameWithLocationPrivacy(t *testing.T) {
+	raw, dec := redactTestAdvert(t, RouteFlood, nil, 0, nil, 0x92, 0, 0, "Rpt")
+	// Only the frame flag reveals that this signature covers a location.
+	got := pollAdvertRewrite(t, raw, dec, `{"type":"ADVERT","name":"Updated","signature":"00"}`)
+	m := decodedKeys(t, got)
 	if string(m["name"]) != `"Updated"` || m["signature"] != nil {
-		t.Fatalf("expected a rewritten advert without its signature, got %s", s.byTxID[1].DecodedJSON)
+		t.Fatalf("expected a rewritten advert without its signature, got %s", got)
+	}
+}
+
+func TestTxRewriteFeedRedactsFromPayloadTypeWithLocationPrivacy(t *testing.T) {
+	// Without a frame or a decoded type, only payload_type identifies the advert.
+	got := pollAdvertRewrite(t, "", `{"name":"Rpt"}`, `{"name":"Updated","signature":"00","lat":0}`)
+	m := decodedKeys(t, got)
+	if string(m["name"]) != `"Updated"` || m["signature"] != nil || m["lat"] != nil {
+		t.Fatalf("expected a rewritten advert without its signature or latitude, got %s", got)
 	}
 }
 
