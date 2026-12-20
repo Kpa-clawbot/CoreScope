@@ -26,6 +26,13 @@ func IsTransientConnError(err error) bool {
 		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
 		return true
 	}
+	// On Windows a refused dial carries WSAECONNREFUSED, which errors.Is does
+	// not match to syscall.ECONNREFUSED (retry_windows.go).
+	for _, errno := range platformTransientErrnos {
+		if errors.Is(err, errno) {
+			return true
+		}
+	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
 		return dns.IsTemporary || dns.IsNotFound || dns.IsTimeout

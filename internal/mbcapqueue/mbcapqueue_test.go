@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("round trip: %+v %v", out, err)
 	}
 	fi, _ := os.Lstat(SnapshotPath(db))
-	if fi.Mode().Perm() != 0o644 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 { // Windows reports 0666
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(QueueDir(db))

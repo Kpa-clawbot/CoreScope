@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -105,8 +106,14 @@ var bookkeepingTables = map[string]bool{
 }
 
 // sqliteReadOnlyDSN opens path read-only as a URI filename. Escaping the path
-// keeps '?', '#' and '%' in file names from being read as URI syntax.
+// keeps '?', '#' and '%' in file names from being read as URI syntax. A
+// Windows path uses forward slashes, and a drive letter gets a leading slash
+// (file:///C:/...), or url.URL would make "C:" the authority.
 func sqliteReadOnlyDSN(path string) string {
+	path = filepath.ToSlash(path)
+	if len(filepath.VolumeName(path)) == 2 && path[1] == ':' {
+		path = "/" + path
+	}
 	u := url.URL{Scheme: "file", Path: path}
 	return u.String() + "?mode=ro&_busy_timeout=5000"
 }

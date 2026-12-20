@@ -20,6 +20,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -115,8 +116,13 @@ func Open(path string, forbidden ...string) (*Store, error) {
 
 // restrictDBFiles makes users.db and its -wal and -shm readable by the
 // owner only: they hold password hashes and the push relay credentials.
-// The main file must take the mode; a missing -wal or -shm is fine.
+// The main file must take the mode; a missing -wal or -shm is fine. Windows
+// has no such mode (Chmod sets only the read-only attribute), so there it
+// does nothing: the directory's ACL is what protects the file.
 func restrictDBFiles(abs string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	if err := os.Chmod(abs, 0o600); err != nil {
 		return fmt.Errorf("users: restrict mode of %s: %w", abs, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +111,7 @@ func TestWriteDoesNotFollowPlantedSymlinks(t *testing.T) {
 		t.Fatalf("symlink target was written through: %q", got)
 	}
 	fi, err := os.Lstat(resp)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o644 {
+	if err != nil || !fi.Mode().IsRegular() || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644) { // Windows reports 0666
 		t.Fatalf("result not a regular 0644 file: %v %v", fi, err)
 	}
 	// No stray random temp files left behind.

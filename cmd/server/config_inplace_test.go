@@ -3,12 +3,16 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func skipIfRoot(t *testing.T) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows: a read-only directory still accepts new files, cannot exercise the fallback")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: permission bits are ignored, cannot exercise the read-only directory fallback")
 	}
@@ -42,7 +46,7 @@ func TestSaveGeoFilterAtomicWhenDirWritable(t *testing.T) {
 	if len(es) != 1 {
 		t.Errorf("stray files in config dir: %v", es)
 	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
+	if fi, _ := os.Stat(p); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o640 { // Windows reports 0666
 		t.Errorf("mode %v, want 0640", fi.Mode().Perm())
 	}
 }

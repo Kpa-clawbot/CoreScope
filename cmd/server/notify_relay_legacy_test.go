@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,7 @@ func TestPushRelayPendingPathsAreScopedToTheRelay(t *testing.T) {
 // The files of an older version become the shared state once, and are
 // removed; a pending file of an unknown relay stays.
 func TestLegacyRelayFilesImportedOnce(t *testing.T) {
+	skipLegacyRelayModeOnWindows(t)
 	a := legacyRelayService(t)
 	db := a.set.dbPath
 	sender := strings.Repeat("s", 43)
@@ -163,6 +165,7 @@ func TestLegacyRelayFilesIgnoredWithStateInStore(t *testing.T) {
 // manual pushRelay in config.json it is not imported, and the manual
 // analyzer's bindings survive startup.
 func TestLegacyEnrollmentFileIgnoredWithManualRelay(t *testing.T) {
+	skipLegacyRelayModeOnWindows(t)
 	a := legacyRelayService(t)
 	relay := newTestNotifyRelayClient(t, func(http.ResponseWriter, *http.Request) {})
 	a.set.notify.relay, a.set.notify.relayOrigin, a.set.notify.relayAnalyzerID = relay, relay.origin, "an_manual"
@@ -203,6 +206,7 @@ func TestLegacyEnrollmentFileIgnoredWithManualRelay(t *testing.T) {
 
 // An enrollment file made for another public origin is not imported either.
 func TestLegacyEnrollmentFileIgnoredForAnotherOrigin(t *testing.T) {
+	skipLegacyRelayModeOnWindows(t)
 	a := legacyRelayService(t)
 	db := a.set.dbPath
 	writeLegacyRelayFile(t, relayEnrollmentPath(db), 0o600, legacyRelayEnrollment{PublicOrigin: "https://old.example.org",
@@ -213,5 +217,15 @@ func TestLegacyEnrollmentFileIgnoredForAnotherOrigin(t *testing.T) {
 	}
 	if !fileExists(relayEnrollmentPath(db)) || !strings.Contains(logs, "another public origin") || a.relayDelivery.hold.Load() {
 		t.Fatalf("file kept %v, log %q", fileExists(relayEnrollmentPath(db)), logs)
+	}
+}
+
+// The legacy import accepts only files no one but the owner can read
+// (Perm()&0o077 == 0), and Go on Windows reports every file as 0666 or 0444,
+// so there it refuses them all and keeps them in place, as master did.
+func skipLegacyRelayModeOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports no owner-only file mode, so legacy relay files are kept, not imported")
 	}
 }
