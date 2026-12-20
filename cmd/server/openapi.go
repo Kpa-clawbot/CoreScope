@@ -69,6 +69,7 @@ func routeDescriptions() map[string]routeMeta {
 		// "POST /api/admin/prune" removed in #1283 (ingestor owns prune).
 		"GET /api/debug/affinity": {Summary: "Debug neighbor affinity scores", Tag: "admin", Auth: true, Session: true},
 		"GET /api/backup":         {Summary: "Download SQLite backup", Description: "Streams a consistent SQLite snapshot of the analyzer DB (VACUUM INTO). Response is application/octet-stream with attachment filename corescope-backup-<unix>.db.", Tag: "admin", Auth: true, Session: true},
+
 		"GET /api/dropped-packets": {
 			Summary: "List recently dropped packets", Tag: "admin", Auth: true, Session: true,
 			Description: "Returns matching packets newest first, or an empty array if none match. Both filters apply when supplied. " +
