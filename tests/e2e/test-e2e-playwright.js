@@ -2007,6 +2007,45 @@ async function run() {
     assert(hexDump, 'Hex dump should be visible after selecting a packet');
   });
 
+  await test('Audio Lab raw hex toggles without inline handlers (#2760)', async () => {
+    const view = await browser.newPage();
+    try {
+      // Both payloads must overflow the collapsed panel.
+      const packets = ['AA', 'BB'].map(byte => ({ raw_hex: byte.repeat(240) }));
+      await view.route('**/api/audio-lab/buckets*', route => route.fulfill({ json: { buckets: { UNKNOWN: packets } } }));
+      await view.goto(`${BASE}/#/audio-lab`, { waitUntil: 'domcontentloaded' });
+      await view.evaluate(() => {
+        const meta = document.createElement('meta');
+        meta.httpEquiv = 'Content-Security-Policy';
+        meta.content = "script-src-attr 'none'";
+        document.head.appendChild(meta);
+      });
+
+      const rows = view.locator('#alabSidebar .alab-pkt');
+      const hex = view.locator('#alabHex');
+      const checkExpanded = async (expected, action) => {
+        const expanded = await hex.evaluate(el => el.clientHeight >= el.scrollHeight);
+        assert(expanded === expected, `Hex should be ${expected ? 'expanded' : 'collapsed'} after ${action}`);
+        assert(await hex.getAttribute('aria-expanded') === String(expected), `Wrong aria-expanded after ${action}`);
+      };
+      await rows.first().click();
+      await hex.locator('#hexByte0').click();
+      await checkExpanded(true, 'clicking a byte');
+      await hex.click();
+      await checkExpanded(false, 'clicking the panel');
+      await hex.press('Enter');
+      await checkExpanded(true, 'Enter');
+      await rows.nth(1).click();
+      await checkExpanded(false, 'selecting another packet');
+      await hex.press('Space');
+      await checkExpanded(true, 'Space');
+      await hex.click();
+      await checkExpanded(false, 'clicking the new panel');
+    } finally {
+      await view.close();
+    }
+  });
+
   // --- Group: Customizer v2 E2E tests ---
 
   await test('Customizer v2: setOverride persists and applies CSS', async () => {
