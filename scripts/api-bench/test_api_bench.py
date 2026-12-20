@@ -87,6 +87,24 @@ class Dataset(unittest.TestCase):
             if hops:
                 self.assertIn(mesh.observers[2], mesh.links[hops[-1]])
 
+    def test_resolved_path_names_only_certain_hops(self):
+        """The ingestor's rule: cmd/ingestor/path_resolver.go and marshalResolvedPath."""
+        relays = [pk for pk, in self.rows("SELECT public_key FROM nodes WHERE role IN ('repeater', 'room')")]
+        named = empty = 0
+        for path, resolved in self.rows("SELECT path_json, resolved_path FROM observations"):
+            want = []
+            for hop in json.loads(path):
+                match = [pk for pk in relays if pk.startswith(hop.lower())]
+                want.append(match[0] if len(hop) >= 4 and len(match) == 1 else None)
+            if any(want):
+                named += 1
+                self.assertEqual(json.loads(resolved), want)
+            else:
+                empty += 1
+                self.assertIsNone(resolved)
+        self.assertGreater(named, 0)
+        self.assertGreater(empty, 0)
+
     def test_impossible_sizes_are_refused(self):
         for bad in ({"observations": 399}, {"observations": 3201}, {"nodes": 7}):
             with self.assertRaises(ValueError):

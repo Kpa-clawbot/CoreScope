@@ -15,7 +15,7 @@ import math
 import random
 import sqlite3
 import struct
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timezone
 
 # The oldest shape corescope-migrate accepts; each version under test brings
@@ -57,6 +57,7 @@ CHANNELS = ["#bench-%02d" % i for i in range(12)]
 # (role, share, advert type nibble from AdvertDataHelpers.h)
 ROLES = [("repeater", 45, 2), ("companion", 45, 1), ("room", 5, 3), ("sensor", 5, 4)]
 IATA = ["XAA", "XAB", "XAC"]
+MIN_CERTAIN_BYTES = 2  # packetpath.DefaultMinHashBytesForMapping
 NEIGHBOURS = 10  # average repeaters in radio range
 BATCH = 20000
 
@@ -131,6 +132,24 @@ class Mesh:
         return hops
 
 
+def certain_hops(mesh):
+    """Return a function that gives resolved_path for a path as the ingestor
+    stores it (cmd/ingestor/path_resolver.go, marshalResolvedPath): a hop is
+    named when its prefix is long enough and fits one repeater or room, and a
+    path without such a hop is NULL. Its one-visit rule needs nothing here: a
+    path in this mesh never returns to a node."""
+    relays = [n["pk"] for n in mesh.nodes if n["role"] in ("repeater", "room")]
+    fits = {size: Counter(pk[:2 * size] for pk in relays) for size in HASH_SIZE_WEIGHTS}
+
+    def resolve(hops, size):
+        if size < MIN_CERTAIN_BYTES:
+            return None
+        pks = [mesh.nodes[h]["pk"] for h in hops]
+        named = [pk if fits[size][pk[:2 * size]] == 1 else None for pk in pks]
+        return json.dumps(named, separators=(",", ":")) if any(named) else None
+    return resolve
+
+
 def _payload(rng, mesh, ptype, origin, ts):
     """Return (payload bytes, decoded dict, channel_hash, from_pubkey)."""
     node = mesh.nodes[origin]
@@ -170,6 +189,7 @@ def generate(db_path, *, seed, epoch, packets, observations, nodes, observers, d
         raise ValueError("need at least one observer and at least as many nodes as observers")
     rng = random.Random(seed)
     mesh = Mesh(rng, nodes, observers)
+    resolve = certain_hops(mesh)
     start = epoch - days * 86400
     # Every packet is heard once; the rest is spread at random over the packets.
     heard = [1] * packets
@@ -194,7 +214,7 @@ def generate(db_path, *, seed, epoch, packets, observations, nodes, observers, d
                        "payload_version,decoded_json,created_at,channel_hash,from_pubkey) "
                        "VALUES (?,?,?,?,?,?,0,?,?,?,?)", tx_rows)
         db.executemany("INSERT INTO observations (transmission_id,observer_idx,direction,snr,rssi,"
-                       "path_json,timestamp) VALUES (?,?,'rx',?,?,?,?)", obs_rows)
+                       "path_json,timestamp,resolved_path) VALUES (?,?,'rx',?,?,?,?,?)", obs_rows)
         tx_rows.clear()
         obs_rows.clear()
 
@@ -223,7 +243,8 @@ def generate(db_path, *, seed, epoch, packets, observations, nodes, observers, d
                 first_path = hexes
             snr = round(rng.uniform(-12, 12), 2)
             obs_rows.append((i + 1, o + 1, snr, round(-105 + snr * 2 + rng.uniform(-5, 5)),
-                             json.dumps(hexes, separators=(",", ":")), ts + rng.randint(0, 20)))
+                             json.dumps(hexes, separators=(",", ":")), ts + rng.randint(0, 20),
+                             resolve(hops, size)))
             obs_count[o] += 1
         # Header: version 0, payload type, route type. Path byte: hash size - 1
         # in the top two bits, hop count in the rest (firmware/src/Packet.h).
