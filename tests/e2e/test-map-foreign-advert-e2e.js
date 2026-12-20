@@ -267,6 +267,7 @@ async function scenario(browser, width, theme) {
           assert.deepEqual(await regions(), ['SJC']);
           await held.evaluate(finish => finish());
           assert.deepEqual(await regions(), ['SJC']);
+          assert.equal(await card.getByText('0', { exact: true }).count(), 1, 'the SJC count survives the late OAK response');
         } finally {
           await page.evaluate(() => localStorage.removeItem('meshcore-region-filter'));
           await page.goto('about:blank');
