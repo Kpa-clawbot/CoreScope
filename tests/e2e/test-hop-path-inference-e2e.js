@@ -66,13 +66,24 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(new Set(named).size === named.length, 'a node appears twice: ' + named.join(', '));
   });
 
-  await step('a candidate badge opens a popover that ranks the nodes', async () => {
+  await step('a candidate badge opens the ranked popover without inline handlers', async () => {
+    await page.evaluate(() => {
+      const policy = document.createElement('meta');
+      policy.httpEquiv = 'Content-Security-Policy';
+      policy.content = "script-src-attr 'none'";
+      document.head.appendChild(policy);
+    });
     const btn = page.locator('.detail-meta .hop-conflict-btn').first();
-    await btn.click();
-    await page.waitForSelector('.hop-conflict-popover', { timeout: 5000 });
-    const fits = await page.locator('.hop-conflict-popover .hop-conflict-dist').allTextContents();
+    const popover = page.locator('.hop-conflict-popover');
+    await btn.locator('svg').click();
+    assert(await popover.isVisible(), 'clicking the badge icon did not open the candidates');
+    const fits = await popover.locator('.hop-conflict-dist').allTextContents();
     const pct = fits.filter(t => /^\d+%$/.test(t)).map(t => parseInt(t, 10));
     assert(pct.length > 0 && pct.every((v, i) => !i || v <= pct[i - 1]), 'not ranked: ' + fits.join(', '));
+    await page.locator('.detail-meta dt').first().click();
+    assert(!await popover.isVisible(), 'an outside click did not dismiss the candidates');
+    await btn.press('Enter');
+    assert(await popover.isVisible(), 'Enter did not reopen the candidates');
   });
 
   await step('the map route view shows the same hops', async () => {
