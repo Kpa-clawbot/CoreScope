@@ -521,7 +521,7 @@ func (s *PacketStore) GetRetransmissionPressure(region string, window TimeWindow
 }
 
 func (s *Server) handleAnalyticsRetransmissions(w http.ResponseWriter, r *http.Request) {
-	region := strings.Join(normalizeRegionCodes(r.URL.Query().Get("region")), ",")
+	region := regionParam(r)
 	window := ParseTimeWindow(r)
 	bucket := parseRetransmissionBucket(r.URL.Query().Get("bucket"))
 	if s.store == nil {
