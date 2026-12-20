@@ -2022,13 +2022,20 @@ async function run() {
       });
 
       const rows = view.locator('#alabSidebar .alab-pkt');
-      const hex = view.locator('#alabHex');
+      const hex = view.getByRole('button', { name: 'Raw hex', exact: true });
+      const checkBytes = async byte => {
+        assert(await hex.locator('#hexByte0').textContent() === byte, `Expected first payload byte ${byte}`);
+        const description = await hex.getAttribute('aria-description');
+        assert(description === (await hex.textContent()).trim(), 'Raw hex description must expose all displayed bytes');
+      };
       const checkExpanded = async (expected, action) => {
         const expanded = await hex.evaluate(el => el.clientHeight >= el.scrollHeight);
         assert(expanded === expected, `Hex should be ${expected ? 'expanded' : 'collapsed'} after ${action}`);
         assert(await hex.getAttribute('aria-expanded') === String(expected), `Wrong aria-expanded after ${action}`);
       };
       await rows.first().click();
+      await checkBytes('AA');
+      await checkExpanded(false, 'selecting the first packet');
       await hex.locator('#hexByte0').click();
       await checkExpanded(true, 'clicking a byte');
       await hex.click();
@@ -2036,9 +2043,14 @@ async function run() {
       await hex.press('Enter');
       await checkExpanded(true, 'Enter');
       await rows.nth(1).click();
+      await checkBytes('BB');
       await checkExpanded(false, 'selecting another packet');
       await hex.press('Space');
       await checkExpanded(true, 'Space');
+      await hex.press('Enter');
+      await checkExpanded(false, 'Enter on the expanded panel');
+      await hex.click();
+      await checkExpanded(true, 'clicking after keyboard collapse');
       await hex.click();
       await checkExpanded(false, 'clicking the new panel');
     } finally {

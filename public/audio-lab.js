@@ -291,6 +291,8 @@
     `;
 
     const hex = document.getElementById('alabHex');
+    // Chromium truncates aria-describedby when it walks many byte spans.
+    hex.setAttribute('aria-description', hex.textContent.trim());
     hex.addEventListener('click', () => {
       const expanded = hex.classList.toggle('expanded');
       hex.setAttribute('aria-expanded', String(expanded));
