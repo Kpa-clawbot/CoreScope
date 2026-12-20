@@ -101,6 +101,41 @@ async function run() {
     assert(h.indexOf('b=' + idB) >= 0, 'expected deep-link to carry b=<picked>, got: ' + h);
   });
 
+  for (const width of [1440, 880]) {
+    await step('Comparison cells stay separate from observer row activation at ' + width + 'px (#2759)', async () => {
+      const list = await browser.newPage({ viewport: { width, height: 900 } });
+      try {
+        await list.goto(BASE + '/#/compare');
+        await list.evaluate(() => {
+          const policy = document.createElement('meta');
+          policy.httpEquiv = 'Content-Security-Policy';
+          policy.content = "script-src-attr 'none'";
+          document.head.appendChild(policy);
+        });
+        await pickTwoObserverIds(list);
+        const row = list.locator('#obsTable tbody tr[data-value]').first();
+        const boxes = list.locator('#obsTable tbody input[data-compare-select]');
+        const onList = async () => new URL(list.url()).hash === '#/observers' && await list.locator('.slide-over-panel').isHidden();
+
+        await boxes.first().press('Space');
+        assert(await onList() && await row.locator('input:checked').count() === 1,
+          'Space must check the first observer without opening its detail or preview');
+        await boxes.nth(1).click();
+        assert(await onList() && await list.locator('[data-action="compare-selected"]').isEnabled(),
+          'selecting a second observer must enable Compare selected');
+        await row.locator('td.col-compare-select').click({ position: { x: 3, y: 3 } });
+        assert(await onList() && await list.locator('#obsTable input:checked').count() === 2,
+          'clicking beside a checkbox must keep the list and both selections');
+
+        const detail = await row.getAttribute('data-value');
+        await row.locator('[data-testid="obs-cell-name"]').click();
+        assert(new URL(list.url()).hash === detail, 'clicking the observer name must still open its detail');
+      } finally {
+        await list.close();
+      }
+    });
+  }
+
   // ── Entry point D: multi-select on observers table ──
   await step('(D) Observers table renders one checkbox per row + "Compare selected" button', async () => {
     await page.goto(BASE + '/#/observers', { waitUntil: 'domcontentloaded' });
