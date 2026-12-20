@@ -242,6 +242,37 @@ async function scenario(browser, width, theme) {
     const dashboard = () => page.goto(BASE + '/#/analytics?tab=nodes', { waitUntil: 'domcontentloaded' });
     const mapLoaded = () => page.waitForSelector('#leaflet-map[data-loaded="true"]');
     const markers = page.getByRole('button', { name: /Foreign advert flag/ });
+    for (const outcome of ['success', 'error']) {
+      await step('a late Nodes ' + outcome + ' for OAK keeps the SJC map link', async () => {
+        await dashboard();
+        try {
+          await page.waitForFunction(() => window.fixtureThemeReady);
+          await card.waitFor();
+          const held = await page.evaluateHandle(({ node, outcome }) => {
+            const read = window.fetchAllNodes, get = window.api;
+            let finish;
+            window.fetchAllNodes = () => new Promise((resolve, reject) => {
+              finish = () => outcome === 'error' ? reject(new Error('late OAK failure')) : resolve({ nodes: [node] });
+            });
+            // Only the OAK node list should still be pending when SJC renders.
+            window.api = (path, opts) => path.startsWith('/nodes/bulk-health?') ? Promise.resolve([]) : get(path, opts);
+            RegionFilter.setSelected(['OAK']);
+            window.fetchAllNodes = read;
+            window.api = get;
+            RegionFilter.setSelected(['SJC']);
+            return finish;
+          }, { node: nodes[0], outcome });
+          await card.getByText('0', { exact: true }).waitFor();
+          const regions = () => link.evaluateAll(links => links.map(a => new URLSearchParams(a.hash.split('?')[1]).get('iata')));
+          assert.deepEqual(await regions(), ['SJC']);
+          await held.evaluate(finish => finish());
+          assert.deepEqual(await regions(), ['SJC']);
+        } finally {
+          await page.evaluate(() => localStorage.removeItem('meshcore-region-filter'));
+          await page.goto('about:blank');
+        }
+      });
+    }
     await step('All areas draws immediately while a named selection waits for the catalogue', async () => {
       for (const [hash, saved, expected] of [
         ['#/map', null, null], ['#/map?area=__all__', 'east', null],
