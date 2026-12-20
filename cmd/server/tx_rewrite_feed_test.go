@@ -84,6 +84,52 @@ func TestTxRewriteFeedReachesStoreWithoutRestart(t *testing.T) {
 	}
 }
 
+func TestTxRewriteFeedSkipsFrameColumnsWithoutLocationPrivacy(t *testing.T) {
+	db, w := txRewriteFixture(t, true)
+	s := NewPacketStore(db, &PacketStoreConfig{})
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	const decoded = `{"type":"CHAN","channel":"#saar"}`
+	backfillRewrite(t, w, decoded, "#saar")
+
+	// Only the poll sees this view. Reading either raw_hex or payload_type
+	// would fail even if the poll discarded the value after scanning it.
+	if _, err := w.Exec(`ALTER TABLE transmissions RENAME TO stored_tx;
+		CREATE VIEW transmissions AS SELECT id, decoded_json, scope_name FROM stored_tx`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pollTxRewrites(500); err != nil {
+		t.Fatalf("expected a rewrite without raw_hex or payload_type, got %v", err)
+	}
+	if tx := s.byTxID[1]; tx == nil || tx.DecodedJSON != decoded {
+		t.Fatal("poll did not apply the rewrite")
+	}
+}
+
+func TestTxRewriteFeedRedactsFromFrameWithLocationPrivacy(t *testing.T) {
+	db, w := txRewriteFixture(t, true)
+	raw, dec := redactTestAdvert(t, RouteFlood, nil, 0, nil, 0x92, 0, 0, "Rpt")
+	if _, err := w.Exec(`UPDATE transmissions SET payload_type=?, raw_hex=?, decoded_json=? WHERE id=1`, PayloadADVERT, raw, dec); err != nil {
+		t.Fatal(err)
+	}
+	db.setLocationFuzzer(redactTestFuzzer(t))
+	s := NewPacketStore(db, &PacketStoreConfig{})
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only the frame flag reveals that this signature covers a location.
+	backfillRewrite(t, w, `{"type":"ADVERT","name":"Updated","signature":"00"}`, "")
+	if err := s.pollTxRewrites(500); err != nil {
+		t.Fatal(err)
+	}
+	m := decodedKeys(t, s.byTxID[1].DecodedJSON)
+	if string(m["name"]) != `"Updated"` || m["signature"] != nil {
+		t.Fatalf("expected a rewritten advert without its signature, got %s", s.byTxID[1].DecodedJSON)
+	}
+}
+
 // Rows committed before Load are already in what Load read; the watermark
 // keeps them from being re-applied (harmless, but wasted work at scale).
 func TestTxRewriteFeedCursorStartsAtLoadWatermark(t *testing.T) {
