@@ -45,7 +45,7 @@ function load(hash, timers = {}) {
   const calls = [];
   const events = new EventEmitter();
   const nav = { gen: 0 };
-  const t = { region: '', area: '' };
+  const t = { region: '', area: '', rankRenders: 0 };
   const ctx = {
     console, Math, JSON, Date, Number, String, Array, Object, Set, Map, RegExp, URLSearchParams, Promise,
     setTimeout, clearTimeout, ...timers, requestAnimationFrame: () => 0,
@@ -58,6 +58,7 @@ function load(hash, timers = {}) {
     viewGeneration: () => nav.gen,
     api: (url) => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
     fetchAllNodes: () => ctx.api('/nodes'),
+    NeighborRank: { render() { t.rankRenders++; } },
     RegionFilter: { init() {}, onChange: (fn) => fn, offChange() {}, regionQueryString: () => t.region },
     AreaFilter: { init() {}, onChange: (fn) => fn, offChange() {}, areaQueryString: () => t.area },
   };
@@ -262,6 +263,14 @@ function load(hash, timers = {}) {
     t.events.emit('theme-refresh');
     assert(controls.innerHTML === selection && t.calls.length === 1,
       'Neighbor Graph keeps the changed role selection and its pending request');
+  }
+  {
+    const t = load('#/analytics?tab=neighbor-rank');
+    await t.page.init(el());
+    await flush(); // NeighborRank.render returns before its own search finishes.
+    t.events.emit('theme-refresh');
+    assert(t.rankRenders === 1,
+      'a theme or unit change leaves Neighbor Rank search controls intact (got ' + t.rankRenders + ' renders)');
   }
   {
     const retries = [];
