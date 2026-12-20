@@ -88,6 +88,92 @@ func derefAll(rp []*string) []string {
 	return out
 }
 
+// #2746: packet detail reads both the nested and enriched observations. A
+// NULL path must be retried without issuing one query per missing report.
+func TestPacketDetailBatchesObservationPaths(t *testing.T) {
+	s, snapshots := newPathsBatchStore(t)
+	clearResolvedPathLRU(s)
+	tx := &StoreTx{ID: 1, Hash: "detail"}
+	for _, o := range snapshots[tx.ID] {
+		tx.Observations = append(tx.Observations, &StoreObs{ID: o.id, TransmissionID: tx.ID, PathJSON: o.pathJSON})
+	}
+	// The first report is longest but NULL. Give the extra reports the
+	// second report's raw path, with enough misses to cross a batch boundary.
+	for i := range resolvedPathBatchSize + 1 {
+		o := &StoreObs{ID: 100 + i, TransmissionID: tx.ID, PathJSON: tx.Observations[1].PathJSON}
+		mustExec(t, s.db, `INSERT INTO observations (id, transmission_id, path_json) VALUES (?, ?, ?)`, o.ID, tx.ID, o.PathJSON)
+		tx.Observations = append(tx.Observations, o)
+	}
+	mustExec(t, s.db, `UPDATE observations SET resolved_path = '["aa33aa33","bb44bb44"]' WHERE id = 100`)
+	s.byTxID = map[int]*StoreTx{tx.ID: tx}
+	s.byHash = map[string]*StoreTx{tx.Hash: tx}
+
+	var singles, batches int
+	s.cacheLoadHook = func(kind string) {
+		switch kind {
+		case "resolvedPath":
+			singles++
+		case "resolvedPathBatch":
+			batches++
+		default:
+			return
+		}
+		if !s.mu.TryLock() {
+			t.Fatal("resolved path SQL ran under the store lock")
+		}
+		s.mu.Unlock()
+	}
+	checkReads := func(name string, maxSingles, wantBatches int) {
+		t.Helper()
+		if singles > maxSingles || batches != wantBatches {
+			t.Errorf("%s: got %d single and %d batch reads, want at most %d single and %d batch reads", name, singles, batches, maxSingles, wantBatches)
+		}
+		singles, batches = 0, 0
+	}
+	checkPath := func(row map[string]any, want ...string) {
+		t.Helper()
+		value, present := row["resolved_path"]
+		if !present && want == nil {
+			return
+		}
+		rp, ok := value.([]*string)
+		if !ok || !reflect.DeepEqual(derefAll(rp), want) {
+			t.Fatalf("id %v: got path %v, want %v", row["id"], derefAll(rp), want)
+		}
+	}
+	checkDetail := func(name string, m map[string]any) {
+		t.Helper()
+		checkReads(name, 2, 2)
+		checkPath(m, "aa11aa11", "bb22bb22") // shorter sibling is canonical
+		obs, _ := m["observations"].([]map[string]any)
+		if len(obs) != len(tx.Observations) {
+			t.Fatalf("%s: got %d observations, want %d", name, len(obs), len(tx.Observations))
+		}
+		checkPath(obs[0])
+		checkPath(obs[1], "aa11aa11", "bb22bb22")
+		checkPath(obs[2], "aa33aa33", "bb44bb44")
+		checkPath(obs[len(obs)-1])
+	}
+	checkDetail("by ID", s.GetTransmissionByID(tx.ID))
+	checkDetail("by hash", s.GetPacketByHash(tx.Hash))
+	obs := s.GetObservationsForHash(tx.Hash)
+	checkReads("enriched", 0, 2)
+	checkPath(obs[0])
+
+	mustExec(t, s.db, `UPDATE observations SET resolved_path = '["aa55aa55","bb66bb66"]' WHERE transmission_id = 1 AND id > 100`)
+	mustExec(t, s.db, `UPDATE observations SET resolved_path = '["aa","bb","cc"]' WHERE id = 1`)
+	obs = s.GetObservationsForHash(tx.Hash)
+	checkReads("retry", 0, 2)
+	checkPath(obs[0], "aa", "bb", "cc")
+	checkPath(obs[1], "aa11aa11", "bb22bb22")
+	checkPath(obs[len(obs)-1], "aa55aa55", "bb66bb66")
+
+	checkPath(s.GetTransmissionByID(tx.ID), "aa", "bb", "cc")
+	checkPath(s.GetPacketByHash(tx.Hash), "aa", "bb", "cc")
+	checkPath(s.GetObservationsForHash(tx.Hash)[1], "aa11aa11", "bb22bb22")
+	checkReads("warm", 0, 0)
+}
+
 func TestLoadCanonicalResolvedPathsBatchesQueries(t *testing.T) {
 	conn, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
