@@ -27,6 +27,8 @@ gh workflow run api-bench.yml -f base=origin/master -f head=pull/123/head
 
 The report is in the summary of the run. The raw samples and the server logs are in its `api-bench` artifact. A slower metric gives a warning. The run fails only when an endpoint failed or the benchmark could not finish.
 
+`pull/<number>/head` builds and runs the code of that pull request on the runner, so read the change first.
+
 ## What it does
 
 1. Builds the server and `corescope-migrate` of both refs. Sources, binaries and databases stay in `~/.cache/corescope-api-bench`; delete it to free the space. Run 1 benchmark at a time, because runs share that directory and the port.

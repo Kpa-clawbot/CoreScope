@@ -14,6 +14,8 @@
 - Runs: 5 rounds per version in alternating order, 30 warm requests per endpoint per round, one request at a time
 - Rounds where the server was still busy when measuring began: base 0, head 0
 
+The dataset fills `resolved_path` by the rule of the v3.21.0 ingestor. v3.20.0 stored it by another rule, so read its node paths row with that in mind.
+
 ## Process
 
 | Metric | Base | Head | Change | Verdict |

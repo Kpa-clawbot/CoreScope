@@ -9,6 +9,7 @@ import unittest
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import dataset
 import run
@@ -104,6 +105,16 @@ class Dataset(unittest.TestCase):
                 self.assertIsNone(resolved)
         self.assertGreater(named, 0)
         self.assertGreater(empty, 0)
+
+    def test_a_hop_that_fits_two_relays_is_not_named(self):
+        roles = {"aaaa01": "repeater", "aaaa02": "repeater", "bbbb01": "repeater", "bbbb02": "room",
+                 "cccc01": "repeater", "cccc02": "companion"}
+        mesh = SimpleNamespace(nodes=[{"pk": pk, "role": role} for pk, role in roles.items()])
+        resolve = dataset.certain_hops(mesh)
+        self.assertEqual(json.loads(resolve([0, 2, 4], 2)), [None, None, "cccc01"])
+        self.assertEqual(json.loads(resolve([0, 2, 4], 3)), ["aaaa01", "bbbb01", "cccc01"])
+        self.assertIsNone(resolve([0, 2], 2))
+        self.assertIsNone(resolve([4], 1))
 
     def test_impossible_sizes_are_refused(self):
         for bad in ({"observations": 399}, {"observations": 3201}, {"nodes": 7}):

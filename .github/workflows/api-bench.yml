@@ -14,6 +14,7 @@ on:
         type: string
       head:
         description: 'Version to judge, same forms. Equal to base shows how noisy the runner is'
+        required: true
         default: origin/master
         type: string
 
@@ -39,7 +40,9 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.27'
-          cache-dependency-path: "**/go.sum"
+          # deploy.yml restores the Go cache of the default branch. This job may
+          # run the code of a pull request, so it must not be able to save one.
+          cache: false
 
       - name: Run the benchmark
         run: |
