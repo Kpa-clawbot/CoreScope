@@ -387,18 +387,49 @@ func TestComputeRetransmissionPressure_RegionDoesNotSplitEvents(t *testing.T) {
 	}
 }
 
-// A region with no known observers is not filtered, the same as
-// /api/analytics/rf and the other analytics endpoints (resolveRegionObservers
-// returns nil). Pinned so a change is a deliberate, documented one.
-func TestComputeRetransmissionPressure_UnknownRegionIsNotFiltered(t *testing.T) {
-	s := rtxStore(rtxTx(1, RouteFlood, PayloadADVERT, "2026-09-13T10:00:00Z",
-		rtxObs("brussels", `["A1","B2"]`), rtxObs("amsterdam", `["C3"]`)))
-	s.regionObsCache = map[string]map[string]bool{"XXX": nil}
-	s.regionObsCacheTime = time.Now()
+// A region without observers received nothing (#2630): the answer is empty,
+// never the whole network, and is not cached under a key from the query.
+func TestRetransmissionsRegionWithoutObservers(t *testing.T) {
+	srv, router := setupTestServer(t)
+	query := func(q string) RetransmissionResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/retransmissions?"+q, nil))
+		var r RetransmissionResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &r); w.Code != http.StatusOK || err != nil {
+			t.Fatalf("%q: got %d: %s", q, w.Code, w.Body)
+		}
+		return r
+	}
+	all, sjc := query("").Summary.Packets, query("region=SJC").Summary.Packets
+	if all == 0 || sjc == 0 {
+		t.Fatalf("fixture has %d events, %d in SJC; the test needs both", all, sjc)
+	}
+	if got := query("region=,+all+,"); got.Summary.Packets != all || got.Region != "" {
+		t.Errorf("All = %+v, want the %d network-wide events", got, all)
+	}
+	if got := query("region=XXX,sjc").Summary.Packets; got != sjc {
+		t.Errorf("mixed list = %d events, want the %d of SJC", got, sjc)
+	}
 
-	r := s.computeRetransmissionPressure("XXX", TimeWindow{}, time.Hour)
-	if r.Summary.Packets != 1 || r.Summary.Observers != 2 || r.Buckets[0].RepeaterSum != 3 {
-		t.Fatalf("unknown region = %+v, want the network-wide result", r)
+	entries := len(srv.store.retransCache)
+	for _, q := range []string{"region=XXX", "region=XXX,YYY", "region=ZZZ&window=24h&bucket=6h"} {
+		if got := query(q); got.Summary != (RetransmissionSummary{}) || got.Buckets == nil || len(got.Buckets) != 0 {
+			t.Errorf("%q = %+v, want no events and an empty bucket list", q, got)
+		}
+	}
+	if n := len(srv.store.retransCache); n != entries {
+		t.Errorf("regions without observers grew the cache from %d to %d entries", entries, n)
+	}
+
+	// The region loses its last observer while its old result is cached.
+	mustExecDB(t, srv.db, "UPDATE observers SET iata = 'NEW' WHERE iata = 'SJC'")
+	srv.store.refreshRegionObs()
+	if got := query("region=SJC").Summary.Packets; got != 0 {
+		t.Errorf("SJC without observers = %d events, want 0", got)
+	}
+	if got := query("region=NEW").Summary.Packets; got != sjc {
+		t.Errorf("NEW = %d events, want %d", got, sjc)
 	}
 }
 

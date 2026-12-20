@@ -66,8 +66,8 @@ package main
 //
 // Region. region filters on the observers of that region, like
 // /api/analytics/rf. Events are split on all observations, so the filter
-// does not change where an event starts. A region with no known observers is
-// not filtered, the same as the other analytics endpoints.
+// does not change where an event starts. A region without observers received
+// nothing, so its result is empty (#2630).
 //
 // Complexity: one pass over s.packets under s.mu.RLock, O(T + O log k + H)
 // for T transmissions, O observations of flood packets (k per transmission,
@@ -373,9 +373,8 @@ func (s *PacketStore) computeRetransmissionPressure(region string, window TimeWi
 		aggs:      make(map[int64]*retransmissionBucketAgg),
 		obsIndex:  make(map[string]int),
 	}
-	if region != "" {
-		p.regionObs = s.resolveRegionObservers(region)
-	}
+	selection := s.resolveAnalyticsRegion(region)
+	p.regionObs = selection.observers
 	if window.Since != "" {
 		p.since, _ = parseAnyRFC3339(window.Since)
 	}
@@ -392,7 +391,11 @@ func (s *PacketStore) computeRetransmissionPressure(region string, window TimeWi
 	gap := int64(retransmissionEventGap)
 	var timed []timedObs
 
-	for _, tx := range s.packets {
+	packets := s.packets
+	if selection.unmatched() {
+		packets = nil
+	}
+	for _, tx := range packets {
 		if tx.RouteType == nil || (*tx.RouteType != RouteFlood && *tx.RouteType != RouteTransportFlood) {
 			continue
 		}
@@ -481,6 +484,11 @@ func (s *PacketStore) GetRetransmissionPressure(region string, window TimeWindow
 			}
 		}
 	}
+	// Before the cache: a region can lose its last observer while its result
+	// is cached, and codes without observers must not fill the cache.
+	if s.resolveAnalyticsRegion(region).unmatched() {
+		return s.computeRetransmissionPressure(region, window, bucket)
+	}
 	key := region + "|" + window.CacheKey() + "|" + bucket.String()
 	s.cacheMu.Lock()
 	if r, ok := s.retransCacheGet(key); ok {
@@ -513,7 +521,7 @@ func (s *PacketStore) GetRetransmissionPressure(region string, window TimeWindow
 }
 
 func (s *Server) handleAnalyticsRetransmissions(w http.ResponseWriter, r *http.Request) {
-	region := r.URL.Query().Get("region")
+	region := strings.Join(normalizeRegionCodes(r.URL.Query().Get("region")), ",")
 	window := ParseTimeWindow(r)
 	bucket := parseRetransmissionBucket(r.URL.Query().Get("bucket"))
 	if s.store == nil {
