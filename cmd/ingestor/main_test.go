@@ -242,7 +242,11 @@ func TestHandleMessageStatusTopic(t *testing.T) {
 func TestHandleMessageSkipStatusTopics(t *testing.T) {
 	store := newTestStore(t)
 	defer snapshotAndResetRegistry(t)()
-	for _, topic := range []string{"meshcore/status", "meshcore/events/connection"} {
+	const client = "meshcore/client/" + testCompanionPK + "/"
+	for _, topic := range []string{
+		"meshcore/status", "meshcore/events/connection",
+		client + "packets", client + "rf", client + "regions", client + "names",
+	} {
 		t.Run(topic, func(t *testing.T) {
 			state := &SourceLivenessState{Tag: t.Name()}
 			if err := registerLivenessState(state); err != nil {
@@ -265,6 +269,29 @@ func TestHandleMessageSkipStatusTopics(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("ignored messages stored %d transmissions or observers, want 0", count)
+	}
+}
+
+func TestHandleMessageDisabledClientFilters(t *testing.T) {
+	linked := linkedFilterStore(t)
+	blacklisted := newTestStore(t)
+	cfg := &Config{ObserverBlacklist: []string{testUnlinkedPK}}
+	var buf bytes.Buffer
+	orig := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(orig)
+
+	// Even with every handler off, valid JSON still reaches each filter.
+	for _, payload := range []string{`{}`, `{`} {
+		msg := clientTopicMsg(testUnlinkedPK, "packets", payload)
+		handleMessage(linked, "test", MQTTSource{}, msg, nil, nil, &Config{})
+		handleMessage(blacklisted, "test", MQTTSource{}, msg, nil, nil, cfg)
+	}
+	if got := linked.Stats.ClientUnlinkedDropped.Load(); got != 1 {
+		t.Errorf("unlinked drops = %d, want 1", got)
+	}
+	if got := strings.Count(buf.String(), "client "+testUnlinkedPK[:8]+" blacklisted, dropping"); got != 1 {
+		t.Errorf("client blacklist logs = %d, want 1", got)
 	}
 }
 
