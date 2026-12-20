@@ -9,6 +9,7 @@ import unittest
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import dataset
 import run
@@ -86,6 +87,34 @@ class Dataset(unittest.TestCase):
                 self.assertIn(b, mesh.links[a])
             if hops:
                 self.assertIn(mesh.observers[2], mesh.links[hops[-1]])
+
+    def test_resolved_path_names_only_certain_hops(self):
+        """The ingestor's rule: cmd/ingestor/path_resolver.go and marshalResolvedPath."""
+        relays = [pk for pk, in self.rows("SELECT public_key FROM nodes WHERE role IN ('repeater', 'room')")]
+        named = empty = 0
+        for path, resolved in self.rows("SELECT path_json, resolved_path FROM observations"):
+            want = []
+            for hop in json.loads(path):
+                match = [pk for pk in relays if pk.startswith(hop.lower())]
+                want.append(match[0] if len(hop) >= 4 and len(match) == 1 else None)
+            if any(want):
+                named += 1
+                self.assertEqual(json.loads(resolved), want)
+            else:
+                empty += 1
+                self.assertIsNone(resolved)
+        self.assertGreater(named, 0)
+        self.assertGreater(empty, 0)
+
+    def test_a_hop_that_fits_two_relays_is_not_named(self):
+        roles = {"aaaa01": "repeater", "aaaa02": "repeater", "bbbb01": "repeater", "bbbb02": "room",
+                 "cccc01": "repeater", "cccc02": "companion"}
+        mesh = SimpleNamespace(nodes=[{"pk": pk, "role": role} for pk, role in roles.items()])
+        resolve = dataset.certain_hops(mesh)
+        self.assertEqual(json.loads(resolve([0, 2, 4], 2)), [None, None, "cccc01"])
+        self.assertEqual(json.loads(resolve([0, 2, 4], 3)), ["aaaa01", "bbbb01", "cccc01"])
+        self.assertIsNone(resolve([0, 2], 2))
+        self.assertIsNone(resolve([4], 1))
 
     def test_impossible_sizes_are_refused(self):
         for bad in ({"observations": 399}, {"observations": 3201}, {"nodes": 7}):
