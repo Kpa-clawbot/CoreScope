@@ -19,7 +19,7 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-// #2764: hold the initial All Regions directory until the user has moved on.
+// #2764: release each directory in the order chosen by the test.
 async function withPendingDirectory(browser, run) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(8000);
@@ -32,21 +32,32 @@ async function withPendingDirectory(browser, run) {
       const north = { hash: 'ab', name: '#north', messageCount: 3 };
       const south = { hash: 'cd', name: '#south', messageCount: 1 };
       window.directoryRequests = [];
+      window.showEncrypted = () => {
+        localStorage.setItem('channels-show-encrypted', 'true');
+        window.dispatchEvent(new CustomEvent('mc-channels-show-encrypted-changed'));
+      };
       window.api = (path, options) => {
         const url = new URL(path, location.origin);
         if (url.pathname === '/observers') return Promise.resolve({ observers: [] });
-        if (url.pathname.endsWith('/messages')) return Promise.resolve({ messages: [], total: 0 });
-        if (url.pathname !== '/channels') return read(path, options);
         const region = url.searchParams.get('region');
+        if (url.pathname.endsWith('/messages')) {
+          const message = region === 'AAA'
+            ? { packetId: 2, text: 'North message' }
+            : { packetId: 1, text: 'All Regions message' };
+          return Promise.resolve({ messages: [message], total: 1 });
+        }
+        if (url.pathname !== '/channels') return read(path, options);
         window.directoryRequests.push(region);
-        if (region === 'AAA') return Promise.resolve({ channels: [north] });
         return new Promise((resolve, reject) => {
-          window.releaseAll = fail => {
-            if (fail) reject(new Error('All Regions failed'));
-            else resolve({ channels: [north, south] });
+          const release = fail => {
+            if (fail) reject(new Error('Directory failed'));
+            else resolve({ channels: region === 'AAA' ? [north] : [north, south] });
             // Drain the load and its deep-link continuation before checking the DOM.
             return new Promise(requestAnimationFrame);
           };
+          if (url.searchParams.has('includeEncrypted')) window.releaseEncrypted = release;
+          else if (region === 'AAA') window.releaseNorth = release;
+          else window.releaseAll = release;
         });
       };
       location.hash = '#/channels/cd';
@@ -186,6 +197,7 @@ async function withPendingDirectory(browser, run) {
     await step(`#2764: late All Regions ${outcome} preserves the selected North channel`, () =>
       withPendingDirectory(browser, async tab => {
         await tab.click('#chRegionFilter [data-region="AAA"]');
+        await tab.evaluate(() => window.releaseNorth());
         await tab.click('#chList .ch-item[data-hash="ab"]');
         await tab.waitForSelector('#chList [data-hash="ab"][aria-selected="true"]');
         await tab.evaluate(fail => window.releaseAll(fail), outcome === 'failure');
@@ -218,6 +230,47 @@ async function withPendingDirectory(browser, run) {
       assert(await tab.locator('.ch-section-mychannels [data-hash="user:#saved"]').isVisible(),
         'the saved channel should remain available during a directory outage');
       assert((await tab.textContent('#chHeader')).includes('Channel cd'), 'current deep link did not open');
+    }));
+
+  await step('#2764: encrypted toggle preserves a pending channel bookmark', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(async () => {
+        window.showEncrypted();
+        await window.releaseEncrypted();
+        await window.releaseAll(true);
+      });
+      assert((await tab.textContent('#chHeader')).includes('#south'), 'the bookmarked channel did not open');
+      assert((await tab.textContent('#chMessages')).includes('All Regions message'), 'bookmark messages missing');
+    }));
+
+  await step('#2764: encrypted toggle preserves a pending region message refresh', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => window.releaseAll());
+      await tab.click('#chList .ch-item[data-hash="ab"]');
+      assert((await tab.textContent('#chMessages')).includes('All Regions message'), 'initial messages missing');
+      await tab.click('#chRegionFilter [data-region="AAA"]');
+      await tab.evaluate(async () => {
+        window.showEncrypted();
+        await window.releaseNorth();
+        await window.releaseEncrypted();
+      });
+      const messages = await tab.textContent('#chMessages');
+      assert(messages.includes('North message') && !messages.includes('All Regions message'),
+        'the conversation should show only North messages, got ' + messages);
+    }));
+
+  await step('#2764: a failed region switch before the first directory still shows My Channels', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => window.ChannelDecrypt.storeKey('#saved', '00'.repeat(16)));
+      await tab.click('#chRegionFilter [data-region="AAA"]');
+      await tab.evaluate(async () => {
+        await window.releaseNorth(true);
+        await window.releaseAll();
+      });
+      assert(await tab.locator('.ch-section-mychannels [data-hash="user:#saved"]').isVisible(),
+        'the saved channel should replace the loading indicator');
+      assert(await tab.locator('#chList [data-hash="cd"]').count() === 0, 'stale All Regions rows reappeared');
+      assert((await tab.textContent('#chHeader')).includes('Select a channel'), 'the old bookmark opened after switching');
     }));
 
   await step('empty-state branch renders when channels array cleared', async () => {

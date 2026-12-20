@@ -114,6 +114,8 @@
   let observerIataById = {};
   let observerIataByName = {};
   let directoryRequestId = 0;
+  let directoryLoaded = false;
+  let pendingDirectoryAction = null;
   let messageRequestId = 0;
   var _nodeCacheTTL = 5 * 60 * 1000; // 5 minutes
 
@@ -280,9 +282,9 @@
     _nodePanelTrigger = document.activeElement;
     if (_focusTrapCleanup) { _focusTrapCleanup(); _focusTrapCleanup = null; }
     var _capturedHash = selectedHash;
-    const directoryId = directoryRequestId;
+    const selection = messageRequestId;
     const node = await lookupNode(name);
-    if (directoryId !== directoryRequestId || _capturedHash !== selectedHash) return;
+    if (selection !== messageRequestId || _capturedHash !== selectedHash) return;
     selectedNode = name;
     var _chBase = _capturedHash ? '#/channels/' + encodeURIComponent(_capturedHash) : '#/channels';
     history.replaceState(null, '', _chBase + '?node=' + encodeURIComponent(name));
@@ -1059,11 +1061,9 @@
       const region = RegionFilter.getRegionParam();
       if (region === directoryRegion) return;
       directoryRegion = region;
-      const selection = messageRequestId;
-      loadChannels(true).then(async function (directoryId) {
-        if (directoryId !== directoryRequestId || selection !== messageRequestId || !selectedHash) return;
-        await refreshMessages({ regionSwitch: true, forceNoCache: true });
-      });
+      // A new region retires both the bookmark and any old message or node lookup.
+      pendingDirectoryAction = { selection: ++messageRequestId, regionSwitch: true };
+      loadChannels();
     });
 
     // #1034 PR1: Add Channel modal wiring (replaces inline form)
@@ -1343,18 +1343,13 @@
     });
 
     loadObserverRegions();
-    const initialSelection = messageRequestId;
-    loadChannels().then(async function (directoryId) {
-      if (directoryId !== directoryRequestId || initialSelection !== messageRequestId) return;
-      if (routeParam) await selectChannel(routeParam);
-      if (directoryId !== directoryRequestId || selectedHash !== (routeParam || null)) return;
-      if (_pendingNode && _pendingNode.length < 200) await showNodeDetail(_pendingNode);
-    });
+    pendingDirectoryAction = { selection: messageRequestId, routeParam, node: _pendingNode };
+    loadChannels();
 
     // #1454 — customizer flips the "show encrypted channels" toggle, which
     // writes localStorage and fires this event. Re-fetch the list live so
     // the operator sees the change without a page reload.
-    window.addEventListener('mc-channels-show-encrypted-changed', onEncryptedChannelsChanged);
+    window.addEventListener('mc-channels-show-encrypted-changed', loadChannels);
 
     // #89: Sidebar resize handle
     (function () {
@@ -1854,6 +1849,9 @@
 
   function destroy() {
     ++directoryRequestId;
+    ++messageRequestId;
+    directoryLoaded = false;
+    pendingDirectoryAction = null;
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
     if (timeAgoTimer) clearInterval(timeAgoTimer);
@@ -1867,14 +1865,10 @@
     hideNodeTooltip();
     const panel = document.getElementById('chNodePanel');
     if (panel) panel.remove();
-    window.removeEventListener('mc-channels-show-encrypted-changed', onEncryptedChannelsChanged);
+    window.removeEventListener('mc-channels-show-encrypted-changed', loadChannels);
   }
 
-  function onEncryptedChannelsChanged() {
-    loadChannels(true);
-  }
-
-  async function loadChannels(silent) {
+  async function loadChannels() {
     // #2764: only the latest directory may replace rows, reconcile the
     // selection or continue with a deep link or region message refresh.
     const directoryId = ++directoryRequestId;
@@ -1904,9 +1898,10 @@
       if (typeof ChannelDecrypt !== 'undefined' && ChannelDecrypt) mergeUserChannels(prevChannels);
       renderChannelList();
       reconcileSelectionAfterChannelRefresh();
+      directoryLoaded = true;
     } catch (e) {
       if (directoryId !== directoryRequestId) return;
-      if (!silent) {
+      if (!directoryLoaded) {
         // My Channels is available from browser storage even during an outage.
         if (typeof ChannelDecrypt !== 'undefined' && ChannelDecrypt) mergeUserChannels();
         if (channels.length) renderChannelList();
@@ -1915,9 +1910,21 @@
           if (el) el.innerHTML = `<div class="ch-empty">Failed to load channels</div>`;
         }
       }
-      // Current deep links and region switches can still load messages.
     }
-    return directoryId;
+
+    // An encrypted toggle replaces the request but keeps the pending action.
+    // Consume it once, even on failure, unless the user already chose a channel.
+    const action = pendingDirectoryAction;
+    pendingDirectoryAction = null;
+    if (!action || action.selection !== messageRequestId) return;
+    if (action.regionSwitch) return refreshMessages({ regionSwitch: true, forceNoCache: true });
+    if (action.routeParam) {
+      const selecting = selectChannel(action.routeParam);
+      const selection = messageRequestId;
+      await selecting;
+      if (selection !== messageRequestId || selectedHash !== action.routeParam) return;
+    }
+    if (action.node && action.node.length < 200) await showNodeDetail(action.node);
   }
 
   // #1041: single source of truth for the user-facing placeholder shown
