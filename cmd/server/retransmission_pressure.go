@@ -364,7 +364,7 @@ func (p *retransmissionPass) addEvent(ev []timedObs) {
 
 // computeRetransmissionPressure builds the series (see the file header for
 // flood events, the retention floor, the counting rule and region).
-func (s *PacketStore) computeRetransmissionPressure(region string, window TimeWindow, bucket time.Duration) RetransmissionResponse {
+func (s *PacketStore) computeRetransmissionPressure(region analyticsRegion, window TimeWindow, bucket time.Duration) RetransmissionResponse {
 	if bucket <= 0 {
 		bucket = retransmissionDefaultBucket
 	}
@@ -373,8 +373,7 @@ func (s *PacketStore) computeRetransmissionPressure(region string, window TimeWi
 		aggs:      make(map[int64]*retransmissionBucketAgg),
 		obsIndex:  make(map[string]int),
 	}
-	selection := s.resolveAnalyticsRegion(region)
-	p.regionObs = selection.observers
+	p.regionObs = region.observers
 	if window.Since != "" {
 		p.since, _ = parseAnyRFC3339(window.Since)
 	}
@@ -392,7 +391,7 @@ func (s *PacketStore) computeRetransmissionPressure(region string, window TimeWi
 	var timed []timedObs
 
 	packets := s.packets
-	if selection.unmatched() {
+	if region.unmatched() {
 		packets = nil
 	}
 	for _, tx := range packets {
@@ -448,7 +447,7 @@ func (s *PacketStore) computeRetransmissionPressure(region string, window TimeWi
 	return RetransmissionResponse{
 		BucketSeconds: int(p.bucketSec),
 		Window:        label,
-		Region:        region,
+		Region:        region.codes,
 		Summary:       summary,
 		Buckets:       buckets,
 	}
@@ -486,10 +485,11 @@ func (s *PacketStore) GetRetransmissionPressure(region string, window TimeWindow
 	}
 	// Before the cache: a region can lose its last observer while its result
 	// is cached, and codes without observers must not fill the cache.
-	if s.resolveAnalyticsRegion(region).unmatched() {
-		return s.computeRetransmissionPressure(region, window, bucket)
+	selection := s.resolveAnalyticsRegion(region)
+	if selection.unmatched() {
+		return s.computeRetransmissionPressure(selection, window, bucket)
 	}
-	key := region + "|" + window.CacheKey() + "|" + bucket.String()
+	key := selection.codes + "|" + window.CacheKey() + "|" + bucket.String()
 	s.cacheMu.Lock()
 	if r, ok := s.retransCacheGet(key); ok {
 		s.cacheHits++
@@ -508,7 +508,7 @@ func (s *PacketStore) GetRetransmissionPressure(region string, window TimeWindow
 		if ok {
 			return r, nil
 		}
-		result := s.computeRetransmissionPressure(region, window, bucket)
+		result := s.computeRetransmissionPressure(selection, window, bucket)
 		s.cacheMu.Lock()
 		if s.retransCache == nil || len(s.retransCache) >= retransmissionCacheMax {
 			s.retransCache = make(map[string]*retransmissionCacheEntry)

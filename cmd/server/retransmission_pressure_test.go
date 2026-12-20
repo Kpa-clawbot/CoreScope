@@ -173,7 +173,7 @@ func TestComputeRetransmissionPressure_RouteAndPayloadFilter(t *testing.T) {
 		// Missing route type cannot be classified.
 		&StoreTx{ID: 7, FirstSeen: ts, Observations: []*StoreObs{rtxObs("o1", `["E5"]`)}},
 	)
-	r := s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	if r.BucketSeconds != 3600 {
 		t.Errorf("bucket_seconds = %d, want 3600", r.BucketSeconds)
 	}
@@ -202,7 +202,7 @@ func TestComputeRetransmissionPressure_Bucketing(t *testing.T) {
 		rtxTx(3, RouteFlood, PayloadADVERT, "2026-09-13T11:00:00Z", rtxObs("o1", `["A1","B2","C3","D4"]`)),
 		rtxTx(4, RouteFlood, PayloadADVERT, "not-a-time", rtxObs("o1", `["A1"]`)),
 	)
-	r := s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	if len(r.Buckets) != 2 {
 		t.Fatalf("buckets = %+v, want 2", r.Buckets)
 	}
@@ -224,7 +224,7 @@ func TestComputeRetransmissionPressure_Bucketing(t *testing.T) {
 		t.Errorf("summary avg = %v, want %v", r.Summary.AvgRepeaters, want)
 	}
 
-	r15 := s.computeRetransmissionPressure("", TimeWindow{}, 15*time.Minute)
+	r15 := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, 15*time.Minute)
 	if len(r15.Buckets) != 3 {
 		t.Fatalf("15m buckets = %+v, want 3", r15.Buckets)
 	}
@@ -243,7 +243,7 @@ func TestComputeRetransmissionPressure_WindowFilter(t *testing.T) {
 		rtxTx(3, RouteFlood, PayloadADVERT, "2026-09-14T10:00:00Z", rtxObs("o1", `["A1","B2","C3"]`)),
 	)
 	w := TimeWindow{Since: "2026-09-13T00:00:00Z", Until: "2026-09-13T23:59:59Z"}
-	r := s.computeRetransmissionPressure("", w, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, w, time.Hour)
 	if r.Summary.Packets != 1 || len(r.Buckets) != 1 || r.Buckets[0].RepeaterSum != 2 {
 		t.Fatalf("window result = %+v, want only tx 2", r)
 	}
@@ -259,7 +259,7 @@ func TestComputeRetransmissionPressure_SplitsFloodEvents(t *testing.T) {
 		rtxObsAt("o2", `["A1","C3"]`, "2026-09-13T10:00:20.000Z"),
 		rtxObsAt("o1", `["A1","B2"]`, "2026-09-13T10:00:00.000Z"),
 	))
-	r := s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	if r.Summary.Packets != 2 || len(r.Buckets) != 2 {
 		t.Fatalf("result = %+v, want 2 flood events in 2 buckets", r)
 	}
@@ -284,7 +284,7 @@ func TestComputeRetransmissionPressure_EventSettleGap(t *testing.T) {
 			obs = append(obs, rtxObsAt(fmt.Sprintf("o%d", i), `["A1"]`, x))
 		}
 		return rtxStore(rtxTx(1, RouteFlood, PayloadADVERT, ts[0], obs...)).
-			computeRetransmissionPressure("", TimeWindow{}, time.Hour).Summary.Packets
+			computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour).Summary.Packets
 	}
 	if got := events("2026-09-13T10:00:00Z", "2026-09-13T10:05:00Z"); got != 1 {
 		t.Errorf("gap of exactly 5m = %d events, want 1", got)
@@ -305,7 +305,7 @@ func TestComputeRetransmissionPressure_WindowSelectsEvents(t *testing.T) {
 		rtxObsAt("o1", `["A1","B2"]`, "2026-08-20T10:00:00Z"),
 		rtxObsAt("o1", `["C3"]`, "2026-09-13T10:00:00Z"),
 	))
-	r := s.computeRetransmissionPressure("", TimeWindow{Since: "2026-09-13T00:00:00Z"}, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{Since: "2026-09-13T00:00:00Z"}, time.Hour)
 	if r.Summary.Packets != 1 || len(r.Buckets) != 1 || r.Buckets[0].RepeaterSum != 1 {
 		t.Fatalf("result = %+v, want only the 2026-09-13 event (C3)", r)
 	}
@@ -331,15 +331,15 @@ func TestComputeRetransmissionPressure_RetentionFloor(t *testing.T) {
 		rtxTx(3, RouteFlood, PayloadADVERT, ago(2*time.Hour), rtxObsAt("o1", `["F6","A7"]`, ago(2*time.Hour))),
 	)
 	s.retentionHours = 24
-	r := s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	if r.Summary.Packets != 2 || r.Summary.AvgRepeaters != 1.5 {
 		t.Fatalf("summary = %+v, want 2 events (C3; F6,A7) avg 1.5", r.Summary)
 	}
-	if got := s.computeRetransmissionPressure("", TimeWindow{Since: ago(40 * 24 * time.Hour)}, time.Hour).Summary.Packets; got != 2 {
+	if got := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{Since: ago(40 * 24 * time.Hour)}, time.Hour).Summary.Packets; got != 2 {
 		t.Errorf("window reaching past the floor = %d events, want 2", got)
 	}
 	s.retentionHours = 0
-	if got := s.computeRetransmissionPressure("", TimeWindow{}, time.Hour).Summary.Packets; got != 4 {
+	if got := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour).Summary.Packets; got != 4 {
 		t.Errorf("unlimited retention = %d events, want 4", got)
 	}
 }
@@ -354,7 +354,7 @@ func TestComputeRetransmissionPressure_RegionFilter(t *testing.T) {
 	s.regionObsCache = map[string]map[string]bool{"BRU": {"brussels": true}}
 	s.regionObsCacheTime = time.Now()
 
-	r := s.computeRetransmissionPressure("BRU", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(s.resolveAnalyticsRegion("BRU"), TimeWindow{}, time.Hour)
 	if r.Region != "BRU" {
 		t.Errorf("region = %q, want BRU", r.Region)
 	}
@@ -381,7 +381,7 @@ func TestComputeRetransmissionPressure_RegionDoesNotSplitEvents(t *testing.T) {
 	s.regionObsCache = map[string]map[string]bool{"BRU": {"brussels": true}}
 	s.regionObsCacheTime = time.Now()
 
-	r := s.computeRetransmissionPressure("BRU", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(s.resolveAnalyticsRegion("BRU"), TimeWindow{}, time.Hour)
 	if r.Summary.Packets != 1 || r.Buckets[0].RepeaterSum != 2 {
 		t.Fatalf("region result = %+v, want 1 event with A1, C3", r)
 	}
@@ -401,18 +401,27 @@ func TestRetransmissionsRegionWithoutObservers(t *testing.T) {
 		}
 		return r
 	}
-	all, sjc := query("").Summary.Packets, query("region=SJC").Summary.Packets
-	if all == 0 || sjc == 0 {
-		t.Fatalf("fixture has %d events, %d in SJC; the test needs both", all, sjc)
+	// Every event was also heard in SJC, so the observer count tells the
+	// region's answer from the network-wide one.
+	all, sjc := query("").Summary, query("region=SJC").Summary
+	if sjc.Packets == 0 || all.Observers <= sjc.Observers {
+		t.Fatalf("fixture gives %+v, SJC %+v; the test needs events and an observer outside SJC", all, sjc)
 	}
-	if got := query("region=,+all+,"); got.Summary.Packets != all || got.Region != "" {
-		t.Errorf("All = %+v, want the %d network-wide events", got, all)
+	if got := query("region=,+all+,"); got.Summary != all || got.Region != "" {
+		t.Errorf("All = %+v, want the network-wide %+v", got, all)
 	}
-	if got := query("region=XXX,sjc").Summary.Packets; got != sjc {
-		t.Errorf("mixed list = %d events, want the %d of SJC", got, sjc)
+	entries := len(srv.store.retransCache)
+	if got := query("region=sjc").Summary; got != sjc {
+		t.Errorf("sjc = %+v, want %+v as for SJC", got, sjc)
+	}
+	if n := len(srv.store.retransCache); n != entries {
+		t.Errorf("sjc and SJC do not share a cache entry: %d entries, want %d", n, entries)
+	}
+	if got := query("region=XXX,sjc").Summary; got != sjc {
+		t.Errorf("mixed list = %+v, want %+v as for SJC", got, sjc)
 	}
 
-	entries := len(srv.store.retransCache)
+	entries = len(srv.store.retransCache)
 	for _, q := range []string{"region=XXX", "region=XXX,YYY", "region=ZZZ&window=24h&bucket=6h"} {
 		if got := query(q); got.Summary != (RetransmissionSummary{}) || got.Buckets == nil || len(got.Buckets) != 0 {
 			t.Errorf("%q = %+v, want no events and an empty bucket list", q, got)
@@ -428,8 +437,8 @@ func TestRetransmissionsRegionWithoutObservers(t *testing.T) {
 	if got := query("region=SJC").Summary.Packets; got != 0 {
 		t.Errorf("SJC without observers = %d events, want 0", got)
 	}
-	if got := query("region=NEW").Summary.Packets; got != sjc {
-		t.Errorf("NEW = %d events, want %d", got, sjc)
+	if got := query("region=NEW").Summary; got != sjc {
+		t.Errorf("NEW = %+v, want %+v", got, sjc)
 	}
 }
 
@@ -441,14 +450,14 @@ func TestComputeRetransmissionPressure_OneByteShare(t *testing.T) {
 		rtxTx(3, RouteFlood, PayloadADVERT, ts, rtxObs("o1", `[]`), rtxObs("o2", `["A1B2C3"]`)),
 		rtxTx(4, RouteFlood, PayloadADVERT, ts, rtxObs("o1", `[]`)),
 	)
-	r := s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	r := s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	if r.Summary.OneBytePackets != 1 {
 		t.Errorf("one_byte_packets = %d, want 1", r.Summary.OneBytePackets)
 	}
 }
 
 func TestComputeRetransmissionPressure_EmptyStoreHasNonNilBuckets(t *testing.T) {
-	r := rtxStore().computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	r := rtxStore().computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	b, _ := json.Marshal(r)
 	if !strings.Contains(string(b), `"buckets":[]`) {
 		t.Fatalf("empty result must encode buckets as [], got %s", b)
@@ -686,12 +695,12 @@ func retransmissionBenchStore() *PacketStore {
 // StoreObs.ParsedTime caches per observation).
 func BenchmarkComputeRetransmissionPressure(b *testing.B) {
 	s := retransmissionBenchStore()
-	s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+	s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	runtime.GC() // fixture garbage must not be collected inside the timed loop
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+		s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	}
 }
 
@@ -710,6 +719,6 @@ func BenchmarkComputeRetransmissionPressureColdTimestamps(b *testing.B) {
 			}
 		}
 		b.StartTimer()
-		s.computeRetransmissionPressure("", TimeWindow{}, time.Hour)
+		s.computeRetransmissionPressure(analyticsRegion{}, TimeWindow{}, time.Hour)
 	}
 }
