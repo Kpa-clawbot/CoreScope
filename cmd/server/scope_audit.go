@@ -397,6 +397,10 @@ func scopeAuditPrefixIndex(targets []string) map[int]map[string][]string {
 // scopeAuditPrefixIndex, so the SQL cost stays O(rows in window) regardless
 // of len(targets).
 //
+// An observer's TX copies count too: a flood starts with no hops and a node
+// adds its own hash only when it forwards (firmware Mesh::sendFlood and
+// Mesh::routeRecvPacket), so every hop in a TX path transmitted the packet.
+//
 // The Postgres form is the same single pass. IS JSON ARRAY is the
 // json_valid + json_array_length > 0 guard in one: an invalid, scalar or
 // object path_json unnests to no rows, as an empty array does, and the CASE
@@ -411,7 +415,6 @@ func (db *DB) scopeAuditForwarderScanQuery() string {
 	JOIN json_each(o.path_json) je
 	WHERE t.first_seen >= ?
 	  AND `+scopeConformanceForwarderRouteTypesSQL+`
-	  AND o.direction IS DISTINCT FROM 'tx'
 	  AND o.path_json IS NOT NULL
 	  AND json_valid(o.path_json)
 	  AND json_array_length(o.path_json) > 0

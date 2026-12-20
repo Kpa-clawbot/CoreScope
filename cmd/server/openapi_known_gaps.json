@@ -4,12 +4,10 @@
   "routes": [
     "/api/admin/prune-geo-filter",
     "/api/admin/prune-geo-filter/status",
-    "/api/analytics/relay-airtime-share",
     "/api/docs",
     "/api/dropped-packets",
     "/api/nodes/{pubkey}/rx-coverage",
     "/api/paths/inspect",
-    "/api/rx-leaderboard",
     "/api/scope-stats",
     "/api/spec"
   ]

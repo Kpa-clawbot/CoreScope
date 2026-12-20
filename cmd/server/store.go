@@ -80,6 +80,10 @@ type StoreTx struct {
 	// hidden is set for a located advert served redacted (location privacy,
 	// packet_redact.go): RawHex is then "" and this keeps the frame header.
 	hidden *hiddenFrame
+	// shiftedCopy marks a frame whose path-length byte was corrupted: a
+	// shifted copy of a recent frame (#2569, markShiftedCopy). Set once,
+	// before the tx is published.
+	shiftedCopy bool
 }
 
 // isOwnTransmission reports whether the observation is the observer's own
@@ -284,6 +288,8 @@ func (tx *StoreTx) setDecodedJSON(decoded string) bool {
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
+	// shiftedCopies remembers recent frames for markShiftedCopy (#2569).
+	shiftedCopies *packetpath.ShiftedCopies
 	// Lock order: advertEvidenceMu -> mu -> cacheMu. The feed and mask
 	// loading share this gate, preventing a late event/chunk-merge race.
 	advertEvidenceMu       sync.Mutex
@@ -375,13 +381,14 @@ type PacketStore struct {
 	groupedCacheTotal int
 	// Short-lived cache for GetChannels (avoids repeated full scan + JSON unmarshal)
 	channelsCacheMu  sync.Mutex
-	channelsCacheKey string
+	channelsCacheKey map[string]bool // Immutable observer set, nil for all regions.
 	channelsCacheExp time.Time
 	channelsCacheRes []map[string]interface{}
 	// Cached region → observer ID mapping (30s TTL, avoids repeated DB queries)
 	regionObsMu        sync.Mutex
 	regionObsCache     map[string]map[string]bool
 	regionObsCacheTime time.Time
+	regionObsGen       atomic.Uint64
 	// Regions looked up since the last background refresh; that refresh
 	// re-queries only these.
 	regionObsUsed map[string]bool
@@ -687,6 +694,49 @@ type cachedResult struct {
 	data            map[string]interface{}
 	expiresAt       time.Time
 	regionObservers map[string]bool // Immutable snapshot for regional analytics.
+	regionObsGen    uint64          // Regional Hash Stats also depend on observers outside the selection.
+}
+
+// Keep the normalized codes for home attribution (#804) and use the same
+// observer snapshot for cache validation and counting.
+type analyticsRegion struct {
+	codes     string
+	observers map[string]bool
+}
+
+func (s *PacketStore) resolveAnalyticsRegion(region string) analyticsRegion {
+	r := analyticsRegion{codes: strings.Join(normalizeRegionCodes(region), ",")}
+	if r.codes != "" {
+		r.observers = s.resolveRegionObservers(r.codes)
+	}
+	return r
+}
+
+func (r analyticsRegion) unmatched() bool {
+	return r.codes != "" && len(r.observers) == 0
+}
+
+// lookup runs under cacheMu, including the read of the cache map itself.
+func (s *PacketStore) cachedRegionalAnalytics(r analyticsRegion, lookup func() *cachedResult) *cachedResult {
+	s.cacheMu.Lock()
+	cached := lookup()
+	hit := cached != nil && time.Now().Before(cached.expiresAt)
+	if hit && r.observers != nil {
+		// A mixed selection can lose observers and still match. Compare the
+		// immutable sets outside the shared lock, then check for eviction.
+		s.cacheMu.Unlock()
+		same := maps.Equal(cached.regionObservers, r.observers)
+		s.cacheMu.Lock()
+		hit = same && lookup() == cached
+	}
+	if hit {
+		s.cacheHits++
+		s.cacheMu.Unlock()
+		return cached
+	}
+	s.cacheMisses++
+	s.cacheMu.Unlock()
+	return nil
 }
 
 // cacheTTLSec extracts a duration from the cacheTTL config map.
@@ -718,6 +768,7 @@ func cacheTTLSec(m map[string]interface{}, key string) (time.Duration, bool) {
 func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]interface{}) *PacketStore {
 	ps := &PacketStore{
 		db:            db,
+		shiftedCopies: packetpath.NewShiftedCopies(packetpath.ShiftedCapacity),
 		packets:       make([]*StoreTx, 0, 65536),
 		byHash:        make(map[string]*StoreTx, 65536),
 		byTxID:        make(map[int]*StoreTx, 65536),
@@ -974,6 +1025,7 @@ func (s *PacketStore) Load() error {
 				DecodedJSON: nullStrVal(decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
+			s.markShiftedCopy(tx) // before redaction blanks RawHex
 			// Location privacy: keep only the served form (packet_redact.go).
 			redactStoreTx(s.db.locationFuzzer(), tx)
 			s.byHash[hashStr] = tx
@@ -1265,6 +1317,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				DecodedJSON: nullStrVal(decodedJSON),
 				ScopeName:   nullStrPtr(scopeName),
 			}
+			s.markShiftedCopy(tx) // before redaction blanks RawHex
 			// Location privacy: keep only the served form (packet_redact.go).
 			redactStoreTx(s.db.locationFuzzer(), tx)
 			localByHash[hashStr] = tx
@@ -1857,7 +1910,8 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 	s.addToResolvedPubkeyIndex(tx.ID, pks)
 }
 
-// indexByNode extracts pubkeys from decoded_json and indexes the transmission.
+var payloadNodeFields = []string{"pubKey", "destPubKey", "srcPubKey"}
+
 // indexByNode indexes a transmission under all pubkeys found in its decoded
 // JSON. Resolved path pubkeys are handled separately via the decode-window.
 // Returns true if any genuinely new node was discovered.
@@ -1869,7 +1923,7 @@ func (s *PacketStore) indexByNode(tx *StoreTx) bool {
 	// Index by decoded JSON fields (pubKey, destPubKey, srcPubKey).
 	if tx.DecodedJSON != "" && strings.Contains(tx.DecodedJSON, "ubKey") {
 		if decoded := tx.ParsedDecoded(); decoded != nil {
-			for _, field := range []string{"pubKey", "destPubKey", "srcPubKey"} {
+			for _, field := range payloadNodeFields {
 				if v, ok := decoded[field].(string); ok && v != "" {
 					if s.addToByNode(tx, v) {
 						foundNew = true
@@ -3118,6 +3172,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				ScopeName:   r.scopeName,
 				hidden:      r.hidden,
 			}
+			s.markShiftedCopy(tx)
 			s.byHash[r.hash] = tx
 			s.packets = append(s.packets, tx) // oldest-first; new items go to tail
 			atomic.AddInt64(&s.insertCount, 1)
@@ -3479,8 +3534,9 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		// Decode-window discipline: decode, feed consumers, don't store on struct.
 		var obsResolvedPath []*string
 		if r.pathJSON != "" && r.pathJSON != "[]" {
-			// A shorter reception can change pathScope's route while
-			// the longer TX remains the display and index path.
+			// A reception can change pathScope's route (it wins a tie
+			// with a TX report) or its signal while the TX remains the
+			// display path.
 			if isObserverTX(tx.Direction) && !obs.isOwnTransmission() && tx.hopsTransmitted() {
 				newRXForTXDisplay = true
 			}
@@ -3967,6 +4023,7 @@ func (s *PacketStore) refreshRegionObs() {
 	}
 	s.regionObsCache = fresh
 	s.regionObsCacheTime = time.Now()
+	s.regionObsGen.Add(1)
 	s.regionObsMu.Unlock()
 }
 
@@ -4433,35 +4490,43 @@ func (s *PacketStore) newPathScope(region string, window TimeWindow) pathScope {
 	return sc
 }
 
-// receivedPath is the path of one transmission as one observer received it.
+// receivedPath is the path of one transmission as one observer reported it.
+// ownTX marks an observer's TX report: its last hop is the observer itself,
+// forwarding, and the signal is that observer's own reception, if any.
 type receivedPath struct {
 	hops       []string
 	observerID string
 	observer   string // name
 	snr, rssi  *float64
+	ownTX      bool
 }
 
-// path returns the path tx counts with: the longest one received within the
+// path returns the path tx counts with: the longest one reported within the
 // scope. Another region's observer may hold a longer path of the same packet,
-// over relays this region never heard. ok is false when tx is outside the
-// scope or its path lists no relays that transmitted: a direct route is the
-// remaining route and TRACE path bytes are SNR values. The hops are valid until
-// the next call. Callers hold s.mu.RLock.
+// over relays this region never heard. An observer's TX report counts: a node
+// adds its own hash only when it forwards (firmware Mesh::routeRecvPacket), so
+// every hop of a TX flood path transmitted the packet. A reception wins a tie
+// with a TX report. TX reports carry no SNR or RSSI, so a counted TX report
+// takes the signal of the same observer's reception, the packet as it heard
+// it before forwarding, or none. ok is false when tx is outside
+// the scope or its path lists no relays that transmitted: a direct route is
+// the remaining route and TRACE path bytes are SNR values. The hops are valid
+// until the next call. Callers hold s.mu.RLock.
 func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 	if !tx.hopsTransmitted() || !sc.window.Includes(tx.FirstSeen) {
 		return p, false
 	}
-	// The longest display path can be a TX report, masking a shorter reception.
 	if sc.regionObs == nil && !isObserverTX(tx.Direction) {
-		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI}, true
+		return receivedPath{txGetParsedPath(tx), tx.ObserverID, tx.ObserverName, tx.SNR, tx.RSSI, false}, true
 	}
 	var best *StoreObs
 	bestLen := 0
 	for _, obs := range tx.Observations {
-		if obs.isOwnTransmission() || (sc.regionObs != nil && !sc.regionObs[obs.ObserverID]) {
+		if sc.regionObs != nil && !sc.regionObs[obs.ObserverID] {
 			continue
 		}
-		if l := pathLen(obs.PathJSON); best == nil || l > bestLen {
+		l := pathLen(obs.PathJSON)
+		if best == nil || l > bestLen || (l == bestLen && !obs.isOwnTransmission() && best.isOwnTransmission()) {
 			best, bestLen = obs, l
 		}
 	}
@@ -4469,6 +4534,16 @@ func (sc *pathScope) path(tx *StoreTx) (p receivedPath, ok bool) {
 		return p, false
 	}
 	p = receivedPath{observerID: best.ObserverID, observer: best.ObserverName, snr: best.SNR, rssi: best.RSSI}
+	if best.isOwnTransmission() {
+		p.ownTX = true
+		p.snr, p.rssi = nil, nil
+		for _, obs := range tx.Observations {
+			if obs.ObserverID == best.ObserverID && !obs.isOwnTransmission() {
+				p.snr, p.rssi = obs.SNR, obs.RSSI
+				break
+			}
+		}
+	}
 	if best.PathJSON == tx.PathJSON {
 		p.hops = txGetParsedPath(tx)
 	} else {
@@ -5408,27 +5483,39 @@ func hasGarbageChars(s string) bool {
 	return s != "" && (!utf8.ValidString(s) || countNonPrintable(s) > 2)
 }
 
+type channelRows = []map[string]interface{}
+
+// channelRegionObservers reserves nil, true for an unfiltered request.
+// A selection with no observers cannot match any channel traffic.
+func (s *PacketStore) channelRegionObservers(region string) (map[string]bool, bool) {
+	region = strings.Join(normalizeRegionCodes(region), ",")
+	if region == "" {
+		return nil, true
+	}
+	obs := s.resolveRegionObservers(region)
+	return obs, len(obs) > 0
+}
+
 // GetChannels returns channel list from in-memory packets (payload_type 5, decoded type CHAN).
 func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
-	cacheKey := region
-
-	s.channelsCacheMu.Lock()
-	if s.channelsCacheRes != nil && s.channelsCacheKey == cacheKey && time.Now().Before(s.channelsCacheExp) {
-		res := s.channelsCacheRes
-		s.channelsCacheMu.Unlock()
-		return res
+	regionObs, ok := s.channelRegionObservers(region)
+	if !ok {
+		return channelRows{}
 	}
+
+	// The same region codes can cover different observers after a refresh.
+	// Compare immutable snapshots outside the cache lock.
+	s.channelsCacheMu.Lock()
+	cached, observers, expiry := s.channelsCacheRes, s.channelsCacheKey, s.channelsCacheExp
 	s.channelsCacheMu.Unlock()
+	if cached != nil && time.Now().Before(expiry) && maps.Equal(observers, regionObs) {
+		return cached
+	}
 
 	type txSnapshot struct {
 		firstSeen   string
 		decodedJSON string
 		hasRegion   bool
-	}
-
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
 	}
 
 	// Copy only the fields needed — release the lock before JSON unmarshal.
@@ -5519,7 +5606,7 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		}
 	}
 
-	channels := make([]map[string]interface{}, 0, len(channelMap))
+	channels := make(channelRows, 0, len(channelMap))
 	for _, ch := range channelMap {
 		channels = append(channels, map[string]interface{}{
 			"hash": ch.Hash, "name": ch.Name,
@@ -5573,9 +5660,11 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		})
 	}
 
+	// Force each handler's encrypted-channel append to allocate its own backing array.
+	channels = slices.Clip(channels)
 	s.channelsCacheMu.Lock()
 	s.channelsCacheRes = channels
-	s.channelsCacheKey = cacheKey
+	s.channelsCacheKey = regionObs
 	s.channelsCacheExp = time.Now().Add(15 * time.Second)
 	s.channelsCacheMu.Unlock()
 
@@ -5584,9 +5673,9 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 
 // GetEncryptedChannels returns undecryptable GRP_TXT channels from in-memory packets.
 func (s *PacketStore) GetEncryptedChannels(region string) []map[string]interface{} {
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
+	regionObs, ok := s.channelRegionObservers(region)
+	if !ok {
+		return channelRows{}
 	}
 	type encInfo struct {
 		hash         string
@@ -5647,7 +5736,7 @@ func (s *PacketStore) GetEncryptedChannels(region string) []map[string]interface
 		}
 	}()
 
-	channels := make([]map[string]interface{}, 0, len(channelMap))
+	channels := make(channelRows, 0, len(channelMap))
 	for _, ch := range channelMap {
 		channels = append(channels, map[string]interface{}{
 			"hash":         "enc_" + ch.hash,
@@ -5668,7 +5757,10 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 	if len(region) > 0 {
 		regionParam = region[0]
 	}
-	regionObs := s.resolveRegionObservers(regionParam)
+	regionObs, ok := s.channelRegionObservers(regionParam)
+	if !ok {
+		return channelRows{}, 0
+	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -5839,7 +5931,7 @@ func (s *PacketStore) GetChannelMessages(channelHash string, limit, offset int, 
 	}
 	end := total - offset
 
-	messages := make([]map[string]interface{}, 0, end-start)
+	messages := make(channelRows, 0, end-start)
 	for i := start; i < end; i++ {
 		e := msgMap[msgOrder[i]]
 		// Every observer that heard the message, and the reception with the
@@ -5899,15 +5991,11 @@ func (s *PacketStore) GetAnalyticsChannels(region, area string) map[string]inter
 // A region with no observers returns nil for the handler's empty response.
 func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window TimeWindow) map[string]interface{} {
 	// A region can lose its last observer while its channel result is cached.
-	region = strings.Join(normalizeRegionCodes(region), ",")
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
-		if len(regionObs) == 0 {
-			return nil
-		}
+	r := s.resolveAnalyticsRegion(region)
+	if r.unmatched() {
+		return nil
 	}
-	if region == "" && area == "" && window.IsZero() {
+	if r.codes == "" && area == "" && window.IsZero() {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompChannels
 		s.analyticsRecomputerMu.RUnlock()
@@ -5922,36 +6010,21 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 			}
 		}
 	}
-	cacheKey := region + "|" + area
+	cacheKey := r.codes + "|" + area
 	if !window.IsZero() {
 		cacheKey += "|" + window.CacheKey()
 	}
-	s.cacheMu.Lock()
-	cached := s.chanCache[cacheKey]
-	hit := cached != nil && time.Now().Before(cached.expiresAt)
-	if hit && regionObs != nil {
-		// A mixed selection can lose observers and still match. Compare the
-		// immutable sets outside the shared lock, then check for eviction.
-		s.cacheMu.Unlock()
-		same := maps.Equal(cached.regionObservers, regionObs)
-		s.cacheMu.Lock()
-		hit = same && s.chanCache[cacheKey] == cached
-	}
-	if hit {
-		s.cacheHits++
-		s.cacheMu.Unlock()
+	if cached := s.cachedRegionalAnalytics(r, func() *cachedResult { return s.chanCache[cacheKey] }); cached != nil {
 		return cached.data
 	}
-	s.cacheMisses++
-	s.cacheMu.Unlock()
 
-	result := s.computeAnalyticsChannels(regionObs, area, window)
+	result := s.computeAnalyticsChannels(r.observers, area, window)
 
 	s.cacheMu.Lock()
 	s.chanCache[cacheKey] = &cachedResult{
 		data:            result,
 		expiresAt:       time.Now().Add(s.rfCacheTTL),
-		regionObservers: regionObs,
+		regionObservers: r.observers,
 	}
 	s.cacheMu.Unlock()
 
@@ -7486,7 +7559,15 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 				longestHop[pk] = hops[i]
 			}
 			nodeCount[pk]++
+			// A TX report ends with the observer itself: reach counts the
+			// hops it received the packet through.
 			dist := n - i
+			if p.ownTX {
+				dist--
+			}
+			if dist <= 0 {
+				continue
+			}
 			t := reach[pk]
 			if t == nil {
 				t = &reachTally{dist, dist, 0}
@@ -7781,7 +7862,18 @@ func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]inte
 // hourly, topHops); a node's hash size and the repeater counts still span all
 // retained data.
 func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, window TimeWindow) map[string]interface{} {
-	if region == "" && area == "" && window.IsZero() {
+	// Repeater homes can change even when the selected observer IDs stay
+	// the same. Sample before resolving so a refresh cannot label old data new.
+	generation := s.regionObsGen.Load()
+	// A region can lose its last observer before its cache entry expires.
+	// Only capability is global. Never cache an unmatched selection.
+	r := s.resolveAnalyticsRegion(region)
+	if r.unmatched() {
+		result := s.computeSelectedHashSizes(r, area, window).data
+		result["multiByteCapability"] = s.GetAnalyticsHashSizes("", "")["multiByteCapability"]
+		return result
+	}
+	if r.codes == "" && area == "" && window.IsZero() {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompHashSizes
 		s.analyticsRecomputerMu.RUnlock()
@@ -7796,26 +7888,31 @@ func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, windo
 			}
 		}
 	}
-	cacheKey := region + "|" + area
+	cacheKey := r.codes + "|" + area
 	if !window.IsZero() {
 		cacheKey += "|" + window.CacheKey()
 	}
-	s.cacheMu.Lock()
-	if cached, ok := s.hashCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		s.cacheHits++
-		s.cacheMu.Unlock()
+	if cached := s.cachedRegionalAnalytics(r, func() *cachedResult {
+		entry := s.hashCache[cacheKey]
+		if r.codes != "" && entry != nil && entry.regionObsGen != generation {
+			return nil
+		}
+		return entry
+	}); cached != nil {
 		return cached.data
 	}
-	s.cacheMisses++
-	s.cacheMu.Unlock()
 
-	result := s.computeAnalyticsHashSizesWithCapability(region, area, window)
+	result := s.computeSelectedHashSizesWithCapability(r, area, window)
 
 	s.cacheMu.Lock()
-	s.hashCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
+	if r.codes == "" || generation == s.regionObsGen.Load() {
+		result.regionObsGen = generation
+		result.expiresAt = time.Now().Add(s.rfCacheTTL)
+		s.hashCache[cacheKey] = result
+	}
 	s.cacheMu.Unlock()
 
-	return result
+	return result.data
 }
 
 // unfilteredHashSizes returns the unfiltered hash-size result for a filtered
@@ -7835,16 +7932,17 @@ func (s *PacketStore) unfilteredHashSizes() (m map[string]interface{}, fresh boo
 	return s.computeAnalyticsHashSizes("", "", TimeWindow{}), true
 }
 
-// computeAnalyticsHashSizesWithCapability runs computeAnalyticsHashSizes
-// then layers in the multiByteCapability augmentation. Extracted so the
-// steady-state recomputer (issue #1240) produces the same shape as the
-// cached GetAnalyticsHashSizes call.
+// The steady-state recomputer (#1240) uses the same calculation as a cache miss.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string, window TimeWindow) map[string]interface{} {
-	result := s.computeAnalyticsHashSizes(region, area, window)
+	return s.computeSelectedHashSizesWithCapability(s.resolveAnalyticsRegion(region), area, window).data
+}
+
+func (s *PacketStore) computeSelectedHashSizesWithCapability(r analyticsRegion, area string, window TimeWindow) *cachedResult {
+	result := s.computeSelectedHashSizes(r, area, window)
 	// The capability snapshot below is shared by every caller, so its adopters
 	// come from the unfiltered result.
-	global, fresh := result, true
-	if region != "" || area != "" || !window.IsZero() {
+	global, fresh := result.data, true
+	if r.codes != "" || area != "" || !window.IsZero() {
 		global, fresh = s.unfilteredHashSizes()
 	}
 	globalAdopterHS := make(map[string]int)
@@ -7858,7 +7956,7 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 		}
 	}
 	mbEntries := s.computeMultiByteCapability(globalAdopterHS)
-	result["multiByteCapability"] = mbEntries
+	result.data["multiByteCapability"] = mbEntries
 	// Adopters read from the recomputer's snapshot can be older than the one
 	// the recomputer has just published: only a fresh compute replaces the
 	// shared index and the ingestor handoff.
@@ -7892,28 +7990,39 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 // always spans every retained packet, because a node's hash size is a property
 // of the node, not of the window (#2731).
 func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
-	// These may query SQLite, so they run before s.mu (#2146).
-	var regionObs map[string]bool
-	if region != "" {
-		regionObs = s.resolveRegionObservers(region)
+	return s.computeSelectedHashSizes(s.resolveAnalyticsRegion(region), area, window).data
+}
+
+func (s *PacketStore) computeSelectedHashSizes(r analyticsRegion, area string, window TimeWindow) *cachedResult {
+	distribution := map[string]int{"1": 0, "2": 0, "3": 0}
+	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
+	hourly := make([]map[string]interface{}, 0)
+	topHops := make([]map[string]interface{}, 0)
+	multiByteNodes := make([]map[string]interface{}, 0)
+	total := 0
+	attributionMethod := "observer"
+	result := func() *cachedResult {
+		return &cachedResult{regionObservers: r.observers, data: map[string]interface{}{
+			"total":                   total,
+			"distribution":            distribution,
+			"distributionByRepeaters": distributionByRepeaters,
+			"hourly":                  hourly,
+			"topHops":                 topHops,
+			"multiByteNodes":          multiByteNodes,
+			"attributionMethod":       attributionMethod,
+		}}
 	}
+	if r.unmatched() {
+		return result()
+	}
+
+	// These may query SQLite, so they run before s.mu (#2146).
+	region, regionObs := r.codes, r.observers
 	var areaNodes map[string]bool
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
 	}
 	obsIATA := s.observerIATAs()
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// #804: multi-byte node attribution uses the node's home region when
-	// there is a direct empty-path reception and the observer's region otherwise.
-	nodeHomeRegion := s.computeNodeHomeRegions(obsIATA)
-	attributionMethod := "observer"
-	if region != "" && len(nodeHomeRegion) > 0 {
-		attributionMethod = "repeater"
-	}
-
 	allNodes, pm := s.getCachedNodesAndPM()
 
 	// Build pubkey→role map for filtering by node type.
@@ -7922,11 +8031,18 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		nodeRoleByPK[n.PublicKey] = n.Role
 	}
 
-	distribution := map[string]int{"1": 0, "2": 0, "3": 0}
+	s.mu.RLock()
+
+	// #804: multi-byte node attribution uses the node's home region when
+	// there is a direct empty-path reception and the observer's region otherwise.
+	nodeHomeRegion := s.computeNodeHomeRegions(obsIATA)
+	if region != "" && len(nodeHomeRegion) > 0 {
+		attributionMethod = "repeater"
+	}
+
 	byHour := map[string]map[string]int{}
 	byNode := map[string]map[string]interface{}{}
 	uniqueHops := map[string]map[string]interface{}{}
-	total := 0
 
 	for _, tx := range s.packets {
 		if tx.frameHead() == "" {
@@ -8075,6 +8191,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 			uniqueHops[hop]["count"] = uniqueHops[hop]["count"].(int) + 1
 		}
 	}
+	s.mu.RUnlock()
 
 	// Sort hourly data
 	hourKeys := make([]string, 0, len(byHour))
@@ -8082,7 +8199,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		hourKeys = append(hourKeys, k)
 	}
 	sort.Strings(hourKeys)
-	hourly := make([]map[string]interface{}, 0, len(hourKeys))
+	hourly = slices.Grow(hourly, len(hourKeys))
 	for _, hour := range hourKeys {
 		sizes := byHour[hour]
 		hourly = append(hourly, map[string]interface{}{
@@ -8102,7 +8219,6 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	sort.Slice(hopList, func(i, j int) bool {
 		return hopList[i].data["count"].(int) > hopList[j].data["count"].(int)
 	})
-	topHops := make([]map[string]interface{}, 0)
 	for i, e := range hopList {
 		if i >= 50 {
 			break
@@ -8114,7 +8230,6 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	}
 
 	// Multi-byte nodes
-	multiByteNodes := make([]map[string]interface{}, 0)
 	for pk, data := range byNode {
 		// #804: when a region filter is active, prefer the repeater's HOME
 		// region over the observer that happened to relay it. Falls back to
@@ -8138,7 +8253,6 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 	})
 
 	// Distribution by repeaters: count unique REPEATER nodes per hash size
-	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
 	for pk, data := range byNode {
 		role, _ := data["role"].(string)
 		if !strings.Contains(strings.ToLower(role), "repeater") {
@@ -8155,15 +8269,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		distributionByRepeaters[key]++
 	}
 
-	return map[string]interface{}{
-		"total":                   total,
-		"distribution":            distribution,
-		"distributionByRepeaters": distributionByRepeaters,
-		"hourly":                  hourly,
-		"topHops":                 topHops,
-		"multiByteNodes":          multiByteNodes,
-		"attributionMethod":       attributionMethod,
-	}
+	return result()
 }
 
 // hashSizeNodeInfo holds per-node hash size tracking data.
@@ -8179,6 +8285,7 @@ type hashSizeNodeInfo struct {
 // GetAnalyticsHashCollisions returns pre-computed hash collision analysis.
 // This moves the O(n²) distance computation from the frontend to the server.
 func (s *PacketStore) GetAnalyticsHashCollisions(region, area string) map[string]interface{} {
+	region = strings.Join(normalizeRegionCodes(region), ",")
 	if region == "" && area == "" {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompHashCollisions
@@ -8194,20 +8301,47 @@ func (s *PacketStore) GetAnalyticsHashCollisions(region, area string) map[string
 			}
 		}
 	}
+	return s.hashCollisionResult(region, area, true).data
+}
+
+func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
+	return s.hashCollisionResult(strings.Join(normalizeRegionCodes(region), ","), area, false).data
+}
+
+// Unmatched regions share the same 512 empty prefix cells. Callers only
+// read this result, and it never gets a cache expiry.
+var emptyHashCollisionResult = sync.OnceValue(func() *cachedResult {
+	return buildHashCollisionResult(nil)
+})
+
+func (s *PacketStore) hashCollisionResult(region, area string, useCache bool) *cachedResult {
+	// A region can lose its last observer while a collision result is cached.
+	var regionObs map[string]bool
+	if region != "" {
+		regionObs = s.resolveRegionObservers(region)
+		if len(regionObs) == 0 {
+			return emptyHashCollisionResult()
+		}
+	}
+
+	if !useCache {
+		return s.computeHashCollisionsForObservers(regionObs, area)
+	}
 	cacheKey := region + "|" + area
 	s.cacheMu.Lock()
 	if cached, ok := s.collisionCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.cacheHits++
 		s.cacheMu.Unlock()
-		return cached.data
+		return cached
 	}
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeHashCollisions(region, area)
+	result := s.computeHashCollisionsForObservers(regionObs, area)
 
 	s.cacheMu.Lock()
-	s.collisionCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.collisionCacheTTL)}
+	result.expiresAt = time.Now().Add(s.collisionCacheTTL)
+	s.collisionCache[cacheKey] = result
 	s.cacheMu.Unlock()
 
 	return result
@@ -8249,59 +8383,56 @@ type twoByteCellInfo struct {
 	CollisionCount int                        `json:"collision_count"`
 }
 
-func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
+func (s *PacketStore) computeHashCollisionsForObservers(regionObs map[string]bool, area string) *cachedResult {
 	// Get all nodes from DB
 	nodes := s.getAllNodes()
 	hashInfo := s.GetNodeHashSizeInfo()
 
 	// If region is specified, filter to only nodes seen by regional observers
-	if region != "" {
-		regionObs := s.resolveRegionObservers(region)
-		if regionObs != nil {
-			regionNodePKs := make(map[string]bool)
-			func() {
-				s.mu.RLock()
-				defer s.mu.RUnlock()
-				for _, tx := range s.packets {
-					match := false
-					for _, obs := range tx.Observations {
-						if regionObs[obs.ObserverID] {
-							match = true
-							break
+	if regionObs != nil {
+		regionNodePKs := make(map[string]bool)
+		func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			for _, tx := range s.packets {
+				match := false
+				for _, obs := range tx.Observations {
+					if regionObs[obs.ObserverID] {
+						match = true
+						break
+					}
+				}
+				if !match {
+					continue
+				}
+				// Collect node public keys from advert packets
+				if tx.DecodedJSON != "" {
+					if d := tx.ParsedDecoded(); d != nil {
+						if pk, ok := d["pubKey"].(string); ok && pk != "" {
+							regionNodePKs[pk] = true
 						}
-					}
-					if !match {
-						continue
-					}
-					// Collect node public keys from advert packets
-					if tx.DecodedJSON != "" {
-						if d := tx.ParsedDecoded(); d != nil {
-							if pk, ok := d["pubKey"].(string); ok && pk != "" {
-								regionNodePKs[pk] = true
-							}
-							if pk, ok := d["public_key"].(string); ok && pk != "" {
-								regionNodePKs[pk] = true
-							}
-						}
-					}
-					// Include observers themselves as nodes in the region
-					for _, obs := range tx.Observations {
-						if obs.ObserverID != "" {
-							regionNodePKs[obs.ObserverID] = true
+						if pk, ok := d["public_key"].(string); ok && pk != "" {
+							regionNodePKs[pk] = true
 						}
 					}
 				}
-			}()
-
-			// Filter nodes to only those seen in the region
-			filtered := make([]nodeInfo, 0, len(regionNodePKs))
-			for _, n := range nodes {
-				if regionNodePKs[n.PublicKey] {
-					filtered = append(filtered, n)
+				// Include observers themselves as nodes in the region
+				for _, obs := range tx.Observations {
+					if obs.ObserverID != "" {
+						regionNodePKs[obs.ObserverID] = true
+					}
 				}
 			}
-			nodes = filtered
+		}()
+
+		// Filter nodes to only those seen in the region
+		filtered := make([]nodeInfo, 0, len(regionNodePKs))
+		for _, n := range nodes {
+			if regionNodePKs[n.PublicKey] {
+				filtered = append(filtered, n)
+			}
 		}
+		nodes = filtered
 	}
 
 	// If area is specified, filter to only nodes in the area
@@ -8343,6 +8474,10 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		allCNodes = append(allCNodes, cn)
 	}
 
+	return buildHashCollisionResult(allCNodes)
+}
+
+func buildHashCollisionResult(allCNodes []collisionNode) *cachedResult {
 	// Inconsistent nodes
 	var inconsistentNodes []collisionNode
 	for _, cn := range allCNodes {
@@ -8553,10 +8688,10 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		collisionsBySize[strconv.Itoa(bytes)] = sizeData
 	}
 
-	return map[string]interface{}{
+	return &cachedResult{data: map[string]interface{}{
 		"inconsistent_nodes": inconsistentNodes,
 		"by_size":            collisionsBySize,
-	}
+	}}
 }
 
 // GetNodeHashSizeInfo returns cached per-node hash size data, recomputing at most every 15s.
@@ -9051,6 +9186,64 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 
 // --- Bulk Health (in-memory) ---
 
+func (tx *StoreTx) payloadNamesNode(pk string) bool {
+	if !strings.Contains(tx.DecodedJSON, "ubKey") {
+		return false
+	}
+	decoded := tx.ParsedDecoded()
+	for _, field := range payloadNodeFields {
+		if v, _ := decoded[field].(string); v != "" && strings.EqualFold(v, pk) {
+			return true
+		}
+	}
+	return false
+}
+
+// Check only matching hops, using the lower-case node prefix for lookup
+// so an upper-case path needs no allocation.
+func (obs *StoreObs) pathContainsRelay(pk string, pm *prefixMap) bool {
+	for pos := 0; ; {
+		hop, next, ok := nextPathHop(obs.PathJSON, pos)
+		if !ok {
+			return false
+		}
+		pos = next
+		if len(hop) > len(pk) || !strings.EqualFold(hop, pk[:len(hop)]) {
+			continue
+		}
+		if n := certainHopNode(pk[:len(hop)], pm); n != nil && strings.EqualFold(n.PublicKey, pk) {
+			return true
+		}
+	}
+}
+
+// byNode combines the payload participants and relays from every branch.
+// A receiver saw the payload, but only the relays on its own branch.
+func (tx *StoreTx) addReceivingObservers(seen map[string]struct{}, pk string, pm *prefixMap) {
+	if len(tx.Observations) == 0 {
+		// Legacy transmissions may have only the display fields.
+		if tx.ObserverID != "" && !isObserverTX(tx.Direction) {
+			seen[tx.ObserverID] = struct{}{}
+		}
+		return
+	}
+	participant := tx.payloadNamesNode(pk)
+	if !participant && (!tx.hopsTransmitted() || tx.noEvidence()) {
+		return
+	}
+	for _, obs := range tx.Observations {
+		if obs.ObserverID == "" || obs.isOwnTransmission() {
+			continue
+		}
+		if _, counted := seen[obs.ObserverID]; counted {
+			continue
+		}
+		if participant || obs.pathContainsRelay(pk, pm) {
+			seen[obs.ObserverID] = struct{}{}
+		}
+	}
+}
+
 // bulkHealthNode is one nodes-table row for GetBulkHealth.
 type bulkHealthNode struct {
 	pk, name, role string
@@ -9078,6 +9271,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 	// Loaded before s.mu so the lock order stays s.mu → analyticsRecomputerMu.
 	directHeard := s.loadDirectHeard()
 	nonRelaySet, seenSet := s.canRelaySets()
+	_, pm := s.getCachedNodesAndPM()
 
 	// SQL, so before s.mu (#2146). The region filter needs the store, so it
 	// is applied to these rows under the lock below.
@@ -9133,6 +9327,7 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 
 	for _, n := range nodes {
 		packets := s.byNode[n.pk]
+		pk := strings.ToLower(n.pk)
 		var packetsToday int
 		// Certain evidence only (#2260): packets merely attributed to the node
 		// (an ambiguous 1-byte hop) still count in the stats below.
@@ -9151,12 +9346,10 @@ func (s *PacketStore) GetBulkHealth(limit int, region, area string) []map[string
 			if pkt.FirstSeen > todayStart {
 				packetsToday++
 			}
-			if pkt.ObserverID != "" {
-				relayObservers[pkt.ObserverID] = struct{}{}
-			}
+			pkt.addReceivingObservers(relayObservers, pk, pm)
 		}
 
-		directByObs := directHeard[strings.ToLower(n.pk)]
+		directByObs := directHeard[pk]
 		observerRows := buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
 		relayObserverCount := relayOnlyObserverCount(relayObservers, directByObs, n.pk)
 
@@ -9250,6 +9443,8 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 	directHeard := s.loadDirectHeard()
 	// SQL, so also before s.mu (#2146).
 	nonRelaySet, seenSet := s.canRelaySets()
+	_, pm := s.getCachedNodesAndPM()
+	pk := strings.ToLower(pubkey)
 
 	var (
 		packets             []*StoreTx
@@ -9299,12 +9494,10 @@ func (s *PacketStore) GetNodeHealth(pubkey string) (map[string]interface{}, erro
 				totalHops += length
 				hopCount++
 			}
-			if pkt.ObserverID != "" {
-				relayObservers[pkt.ObserverID] = struct{}{}
-			}
+			pkt.addReceivingObservers(relayObservers, pk, pm)
 		}
 
-		directByObs := directHeard[strings.ToLower(pubkey)]
+		directByObs := directHeard[pk]
 		observerRows = buildDirectObserverRows(directByObs, nonRelaySet, seenSet)
 		relayObserverCount = relayOnlyObserverCount(relayObservers, directByObs, pubkey)
 
