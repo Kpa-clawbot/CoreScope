@@ -3421,6 +3421,35 @@ async function run() {
     assert(hasStripe, 'At least one .live-feed-item should have hash-color border-left stripe when toggle ON');
   });
 
+  await test('#2756 Analytics returns to Overview after leaving Roles via Home', async () => {
+    const p = await browser.newPage();
+    const roles = '#analyticsContent #rolesTable, #analyticsContent:has-text("No roles to show")';
+    const overview = '#analyticsContent .stat-label:has-text("Reports with SNR")';
+    async function returnFromHome(hash) {
+      await p.evaluate(() => { location.hash = '#/home'; });
+      await p.waitForSelector('#analyticsTabs', { state: 'detached' });
+      await p.evaluate(route => { location.hash = route; }, hash);
+      await p.waitForSelector(`#analyticsContent .stat-card, ${roles}`);
+      return p.getAttribute('#analyticsTabs .tab-btn.active', 'data-tab');
+    }
+    try {
+      await p.goto(BASE + '/#/analytics');
+      await p.waitForSelector(overview);
+      for (const hash of ['#/analytics', '#/analytics?tab=unknown', '#/analytics?tab=roles%22']) {
+        await p.click('#analyticsTabs [data-tab="roles"]');
+        await p.waitForSelector(roles);
+        const active = await returnFromHome(hash);
+        assert(active === 'overview', `${hash} should select Overview, got ${active}`);
+        assert(await p.isVisible(overview), `${hash} should show the "Reports with SNR" label on Overview`);
+      }
+      const linked = await returnFromHome('#/analytics?tab=roles');
+      assert(linked === 'roles', `A Roles bookmark should select Roles, got ${linked}`);
+      assert(await p.isVisible(roles), 'A Roles bookmark should show the Roles table or empty state');
+    } finally {
+      await p.close();
+    }
+  });
+
   // --- Roles folded into Analytics (issue #1085) ---
   // Acceptance criteria:
   //   1. "Roles" link does NOT exist in top nav
