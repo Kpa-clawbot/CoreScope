@@ -648,7 +648,9 @@ Detailed health information for a single node.
   ],
   // Observers that saw traffic through this node without hearing it.
   // The stats below count that relayed traffic, so this keeps the two
-  // consistent. Most nodes have no observer in radio range at all.
+  // consistent. Most nodes have no observer in radio range at all. Like
+  // "observers" it comes from a background pass (every 5 minutes by default),
+  // and is 0 until the first pass has run.
   "relayObserverCount": number,
   "stats": {
     "totalTransmissions": number,
