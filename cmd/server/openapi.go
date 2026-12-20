@@ -248,6 +248,18 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "rx", Description: "Only this companion's receptions (and, with gaps=1, its own track)", Type: "string"},
 				{Name: "gaps", Description: "1 = add cells driven through with nothing received", Type: "string"},
 			}},
+		"GET /api/nodes/{pubkey}/rx-coverage": {
+			Summary: "Get mobile RX coverage for one node", Tag: "coverage", Response: schemaRef("NodeRxCoverageResponse"),
+			Description: "GeoJSON hex cells show where mobile clients heard the node identified by the 64-character hex public key. " +
+				"The server matches the full key and its 8-byte prefix. Shorter path prefixes count only when they uniquely identify the node under the path trust rules. " +
+				"The bbox limits the cells. The node-wide mobile_receptions and mobile_clients totals cover the same time window across all locations. " +
+				"Errors use text/plain. HTTP 400 indicates a malformed key or a missing or invalid bbox. HTTP 404 means clientRxCoverage is disabled or the node is hidden or blacklisted. " +
+				"HTTP 503 means the database is unavailable. HTTP 500 indicates a failed coverage query.",
+			QueryParams: []paramMeta{
+				{Name: "bbox", Type: "string", Required: true, Description: "Bounding box as minLat,minLon,maxLat,maxLon. With location privacy enabled, the bounds apply to privacy cell centres."},
+				{Name: "days", Type: "integer", Description: "Positive lookback windows are capped at 30 days. Missing, non-integer, zero or negative values select all retained history."},
+				{Name: "z", Type: "integer", Description: "Leaflet zoom sets the hex resolution. The server clamps it to the range 3 to 18. Missing or non-integer values use 3. Location privacy can further limit resolution."},
+			}},
 		"GET /api/rx-leaderboard": {
 			Summary: "Rank mobile observers by RX coverage", Tag: "coverage", Response: schemaRef("RxLeaderboardResponse"),
 			Description: "Rankings use at most the 500,000 most recent receptions in the window, so results can be partial. The server omits entries on the observer blacklist before applying the limit. " +
@@ -355,6 +367,61 @@ func schemaRef(name string) map[string]interface{} {
 	return map[string]interface{}{"$ref": "#/components/schemas/" + name}
 }
 
+// nodeRxCoverageSchema describes the per-node GeoJSON collection. Only the
+// global coverage endpoint can include gaps and gaps_truncated.
+func nodeRxCoverageSchema() openAPISchema {
+	position := openAPISchema{
+		Type: "array", MinItems: 2, MaxItems: 2, Description: "[longitude, latitude] in degrees.",
+		Items: &openAPISchema{Type: "number", Format: "double"},
+	}
+	ring := openAPISchema{Type: "array", MinItems: 7, MaxItems: 7, Items: &position, Description: "Six vertices and the first vertex repeated to close the hexagon."}
+	polygon := openAPISchema{
+		Type: "object", Required: []string{"type", "coordinates"},
+		Properties: map[string]openAPISchema{
+			"type":        {Type: "string", Enum: []string{"Polygon"}},
+			"coordinates": {Type: "array", MinItems: 1, MaxItems: 1, Items: &ring},
+		},
+	}
+	node := openAPISchema{
+		Type: "object", Required: []string{"prefix", "snr", "count"},
+		Properties: map[string]openAPISchema{
+			"prefix": {Type: "string", Description: "Heard key prefix or full public key."},
+			"name":   {Type: "string", Description: "Resolved display name, omitted when unavailable."},
+			"snr":    {Type: "number", Format: "double", Nullable: true, Description: "SNR of the latest reception, or null if it lacked an SNR reading."},
+			"count":  {Type: "integer", Description: "Receptions attributed to this entry in the cell."},
+		},
+	}
+	cell := openAPISchema{
+		Type: "object", Required: []string{"cell", "count", "best_snr", "has_sig", "nodes"},
+		Properties: map[string]openAPISchema{
+			"cell":            {Type: "string", Description: "Hex cell identifier."},
+			"count":           {Type: "integer", Description: "Total receptions in this cell."},
+			"best_snr":        {Type: "number", Format: "double", Nullable: true, Description: "Highest SNR in the cell, or null if none was recorded."},
+			"has_sig":         {Type: "boolean", Description: "True if at least one reception had an SNR reading."},
+			"nodes":           {Type: "array", MaxItems: coverageCellNodeCap, Items: &node, Description: "Sorted by latest SNR descending, with missing readings last."},
+			"nodes_truncated": {Type: "boolean", Description: "Present and true only when more entries matched than were returned."},
+		},
+	}
+	feature := openAPISchema{
+		Type: "object", Required: []string{"type", "geometry", "properties"},
+		Properties: map[string]openAPISchema{
+			"type":       {Type: "string", Enum: []string{"Feature"}},
+			"geometry":   polygon,
+			"properties": cell,
+		},
+	}
+	return openAPISchema{
+		Type: "object", Required: []string{"type", "features"},
+		Properties: map[string]openAPISchema{
+			"type":              {Type: "string", Enum: []string{"FeatureCollection"}},
+			"features":          {Type: "array", MaxItems: coverageFeatureCap, Items: &feature, Description: "Cells sorted by identifier. Empty when no receptions match the view."},
+			"truncated":         {Type: "boolean", Description: "Present and true only when the server kept just the cells with the most receptions."},
+			"mobile_receptions": {Type: "integer", Description: "Total receptions of this node across all locations in the window. Omitted when zero."},
+			"mobile_clients":    {Type: "integer", Description: "Distinct mobile clients that heard this node across all locations in the window. Omitted when zero."},
+		},
+	}
+}
+
 // componentSchemas returns the reusable OpenAPI schemas surfaced under
 // components/schemas. The Node schema documents the per-node usefulness
 // metrics (issue #672) that the /api/nodes handlers attach to repeater/room
@@ -391,6 +458,7 @@ func componentSchemas() map[string]interface{} {
 				}},
 			},
 		},
+		"NodeRxCoverageResponse": nodeRxCoverageSchema(),
 		"RxLeaderboardResponse": openAPISchema{
 			Type: "object", Required: []string{"days", "observers"},
 			Properties: map[string]openAPISchema{
