@@ -120,6 +120,9 @@ async function run() {
         await boxes.first().press('Space');
         assert(await onList() && await row.locator('input:checked').count() === 1,
           'Space must check the first observer without opening its detail or preview');
+        await boxes.first().press('Enter');
+        assert(await onList() && await boxes.first().isChecked(),
+          'Enter on a checked observer must preserve the selection and stay on the list');
         await boxes.nth(1).click();
         assert(await onList() && await list.locator('[data-action="compare-selected"]').isEnabled(),
           'selecting a second observer must enable Compare selected');
@@ -128,6 +131,18 @@ async function run() {
           'clicking beside a checkbox must keep the list and both selections');
 
         const detail = await row.getAttribute('data-value');
+        await row.press('Space');
+        if (width === 880) {
+          const preview = list.locator('.slide-over-panel');
+          await preview.waitFor();
+          assert(new URL(list.url()).hash === '#/observers' && await preview.locator('a.btn-primary').getAttribute('href') === detail,
+            'Space on a narrow row must preview that observer over the list');
+          await list.keyboard.press('Escape');
+          await preview.waitFor({ state: 'hidden' });
+        } else {
+          assert(new URL(list.url()).hash === detail, 'Space on a desktop row must open its detail');
+          await pickTwoObserverIds(list);
+        }
         await row.locator('[data-testid="obs-cell-name"]').click();
         assert(new URL(list.url()).hash === detail, 'clicking the observer name must still open its detail');
       } finally {
