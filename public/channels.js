@@ -116,6 +116,7 @@
   let directoryRequestId = 0;
   let directoryLoaded = false;
   let pendingDirectoryAction = null;
+  let regionChangeId = 0;
   let messageRequestId = 0;
   var _nodeCacheTTL = 5 * 60 * 1000; // 5 minutes
 
@@ -283,8 +284,9 @@
     if (_focusTrapCleanup) { _focusTrapCleanup(); _focusTrapCleanup = null; }
     var _capturedHash = selectedHash;
     const selection = messageRequestId;
+    const regionId = regionChangeId;
     const node = await lookupNode(name);
-    if (selection !== messageRequestId || _capturedHash !== selectedHash) return;
+    if (regionId !== regionChangeId || selection !== messageRequestId || _capturedHash !== selectedHash) return;
     selectedNode = name;
     var _chBase = _capturedHash ? '#/channels/' + encodeURIComponent(_capturedHash) : '#/channels';
     history.replaceState(null, '', _chBase + '?node=' + encodeURIComponent(name));
@@ -1061,8 +1063,10 @@
       const region = RegionFilter.getRegionParam();
       if (region === directoryRegion) return;
       directoryRegion = region;
-      // A new region retires both the bookmark and any old message or node lookup.
-      pendingDirectoryAction = { selection: ++messageRequestId, regionSwitch: true };
+      // Retire node lookups, but let isStaleMessageRequest check the actual region.
+      // Encrypted channels get no replacement request if the user switches back.
+      ++regionChangeId;
+      pendingDirectoryAction = { selection: messageRequestId, regionSwitch: true };
       loadChannels();
     });
 
@@ -1921,8 +1925,9 @@
     if (action.routeParam) {
       const selecting = selectChannel(action.routeParam);
       const selection = messageRequestId;
+      const regionId = regionChangeId;
       await selecting;
-      if (selection !== messageRequestId || selectedHash !== action.routeParam) return;
+      if (regionId !== regionChangeId || selection !== messageRequestId || selectedHash !== action.routeParam) return;
     }
     if (action.node && action.node.length < 200) await showNodeDetail(action.node);
   }

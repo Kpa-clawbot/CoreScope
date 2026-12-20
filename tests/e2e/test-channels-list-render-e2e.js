@@ -39,6 +39,9 @@ async function withPendingDirectory(browser, run) {
       window.api = (path, options) => {
         const url = new URL(path, location.origin);
         if (url.pathname === '/observers') return Promise.resolve({ observers: [] });
+        if (url.pathname === '/packets' && window.heldPackets) {
+          return new Promise(resolve => window.heldPackets.push(resolve));
+        }
         const region = url.searchParams.get('region');
         if (url.pathname.endsWith('/messages')) {
           const message = region === 'AAA'
@@ -271,6 +274,27 @@ async function withPendingDirectory(browser, run) {
         'the saved channel should replace the loading indicator');
       assert(await tab.locator('#chList [data-hash="cd"]').count() === 0, 'stale All Regions rows reappeared');
       assert((await tab.textContent('#chHeader')).includes('Select a channel'), 'the old bookmark opened after switching');
+    }));
+
+  await step('#2764: a saved channel finishes loading after returning to All Regions', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => {
+        window.heldPackets = [];
+        window.ChannelDecrypt.storeKey('#saved', '00'.repeat(16));
+        return window.releaseAll();
+      });
+      await tab.click('#chList [data-hash="user:#saved"]');
+      await tab.waitForFunction(() => window.heldPackets.length && document.querySelector('#chMessages .ch-loading'));
+      await tab.click('#chRegionFilter [data-region="AAA"]');
+      await tab.evaluate(() => window.releaseNorth());
+      await tab.click('#chRegionFilter [data-region="__all__"]');
+      await tab.evaluate(async () => {
+        await window.releaseAll();
+        window.heldPackets.forEach(resolve => resolve({ packets: [] }));
+        await new Promise(requestAnimationFrame);
+      });
+      const messages = await tab.textContent('#chMessages');
+      assert(messages.includes('No encrypted messages found for this channel'), 'saved channel did not finish: ' + messages);
     }));
 
   await step('empty-state branch renders when channels array cleared', async () => {
