@@ -133,6 +133,26 @@ async function scenario(browser, width, theme) {
   await page.route('**/api/**', serveApi);
   await page.goto(BASE + '/#/analytics?tab=nodes&theme=' + theme, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForFunction(() => window.fixtureThemeReady);
+  await step(width + 'px ' + theme + ': analytics lists flagged nodes even without GPS', async () => {
+    await page.getByRole('heading', { name: 'Network Status' }).waitFor();
+    const card = page.locator('.analytics-stat-card', { hasText: 'Nodes with a past foreign advert' });
+    const preview = card.locator('details');
+    assert.equal(await preview.locator('li a').count(), 2, 'both flagged nodes need a link, including the one without GPS');
+    assert.equal(await preview.getAttribute('open'), null, 'the preview starts collapsed');
+    const reads = requests.filter(p => p === '/api/nodes').length;
+    await preview.locator('summary').press('Enter');
+    const rows = preview.getByRole('listitem');
+    assert.equal(await rows.count(), 2);
+    for (const i of [0, 3]) {
+      const row = rows.filter({ has: page.locator('a[href="#/nodes/' + keys[i] + '/analytics"]') });
+      assert.equal(await row.count(), 1, 'link to analytics for fixture ' + i);
+      assert.equal(await row.getByRole('link').innerText(), nodes[i].name);
+      assert.ok((await row.innerText()).toLowerCase().includes(keys[i].slice(0, 8)), 'show the matching key prefix');
+    }
+    assert.equal(await preview.locator('b').count(), 0, 'the node name must be plain text');
+    assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth), 'expanded preview fits the card');
+    assert.equal(requests.filter(p => p === '/api/nodes').length, reads, 'expanding uses the loaded nodes');
+  });
   await step(width + 'px ' + theme + ': analytics counts both flagged nodes and opens the positioned one on the map', async () => {
     await page.getByRole('heading', { name: 'Network Status' }).waitFor();
     const card = page.locator('.analytics-stat-card').filter({ hasText: 'Nodes with a past foreign advert' });
@@ -174,7 +194,7 @@ async function scenario(browser, width, theme) {
   await step(width + 'px ' + theme + ': the card maps and heats flags on either zero axis', async () => {
     const original = nodes;
     const positioned = [[51.48, 0], [0, -78.5], [51.48, 0.01]];
-    const coords = positioned.concat([[0, 0], [null, null], [null, 5]]);
+    const coords = positioned.concat([[0, 0], [null, null], [null, 5]], Array(15).fill([0, 0]));
     nodes = coords.map(([lat, lon], i) => ({ ...original[0], public_key: (32 + i).toString(16).repeat(32),
       name: 'Coordinate fixture ' + i, lat, lon, last_seen: i === 0 ? old : recent, foreign: true }));
     try {
@@ -182,6 +202,10 @@ async function scenario(browser, width, theme) {
       await page.goto(BASE + '/#/analytics?tab=nodes', { waitUntil: 'domcontentloaded', timeout: 30000 });
       const card = page.locator('.analytics-stat-card', { hasText: 'Nodes with a past foreign advert' });
       await card.getByText(String(coords.length), { exact: true }).waitFor();
+      await step(width + 'px ' + theme + ': analytics bounds the preview and shows the full total', async () => {
+        assert.equal(await card.locator('details li a').count(), 20, 'preview at most 20 flagged nodes');
+        assert.match(await card.locator('summary').innerText(), /\b20 of 21\b/);
+      });
       await card.getByRole('link', { name: /map/i }).click();
       await page.waitForSelector('#leaflet-map[data-loaded="true"]');
       const labels = await page.getByRole('button', { name: /Foreign advert flag/ }).evaluateAll(els => els.map(el => el.title));
@@ -323,6 +347,7 @@ async function scenario(browser, width, theme) {
       await card.waitFor();
       await page.evaluate(() => RegionFilter.setSelected(['SJC']));
       await card.getByText('0', { exact: true }).waitFor();
+      assert.equal(await card.locator('details').count(), 0, 'no empty preview in a region with no flags');
       await link.click();
       await mapLoaded();
       assert.equal(await markers.count(), 0, 'a zero-region drill-down must not show the global flagged marker');
@@ -335,6 +360,10 @@ async function scenario(browser, width, theme) {
       await page.locator('#analyticsAreaFilter .region-dropdown-trigger').click();
       await page.locator('#analyticsAreaFilter [data-area="' + west + '"]').click();
       await card.getByText('1', { exact: true }).waitFor(); // Only the unpositioned SFO node matches.
+      await step('the preview respects both region and area filters', async () => {
+        const links = await card.locator('details li a').evaluateAll(els => els.map(el => el.hash));
+        assert.deepEqual(links, ['#/nodes/' + keys[3] + '/analytics']);
+      });
       const href = await link.getAttribute('href');
       const params = new URLSearchParams(href.split('?')[1]);
       assert.equal(params.get('iata'), 'OAK,SFO');
