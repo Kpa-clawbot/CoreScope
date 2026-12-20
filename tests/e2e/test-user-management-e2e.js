@@ -687,6 +687,37 @@ async function until(fn, label) {
   userB.setDefaultTimeout(8000);
   userB.on('pageerror', (e) => console.error('[pageerror userB]', e.message));
 
+  const notesSelector = riSel + ' [name="notes"]';
+  const notes = userA.locator(notesSelector);
+  async function checkNotesTheme(start, end, trigger) {
+    const before = await notes.evaluateHandle((field, [start, end]) => {
+      field.focus();
+      field.setSelectionRange(start, end, 'backward');
+      const state = { field, start, end, refreshed: false };
+      window.addEventListener('theme-refresh', () => {
+        requestAnimationFrame(() => { state.refreshed = true; });
+      }, { once: true });
+      return state;
+    }, [start, end]);
+    await trigger();
+    await userA.waitForFunction(state => state.refreshed, before);
+    const kept = await before.evaluate(({ field, start, end }) =>
+      field.isConnected && document.activeElement === field && field.selectionStart === start &&
+      field.selectionEnd === end && field.selectionDirection === 'backward');
+    return kept;
+  }
+
+  async function redraw(selector) {
+    const oldNotes = await notes.elementHandle();
+    // Exercise overlapping timestamp changes, which still redraw the detail.
+    await userA.evaluate(() => {
+      window.dispatchEvent(new Event('timestamp-mode-changed'));
+      window.dispatchEvent(new Event('timestamp-mode-changed'));
+    });
+    await userA.waitForFunction(([old, sel]) =>
+      !old.isConnected && document.querySelector(sel) === document.activeElement, [oldNotes, selector]);
+  }
+
   await step('repeater info: user A saves height, status and notes; the open form survives a re-render; HTML shows as text', async () => {
     await registerAndActivate(userA, 'ri-a@e2e.test', 'Repeater A');
     await openRepeater(userA);
@@ -694,16 +725,8 @@ async function until(fn, label) {
     await userA.fill(riSel + ' [name="heightM"]', '25');
     await userA.selectOption(riSel + ' [name="status"]', 'maintenance');
     await userA.fill(riSel + ' [name="notes"]', '<b>x</b>');
-    // A theme change re-renders the whole node page (theme-refresh); the open
-    // form must come back with what was typed, not fall back to read mode.
-    await userA.evaluate((sel) => {
-      document.querySelector(sel + ' [name="notes"]').dataset.beforeRefresh = '1';
-      window.dispatchEvent(new Event('theme-changed'));
-    }, riSel);
-    await userA.waitForFunction((sel) => {
-      const n = document.querySelector(sel + ' [name="notes"]');
-      return n && !n.dataset.beforeRefresh;
-    }, riSel);
+    const retained = await checkNotesTheme(3, 4, () => userA.evaluate(() => window.dispatchEvent(new Event('theme-changed'))));
+    await redraw(notesSelector);
     const kept = await userA.evaluate((sel) => ['heightM', 'status', 'notes'].map((n) => document.querySelector(sel + ' [name="' + n + '"]').value), riSel);
     assert(JSON.stringify(kept) === JSON.stringify(['25', 'maintenance', '<b>x</b>']), 'form lost input on re-render: ' + JSON.stringify(kept));
     await userA.click(riSel + ' [data-ri-save]');
@@ -718,6 +741,7 @@ async function until(fn, label) {
       var cs = getComputedStyle(n);
       return { maxHeight: cs.maxHeight, overflowY: cs.overflowY };
     });
+    assert(retained, 'theme refresh replaced the notes field or changed its focus or selection');
     assert(notesBox.maxHeight !== 'none' && notesBox.overflowY === 'auto', 'long notes are not capped: ' + JSON.stringify(notesBox));
   });
 
@@ -731,36 +755,18 @@ async function until(fn, label) {
       await held;
       await route.fulfill({ response });
     });
-    const notes = userA.locator(riSel + ' [name="notes"]');
-    async function redraw(selector) {
-      const oldNotes = await notes.elementHandle();
-      // More than one refresh can be in flight while the node page loads.
-      await userA.evaluate(() => {
-        window.dispatchEvent(new Event('timestamp-mode-changed'));
-        window.dispatchEvent(new Event('timestamp-mode-changed'));
-      });
-      await userA.waitForFunction(([old, sel]) =>
-        !old.isConnected && document.querySelector(sel) === document.activeElement, [oldNotes, selector]);
-    }
     try {
       await userA.goto('about:blank');
       await userA.goto(BASE + '/#/nodes/' + routeKey, { waitUntil: 'domcontentloaded' });
       await userA.click(riSel + ' [data-ri-edit]');
       await notes.fill('field observations');
-      // Select the current DOM field in one browser task. A locator handle can
-      // already be detached by another startup render before its evaluation.
-      const pendingRedraw = await userA.evaluateHandle(sel => {
-        const field = document.querySelector(sel + ' [name="notes"]');
-        field.focus();
-        field.setSelectionRange(6, 18, 'backward');
-        const refreshed = new Promise(resolve => window.addEventListener('theme-refresh', () => resolve(), { once: true }));
-        return { field, refreshed };
-      }, riSel);
-      const response = userA.waitForResponse(r => theme(new URL(r.url())));
-      release();
-      await response;
-      await pendingRedraw.evaluate(state => state.refreshed);
-      await userA.waitForFunction(state => !state.field.isConnected && document.activeElement?.name === 'notes', pendingRedraw);
+      const retained = await checkNotesTheme(6, 18, async () => {
+        const response = userA.waitForResponse(r => theme(new URL(r.url())));
+        release();
+        await response;
+      });
+      assert(retained, 'delayed theme response replaced the notes field or changed its focus or selection');
+      await redraw(notesSelector);
       const selection = await userA.evaluate(() => {
         const n = document.activeElement;
         return [n.selectionStart, n.selectionEnd, n.selectionDirection];

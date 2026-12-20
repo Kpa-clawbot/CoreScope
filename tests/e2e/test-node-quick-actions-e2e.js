@@ -55,8 +55,7 @@ async function test(name, run) {
       await page.route(url => url.pathname === '/api/nodes/' + encodeURIComponent(node.public_key),
         route => route.fulfill({ json: { ...detail, node: current } }));
       await page.goto(BASE + '/#/nodes' + (surface.full ? '/' + encodeURIComponent(node.public_key) : ''), { waitUntil: 'domcontentloaded' });
-      // The startup theme response refreshes the Nodes renderer. Open the
-      // slide-over after that refresh, so it cannot replace a link mid-click.
+      // Let the startup theme settle before testing a specific interaction.
       await page.waitForFunction(() => window.SITE_CONFIG && window.SITE_CONFIG.timestamps && _themeRefreshTimer === null);
       if (list) return { ctx, page }; // Let the test choose the first row.
       if (!surface.full) await page.locator('#nodesBody tr[data-action="select"]').first().click();
@@ -166,7 +165,122 @@ async function test(name, run) {
       });
     }
 
+    async function importSettings(page, settings) {
+      await page.evaluate(settings => {
+        window._customizerV2.writeOverrides(settings);
+        window._customizerV2.runPipeline();
+      }, settings);
+      await page.waitForFunction(() => _themeRefreshTimer === null);
+    }
+
+    for (const surface of [surfaces[0], surfaces[1]]) {
+      await test('#2584 ' + surface.name + ' updates cached neighbor distances after Customize saves the unit', async () => {
+        const { ctx, page } = await open(surfaces[1], {}, [detail.node]);
+        try {
+          await importSettings(page, { distanceUnit: 'km' });
+          const key = detail.node.public_key;
+          await page.route(url => url.pathname === '/api/nodes/' + key + '/neighbors', route => route.fulfill({ json: {
+            node: key, neighbors: [{ name: 'Nearby', prefix: 'ee', pubkey: 'ee'.repeat(32), count: 7, score: 0.9, distance_km: 10 }],
+          } }));
+          if (surface.full) await page.evaluate(key => { location.hash = '#/nodes/' + key; }, key);
+          else await page.locator('#nodesBody tr[data-key="' + key + '"]').click();
+          const distance = page.locator(surface.selector + ' .neighbor-sort-table td[data-value="10"]');
+          assert.equal(await distance.textContent(), '10.0 km');
+          await page.locator('#customizeToggle').click();
+          await page.locator('.cust-tab[data-tab="display"]').click();
+          await page.locator('[data-cv2-select="distanceUnit"]').selectOption('mi');
+          await page.waitForFunction(() => getDistanceUnit() === 'mi' && _themeRefreshTimer === null);
+          assert.equal(await distance.textContent(), '6.2 mi');
+        } finally { await ctx.close(); }
+      });
+    }
+
+    await test('#2584 importing favorites and My Mesh updates stars, badges and pin order without replacing detail', async () => {
+      const first = { ...detail.node, name: 'Selected' };
+      const favorite = { ...first, name: 'Favorite', public_key: 'f'.repeat(64) };
+      const mine = { ...first, name: 'Mine', public_key: 'e'.repeat(64) };
+      const { ctx, page } = await open(surfaces[1], {}, [first, favorite, mine]);
+      try {
+        const rows = page.locator('#nodesBody tr[data-key]');
+        await rows.first().click();
+        const control = await page.locator('#nodesRight .node-packet-count-help').elementHandle();
+        await control.focus();
+        const names = () => rows.locator('strong').allTextContents();
+        assert.deepEqual(await names(), ['Selected', 'Favorite', 'Mine']);
+        await importSettings(page, { favorites: [favorite.public_key] });
+        assert.deepEqual(await names(), ['Favorite', 'Selected', 'Mine']);
+        assert.equal(await rows.first().locator('.fav-star').getAttribute('aria-pressed'), 'true');
+        assert.ok(await control.evaluate(el => document.activeElement === el));
+        const star = rows.locator('.fav-star[data-fav="' + favorite.public_key + '"]');
+        await star.click();
+        assert.equal(await star.getAttribute('aria-pressed'), 'false');
+        await control.focus();
+        await importSettings(page, { favorites: [favorite.public_key] });
+        assert.equal(await star.getAttribute('aria-pressed'), 'true');
+        await importSettings(page, { myNodes: [{ pubkey: mine.public_key }] });
+        assert.deepEqual(await names(), ['Mine', 'Favorite', 'Selected']);
+        assert.ok(await rows.first().locator('.claimed-badge').isVisible());
+        assert.equal(await page.locator('#nodesBody tr.selected').getAttribute('data-key'), first.public_key);
+        assert.ok(await control.evaluate(el => el.isConnected && document.activeElement === el));
+      } finally { await ctx.close(); }
+    });
+
     for (const surface of surfaces) {
+      await test('#2584 ' + surface.name + ' applies role colors without replacing or refetching the selection', async () => {
+        const { ctx, page, host, current } = await open(surface, { role: 'repeater' });
+        try {
+          const path = '/api/nodes/' + encodeURIComponent(current.public_key);
+          const requests = [];
+          page.on('request', request => {
+            const url = new URL(request.url());
+            if (url.pathname === path) requests.push('detail');
+            if (url.pathname === path + '/health') requests.push('health');
+          });
+          // The tablet preview has a plain-text role and no packet count.
+          const tablet = surface.name === 'tablet-slide-over';
+          const target = host.locator(tablet ? '.node-detail-btn' : '.node-packet-count-help');
+          await target.focus();
+          const before = await target.evaluateHandle(control => {
+            const row = document.querySelector('#nodesBody tr.selected');
+            const badges = [...document.querySelectorAll('#nodeFullBody > .node-full-card:first-child .badge, .node-detail-role .badge, #nodesBody tr.selected .badge')]
+              .filter(b => b.textContent === 'repeater');
+            const style = document.createElement('span').style;
+            window.ROLE_COLORS.repeater = '#cceeff';
+            style.cssText = window.aaBadgeStyle(window.ROLE_COLORS.repeater);
+            invalidateApiCache('/nodes');
+            window.dispatchEvent(new Event('theme-refresh'));
+            return { control, row, badges, bg: style.backgroundColor, fg: style.color };
+          });
+          // Full detail redraws asynchronously once its requests finish.
+          await page.waitForFunction(({ control, badges, bg }) =>
+            !control.isConnected || badges.every(b => getComputedStyle(b).backgroundColor === bg), before);
+          if (surface.name === 'desktop-side') {
+            const pill = page.locator('.node-count-pill').filter({ hasText: 'Repeaters' });
+            assert.equal(await pill.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(204, 238, 255)');
+          }
+          // Server timestamp defaults can arrive after the selection is already visible.
+          const heard = host.locator(':is(dt, td):text-is("Last Heard") + * .timestamp-text');
+          assert.match(await heard.textContent(), / ago$/);
+          const utc = await heard.evaluate(el => new Date(el.parentElement.dataset.nodeTime).toISOString());
+          await page.evaluate(() => {
+            window.SITE_CONFIG.timestamps = { defaultMode: 'absolute', timezone: 'utc', formatPreset: 'iso-seconds' };
+            window.dispatchEvent(new Event('theme-refresh'));
+          });
+          assert.equal(await heard.textContent(), utc.replace('T', ' ').slice(0, -1));
+          assert.match(await heard.getAttribute('title'), / ago$/);
+          const state = await before.evaluate(({ control, row, badges, bg, fg }) => ({
+            attached: control.isConnected,
+            focused: document.activeElement === control,
+            selected: row && row.isConnected && row.classList.contains('selected'),
+            recolored: badges.filter(b => getComputedStyle(b).backgroundColor === bg && getComputedStyle(b).color === fg).length,
+          }));
+          assert.deepEqual({ ...state, requests }, {
+            attached: true, focused: true, selected: surface.full ? null : true,
+            recolored: surface.name === 'desktop-side' ? 2 : 1, requests: [],
+          });
+        } finally { await ctx.close(); }
+      });
+
       await test('#2623 ' + surface.name + ' explains a past foreign advert', async () => {
         const { ctx, host } = await open(surface, { foreign: true });
         try {
