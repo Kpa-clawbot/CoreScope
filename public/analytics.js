@@ -316,6 +316,8 @@
     _themeRefreshHandler = function () {
       // An in-flight render reads the current theme when its data arrives.
       if (_pendingRender || (_currentTab === 'distance' && _distanceRetryTimer)) return;
+      // Neighbor Rank uses CSS and shows no distances. Keep its search input and focus.
+      if (_currentTab === 'neighbor-rank') return;
       // #1925: never full-rebuild the neighbor-graph tab on theme-refresh.
       // Every page load fires one theme-refresh ~300ms after
       // /api/config/theme resolves (app.js dispatches 'theme-changed', then
