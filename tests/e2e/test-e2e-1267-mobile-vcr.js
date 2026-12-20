@@ -34,6 +34,15 @@ const BASE = process.env.BASE_URL || 'http://localhost:13581';
 
   console.log(`\n#1267 mobile VCR-bar visibility against ${BASE} (375x812)\n`);
 
+  // #2769: keep the initial feed healthy regardless of the server's last receipt.
+  let stale = false;
+  await page.route('**/api/healthz*', route => route.fulfill({
+    headers: { 'X-Corescope-Load-Status': 'ready' },
+    json: { ready: true, ingest_liveness: {
+      fixture: { lastReceiptUnix: Math.floor(Date.now() / 1000) - (stale ? 3600 : 0) }
+    } }
+  }));
+
   await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
   // Allow live page mount + initial render + VCR bar ResizeObserver publish.
   await page.waitForSelector('.live-page', { timeout: 15000 });
@@ -108,19 +117,28 @@ const BASE = process.env.BASE_URL || 'http://localhost:13581';
   }
 
   // #2769: show and clear a stale-feed warning on the mounted page without a resize.
-  await page.waitForFunction(() => !window.__warmupBanner._state.inflight);
-  let stale = true;
-  await page.route('**/api/healthz*', route => route.fulfill({
-    headers: { 'X-Corescope-Load-Status': 'ready' },
-    json: { ready: true, ingest_liveness: {
-      fixture: { lastReceiptUnix: Math.floor(Date.now() / 1000) - (stale ? 3600 : 0) }
-    } }
-  }));
+  const waitForHealthyLayout = () => page.waitForFunction(() => {
+    const { el, inflight, healthz } = window.__warmupBanner._state;
+    const bottom = document.querySelector('#vcrBar').getBoundingClientRect().bottom;
+    const navTop = document.querySelector('.bottom-nav').getBoundingClientRect().top;
+    return !inflight && healthz?.ingest_liveness?.fixture &&
+      el.getBoundingClientRect().height === 0 && Math.abs(bottom - navTop) <= 0.5;
+  });
+  await waitForHealthyLayout();
+  stale = true;
   await page.evaluate(() => window.__warmupBanner._pollOnce());
   await page.waitForFunction(() => {
     const { el, inflight } = window.__warmupBanner._state;
     return !inflight && el.textContent.includes('No packets from fixture') &&
       el.getBoundingClientRect().height > 0 && getComputedStyle(el).opacity === '1';
+  });
+  // With reduced motion the banner can be fully visible before Live resizes.
+  await page.waitForFunction(() => {
+    const bottom = document.querySelector('#vcrBar').getBoundingClientRect().bottom;
+    return bottom <= document.querySelector('.bottom-nav').getBoundingClientRect().top + 0.5;
+  }, null, { timeout: 3000 }).catch(err => {
+    if (err.name !== 'TimeoutError') throw err;
+    fail('VCR bar did not clear bottom-nav after the warning appeared');
   });
   const warning = await page.evaluate(() => {
     const pause = document.querySelector('#vcrPauseBtn');
@@ -138,11 +156,7 @@ const BASE = process.env.BASE_URL || 'http://localhost:13581';
 
   stale = false;
   await page.evaluate(() => window.__warmupBanner._pollOnce());
-  await page.waitForFunction(navTop => {
-    const { el, inflight } = window.__warmupBanner._state;
-    const bottom = document.querySelector('#vcrBar').getBoundingClientRect().bottom;
-    return !inflight && el.getBoundingClientRect().height === 0 && Math.abs(bottom - navTop) <= 0.5;
-  }, warning.navTop);
+  await waitForHealthyLayout();
   pass('VCR bar reclaims space after warning clears');
 
   await browser.close();
