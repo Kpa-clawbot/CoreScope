@@ -66,4 +66,9 @@ func TestOpenAPIDroppedPackets(t *testing.T) {
 		DroppedAt    *string `json:"dropped_at"`
 	}
 	checkReachSchema(t, drops, reflect.TypeOf([]drop{}), path)
+	item := asMap(t, drops["items"], "dropped packet item")
+	stamp := asMap(t, asMap(t, item["properties"], "dropped packet properties")["dropped_at"], "dropped_at")
+	if stamp["format"] != "date-time" {
+		t.Errorf("expected date-time format for dropped_at, got %v", stamp)
+	}
 }
