@@ -185,14 +185,15 @@ func (s *Server) handleRxCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireClientRxCoverage(w, r) {
 		return
 	}
+	q := r.URL.Query()
 	var mine []string
-	if r.URL.Query().Get("mine") == "1" {
+	if q.Get("mine") == "1" {
 		var ok bool
 		if mine, ok = s.myCompanionPubkeys(w, r); !ok {
 			return
 		}
 	}
-	b, ok := parseBBox(r.URL.Query().Get("bbox"))
+	b, ok := parseBBox(q.Get("bbox"))
 	if !ok {
 		http.Error(w, "bbox required as minLat,minLon,maxLat,maxLon", http.StatusBadRequest)
 		return
@@ -201,9 +202,9 @@ func (s *Server) handleRxCoverage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	days := clampDays(atoiDefault(r.URL.Query().Get("days"), 7))
-	z, _ := strconv.Atoi(r.URL.Query().Get("z"))
-	node, rx := r.URL.Query().Get("node"), r.URL.Query().Get("rx")
+	days := clampDays(atoiDefault(q.Get("days"), 7))
+	z, _ := strconv.Atoi(q.Get("z"))
+	node, rx := q.Get("node"), q.Get("rx")
 	if !s.requireCompanionView(w, r, rx) {
 		return
 	}
@@ -218,7 +219,7 @@ func (s *Server) handleRxCoverage(w http.ResponseWriter, r *http.Request) {
 	// stream on; with ?node= the question would be "this node not heard",
 	// which these cells do not answer. Not with ?mine=1 either: the track
 	// query cannot narrow to a set of companions yet.
-	if r.URL.Query().Get("gaps") == "1" && node == "" && mine == nil && s.cfg.ClientRfSamplesEnabled() {
+	if q.Get("gaps") == "1" && node == "" && mine == nil && s.cfg.ClientRfSamplesEnabled() {
 		track, err := s.queryTrackPoints(rx, days, b)
 		if err != nil {
 			http.Error(w, "query failed", http.StatusInternalServerError)
