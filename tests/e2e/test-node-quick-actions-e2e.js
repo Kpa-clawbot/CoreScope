@@ -67,6 +67,61 @@ async function test(name, run) {
       return { ctx, page, host, current };
     }
 
+    await test('#2790 each node URL button confirms only its latest copy for two seconds', async () => {
+      const { ctx, page, host, current } = await open(surfaces[0]);
+      try {
+        const now = Date.now();
+        await page.clock.install({ time: new Date(now - 60000) });
+        await page.clock.pauseAt(new Date(now));
+        const full = host.locator('#copyUrlBtn');
+        const short = host.locator('#copyShortUrlBtn');
+        const prefix = new URL(BASE).origin + '/#/nodes/';
+        const click = button => button.evaluateHandle(btn => {
+          let request;
+          window.copyToClipboard = (url, success, fail) => { request = { url, success, fail }; };
+          btn.click();
+          return request;
+        });
+        const succeed = request => request.evaluate(copy => copy.success());
+        const label = async button => (await button.innerText()).trim();
+
+        for (const [button, other, original, key] of [
+          [full, short, 'Copy URL', encodeURIComponent(current.public_key)],
+          [short, full, 'Copy short URL', current.public_key.slice(0, 8)],
+        ]) {
+          const first = await click(button);
+          assert.equal(await first.evaluate(copy => copy.url), prefix + key);
+          await succeed(first);
+          assert.equal(await label(button), 'Copied!');
+          await page.clock.runFor(1200);
+          const repeat = await click(button);
+          await succeed(await click(other));
+          await page.clock.runFor(100);
+          await succeed(repeat);
+          assert.equal(await label(other), 'Copied!', 'the two confirmations can overlap');
+          await page.clock.runFor(1999);
+          assert.equal(await label(button), 'Copied!', original + ' keeps its own confirmation');
+          assert.notEqual(await label(other), 'Copied!');
+          await page.clock.runFor(1);
+          assert.equal(await label(button), original);
+
+          const slow = await click(button);
+          await succeed(await click(button));
+          await page.clock.runFor(2000);
+          await succeed(slow);
+          assert.equal(await label(button), original, 'a late success cannot revive expired feedback');
+
+          await succeed(await click(button));
+          const pending = await click(button);
+          assert.equal(await label(button), original, 'a pending attempt clears the previous success');
+          const failed = await click(button);
+          await failed.evaluate(copy => copy.fail?.());
+          await succeed(pending);
+          assert.equal(await label(button), original, 'an older success cannot mask a failed attempt');
+        }
+      } finally { await ctx.close(); }
+    });
+
     for (const [issue, surface, delayed] of [
       ['#2707', surfaces[0], 'detail'],
       ['#2707', surfaces[0], 'paths'],
