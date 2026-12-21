@@ -421,8 +421,12 @@ window.ObserverDetailNaiveBanner = {
     const counts = [reports.rx, reports.tx, reports.unknown].map(value =>
       typeof value === 'string' && value.trim() ? Number(value) : value);
     if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return '';
-    const [rx, tx, unknown] = counts.map(n => n.toLocaleString());
-    return `<div class="text-muted" id="obsDirectionCounts" style="font-size:12px;margin-bottom:8px">Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}</div>`;
+    const [rx, tx, unknown] = counts;
+    const summary = `<div class="text-muted" id="obsDirectionCounts" style="font-size:12px;margin-bottom:8px">Retained reports in the selected window · Received (RX) ${rx.toLocaleString()} · Transmitted (TX) ${tx.toLocaleString()} · Unknown ${unknown.toLocaleString()}</div>`;
+    if (!window.ObserverAirtime) return summary;
+    const ratio = rx > 0 ? window.ObserverAirtime.format(100 * tx / rx) : '— (no RX reports)';
+    return summary + `<div class="text-muted" id="obsDirectionRatio" style="font-size:12px;margin-bottom:8px;overflow-wrap:anywhere"
+      title="Transmitted reports divided by received reports in this window. These counts cannot confirm repeats or delivery.">TX / RX report ratio ${escapeHtml(ratio)}</div>`;
   }
 
   function renderAnalytics(analytics) {
