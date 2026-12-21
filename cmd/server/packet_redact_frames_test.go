@@ -77,10 +77,9 @@ func TestRedactFrameFieldsServed(t *testing.T) {
 // redactParityDB seeds located adverts over a flood route with 2-byte hops,
 // a transport-flood route (head offset 5) and a direct zero-hop route that
 // declares its hash size, each heard by one observer, plus a channel message.
-func redactParityDB(t *testing.T) (*DB, []string) {
+func redactParityDB(t *testing.T, now time.Time) (*DB, []string) {
 	t.Helper()
 	db := setupTestDB(t)
-	now := time.Now().UTC()
 	if _, err := db.conn.Exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES ('obs1', 'Obs', 'SJC', ?, ?)`,
 		now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
@@ -136,8 +135,9 @@ func mustHexByte(t *testing.T, s string) byte {
 // relay airtime come out identical with privacy on and off.
 func TestRedactAnalyticsParity(t *testing.T) {
 	results := map[bool]map[string]string{}
+	now := time.Now().UTC()
 	for _, on := range []bool{false, true} {
-		db, raws := redactParityDB(t)
+		db, raws := redactParityDB(t, now)
 		if on {
 			db.setLocationFuzzer(redactTestFuzzer(t))
 		}
