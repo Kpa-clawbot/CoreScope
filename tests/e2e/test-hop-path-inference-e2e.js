@@ -10,6 +10,7 @@
  * Usage: BASE_URL=http://localhost:13581 node tests/e2e/test-hop-path-inference-e2e.js
  */
 'use strict';
+const fs = require('fs');
 const { chromium } = require('playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
@@ -36,6 +37,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   page.on('pageerror', (e) => { pageErrors.push(e.message); console.error('[pageerror]', e.message); });
 
   console.log(`\n=== Hop path inference E2E against ${BASE} ===`);
+
+  await step('hop-display.js has no inline event attributes', () => {
+    const source = fs.readFileSync(require.resolve('../../public/hop-display.js'), 'utf8');
+    const handlers = source.match(/\son[a-z]+\s*=/gi) || [];
+    assert(!handlers.length, 'inline event attributes: ' + handlers.join(', '));
+  });
 
   let detailHops = [];
   await step('the detail pane renders the observation\'s 22 hops', async () => {
@@ -66,13 +73,24 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(new Set(named).size === named.length, 'a node appears twice: ' + named.join(', '));
   });
 
-  await step('a candidate badge opens a popover that ranks the nodes', async () => {
+  await step('a candidate badge opens the ranked popover without inline handlers', async () => {
+    await page.evaluate(() => {
+      const policy = document.createElement('meta');
+      policy.httpEquiv = 'Content-Security-Policy';
+      policy.content = "script-src-attr 'none'";
+      document.head.appendChild(policy);
+    });
     const btn = page.locator('.detail-meta .hop-conflict-btn').first();
-    await btn.click();
-    await page.waitForSelector('.hop-conflict-popover', { timeout: 5000 });
-    const fits = await page.locator('.hop-conflict-popover .hop-conflict-dist').allTextContents();
+    const popover = page.locator('.hop-conflict-popover');
+    await btn.locator('svg').click();
+    assert(await popover.isVisible(), 'clicking the badge icon did not open the candidates');
+    const fits = await popover.locator('.hop-conflict-dist').allTextContents();
     const pct = fits.filter(t => /^\d+%$/.test(t)).map(t => parseInt(t, 10));
     assert(pct.length > 0 && pct.every((v, i) => !i || v <= pct[i - 1]), 'not ranked: ' + fits.join(', '));
+    await page.locator('.detail-meta dt').first().click();
+    assert(!await popover.isVisible(), 'an outside click did not dismiss the candidates');
+    await btn.press('Enter');
+    assert(await popover.isVisible(), 'Enter did not reopen the candidates');
   });
 
   await step('the map route view shows the same hops', async () => {
