@@ -1577,10 +1577,14 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 		meta.Radio = &v
 		hasData = true
 	}
-	if v, ok := msg["role"].(string); ok && v != "" {
-		v = clampObserverField(v, maxObserverTextLen)
-		meta.Role = &v
-		hasData = true
+	// Firmware sends lower case; fold anything else to it. Checked for empty
+	// after sanitising, so a role of only control characters or spaces leaves
+	// the stored one alone.
+	if v, ok := msg["role"].(string); ok {
+		if v = strings.ToLower(strings.TrimSpace(clampObserverField(v, maxObserverTextLen))); v != "" {
+			meta.Role = &v
+			hasData = true
+		}
 	}
 
 	// Stats fields may be nested under a "stats" object or at top level.

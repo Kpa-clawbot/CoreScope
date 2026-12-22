@@ -184,9 +184,13 @@ window.TableSort = (function() {
       var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
       var dir = state.direction === 'asc' ? 1 : -1;
 
+      // data-empty-last: cells without a value stay below the rest in both
+      // directions (the comparators put them last only when ascending).
+      var emptyLast = th.hasAttribute('data-empty-last');
       rows.sort(function(rowA, rowB) {
         var a = getCellValue(rowA.cells[colIndex]);
         var b = getCellValue(rowB.cells[colIndex]);
+        if (emptyLast && (a === '') !== (b === '')) return a === '' ? 1 : -1;
         return dir * cmp(a, b);
       });
 

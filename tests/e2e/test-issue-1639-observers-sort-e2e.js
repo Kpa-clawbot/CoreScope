@@ -224,8 +224,11 @@ async function run() {
       await th.click();
       await page.waitForTimeout(300);
       const sorted = (await cells()).map(r => r[1]);
-      for (let i = 1; i < sorted.length; i++) {
-        assert(dir * sorted[i - 1].localeCompare(sorted[i]) <= 0, `role sort ${dir}: ${JSON.stringify(sorted)}`);
+      const known = sorted.filter(v => v !== 'Unknown');
+      assert(known.length === roles.length && sorted.slice(0, known.length).every(v => v !== 'Unknown'),
+        `role sort ${dir}: Unknown must come after every role, got ${JSON.stringify(sorted)}`);
+      for (let i = 1; i < known.length; i++) {
+        assert(dir * known[i - 1].localeCompare(known[i]) <= 0, `role sort ${dir}: ${JSON.stringify(known)}`);
       }
     }
 
