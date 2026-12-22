@@ -95,6 +95,48 @@ async function run() {
 
   console.log(`\nRunning E2E tests against ${BASE}\n`);
 
+  await test('#1554 shell reports a missing script once with inline handlers disabled', async () => {
+    const fixturePage = await browser.newPage();
+    try {
+      const diagnostics = [];
+      fixturePage.on('console', msg => {
+        if (msg.type() === 'error' && msg.text().startsWith('Failed to load:')) diagnostics.push(msg.text());
+      });
+      const policy = "script-src-attr 'none'";
+      await fixturePage.route(`${BASE}/`, async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': policy } });
+      });
+      // The first script with a load diagnostic runs before app.js.
+      let missing;
+      await fixturePage.route('**/customize-v2.js*', route => {
+        missing = route.request().url();
+        return route.fulfill({ status: 404, body: '' });
+      });
+      const shell = await fixturePage.goto(`${BASE}/`);
+      assert(shell.headers()['content-security-policy'] === policy, 'Expected inline handlers to be disabled');
+      assert(missing, 'Expected the shell to request customize-v2.js');
+      await fixturePage.route('**/missing-unmarked.js', route => route.fulfill({ status: 404, body: '' }));
+      await fixturePage.evaluate(() => new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.addEventListener('error', () => resolve());
+        script.addEventListener('load', () => reject(new Error('Expected the unmarked script to fail')));
+        script.src = 'missing-unmarked.js';
+        document.body.appendChild(script);
+      }));
+      await fixturePage.evaluate(() => new Promise(resolve => {
+        const image = document.body.appendChild(new Image());
+        image.addEventListener('error', () => resolve());
+        image.src = 'data:image/png,broken';
+      }));
+      assert(diagnostics.length === 1 && diagnostics[0] === `Failed to load: ${missing}`,
+        `Expected only the marked script diagnostic for ${missing}, got ${JSON.stringify(diagnostics)}`);
+      assert(await fixturePage.locator('script[onerror]').count() === 0, 'Inline script onerror remains');
+    } finally {
+      await fixturePage.close();
+    }
+  });
+
   const zeroCounts = { totalTransmissions: 0, totalPackets: 0, totalObservations: 0 };
   for (const [scenario, full, stats, expected] of [
     ['preview keeps zero despite historical adverts', false, zeroCounts, '0'],
