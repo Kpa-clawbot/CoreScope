@@ -73,6 +73,8 @@ window.TableSort = (function() {
    * @param {Object} [options.comparators] - custom comparator functions keyed by column key
    * @param {Function} [options.onSort] - callback(column, direction) after sort
    * @param {boolean} [options.domReorder=true] - if false, skip DOM reorder (for virtual scroll tables)
+   * A <th data-empty-last> keeps rows with an empty value below the rest in both
+   * directions; it applies only when TableSort reorders the DOM itself.
    * @returns {Object} instance with sort(), destroy(), getState() methods
    */
   function init(tableEl, options) {
@@ -185,7 +187,7 @@ window.TableSort = (function() {
       var dir = state.direction === 'asc' ? 1 : -1;
 
       // data-empty-last: cells without a value stay below the rest in both
-      // directions (the comparators put them last only when ascending).
+      // directions (the text comparator puts them first when ascending).
       var emptyLast = th.hasAttribute('data-empty-last');
       rows.sort(function(rowA, rowB) {
         var a = getCellValue(rowA.cells[colIndex]);
