@@ -53,7 +53,19 @@ func TestStatusRoleFollowsLastReport(t *testing.T) {
 	step(`{"origin":"obs-role","model":"L1"}`, companion)
 	step(`{"origin":"obs-role","role":""}`, companion)
 	step(`{"origin":"obs-role","role":7}`, companion)
+	step(`{"origin":"obs-role","role":"\u0001\u0002"}`, companion)
+	step(`{"origin":"obs-role","role":" \t "}`, companion)
 	step(`{"origin":"obs-role","role":"repeater"}`, sql.NullString{String: "repeater", Valid: true})
+}
+
+// The firmware sends lower case; anything else is folded to it so a role
+// matches its label and sorts with its peers.
+func TestStatusRoleIsNormalised(t *testing.T) {
+	s := newTestStore(t)
+	sendStatus(s, "obs-role", `{"origin":"obs-role","role":" Room_Server\t"}`, false)
+	if got := observerRole(t, s, "obs-role"); got.String != "room_server" {
+		t.Errorf("role = %q, want room_server", got.String)
+	}
 }
 
 func TestRetainedStatusUpdatesRoleOnly(t *testing.T) {

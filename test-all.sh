@@ -227,6 +227,7 @@ node tests/unit/test-observer-naive-clock-1478.js
 node tests/unit/test-observer-detail-ownership.js
 node tests/unit/test-observer-search-filter.js
 node tests/unit/test-observer-role.js
+node tests/unit/test-table-sort-empty-last.js
 node tests/unit/test-observers-headings.js
 node tests/unit/test-observer-bucket-labels.js
 node tests/unit/test-observer-list-labels.js
