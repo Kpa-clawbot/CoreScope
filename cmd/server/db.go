@@ -473,6 +473,9 @@ type Observer struct {
 	// repeaters). The ingestor sets can_relay_seen=1 only when it has
 	// an explicit value; the read layer returns nil when seen=0.
 	CanRelay *bool `json:"can_relay,omitempty"`
+	// Role is the firmware role from the observer's /status (#2733), nil when
+	// it never reported one.
+	Role *string `json:"role"`
 }
 
 // Transmission represents a row from the transmissions table.
@@ -1525,10 +1528,14 @@ func (db *DB) GetObservers() ([]Observer, error) {
 	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); hasCol {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
+	roleClause := "NULL"
+	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "role"); hasCol {
+		roleClause = "role"
+	}
 	rows, err := db.conn.Query(`SELECT id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
-		` + canRelayClause + `, ` + canRelaySeenClause + `
+		` + canRelayClause + `, ` + canRelaySeenClause + `, ` + roleClause + `
 		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
 	if err != nil {
 		return nil, err
@@ -1544,7 +1551,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		var canRelay, canRelaySeen int
 		if err := rows.Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
-			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen); err != nil {
+			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen, &o.Role); err != nil {
 			continue
 		}
 		if canRelaySeen != 0 {
@@ -1643,14 +1650,18 @@ func (db *DB) GetObserverByID(id string) (*Observer, error) {
 	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); hasCol {
 		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
 	}
+	roleClause := "NULL"
+	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "role"); hasCol {
+		roleClause = "role"
+	}
 	err := db.conn.QueryRow(`SELECT id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
-		`+canRelayClause+`, `+canRelaySeenClause+`
+		`+canRelayClause+`, `+canRelaySeenClause+`, `+roleClause+`
 		FROM observers WHERE id = ?`, id).
 		Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
-			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen)
+			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen, &o.Role)
 	if err != nil {
 		return nil, err
 	}

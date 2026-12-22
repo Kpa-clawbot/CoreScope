@@ -1039,6 +1039,9 @@ type ObserverResp struct {
 	// field). UI tri-state badge renders nothing when nil so legacy
 	// rows don't masquerade as confirmed repeaters (PR #1624 MAJOR-2).
 	CanRelay *bool `json:"can_relay,omitempty"`
+	// Role is the firmware role the observer reported in its /status, null
+	// when it never did (#2733). NodeRole is the role of the node it matches.
+	Role *string `json:"role"`
 	// RadioHistory is every setting the observer reported, oldest first
 	// (#1869). Only on GET /api/observers/{id}.
 	RadioHistory []RadioStint `json:"radio_history,omitempty"`

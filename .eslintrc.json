@@ -262,6 +262,7 @@
     "module": "readonly",
     "navigate": "readonly",
     "nodeByNamePath": "readonly",
+    "observerRoleLabel": "readonly",
     "nodeShortUrl": "readonly",
     "observerSkewSeverity": "readonly",
     "offWS": "readonly",

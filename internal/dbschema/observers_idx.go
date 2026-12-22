@@ -60,6 +60,7 @@ var observersColumns = []struct{ name, ddl string }{
 	{"clock_last_naive_at", "clock_last_naive_at TEXT DEFAULT NULL"},
 	{"can_relay", "can_relay INTEGER DEFAULT 1"},
 	{"can_relay_seen", "can_relay_seen INTEGER DEFAULT 0"},
+	{"role", "role TEXT"},
 }
 
 // The observers key packets_v joins observations.observer_idx on.
