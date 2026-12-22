@@ -3022,7 +3022,7 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			LastPacketAt:    o.LastPacketAt,
 			PacketsLastHour: plh,
 			Lat:             lat, Lon: lon, NodeRole: nodeRole,
-			CanRelay: o.CanRelay,
+			CanRelay: o.CanRelay, Role: o.Role,
 		}
 		if ns, ok := neighborSummaries[o.ID]; ok {
 			at, count := ns.receivedAt, ns.count
@@ -3072,6 +3072,7 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			LastPacketAt:    obs.LastPacketAt,
 			PacketsLastHour: plh,
 			CanRelay:        obs.CanRelay,
+			Role:            obs.Role,
 		}
 		if rep, err := s.db.GetObserverNeighborReport(obs.ID); err == nil && rep != nil {
 			// Names are already batch-loaded. Filter the displayed identities,
