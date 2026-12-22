@@ -25,7 +25,7 @@ import (
 )
 
 // LatestVersion is the highest migration version shipped.
-const LatestVersion = 6
+const LatestVersion = 7
 
 // DataRepairMigrations are the SQLite _migrations names that change stored
 // rows rather than the schema, and that a Postgres migration also records as

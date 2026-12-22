@@ -189,6 +189,60 @@ async function run() {
     const keys = await calls.evaluate(read => read()) - clicks;
     assert(clicks === 1 && keys === 1, `expected one refresh each, got click=${clicks}, Enter=${keys}`);
   });
+  // The fixture predates the /status role field, so the roles are added to the
+  // real API answers here.
+  await test('Role column and detail card show and sort the reported role (#2733)', async () => {
+    const roles = ['companion', 'repeater', 'room_server', 'gate<b>way</b>'];
+    const labels = ['Companion', 'Repeater', 'Room server', 'gate<b>way</b>'];
+    const assigned = new Map();
+    const isList = url => url.pathname === '/api/observers';
+    const isDetail = url => /^\/api\/observers\/[^/]+$/.test(url.pathname);
+    await page.route(isList, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.observers.forEach((o, i) => { o.role = roles[i] || null; if (roles[i]) assigned.set(o.id, i); });
+      await route.fulfill({ response, json });
+    });
+    await page.route(isDetail, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.role = assigned.has(json.id) ? roles[assigned.get(json.id)] : null;
+      await route.fulfill({ response, json });
+    });
+    await gotoObservers(page);
+    const cells = () => page.$$eval('#obsTable tbody tr', trs => trs.map(tr =>
+      [tr.dataset.observerId, tr.querySelector('td[data-testid="obs-cell-role"]').textContent.trim()]));
+    const rows = await cells();
+    assert(rows.length > roles.length, `need more than ${roles.length} rows, got ${rows.length}`);
+    for (const [id, text] of rows) {
+      const want = assigned.has(id) ? labels[assigned.get(id)] : 'Unknown';
+      assert(text === want, `role of ${id}: "${text}", want "${want}"`);
+    }
+
+    const th = page.locator('#obsTable thead th[data-sort-key="role"]');
+    for (const dir of [1, -1]) {
+      await th.click();
+      await page.waitForTimeout(300);
+      const sorted = (await cells()).map(r => r[1]);
+      const known = sorted.filter(v => v !== 'Unknown');
+      assert(known.length === roles.length && sorted.slice(0, known.length).every(v => v !== 'Unknown'),
+        `role sort ${dir}: Unknown must come after every role, got ${JSON.stringify(sorted)}`);
+      for (let i = 1; i < known.length; i++) {
+        assert(dir * known[i - 1].localeCompare(known[i]) <= 0, `role sort ${dir}: ${JSON.stringify(known)}`);
+      }
+    }
+
+    const unknownId = rows.find(([id]) => !assigned.has(id))[0];
+    for (const [id, want] of [...[...assigned].map(([id, i]) => [id, labels[i]]), [unknownId, 'Unknown']]) {
+      await page.evaluate(h => { location.hash = h; }, '#/observers/' + encodeURIComponent(id));
+      await page.waitForFunction(w => {
+        const v = document.querySelector('[data-testid="obs-detail-role"] .stat-value');
+        return v && v.textContent.trim() === w;
+      }, want);
+    }
+    await page.unroute(isList);
+    await page.unroute(isDetail);
+  });
   await browser.close();
   console.log('\n✅ all #1639 sort tests passed\n');
 }

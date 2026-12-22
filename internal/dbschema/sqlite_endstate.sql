@@ -304,7 +304,8 @@ CREATE TABLE observers (
 			clock_skew_count_24h INTEGER DEFAULT 0,
 			clock_last_naive_at TEXT DEFAULT NULL,
 			can_relay INTEGER DEFAULT 1,
-			can_relay_seen INTEGER DEFAULT 0
+			can_relay_seen INTEGER DEFAULT 0,
+			role TEXT
 		);
 
 -- table scope_match_totals

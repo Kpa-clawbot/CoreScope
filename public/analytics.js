@@ -2576,6 +2576,7 @@
   }
 
   async function renderNodesTab(el) {
+    const gen = _subpathGen;
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading node analytics…</div>';
     try {
       const rq = RegionFilter.regionQueryString() + AreaFilter.areaQueryString();
@@ -2588,6 +2589,7 @@
         fetchAllNodes('&sortBy=lastSeen' + rq, { ttl: CLIENT_TTL.nodeList }),
         api('/nodes/bulk-health?limit=50' + rq, { ttl: CLIENT_TTL.analyticsRF })
       ]);
+      if (gen !== _subpathGen) return;
       const nodes = nodesResp.nodes || nodesResp;
       const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
       const myKeys = new Set(myNodes.map(n => n.pubkey));
@@ -2607,9 +2609,13 @@
       const roleCounts = Object.fromEntries(Object.keys(ROLE_COLORS).map(role => [role, 0]));
       const now = Date.now();
       let active = 0, degraded = 0, silent = 0;
+      const foreignPreview = [];
       let foreignNodes = 0;
       nodes.forEach(function(n) {
-        if (n.foreign === true) foreignNodes++;
+        if (n.foreign === true) {
+          foreignNodes++;
+          if (foreignPreview.length < 20) foreignPreview.push(n);
+        }
         const role = Object.prototype.hasOwnProperty.call(roleCounts, n.role) ? n.role : 'unknown';
         roleCounts[role]++;
         const s = getHealthStatus(n.role, n.last_heard || n.last_seen, now);
@@ -2652,6 +2658,15 @@
               <div style="font-size:28px;font-weight:700">${foreignNodes}</div>
               <div class="stat-label">Nodes with a past foreign advert</div>
               <div class="stat-detail"><a class="analytics-link" href="#/map?${esc(mapQuery.toString())}">Map flagged nodes with a location</a></div>
+              ${foreignNodes ? `
+                <details style="margin-top:8px;font-size:12px;overflow-wrap:anywhere">
+                  <summary style="cursor:pointer">Node list${foreignNodes > foreignPreview.length ? ` (${foreignPreview.length} of ${foreignNodes})` : ''}</summary>
+                  <ul aria-label="Nodes with a past foreign advert" style="margin:6px 0 0;padding-left:16px;text-align:left;max-height:12rem;overflow-y:auto">
+                    ${foreignPreview.map(n => `
+                      <li style="padding:4px 0">${nodeLink(n)}${n.name ? ` <code class="text-muted">${esc(n.public_key.slice(0, 8))}…</code>` : ''}</li>
+                    `).join('')}
+                  </ul>
+                </details>` : ''}
             </div>
           </div>
 
@@ -2742,6 +2757,7 @@
           </table>
         </div>`;
     } catch (e) {
+      if (gen !== _subpathGen) return;
       el.innerHTML = `<div style="padding:40px;text-align:center;color:#ff6b6b">Failed to load node analytics: ${esc(e.message)}</div>`;
     }
   }

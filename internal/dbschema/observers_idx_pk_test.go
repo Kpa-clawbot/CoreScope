@@ -15,7 +15,7 @@ var (
 		"id TEXT PRIMARY KEY,", "idx TEXT PRIMARY KEY,\n\tid TEXT NOT NULL UNIQUE,", 1)
 	idxCompositePKObserversDDL = strings.Replace(strings.Replace(legacyObserversDDL,
 		"id TEXT PRIMARY KEY,", "idx INTEGER,\n\tid TEXT NOT NULL,", 1),
-		"can_relay_seen INTEGER DEFAULT 0\n)", "can_relay_seen INTEGER DEFAULT 0,\n\tPRIMARY KEY (idx, id)\n)", 1)
+		"role TEXT\n)", "role TEXT,\n\tPRIMARY KEY (idx, id)\n)", 1)
 	// SQLite quirk: a column-constraint PRIMARY KEY DESC on an INTEGER column
 	// does not make it the rowid alias (https://sqlite.org/lang_createtable.html#rowid).
 	idxDescPKObserversDDL = strings.Replace(legacyObserversDDL,

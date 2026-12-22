@@ -316,6 +316,10 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-label">Status</div>
           <div class="stat-value"><span class="health-dot ${statusCls}"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"></use></svg></span> ${statusLabel}</div>
         </div>
+        <div class="stat-card" data-testid="obs-detail-role">
+          <div class="stat-label" title="Firmware role from the observer's last status message that named one">Role</div>
+          <div class="stat-value">${obs.role ? escapeHtml(observerRoleLabel(obs.role)) : '<span class="text-muted">Unknown</span>'}</div>
+        </div>
         <div class="stat-card">
           <div class="stat-label">Relay</div>
           <div class="stat-value">${obs.can_relay === false ? '<span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (obs.can_relay === true ? '<span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '<span class="text-muted" title="No repeat field received yet — unknown until firmware publishes a /status">—</span>')}</div>
@@ -362,6 +366,7 @@ window.ObserverDetailNaiveBanner = {
         <div class="stat-card">
           <div class="stat-label">Total Packets</div>
           <div class="stat-value">${(obs.packet_count || 0).toLocaleString()}</div>
+          <div class="text-muted" style="font-size:12px;margin-top:4px">CoreScope’s running count of packet reports, independent of the selected window.</div>
         </div>
         <div class="stat-card">
           <div class="stat-label" title="Reports in the last hour: a packet heard over two paths counts twice, and the observer's own transmissions count too">Reports/Hour</div>

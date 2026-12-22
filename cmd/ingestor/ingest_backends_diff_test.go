@@ -210,16 +210,19 @@ func TestIngestSameOnBothBackends(t *testing.T) {
 		return nil
 	})
 
-	// Observers come up: live status with metadata, radios and counters.
+	// Observers come up: live status with metadata, radios and counters. Two
+	// report a firmware role (#2733); obsb gets its role from the retained
+	// status below.
+	roleField := map[string]string{"obsa": `,"role":"repeater"`, "obsc": `,"role":" Room_Server"`}
 	for i, o := range []string{"obsa", "obsb", "obsc"} {
 		send(cfg, "meshcore/SJC/"+o+"/status", false, fmt.Sprintf(
 			`{"origin":"%s","model":"Heltec V3","firmware_version":"1.%d.0","client_version":"mctomqtt/1.0",`+
 				`"radio":"869.618,62.5,8,8","radios":[{"id":"r%d","radio":"869.525,250,11,5"}],`+
-				`"stats":{"battery_mv":%d,"uptime_secs":%d,"noise_floor":-11%d.5,"tx_air_secs":%d,"rx_air_secs":%d,"recv_errors":%d,"packets_sent":%d,"packets_recv":%d},"repeat":%v}`,
-			strings.ToUpper(o), i, i, 3900+i, 1000*(i+1), i, 10*i, 20*i, i, 5*i, 7*i, i%2 == 0))
+				`"stats":{"battery_mv":%d,"uptime_secs":%d,"noise_floor":-11%d.5,"tx_air_secs":%d,"rx_air_secs":%d,"recv_errors":%d,"packets_sent":%d,"packets_recv":%d},"repeat":%v%s}`,
+			strings.ToUpper(o), i, i, 3900+i, 1000*(i+1), i, 10*i, 20*i, i, 5*i, 7*i, i%2 == 0, roleField[o]))
 	}
 	// A retained status refreshes metadata only.
-	send(cfg, "meshcore/SJC/obsb/status", true, `{"origin":"OBSB-retained","model":"RAK4631"}`)
+	send(cfg, "meshcore/SJC/obsb/status", true, `{"origin":"OBSB-retained","model":"RAK4631","role":"companion"}`)
 	// An observer whose clock ran ahead: its future last_seen is clamped.
 	each("UpsertObserverAt future", func(s *Store) error {
 		return s.UpsertObserverAt("obsd", "OBSD", "pdx", nil, "2099-01-01T00:00:00Z")

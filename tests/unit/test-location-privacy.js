@@ -57,23 +57,6 @@ function loadInCtx(ctx, file) {
   for (const k of Object.keys(ctx.window)) { ctx[k] = ctx.window[k]; }
 }
 
-function loadPacketsSandbox() {
-  const ctx = makeSandbox();
-  loadInCtx(ctx, 'public/payload-labels.js');
-  loadInCtx(ctx, 'public/roles.js');
-  loadInCtx(ctx, 'public/app.js');
-  loadInCtx(ctx, 'public/packet-helpers.js');
-  vm.runInContext(`
-    window.HopDisplay = {
-      renderHop: function(h, entry, opts) { return '<span>' + h + '</span>'; },
-      _showFromBtn: function() {}
-    };
-  `, ctx);
-  loadInCtx(ctx, 'public/packets.js');
-  return ctx;
-}
-
-
 function loadLP() {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/location-privacy.js');
@@ -375,13 +358,17 @@ function loadPacketsSandbox() {
       _showFromBtn: function() {}
     };
   `, ctx);
-  loadInCtx(ctx, 'public/packets.js');
-  return ctx;
+  // Return the private renderer from the final IIFE only in this VM.
+  const filename = 'public/packets.js';
+  const source = fs.readFileSync(filename, 'utf8').replace(/\}\)\(\);\s*$/, '  return rawBytesHtml;\n$&');
+  const raw = vm.runInContext(source, ctx, { filename });
+  return { window: ctx.window, raw };
 }
 {
-  const ctx = loadPacketsSandbox();
-  const raw = ctx.window.__meshcorePacketsInternals.rawBytesHtml;
-  const LP = ctx.window.LocationPrivacy;
+  const { window, raw } = loadPacketsSandbox();
+  test('packets page does not expose __meshcorePacketsInternals on window', () => {
+    assert.strictEqual('__meshcorePacketsInternals' in window, false);
+  });
   const hiddenPkt = { raw_hex: null, location_hidden: true, route_type: 1, payload_type: 4 };
   const decoded = { name: 'Node A', flags: { raw: 0x91 } };
   test('hidden advert shows the message and never the hex view', () => {

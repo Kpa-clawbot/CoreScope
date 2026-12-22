@@ -1340,6 +1340,7 @@ List all observers with packet counts.
       "firmware":        string | null,
       "client_version":  string | null,
       "radio":           string | null,
+      "role":            string | null,      // firmware role from /status ("repeater", "room_server", "companion"), as sent; null when never reported
       "battery_mv":      number | null,      // millivolts
       "uptime_secs":     number | null,
       "noise_floor":     number | null,      // dBm; null also when the observer reported 0 (no calibrated reading)
@@ -1373,6 +1374,7 @@ Single observer detail.
   "firmware":        string | null,
   "client_version":  string | null,
   "radio":           string | null,
+  "role":            string | null,      // firmware role from /status, as in the list
   "battery_mv":      number | null,
   "uptime_secs":     number | null,
   "noise_floor":     number | null,      // null also when the observer reported 0 (no calibrated reading)
