@@ -101,6 +101,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureObserverCanRelaySeenColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure observers.can_relay_seen: %w", err)
 	}
+	if err := ensureObserverRoleColumn(rw, logf); err != nil {
+		return fmt.Errorf("ensure observers.role: %w", err)
+	}
 	// #1690: denormalized last_seen on transmissions so cold-load filters
 	// on effective recency rather than first-ever first_seen. The column
 	// add + index creation are cheap (single ALTER, indexed INTEGER
@@ -136,6 +139,8 @@ func Apply(rw *sql.DB, logf Logger) error {
 	// tx_rewrite_feed (#2107) follows the same rule for the same reason: a
 	// server without it simply never sees in-place rewrites until restart,
 	// which is exactly the behaviour before the feed existed.
+	// observers.role (#2733) is display-only: the server probes for it and
+	// reports null until the ingestor has added it.
 	return nil
 }
 
@@ -737,6 +742,24 @@ func ensureObserverCanRelaySeenColumn(rw *sql.DB, logf Logger) error {
 		return err
 	}
 	logf("[dbschema] added can_relay_seen column to observers")
+	return nil
+}
+
+// ensureObserverRoleColumn adds observers.role (#2733): the firmware role from
+// the /status field `role`, as sent. NULL means the observer never reported one.
+func ensureObserverRoleColumn(rw *sql.DB, logf Logger) error {
+	has, err := TableHasColumn(rw, "observers", "role")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	// PREFLIGHT: async=true reason="single-column ALTER on observers without a default; SQLite only updates the schema, no row scan"
+	if _, err := rw.Exec("ALTER TABLE observers ADD COLUMN role TEXT"); err != nil {
+		return err
+	}
+	logf("[dbschema] added role column to observers")
 	return nil
 }
 

@@ -123,7 +123,7 @@ func TestRecordNaiveSkewLeavesSequenceAlone(t *testing.T) {
 // construction between the rows an equivalence case compares.
 const observerRowCols = `name, iata, last_seen, first_seen, packet_count, model, firmware,
 	client_version, radio, battery_mv, uptime_secs, noise_floor, inactive, last_packet_at,
-	clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at, can_relay, can_relay_seen`
+	clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at, can_relay, can_relay_seen, role`
 
 func observerRow(t *testing.T, db *sql.DB, id string) []string {
 	t.Helper()
@@ -141,7 +141,7 @@ func seedObserverPair(t *testing.T, db *sql.DB, vals []any) {
 	for _, id := range []string{"upd", "old"} {
 		args := append([]any{id}, vals...)
 		if _, err := db.Exec(`INSERT INTO observers (id, `+observerRowCols+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...); err != nil {
 			t.Fatalf("seed %s: %v", id, err)
 		}
 	}
@@ -155,7 +155,7 @@ func TestUpdateObserverMatchesUpsert(t *testing.T) {
 	const now = "2026-06-01T12:00:00Z"
 	full := []any{"Old name", "SJC", "2026-06-01T10:00:00Z", "2026-01-01T00:00:00Z", 7,
 		"L1", "1.15", "cv1", "sx1262", 3700, 99, -110.5, 0, "2026-06-01T09:00:00Z",
-		-30, 2, "2026-06-01T08:00:00Z", 1, 0}
+		-30, 2, "2026-06-01T08:00:00Z", 1, 0, "companion"}
 	with := func(i int, v any) []any {
 		out := append([]any(nil), full...)
 		out[i] = v
@@ -170,10 +170,10 @@ func TestUpdateObserverMatchesUpsert(t *testing.T) {
 		want     map[int]string // column index -> expected value, beyond equivalence
 	}{
 		{"nil meta keeps every column", full, "New name", nil, "2026-06-01T11:00:00Z",
-			map[int]string{0: "New name", 2: "2026-06-01T11:00:00Z", 4: "8", 5: "L1", 17: "1", 18: "0"}},
+			map[int]string{0: "New name", 2: "2026-06-01T11:00:00Z", 4: "8", 5: "L1", 17: "1", 18: "0", 19: "companion"}},
 		{"empty strings overwrite, nil fields keep", full, "", &ObserverMeta{Model: strp(""), Firmware: strp("1.16")}, "2026-06-01T11:00:00Z",
 			map[int]string{0: "", 5: "", 6: "1.16", 7: "cv1"}},
-		{"NULL columns take meta", []any{nil, nil, nil, nil, 0, nil, nil, nil, nil, nil, nil, nil, 0, nil, nil, 0, nil, 1, 0},
+		{"NULL columns take meta", []any{nil, nil, nil, nil, 0, nil, nil, nil, nil, nil, nil, nil, 0, nil, nil, 0, nil, 1, 0, nil},
 			"N", &ObserverMeta{Model: strp("L2")}, "2026-06-01T11:00:00Z",
 			map[int]string{0: "N", 2: "2026-06-01T11:00:00Z", 5: "L2"}},
 		{"last_seen does not move backwards", full, "N", nil, "2026-06-01T09:00:00Z",
@@ -188,6 +188,8 @@ func TestUpdateObserverMatchesUpsert(t *testing.T) {
 			map[int]string{17: "0", 18: "1"}},
 		{"repeat:on after off", with(17, 0), "N", &ObserverMeta{CanRelay: boolp(true)}, "2026-06-01T11:00:00Z",
 			map[int]string{17: "1", 18: "1"}},
+		{"role replaces the stored one", full, "N", &ObserverMeta{Role: strp("repeater")}, "2026-06-01T11:00:00Z",
+			map[int]string{17: "1", 18: "0", 19: "repeater"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,7 +198,7 @@ func TestUpdateObserverMatchesUpsert(t *testing.T) {
 			seeded := observerRow(t, s.db, "old")
 
 			u := observerUpsert{name: tc.obsName, iata: "SJC", lastSeen: tc.lastSeen, ingestNow: now, packets: 1}
-			u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay = observerMetaColumns(tc.meta)
+			u.model, u.firmware, u.clientVersion, u.radio, u.batteryMv, u.uptimeSecs, u.noiseFloor, u.canRelay, u.role = observerMetaColumns(tc.meta)
 			u.id = "upd"
 			updated, err := s.updateObserver(u)
 			if err != nil || !updated {
@@ -255,7 +257,7 @@ func TestUpdateNaiveSkewMatchesUpsert(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
 			seedObserverPair(t, s.db, []any{"N", "SJC", "2026-06-01T10:00:00Z", "2026-01-01T00:00:00Z", 3,
-				nil, nil, nil, nil, nil, nil, nil, 0, nil, 120, tc.count, tc.lastNaive, 1, 0})
+				nil, nil, nil, nil, nil, nil, nil, 0, nil, 120, tc.count, tc.lastNaive, 1, 0, nil})
 
 			updated, err := s.updateNaiveSkew("upd", -3600, nowStr, cutoff)
 			if err != nil || !updated {
