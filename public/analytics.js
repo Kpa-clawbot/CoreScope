@@ -314,6 +314,10 @@
 
     // Re-render when distance unit or theme changes
     _themeRefreshHandler = function () {
+      // An in-flight render reads the current theme when its data arrives.
+      if (_pendingRender || (_currentTab === 'distance' && _distanceRetryTimer)) return;
+      // Neighbor Rank uses CSS and shows no distances. Keep its search input and focus.
+      if (_currentTab === 'neighbor-rank') return;
       // #1925: never full-rebuild the neighbor-graph tab on theme-refresh.
       // Every page load fires one theme-refresh ~300ms after
       // /api/config/theme resolves (app.js dispatches 'theme-changed', then
@@ -326,34 +330,32 @@
       // cached value (_labelColor) is re-read on restart.
       if (_currentTab === 'neighbor-graph' && _ngState) { startGraphRenderer(); return; }
       if (_currentTab === 'subpaths') { refreshSubpaths(); return; }
-      // Before the answers land there is nothing to re-render; loadAnalytics()
-      // renders the tab with the current theme when they do.
-      if (!_analyticsData.rfData) return;
+      // Only bulk tabs need to wait for loadAnalytics() to render them.
+      if (BULK_TABS.has(_currentTab) && !_analyticsData.rfData) return;
       renderTab(_currentTab);
     };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
 
-    // A deep-linked tab that loads its own data does not wait for the bulk
-    // load, which only renders the bulk tabs (#2200).
-    if (!BULK_TABS.has(_currentTab)) renderTab(_currentTab);
-    loadAnalytics();
+    reloadForFilters();
   }
 
-  // A filter change reloads the bulk data; a tab that loads its own data is
-  // re-rendered for the new filters right away, since the bulk load no
-  // longer renders it (#2200).
+  // Invalidate the old batch even on a tab that fetches its own data.
+  // The first bulk tab opened for these filters starts the new one (#1778).
   function reloadForFilters() {
-    loadAnalytics();
-    if (!BULK_TABS.has(_currentTab)) renderTab(_currentTab);
+    _loadSeq++;
+    _analyticsData = { deferred: true };
+    _loadError = null;
+    renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
+  var _pendingRender = null;
   var _regionChangeHandler = null;
   var _areaChangeHandler = null;
   let _currentTab = 'overview';
 
   // #2200: only the newest bulk load of the current visit may render. A
-  // window/region change starts a new load on the same visit, so the page
+  // window/region change invalidates the load on the same visit, so the page
   // keeps its own sequence next to the router's viewGeneration().
   var _loadSeq = 0;
   var _loadError = null;
@@ -365,11 +367,10 @@
 
   async function loadAnalytics() {
     var gen = viewGeneration();
-    var seq = ++_loadSeq;
+    var seq = _loadSeq;
     var isCurrent = function () { return gen === viewGeneration() && seq === _loadSeq; };
     try {
-      _analyticsData = {};
-      _loadError = null;
+      _analyticsData = {}; // Pending: further tab clicks share this batch.
       const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
       const aqs = AreaFilter.areaQueryString();     // "&area=..." or ""
       // Time window picker (#842) — append &window=… when set.
@@ -417,8 +418,20 @@
     if (BULK_TABS.has(tab) && !d.rfData) {
       el.innerHTML = _loadError ? loadErrorHtml(_loadError)
         : '<div class="text-center text-muted" style="padding:40px">Loading analytics…</div>';
+      if (d.deferred) loadAnalytics();
       return;
     }
+    // A tab or filter change can start another render before this one settles.
+    const render = renderTabContent(tab, el, d);
+    _pendingRender = render;
+    try {
+      await render;
+    } finally {
+      if (_pendingRender === render) _pendingRender = null;
+    }
+  }
+
+  async function renderTabContent(tab, el, d) {
     switch (tab) {
       case 'overview': renderOverview(el, d); break;
       case 'rf': renderRF(el, d.rfData); break;
@@ -3244,10 +3257,8 @@
         _distanceRetryTimer = setTimeout(function () {
           _distanceRetryTimer = null;
           // The user may have switched tabs or left while this was pending.
-          if (_currentTab !== 'distance') return;
-          const cur = document.getElementById('analyticsContent');
-          if (!cur) return;
-          renderDistanceTab(cur);
+          if (_currentTab !== 'distance' || !document.getElementById('analyticsContent')) return;
+          renderTab('distance');
         }, _distanceRetryDelayMs(data));
         return;
       }

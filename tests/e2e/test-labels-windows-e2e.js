@@ -56,6 +56,34 @@ async function run() {
     assert.ok((await texts('#fTimeWindow option')).includes('Everything loaded'));
   });
 
+  await test('A Roles link defers Overview requests until the selected window is needed (#1778)', async () => {
+    const bulk = ['channels', 'hash-collisions', 'hash-sizes', 'relay-airtime-share', 'rf', 'topology'];
+    const seen = [];
+    const record = req => {
+      const url = new URL(req.url());
+      const name = url.pathname.split('/').pop();
+      if (url.pathname.startsWith('/api/analytics/') && bulk.includes(name)) seen.push({ name, window: url.searchParams.get('window') });
+    };
+    await page.route('**/api/analytics/roles', route => route.fulfill({ json: {
+      totalNodes: 1, roles: [{ role: 'repeater', nodeCount: 1 }],
+    } }));
+    page.on('request', record);
+    try {
+      await open('/#/analytics?tab=roles');
+      await page.waitForSelector('#rolesTable tbody tr');
+      assert.deepStrictEqual(seen, []);
+      await page.selectOption('#analyticsTimeWindow', '1h');
+      await page.waitForSelector('#rolesTable tbody tr');
+      assert.deepStrictEqual(seen, []);
+      await page.click('#analyticsTabs [data-tab="overview"]');
+      await page.waitForSelector('#analyticsContent .stat-card');
+      assert.deepStrictEqual(seen.map(r => r.name).sort(), bulk);
+      for (const r of seen) assert.strictEqual(r.window, r.name === 'hash-collisions' ? null : '1h', r.name);
+    } finally {
+      page.off('request', record);
+    }
+  });
+
   await test('Analytics offers no window beyond the retention', async () => {
     await open('/#/analytics');
     await page.waitForFunction(() => document.querySelector('#analyticsTimeWindow option')?.textContent === 'All data (up to 14 days)', null, { timeout: 20000 });
