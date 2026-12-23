@@ -156,6 +156,7 @@
   let rainCanvas = null, rainCtx = null, rainDrops = [], rainRAF = null;
   const propagationBuffer = new Map(); // hash -> {timer, packets[]}
   let _resizeCleanup = null;
+  let _dragCleanup = null;
   let _navCleanup = null;
   let _timelineRefreshInterval = null;
   let _lcdClockInterval = null;
@@ -1291,6 +1292,7 @@
 
   async function init(app) {
     const gen = ++pageGen;
+    if (_dragCleanup) { _dragCleanup(); _dragCleanup = null; }
     app.innerHTML = `
       <div class="live-page">
         <div id="liveMap" style="width:100%;height:100%;position:absolute;top:0;left:0;z-index:1"></div>
@@ -2268,10 +2270,18 @@
 
       // Resize clamping (debounced)
       var resizeTimer = null;
-      window.addEventListener('resize', function () {
+      function onDragResize() {
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(function () { dragMgr.handleResize(); }, 200);
-      });
+      }
+      window.addEventListener('resize', onDragResize);
+      _dragCleanup = function () {
+        window.removeEventListener('resize', onDragResize);
+        dragMql.removeEventListener('change', onDragMediaChange);
+        clearTimeout(resizeTimer);
+        dragMgr.disable(); // Release the document keydown listener if a drag is in progress.
+        if (window._liveDragMgr === dragMgr) window._liveDragMgr = null;
+      };
     }
 
     const roleLegendList = document.getElementById('roleLegendList');
@@ -4809,6 +4819,7 @@
     if (_liveAutoTiles) { _liveAutoTiles.destroy(); _liveAutoTiles = null; }
     if (map) { window.MC_safeRemoveMap(map); map = null; }
     if (_resizeCleanup) { _resizeCleanup(); _resizeCleanup = null; }
+    if (_dragCleanup) { _dragCleanup(); _dragCleanup = null; }
     if (_vcrHeightCleanup) { try { _vcrHeightCleanup(); } catch (_) {} _vcrHeightCleanup = null; }
     if (_overlayClearanceCleanup) { try { _overlayClearanceCleanup(); } catch (_) {} _overlayClearanceCleanup = null; }
     // Restore #app height to CSS default
