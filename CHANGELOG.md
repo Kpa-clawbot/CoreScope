@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.22.0] - 2026-12-23
+
+See [docs/release-notes/v3.22.0.md](docs/release-notes/v3.22.0.md) for the full notes. 82 commits since v3.21.0: 12 fix, 4 feat, 1 perf, 1 docs, 1 ci, 1 test, 62 untyped.
+
+### Highlights
+- **users.db moves to schema v15, one way** (#2578), with user management on: back it up first if you may roll back. The ingestor adds `observers.role` (#2797).
+- **An observer's TX reports** stay out of signal averages (#2690, #2698), but its TX flood path still counts as forwarding proof in Scope Audit, Route Patterns, Topology and hop counts (#2742, #2743); DIRECT paths no longer count in hop counts (#2734).
+- **A shifted copy of a frame no longer keeps a relay alive** (#2738), and **a region without observers shows empty pages** instead of the whole network (#2630 and others).
+- **New:** optional location privacy (#2458), observer role (#2797), mobile push usage (#2578), account page tabs (#2580), ducting links (#2531), API benchmark (#2751).
+- **Map** reloads nodes on adverts at most every 5 minutes (#2559). Many late-response, focus and refresh fixes on Nodes, Analytics, Observers and Packet Trace.
+
 ## [3.21.0] - 2026-12-13
 
 See [docs/release-notes/v3.21.0.md](docs/release-notes/v3.21.0.md) for the full notes. 71 commits since v3.20.1: 65 fix, 1 feat, 1 perf, 1 docs, 1 test, 2 untyped.
