@@ -58,8 +58,9 @@ function harness(failChartAt = 0) {
       return new Promise((resolve, reject) => Object.assign(request, { resolve, reject }));
     },
   });
-  // index.html loads payload-labels.js before observer-detail.js.
+  // Load the same label and percentage helpers as index.html.
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../public/payload-labels.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../public/observer-airtime.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../public/observer-detail.js'), 'utf8'), context);
   function visit(id) {
     page.destroy();
@@ -225,6 +226,24 @@ async function test(name, fn) {
     }
   }
 
+  for (const [rx, tx, expected] of [
+    ['3', '5', '166.7%'],
+    [8, 0, '0.0%'],
+    [10000, 1, '<0.1%'],
+    [0, 0, '— (no RX reports)'],
+  ]) {
+    await test('TX / RX report ratio excludes unknown reports and shows ' + expected, async () => {
+      const h = harness();
+      const [info, data, clock] = h.visit('A');
+      info.resolve(identity('A'));
+      data.resolve({ ...analytics('sample'), reportsByDirection: { rx, tx, unknown: 12 } });
+      clock.resolve([]);
+      await settled();
+      const html = h.elements.get('obsAnalytics').innerHTML.replace(/&lt;/g, '<');
+      assert.ok(html.includes('TX / RX report ratio ' + expected), 'expected TX / RX report ratio ' + expected);
+    });
+  }
+
   await test('direction totals leave the retained duration to the selected range label', async () => {
     const h = harness();
     complete(h.visit('A'), 'A');
@@ -250,8 +269,10 @@ async function test(name, fn) {
       const html = h.elements.get('obsAnalytics').innerHTML;
       if (reportsByDirection?.tx === 2) {
         assert.match(html, /Received \(RX\) 0.*Transmitted \(TX\) 2.*Unknown 1/);
+        assert.match(html, /TX \/ RX report ratio — \(no RX reports\)/);
       } else {
         assert.doesNotMatch(html, /Received \(RX\)/, 'missing counts must not imply zero');
+        assert.doesNotMatch(html, /TX \/ RX/, 'incomplete direction counts cannot establish a report ratio');
       }
       assert.strictEqual(h.snapshot().charts.length, 4);
     }
