@@ -601,6 +601,83 @@ async function run() {
 
   // --- Group: Nodes page (tests 2, 5) ---
 
+  await test('Nodes reloads once per area change and stops listening on departure (#2758)', async () => {
+    const view = await browser.newPage();
+    try {
+      await view.route('**/api/config/areas', route => route.fulfill({ json: [
+        { key: 'north', label: 'North' }, { key: 'south', label: 'South' },
+      ] }));
+      await view.goto(BASE + '/#/home');
+      // Count first-page loads before api() coalesces identical requests.
+      const calls = await view.evaluateHandle(() => {
+        const get = window.api;
+        const areas = [];
+        window.api = (path, options) => {
+          const url = new URL(path, location.origin);
+          if (url.pathname === '/nodes' && url.searchParams.get('offset') === '0') {
+            const area = url.searchParams.get('area');
+            areas.push(area);
+            if (area) {
+              const node = {
+                name: area + ' relay', public_key: (area === 'north' ? 'AA' : 'BB').repeat(32),
+                role: 'repeater', last_heard: new Date().toISOString(),
+              };
+              return Promise.resolve({ nodes: [node], total: 1, has_more: false });
+            }
+          }
+          return get(path, options);
+        };
+        return areas;
+      });
+      async function selectArea(selector, key) {
+        const picker = view.locator(selector);
+        await picker.locator('.region-dropdown-trigger').click();
+        await calls.evaluate(areas => { areas.length = 0; });
+        await picker.locator(`[data-area="${key}"]`).click();
+        return calls.jsonValue();
+      }
+
+      let lastTrigger;
+      for (const key of ['north', 'south']) {
+        await view.goto(BASE + '/#/nodes');
+        await view.locator('#nodesLeft[data-loaded="true"]').waitFor();
+        const loads = await selectArea('#nodesAreaFilter', key);
+        assert(loads.length === 1 && loads[0] === key, `Expected one ${key} load, got ${JSON.stringify(loads)}`);
+        await view.locator('#nodesBody').getByText(key + ' relay', { exact: true }).waitFor();
+        lastTrigger = await view.locator('#nodesAreaFilter .region-dropdown-trigger').elementHandle();
+        await lastTrigger.click();
+        await view.goto(BASE + '/#/home');
+        await view.locator('#app h1').waitFor();
+      }
+
+      // Check the detached picker before another init can release its document listener.
+      const expanded = await lastTrigger.getAttribute('aria-expanded');
+      await view.locator('#app h1').click();
+      assert(await lastTrigger.getAttribute('aria-expanded') === expanded, 'Detached picker reacted to a Home click');
+      await view.evaluate(() => {
+        const picker = document.createElement('div');
+        picker.id = 'otherAreaFilter';
+        document.getElementById('app').prepend(picker);
+        return window.AreaFilter.init(picker);
+      });
+      const inactive = await selectArea('#otherAreaFilter', 'north');
+      assert(inactive.length === 0, `Expected no Nodes loads on Home, got ${inactive.length}`);
+      await view.evaluate(() => {
+        const previous = window.RegionFilter.getSelected();
+        window.RegionFilter.setSelected(previous ? null : ['SFO']);
+        window.RegionFilter.setSelected(previous);
+      });
+      assert((await calls.jsonValue()).length === 0, 'Changing regions on Home must not reload Nodes');
+      await view.goto(BASE + '/#/nodes');
+      await view.locator('#nodesLeft[data-loaded="true"]').waitFor();
+      const rows = await view.locator('#nodesBody').innerText();
+      assert(rows.includes('north relay') && !rows.includes('south relay'),
+        'Returning to Nodes must show the area selected on Home');
+    } finally {
+      await view.close();
+    }
+  });
+
   // Test 2: Nodes page loads with data
   await test('Nodes page loads with data', async () => {
     await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
