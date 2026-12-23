@@ -1119,6 +1119,67 @@ async function run() {
     assert(cards.length >= 3, `Expected >=3 overview stat cards, got ${cards.length}`);
   });
 
+  await test('#1554 Analytics repeater links and collision details work with inline handlers blocked', async () => {
+    const fixture = await browser.newPage({ viewport: { width: 1280, height: 540 } });
+    const pubkey = 'ab12'.repeat(16);
+    try {
+      await fixture.route(url => url.pathname === '/', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': "script-src-attr 'none'" } });
+      });
+      await fixture.route('**/api/analytics/topology*', route => route.fulfill({ json: {
+        hopDistribution: [{ hops: 1, count: 3 }], avgHops: 1, medianHops: 1, maxHops: 1,
+        topRepeaters: [{ hop: 'ab', name: 'Test repeater', pubkey, count: 2 }, { hop: 'cd', pubkey: null, count: 1 }],
+        topPairs: [], bestPathList: [], observers: [], perObserverReach: {}, multiObsNodes: [],
+      } }));
+      await fixture.route('**/api/analytics/hash-collisions*', route => route.fulfill({ json: { by_size: {
+        1: { stats: { collision_count: 0 }, collisions: [] },
+        2: { stats: { collision_count: 1 }, collisions: [{ prefix: 'AB12' }] },
+        3: { stats: { collision_count: 1 }, collisions: [{ prefix: 'AB12CD' }] },
+      } } }));
+      // Initial theme refresh replaces the cards and can steal keyboard focus.
+      await fixture.addInitScript(() => {
+        window.addEventListener('theme-refresh', () => { window.__analyticsReady = true; }, { once: true });
+      });
+      const topology = BASE + '/#/analytics?tab=topology';
+      const response = await fixture.goto(topology);
+      assert(await response.headerValue('content-security-policy') === "script-src-attr 'none'", 'Fixture must block inline event handlers');
+      await fixture.waitForFunction(() => window.__analyticsReady);
+      const unknown = fixture.locator('.repeater-row').filter({ hasText: 'cd' });
+      await unknown.click();
+      assert(fixture.url() === topology && await unknown.evaluate(el => el.tabIndex < 0), 'Unresolved hops must be inert');
+      await fixture.locator('.repeater-row').filter({ hasText: 'Test repeater' }).locator('.repeater-count').click();
+      assert(new URL(fixture.url()).hash === '#/nodes/' + pubkey, 'Clicking the row must open the exact repeater key');
+      await fixture.goto(topology);
+      await fixture.getByRole('link', { name: /Test repeater/ }).press('Enter');
+      assert(new URL(fixture.url()).hash === '#/nodes/' + pubkey, 'Enter must open the same repeater');
+
+      await fixture.goto(BASE + '/#/analytics?tab=collisions');
+      const card = fixture.locator('#hashMatrix .analytics-stat-card').filter({ hasText: 'Prefix collisions' });
+      const risk = fixture.locator('#collisionRiskSection');
+      // The short 3-byte summary can already be in view. Record calls and keep native scrolling.
+      await risk.evaluate(el => {
+        const scroll = el.scrollIntoView.bind(el);
+        el.scrollIntoView = options => { el.dataset.scrolls = String(Number(el.dataset.scrolls || 0) + 1); scroll(options); };
+      });
+      await card.click();
+      assert(await card.evaluate(el => el.tabIndex < 0) && !await risk.getAttribute('data-scrolls'), 'Zero collisions must be inert');
+      let scrolls = 0;
+      for (const [bytes, prefix] of [[2, 'AB12'], [3, 'AB12CD']]) {
+        await fixture.locator(`#hashByteSelector [data-bytes="${bytes}"]`).click();
+        if (bytes === 2) await card.locator('.analytics-stat-value').click();
+        else await card.press('Enter');
+        assert(await risk.getAttribute('data-scrolls') === String(++scrolls), 'Activate collision details once per action');
+        assert(await risk.locator('tbody td:first-child').textContent() === prefix, 'Show the selected collision prefix');
+        assert(new URLSearchParams(fixture.url().split('?')[1]).get('bytes') === String(bytes), 'Keep selected byte size');
+        await fixture.waitForFunction(() => {
+          const title = document.querySelector('#collisionRiskTitle').getBoundingClientRect();
+          return title.top >= 0 && title.bottom <= innerHeight;
+        });
+      }
+    } finally { await fixture.close(); }
+  });
+
   // Test 8b (#842): time-window picker triggers requests with ?window=… param.
   // #2041: exercise the overview's actual API-to-renderer path at both sizes.
   await test('Relay airtime chart splits adverts without hiding zero-relay rows', async () => {
