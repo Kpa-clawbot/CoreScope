@@ -74,6 +74,12 @@ type Store struct {
 	db    *sql.DB
 	path  string // filesystem path to the SQLite DB (used to resolve queue dirs)
 	Stats DBStats
+
+	// readDB is a read-only connection for background scans, so they do not
+	// occupy the single writer connection while MQTT packets wait for it.
+	// nil for an in-memory database; use readerDB().
+	readDB *sql.DB
+
 	// plannerStatsAt is when RefreshPlannerStats last succeeded in this
 	// process, in Unix nanoseconds (0: not yet).
 	plannerStatsAt atomic.Int64
@@ -143,6 +149,49 @@ const relayTouchDebounce = 5 * time.Minute
 // an extra UPDATE, never a missed one.
 const relayTouchedMaxEntries = 50000
 
+// walAutocheckpointPages is how many WAL pages collect before a commit also
+// copies them into the database: 16 MiB instead of SQLite's 4, so fewer packet
+// inserts pay for one. journalSizeLimit is what the WAL file is cut back to
+// when it starts over after having grown past it (a long reader).
+const (
+	walAutocheckpointPages = 4000
+	journalSizeLimit       = 64 << 20
+)
+
+var writerPragmas = []string{
+	"PRAGMA temp_store = MEMORY", // sorts of a few MiB, otherwise in temp files
+	fmt.Sprintf("PRAGMA wal_autocheckpoint = %d", walAutocheckpointPages),
+	fmt.Sprintf("PRAGMA journal_size_limit = %d", journalSizeLimit),
+}
+
+// openReader opens the read-only connection for background scans, or returns
+// nil when there is none to open (an in-memory database) or it fails: readerDB
+// then falls back to the writer connection, as before.
+func openReader(dbPath string) *sql.DB {
+	if strings.Contains(dbPath, ":memory:") || strings.Contains(dbPath, "mode=memory") {
+		return nil
+	}
+	rdb, err := sql.Open("sqlite3", "file:"+dbPath+"?mode=ro&_busy_timeout=5000&_cache_size=-8192")
+	if err == nil {
+		rdb.SetMaxOpenConns(1)
+		if err = rdb.Ping(); err == nil {
+			return rdb
+		}
+		rdb.Close()
+	}
+	log.Printf("[db] no separate read connection, background scans share the writer's: %v", err)
+	return nil
+}
+
+// readerDB returns the connection for background scans. It sees everything
+// committed before a query starts.
+func (s *Store) readerDB() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
 // OpenStore opens or creates a SQLite DB at the given path, applying the
 // v3 schema that is compatible with the Node.js server.
 func OpenStore(dbPath string) (*Store, error) {
@@ -174,7 +223,14 @@ func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (_ *Store, err 
 
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	log.Printf("SQLite config: busy_timeout=5000ms, max_open_conns=1, max_idle_conns=1, journal=WAL, synchronous=FULL")
+	// Not URI parameters of mattn/go-sqlite3, so they are set on the one
+	// connection. A failure costs speed, not correctness.
+	for _, p := range writerPragmas {
+		if _, err := db.Exec(p); err != nil {
+			log.Printf("[db] warning: %s: %v", p, err)
+		}
+	}
+	log.Printf("SQLite config: busy_timeout=5000ms, max_open_conns=1, max_idle_conns=1, journal=WAL, synchronous=FULL, wal_autocheckpoint=%d pages", walAutocheckpointPages)
 
 	if err := applySchema(db); err != nil {
 		return nil, fmt.Errorf("applying schema: %w", err)
@@ -191,6 +247,7 @@ func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (_ *Store, err 
 	if err := s.prepareStatements(); err != nil {
 		return nil, fmt.Errorf("preparing statements: %w", err)
 	}
+	s.readDB = openReader(dbPath)
 
 	// Continue the scope-match tally from where the previous process left
 	// off. Not fatal: a tally that cannot be read costs an observability
@@ -207,7 +264,11 @@ func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (_ *Store, err 
 		if err := s.RunAsyncMigration(context.Background(), "obs_observer_ts_idx_v1",
 			func(ctx context.Context, d *sql.DB) error {
 				log.Println("[migration/async] Building (observer_idx, timestamp) composite index on observations...")
-				if _, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_observations_observer_idx_timestamp ON observations(observer_idx, timestamp)`); err != nil {
+				if _, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+dbschema.ObserverTimestampIndex+` ON observations(observer_idx, timestamp)`); err != nil {
+					return err
+				}
+				// The composite serves every observer_idx lookup.
+				if _, err := d.ExecContext(ctx, `DROP INDEX IF EXISTS idx_observations_observer_idx`); err != nil {
 					return err
 				}
 				if _, err := d.ExecContext(ctx, `INSERT OR IGNORE INTO _migrations (name) VALUES ('obs_observer_ts_idx_v1')`); err != nil {
@@ -218,6 +279,18 @@ func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (_ *Store, err 
 			}); err != nil {
 			log.Printf("[migration/async] scheduling obs_observer_ts_idx_v1 failed: %v", err)
 		}
+	}
+
+	// Channel pages: walk one channel's messages newest-first instead of
+	// computing the latest observation of every message in it (cmd/server
+	// GetChannelMessages falls back to that while the index is missing).
+	// PREFLIGHT: async=true reason="partial index over payload_type=5 rows of transmissions; one table scan, must not block ingestor boot"
+	if err := s.RunAsyncMigration(context.Background(), "tx_channel_last_seen_idx_v1",
+		func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+dbschema.ChannelLastSeenIndex+` ON transmissions(channel_hash, last_seen DESC, id DESC) WHERE payload_type = 5`)
+			return err
+		}); err != nil {
+		log.Printf("[migration/async] scheduling tx_channel_last_seen_idx_v1 failed: %v", err)
 	}
 
 	// #1690: backfill transmissions.last_seen from MAX(observations.timestamp)
@@ -362,7 +435,7 @@ func applySchema(db *sql.DB) error {
 			code2 TEXT
 		);
 
-		CREATE INDEX IF NOT EXISTS idx_transmissions_hash ON transmissions(hash);
+		-- hash is UNIQUE, so it already has an index (dbschema.ensureHashIndex).
 		CREATE INDEX IF NOT EXISTS idx_transmissions_first_seen ON transmissions(first_seen);
 		CREATE INDEX IF NOT EXISTS idx_transmissions_payload_type ON transmissions(payload_type);
 		-- idx_tx_code1 is created by the transport_codes_v1 migration below,
@@ -554,7 +627,6 @@ func applySchema(db *sql.DB) error {
 				path_json TEXT,
 				timestamp INTEGER NOT NULL
 			);
-			CREATE INDEX idx_observations_transmission_id ON observations(transmission_id);
 			CREATE INDEX idx_observations_observer_idx ON observations(observer_idx);
 			CREATE INDEX idx_observations_timestamp ON observations(timestamp);
 		`
@@ -1101,7 +1173,8 @@ func (s *Store) prepareStatements() error {
 	}
 
 	// Same SET as stmtUpsertObserver's DO UPDATE, args in the same order,
-	// with the id last for the WHERE.
+	// with the id last for the WHERE. A report also reactivates an observer
+	// that retention marked inactive.
 	s.stmtUpdateObserver, err = s.db.Prepare(`
 		UPDATE observers SET
 			name = COALESCE(?, name),
@@ -1117,7 +1190,8 @@ func (s *Store) prepareStatements() error {
 			noise_floor = COALESCE(?, noise_floor),
 			can_relay = COALESCE(?, can_relay),
 			can_relay_seen = CASE WHEN ? IS NULL THEN can_relay_seen ELSE 1 END,
-			role = COALESCE(?, role)
+			role = COALESCE(?, role),
+			inactive = 0
 		WHERE id = ?
 	`)
 	if err != nil {
@@ -1141,7 +1215,8 @@ func (s *Store) prepareStatements() error {
 			noise_floor = COALESCE(?, noise_floor),
 			can_relay = COALESCE(?, can_relay),
 			can_relay_seen = CASE WHEN ? IS NULL THEN can_relay_seen ELSE 1 END,
-			role = COALESCE(?, role)
+			role = COALESCE(?, role),
+			inactive = 0
 	`)
 	if err != nil {
 		return err
@@ -1193,8 +1268,33 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		return false, nil
 	}
 
-	// Wait/hold instrumentation (#1340). The hot path uses prepared
-	// statements that auto-commit; gate the whole function under
+	// Everything that needs neither the store nor the current time is done
+	// before writerMu is taken, so the lock covers little more than SQL.
+	//
+	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`
+	// (#1547): only hops that certainly name one node (resolveCertainPath).
+	// A TRACE route may revisit a node (#2520). Empty resolved JSON → NULL
+	// via nilIfEmpty.
+	hops := parsePathArray(data.PathJSON)
+	prefixIdx := s.prefixIdx.load()
+	resolvedJSON := marshalResolvedPath(resolveCertainPath(
+		hops,
+		data.FromPubkey,
+		prefixIdx,
+		&s.pathTrust,
+		byte(data.PayloadType),
+	))
+	// #1598: refresh last_seen from flood relay activity, not just ADVERTs.
+	// #2329: only a unique prefix proves which node transmitted. Liveness
+	// takes one of any length, pathTrust limits mapping evidence only,
+	// with the same prefix snapshot as the stored path.
+	var relays []string
+	if pathHopsTransmitted(data) {
+		relays = resolvedPubkeys(resolvePath(hops, prefixIdx))
+	}
+	snr, rssi := lora.NormalizeSignal(data.SNR, data.RSSI)
+
+	// Wait/hold instrumentation (#1340). Gate the whole write under
 	// writerMu so concurrent mqtt_handler inserts queue behind any
 	// other writer (vacuum, prune, neighbor-builder) and the wait is
 	// Go-visible.
@@ -1214,6 +1314,19 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		rxTime = ingestNow
 	}
 
+	epochTs := epochSecondsForLastSeen(rxTime)
+
+	// One transaction per packet. Each statement used to commit on its own,
+	// and with synchronous=FULL every commit is an fsync. A statement that
+	// fails undoes only itself, so the non-fatal errors below still leave the
+	// rest of the packet stored.
+	tx, err := s.db.Begin()
+	if err != nil {
+		s.Stats.WriteErrors.Add(1)
+		return false, fmt.Errorf("begin packet transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
 	// Record every copy, so the clean one is known when a shifted copy
 	// arrives (#2569); a shifted copy's hops are payload bytes.
 	shifted := s.shiftedCopyLocked(data, rxTime)
@@ -1224,23 +1337,23 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	// Check for existing transmission
 	var existingID int64
 	var existingFirstSeen string
-	err := s.stmtGetTxByHash.QueryRow(hash).Scan(&existingID, &existingFirstSeen)
+	err = tx.Stmt(s.stmtGetTxByHash).QueryRow(hash).Scan(&existingID, &existingFirstSeen)
 	if err == nil {
 		// Existing transmission
 		txID = existingID
 		if rxTime < existingFirstSeen {
-			_, _ = s.stmtUpdateTxFirstSeen.Exec(rxTime, txID)
+			_, _ = tx.Stmt(s.stmtUpdateTxFirstSeen).Exec(rxTime, txID)
 		}
 	} else {
 		// New transmission
 		isNew = true
-		result, err := s.stmtInsertTransmission.Exec(
+		result, err := tx.Stmt(s.stmtInsertTransmission).Exec(
 			data.RawHex, hash, rxTime,
 			data.RouteType, data.PayloadType, data.PayloadVersion,
 			data.DecodedJSON, nilIfEmpty(data.ChannelHash),
 			scopeNameForDB(data),
 			nilIfEmpty(data.FromPubkey),
-			epochSecondsForLastSeen(rxTime),
+			epochTs,
 			nilIfEmpty(data.Code1),
 			nilIfEmpty(data.Code2),
 		)
@@ -1261,7 +1374,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	// known evidence is a lower bound when an evidence read/write fails.
 	if data.PayloadType == 4 {
 		if bit := packetpath.AdvertRouteEvidence(data.RawHex); bit != 0 {
-			if _, err := s.stmtInsertAdvertEvidence.Exec(txID, bit, txID, bit); err != nil {
+			if _, err := tx.Stmt(s.stmtInsertAdvertEvidence).Exec(txID, bit, txID, bit); err != nil {
 				s.Stats.WriteErrors.Add(1)
 				log.Printf("[db] record advert route evidence (non-fatal): %v", err)
 			}
@@ -1272,14 +1385,14 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	var observerIdx *int64
 	if data.ObserverID != "" {
 		var idx int64
-		err := s.stmtGetObserverIdx.QueryRow(data.ObserverID).Scan(&idx)
+		err := tx.Stmt(s.stmtGetObserverIdx).QueryRow(data.ObserverID).Scan(&idx)
 		if err == nil {
 			observerIdx = &idx
 			// observer.last_seen and last_packet_at answer "when did the analyzer
 			// last hear from this observer" — both are ingest-time questions.
 			// Per-packet rxTime is stored separately on observations/transmissions
 			// using envelope time (see InsertTransmission above). See #1465.
-			_, _ = s.stmtUpdateObserverLastSeen.Exec(ingestNow, ingestNow, ingestNow, ingestNow, idx)
+			_, _ = tx.Stmt(s.stmtUpdateObserverLastSeen).Exec(ingestNow, ingestNow, ingestNow, ingestNow, idx)
 		}
 	}
 
@@ -1288,38 +1401,18 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	// Run even for malformed incoming raw: the surviving old frame is valid
 	// evidence independently of whether the new frame contributes a bit.
 	if !isNew && data.PayloadType == 4 && observerIdx != nil && data.RawHex != "" {
-		if err := s.preserveLegacyAdvertObservation(txID, *observerIdx, data.PathJSON, data.Direction); err != nil {
+		if err := s.preserveLegacyAdvertObservation(tx, txID, *observerIdx, data.PathJSON, data.Direction); err != nil {
 			s.Stats.WriteErrors.Add(1)
 			log.Printf("[db] preserve legacy advert evidence (non-fatal): %v", err)
 		}
 	}
 
-	// Insert observation
-	epochTs := time.Now().Unix()
-	if t, err := time.Parse(time.RFC3339, rxTime); err == nil {
-		epochTs = t.Unix()
-	}
-
-	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`
-	// (#1547): only hops that certainly name one node (resolveCertainPath).
-	// A TRACE route may revisit a node (#2520). Empty resolved JSON → NULL
-	// via nilIfEmpty.
-	hops := parsePathArray(data.PathJSON)
-	prefixIdx := s.prefixIdx.load()
-	resolved := resolveCertainPath(
-		hops,
-		data.FromPubkey,
-		prefixIdx,
-		&s.pathTrust,
-		byte(data.PayloadType),
-	)
-	resolvedJSON := marshalResolvedPath(resolved)
-
+	// Insert observation.
+	//
 	// RETURNING id: the upsert's DO UPDATE runs on every conflict, so the row
 	// id comes back for a new and for an existing observation alike (#1869).
 	var obsID int64
-	snr, rssi := lora.NormalizeSignal(data.SNR, data.RSSI)
-	err = s.stmtInsertObservation.QueryRow(
+	err = tx.Stmt(s.stmtInsertObservation).QueryRow(
 		txID, observerIdx, data.Direction,
 		snr, rssi, data.Score,
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
@@ -1330,24 +1423,25 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		log.Printf("[db] observation insert (non-fatal): %v", err)
 	} else {
 		s.Stats.ObservationsInserted.Add(1)
-		s.recordObservationRadio(obsID, data.RxRadioID)
-		// #1598: refresh last_seen from flood relay activity, not just ADVERTs.
-		// #2329: only a unique prefix proves which node transmitted. Liveness
-		// takes one of any length, pathTrust limits mapping evidence only,
-		// with the same prefix snapshot as the stored path.
-		if pathHopsTransmitted(data) && !shifted {
-			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
+		s.recordObservationRadio(tx, obsID, data.RxRadioID)
+		if !shifted {
+			s.touchRelayNodesLocked(tx, relays, rxTime)
 		}
 		// #1690: bump transmissions.last_seen so cold-load can filter on
 		// effective recency. Conditional `last_seen < ?` so we never go
-		// backwards on out-of-order ingest.
-		if _, err := s.stmtBumpTxLastSeen.Exec(epochTs, txID, epochTs); err != nil {
-			log.Printf("[db] tx last_seen bump (non-fatal): %v", err)
+		// backwards on out-of-order ingest. A new row was inserted with it.
+		if !isNew {
+			if _, err := tx.Stmt(s.stmtBumpTxLastSeen).Exec(epochTs, txID, epochTs); err != nil {
+				log.Printf("[db] tx last_seen bump (non-fatal): %v", err)
+			}
 		}
 	}
 
-	// Each prepared-stmt Exec auto-commits. Count one WAL commit per
-	// successful InsertTransmission so the perf page sees commit pressure.
+	if err := tx.Commit(); err != nil {
+		s.Stats.WriteErrors.Add(1)
+		clear(s.relayTouched) // its touches were not stored
+		return false, fmt.Errorf("commit packet: %w", err)
+	}
 	s.Stats.WALCommits.Add(1)
 
 	return isNew, nil
@@ -1475,9 +1569,6 @@ func (s *Store) upsertObserverAt(id, name, iata string, meta *ObserverMeta, last
 		return err
 	}
 	s.Stats.ObserverUpserts.Add(1)
-
-	// Reactivate if this observer was previously marked inactive
-	s.db.Exec(`UPDATE observers SET inactive = 0 WHERE id = ? AND inactive = 1`, id)
 	return nil
 }
 
@@ -1621,7 +1712,10 @@ func (s *Store) Close() error {
 		s.hopBackfillCancel()
 	}
 	s.backfillWg.Wait()
-	s.Checkpoint()
+	if s.readDB != nil {
+		s.readDB.Close() // an open reader would keep the WAL from being emptied
+	}
+	s.checkpoint("TRUNCATE")
 	return s.db.Close()
 }
 
@@ -1942,18 +2036,35 @@ func (s *Store) hasPlannerStats() bool {
 	return n > 0
 }
 
-// Checkpoint runs a WAL checkpoint (TRUNCATE mode).
-// Returns the number of WAL frames checkpointed (0 if WAL was already empty).
-// TRUNCATE resets the WAL file to zero bytes when all frames are checkpointed;
-// if active readers hold frames, it checkpoints what it can and leaves the rest.
+// Checkpoint copies the WAL into the database without waiting for readers
+// (PASSIVE mode) and returns the number of frames copied. TRUNCATE, which it
+// used to run, waits for every reader for up to the busy timeout and occupies
+// the only write connection while it does; a server that is loading its packet
+// store always has one. The file does not shrink here: once no reader needs
+// the WAL, the next write starts it over and cuts it to journalSizeLimit.
 func (s *Store) Checkpoint() int {
+	return s.checkpoint("PASSIVE")
+}
+
+// checkpoint runs a WAL checkpoint in the given mode under writerMu, so its
+// cost shows up in the writer statistics (#1340).
+func (s *Store) checkpoint(mode string) int {
+	query := "PRAGMA wal_checkpoint(" + mode + ")"
+	waitStart := time.Now()
+	writerMu.Lock()
+	wait := time.Since(waitStart)
+	holdStart := time.Now()
 	var busy, walFrames, checkpointed int
-	if err := s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &walFrames, &checkpointed); err != nil {
+	err := s.db.QueryRow(query).Scan(&busy, &walFrames, &checkpointed)
+	hold := time.Since(holdStart)
+	writerMu.Unlock()
+	recordWriterTiming("checkpoint", wait, hold, query)
+	if err != nil {
 		log.Printf("[db] WAL checkpoint error: %v", err)
 		return 0
 	}
 	if walFrames > 0 {
-		log.Printf("[db] WAL checkpoint: %d/%d frames checkpointed (blocked=%v)", checkpointed, walFrames, busy != 0)
+		log.Printf("[db] WAL checkpoint (%s): %d/%d frames checkpointed (blocked=%v)", mode, checkpointed, walFrames, busy != 0)
 	}
 	return checkpointed
 }
@@ -2271,9 +2382,10 @@ func (s *Store) shiftedCopyLocked(data *PacketData, rxTime string) bool {
 // relay hops, so a node that forwards traffic stays fresh even when it
 // adverts rarely or not at all.
 //
-// MUST be called with writerMu held. InsertTransmission holds it for its
-// entire body, so the debounce map needs no lock of its own; the name
-// carries the requirement for future callers.
+// MUST be called with writerMu held, inside the caller's transaction tx.
+// InsertTransmission holds the lock for as long as its transaction is open, so
+// the debounce map needs no lock of its own; the name carries the requirement
+// for future callers.
 //
 // Ownership (#1283/#1287/#1289): nodes is written by the ingestor only.
 // The server opens SQLite mode=ro; its former touchRelayLastSeen has been
@@ -2288,7 +2400,7 @@ func (s *Store) shiftedCopyLocked(data *PacketData, rxTime string) bool {
 // UpsertNode's ON CONFLICT clause is monotonic in the same direction
 // (MAX(MIN(last_seen, ingestNow), rxTime) reduces to MAX(last_seen, rxTime)
 // for any non-future stored value), so an ADVERT cannot undo a touch.
-func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
+func (s *Store) touchRelayNodesLocked(tx *sql.Tx, pubkeys []string, rxTime string) {
 	if len(pubkeys) == 0 || s.stmtTouchNodeLastSeen == nil {
 		return
 	}
@@ -2316,7 +2428,7 @@ func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
 		if last, ok := s.relayTouched[pk]; ok && ts.Sub(last) < relayTouchDebounce {
 			continue
 		}
-		res, err := s.stmtTouchNodeLastSeen.Exec(stamp, pk, stamp)
+		res, err := tx.Stmt(s.stmtTouchNodeLastSeen).Exec(stamp, pk, stamp)
 		if err != nil {
 			s.Stats.WriteErrors.Add(1)
 			continue
@@ -2350,32 +2462,28 @@ func (s *Store) compactRelayTouched(now time.Time) {
 // Returns the number of nodes moved.
 func (s *Store) MoveStaleNodes(nodeDays int) (int64, error) {
 	cutoff := time.Now().UTC().AddDate(0, 0, -nodeDays).Format(time.RFC3339)
-	tx, err := s.db.Begin()
+	var moved int64
+	err := s.WriterTx("move_stale_nodes", func(tx *sql.Tx) error {
+		// An older ingestor may have reactivated a node with foreign_advert=0.
+		// Preserve its archived evidence before REPLACE can overwrite it.
+		if _, err := tx.Exec(`UPDATE nodes SET foreign_advert = 1
+			WHERE last_seen < ? AND foreign_advert IS NOT 1 AND EXISTS (
+				SELECT 1 FROM inactive_nodes WHERE public_key = nodes.public_key AND foreign_advert = 1
+			)`, cutoff); err != nil {
+			return fmt.Errorf("restore archived foreign flag: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO inactive_nodes SELECT * FROM nodes WHERE last_seen < ?`, cutoff); err != nil {
+			return fmt.Errorf("insert inactive: %w", err)
+		}
+		result, err := tx.Exec(`DELETE FROM nodes WHERE last_seen < ?`, cutoff)
+		if err != nil {
+			return fmt.Errorf("delete stale: %w", err)
+		}
+		moved, _ = result.RowsAffected()
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	// An older ingestor may have reactivated a node with foreign_advert=0.
-	// Preserve its archived evidence before REPLACE can overwrite it.
-	_, err = tx.Exec(`UPDATE nodes SET foreign_advert = 1
-		WHERE last_seen < ? AND foreign_advert IS NOT 1 AND EXISTS (
-			SELECT 1 FROM inactive_nodes WHERE public_key = nodes.public_key AND foreign_advert = 1
-		)`, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("restore archived foreign flag: %w", err)
-	}
-	_, err = tx.Exec(`INSERT OR REPLACE INTO inactive_nodes SELECT * FROM nodes WHERE last_seen < ?`, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("insert inactive: %w", err)
-	}
-	result, err := tx.Exec(`DELETE FROM nodes WHERE last_seen < ?`, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("delete stale: %w", err)
-	}
-	moved, _ := result.RowsAffected()
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit: %w", err)
+		return 0, err
 	}
 	if moved > 0 {
 		log.Printf("Moved %d node(s) to inactive_nodes (not seen in %d days)", moved, nodeDays)
@@ -2484,7 +2592,7 @@ func (s *Store) PruneDroppedPackets(retentionDays int) (int64, error) {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays).Format(time.RFC3339)
-	result, err := s.db.Exec(`DELETE FROM dropped_packets WHERE dropped_at < ?`, cutoff)
+	result, err := s.instrumentedExec("prune_dropped_packets", `DELETE FROM dropped_packets WHERE dropped_at < ?`, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("prune dropped packets: %w", err)
 	}

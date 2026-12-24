@@ -44,13 +44,15 @@ func applyMemoryLimit(maxMemoryMB int, envSet bool) (int64, string) {
 	// plus the native allocations plus whatever the runtime has reserved
 	// but not returned.
 	//
-	// The page cache, at least, is deliberately bounded: both DSNs pin
-	// _cache_size=-2000, i.e. ~2 MiB per connection, ~8 MiB across
-	// SetMaxOpenConns(4). That fits inside the headroom above rather than
-	// eating into the store budget. It does not bound SQLite's other native
-	// allocations, so if the connection count or _cache_size grows
-	// materially, or a workload starts holding many prepared statements,
-	// this derivation needs revisiting against measured RSS.
+	// The page cache, at least, is deliberately bounded: OpenDB pins
+	// _cache_size=-16384, i.e. at most 16 MiB per connection, 64 MiB across
+	// SetMaxOpenConns(4), filled only as far as queries read distinct pages.
+	// It comes on top of this limit. The 64 MiB each connection may map
+	// (mmap_size) are shared, file-backed pages the kernel can drop. Neither
+	// bounds SQLite's other native allocations, so if the connection count or
+	// _cache_size grows materially, or a workload starts holding many
+	// prepared statements, this derivation needs revisiting against measured
+	// RSS.
 	limit := int64(maxMemoryMB) * 1024 * 1024 * 3 / 2
 	debug.SetMemoryLimit(limit)
 	return limit, "derived"
