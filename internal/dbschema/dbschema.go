@@ -284,19 +284,24 @@ func TableHasColumn(db Querier, table, column string) (bool, error) {
 func ensureServerIndexes(rw *sql.DB) error {
 	stmts := []string{
 		`CREATE INDEX IF NOT EXISTS idx_transmissions_first_seen ON transmissions(first_seen)`,
-		`CREATE INDEX IF NOT EXISTS idx_transmissions_hash ON transmissions(hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_transmissions_payload_type ON transmissions(payload_type)`,
 		`CREATE INDEX IF NOT EXISTS idx_observations_timestamp ON observations(timestamp)`,
-		`CREATE INDEX IF NOT EXISTS idx_observations_transmission_id ON observations(transmission_id)`,
 		// Composite covers GetChannelMessages' grouped MAX(timestamp) per
 		// transmission_id (issue #1366 / PR #1368). With this index sqlite can
-		// satisfy the aggregate index-only without touching the heap.
+		// satisfy the aggregate index-only without touching the heap. It also
+		// serves every plain transmission_id lookup, so the single-column
+		// index that used to sit next to it only cost writes and disk.
 		`CREATE INDEX IF NOT EXISTS idx_observations_tx_ts ON observations(transmission_id, timestamp)`,
+		// PREFLIGHT: async=false reason="DROP INDEX moves the index's pages to the freelist, no table scan"
+		`DROP INDEX IF EXISTS idx_observations_transmission_id`,
 	}
 	for _, s := range stmts {
 		if _, err := rw.Exec(s); err != nil {
 			return fmt.Errorf("ensure index %q: %w", s, err)
 		}
+	}
+	if err := ensureHashIndex(rw); err != nil {
+		return err
 	}
 	// observer_idx (v3) vs observer_id (v2) — probe + index the matching one.
 	hasIdx, err := TableHasColumn(rw, "observations", "observer_idx")
@@ -304,7 +309,19 @@ func ensureServerIndexes(rw *sql.DB) error {
 		return err
 	}
 	if hasIdx {
-		if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_observations_observer_idx ON observations(observer_idx)`); err != nil {
+		// The (observer_idx, timestamp) composite is built in the background
+		// (cmd/ingestor OpenStore) and covers the single-column index, which
+		// only has to exist until then.
+		stmt := `CREATE INDEX IF NOT EXISTS idx_observations_observer_idx ON observations(observer_idx)`
+		covered, err := indexExists(rw, ObserverTimestampIndex)
+		if err != nil {
+			return err
+		}
+		if covered {
+			// PREFLIGHT: async=false reason="DROP INDEX moves the index's pages to the freelist, no table scan"
+			stmt = `DROP INDEX IF EXISTS idx_observations_observer_idx`
+		}
+		if _, err := rw.Exec(stmt); err != nil {
 			return err
 		}
 	}
@@ -316,6 +333,43 @@ func ensureServerIndexes(rw *sql.DB) error {
 		if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_observations_observer_id ON observations(observer_id)`); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ObserverTimestampIndex is the composite index on observations
+// (observer_idx, timestamp).
+const ObserverTimestampIndex = "idx_observations_observer_idx_timestamp"
+
+// ChannelLastSeenIndex is the partial index on channel messages
+// (channel_hash, last_seen DESC, id DESC).
+const ChannelLastSeenIndex = "idx_tx_channel_last_seen"
+
+func indexExists(rw *sql.DB, name string) (bool, error) {
+	var n int
+	err := rw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name).Scan(&n)
+	return n > 0, err
+}
+
+// ensureHashIndex leaves transmissions.hash with exactly one index. The
+// column is UNIQUE in every schema CoreScope creates, and SQLite backs that
+// constraint with an index of its own, so idx_transmissions_hash duplicated it
+// on every insert. A table without the constraint keeps the named index: the
+// ingestor looks up every packet by hash.
+func ensureHashIndex(rw *sql.DB) error {
+	var unique int
+	if err := rw.QueryRow(`SELECT COUNT(*) FROM pragma_index_list('transmissions') l
+		WHERE l."unique" = 1 AND l.partial = 0
+		  AND (SELECT group_concat(i.name) FROM pragma_index_info(l.name) i) = 'hash'`).Scan(&unique); err != nil {
+		return fmt.Errorf("inspect transmissions.hash indexes: %w", err)
+	}
+	stmt := `CREATE INDEX IF NOT EXISTS idx_transmissions_hash ON transmissions(hash)`
+	if unique > 0 {
+		// PREFLIGHT: async=false reason="DROP INDEX moves the index's pages to the freelist, no table scan"
+		stmt = `DROP INDEX IF EXISTS idx_transmissions_hash`
+	}
+	if _, err := rw.Exec(stmt); err != nil {
+		return fmt.Errorf("ensure transmissions.hash index: %w", err)
 	}
 	return nil
 }
