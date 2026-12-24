@@ -143,9 +143,17 @@ func main() {
 	}
 
 	// Apply Go runtime soft memory limit (#836, #1010).
-	// Precedence: GOMEMLIMIT env > runtime.maxMemoryMB > derived from packetStore.maxMemoryMB.
+	// Precedence: GOMEMLIMIT env > runtime.maxMemoryMB > derived from packetStore.maxMemoryMB,
+	// which defaults to a share of the available memory (autoStoreBudgetMB).
 	{
 		_, envSet := os.LookupEnv("GOMEMLIMIT")
+		if mb := autoStoreBudgetMB(cfg, envSet, readCgroupMemoryMBFn(), readHostMemoryMB()); mb > 0 {
+			if cfg.PacketStore == nil {
+				cfg.PacketStore = &PacketStoreConfig{}
+			}
+			cfg.PacketStore.MaxMemoryMB = mb
+			log.Printf("[memlimit] no memory limit configured: packetStore.maxMemoryMB defaults to %d MiB, half of the available memory (set it to 0 for no limit)", mb)
+		}
 		runtimeMaxMB := 0
 		if cfg.Runtime != nil {
 			runtimeMaxMB = cfg.Runtime.MaxMemoryMB
@@ -336,41 +344,6 @@ func main() {
 		}()
 	}
 
-	// Initial pickBestObservation runs in background — doesn't need to block HTTP.
-	// API serves best-effort data until this completes (~10s for 100K txs).
-	// Processes in chunks of 5000, releasing the lock between chunks so API
-	// handlers remain responsive.
-	initWg.Add(1)
-	go func() {
-		defer initWg.Done()
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("[store] pickBestObservation panic recovered: %v", r)
-			}
-		}()
-		const chunkSize = 5000
-		store.mu.RLock()
-		totalPackets := len(store.packets)
-		store.mu.RUnlock()
-
-		for i := 0; i < totalPackets; i += chunkSize {
-			end := i + chunkSize
-			if end > totalPackets {
-				end = totalPackets
-			}
-			store.mu.Lock()
-			for j := i; j < end && j < len(store.packets); j++ {
-				pickBestObservation(store.packets[j])
-				store.trackedBytes += rechargeTx(store.packets[j])
-			}
-			store.mu.Unlock()
-			if end < totalPackets {
-				time.Sleep(10 * time.Millisecond) // yield to API handlers
-			}
-		}
-		log.Printf("[store] initial pickBestObservation complete (%d transmissions)", totalPackets)
-	}()
-
 	// Mark server ready once all background init completes.
 	go func() {
 		initWg.Wait()
@@ -507,12 +480,24 @@ func main() {
 	// populated cache instead of paying a 15.7s on-thread rebuild.
 	// Uses the configured RelayActiveHours window and the same
 	// default recompute interval as the other analytics caches.
+	// Started in the background: it waits for the end of the packet load, up
+	// to 60 s, which must not hold up the HTTP listener. A request that comes
+	// first builds the snapshot from what is loaded (GetRepeaterRelayInfoMap).
 	relayWindowHours := cfg.GetHealthThresholds().RelayActiveHours
-	stopRepeaterEnrichRecomp := store.StartRepeaterEnrichmentRecomputer(
-		relayWindowHours,
-		cfg.AnalyticsDefaultRecomputeInterval(),
-	)
-	defer stopRepeaterEnrichRecomp()
+	stopRepeaterEnrich := make(chan func(), 1)
+	go func() {
+		stopRepeaterEnrich <- store.StartRepeaterEnrichmentRecomputer(
+			relayWindowHours,
+			cfg.AnalyticsDefaultRecomputeInterval(),
+		)
+	}()
+	defer func() {
+		select {
+		case stop := <-stopRepeaterEnrich:
+			stop()
+		default: // still waiting for the load
+		}
+	}()
 	log.Printf("[repeater-enrich-recompute] background recompute enabled (window=%.1fh, interval=%s)",
 		relayWindowHours, cfg.AnalyticsDefaultRecomputeInterval())
 

@@ -86,6 +86,46 @@ func readCgroupMemoryMB() int64 {
 	return 0
 }
 
+// readHostMemoryMB returns the machine's memory in MiB, 0 when unknown
+// (non-Linux).
+func readHostMemoryMB() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	return parseMemTotalMB(string(b))
+}
+
+func parseMemTotalMB(meminfo string) int64 {
+	for _, line := range strings.Split(meminfo, "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+			kb, _ := strconv.ParseInt(f[1], 10, 64)
+			return kb / 1024
+		}
+	}
+	return 0
+}
+
+// autoStoreBudgetMB returns the packet store budget for a configuration that
+// sets no memory limit at all: half of what the process can use (its cgroup
+// limit, else the machine's memory), so that the GOMEMLIMIT derived from it,
+// 1.5 times as much, ends at three quarters. It replaces no choice: any of
+// GOMEMLIMIT, runtime.maxMemoryMB and packetStore.maxMemoryMB (0 included,
+// "unlimited") turns it off, and so does unknown memory (0).
+func autoStoreBudgetMB(cfg *Config, gomemlimitSet bool, cgroupMB, hostMB int64) int {
+	if gomemlimitSet || cfg.Runtime != nil && cfg.Runtime.MaxMemoryMB > 0 {
+		return 0
+	}
+	if p := cfg.PacketStore; p != nil && (p.maxMemoryMBSet || p.MaxMemoryMB > 0) {
+		return 0
+	}
+	available := hostMB
+	if cgroupMB > 0 && (cgroupMB < available || available == 0) {
+		available = cgroupMB
+	}
+	return int(available / 2)
+}
+
 // memlimitUnderprovisioned reports whether effectiveMB is less than half of
 // cgroupMB. Extracted for unit testing the comparison boundary.
 func memlimitUnderprovisioned(effectiveMB, cgroupMB int64) bool {

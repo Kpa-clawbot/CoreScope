@@ -4,9 +4,10 @@
 // (routes.go:2819-2953). The packet activity aggregates use all reports.
 // The distinct-node and SNR charts use receptions.
 //
-// The `filtered` argument is the time-window-filtered, timestamp-desc sorted
-// slice of *StoreObs produced by the handler after snapshotting under RLock
-// (see #1481 P0-2). Helpers do NOT touch store.mu — the handler owns lock
+// The `filtered` argument is the time-window-filtered slice of *StoreObs
+// produced by the handler after snapshotting under RLock (see #1481 P0-2), in
+// no particular order; buildRecentPackets takes the newest ones in order
+// (newestObs). Helpers do NOT touch store.mu — the handler owns lock
 // scoping.
 //
 // Concurrency note (#1830): buildPacketTypes / buildNodesTimeline /
@@ -28,6 +29,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -282,4 +284,22 @@ func txAnalyticsFields(tx *StoreTx) *StoreTx {
 		DecodedJSON: tx.DecodedJSON,
 		hidden:      tx.hidden, // written under store.mu, like DecodedJSON
 	}
+}
+
+// newestObs returns the n newest of obs, newest first. Only the recent-packets
+// list needs an order, so the rest is not sorted.
+func newestObs(obs []*StoreObs, n int) []*StoreObs {
+	newest := make([]*StoreObs, 0, n+1)
+	for _, o := range obs {
+		if len(newest) == n && o.Timestamp <= newest[n-1].Timestamp {
+			continue
+		}
+		i := len(newest)
+		for i > 0 && newest[i-1].Timestamp < o.Timestamp {
+			i--
+		}
+		newest = slices.Insert(newest, i, o)
+		newest = newest[:min(len(newest), n)]
+	}
+	return newest
 }

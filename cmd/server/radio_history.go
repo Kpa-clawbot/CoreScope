@@ -216,6 +216,9 @@ func refreshRadioHistory(conn *sql.DB, full bool) {
 		log.Printf("[radio-history] observation radios: %v", err)
 		return
 	}
+	if !reloadStints && len(ids) == 0 {
+		return // the usual tick: nothing new, keep the snapshot
+	}
 	next.maxObsRadio = maxID
 	obsRadioMu.Lock()
 	if full {
