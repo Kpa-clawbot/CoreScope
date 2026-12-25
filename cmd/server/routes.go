@@ -3129,11 +3129,15 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	if s.store.db != nil { // the node list comes from the database
 		_, pm = s.store.getCachedNodesAndPM()
 	}
+	// If the requested window reaches older than the memory-capped RAM store,
+	// read this observer's historical rows outside s.store.mu and deduplicate
+	// against live observation IDs below.
+	histObs, histTx := s.store.queryHistoricalObserverObs(id, since)
 	func() {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
 		obsList := s.store.byObserver[id]
-		obsSnapshot = make([]*StoreObs, 0, len(obsList))
+		obsSnapshot = make([]*StoreObs, 0, len(obsList)+len(histObs))
 		// #1830: also resolve each referenced transmission's *StoreTx under
 		// this same RLock. s.store.byTxID is guarded by s.store.mu (writes
 		// from ingest/eviction); reading it after RUnlock — as the loop below
@@ -3143,8 +3147,15 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		// #2237: the values are copies (txAnalyticsFields), since the
 		// content-hash migration and the rewrite feed change tx.Hash and
 		// tx.DecodedJSON under the lock while the helpers below run without it.
-		txByID = make(map[int]*StoreTx, len(obsList))
+		txByID = make(map[int]*StoreTx, len(obsList)+len(histTx))
+		var seenObsID map[int]struct{}
+		if len(histObs) > 0 {
+			seenObsID = make(map[int]struct{}, len(obsList))
+		}
 		for _, obs := range obsList {
+			if seenObsID != nil {
+				seenObsID[obs.ID] = struct{}{}
+			}
 			// Skip cached expired or invalid (tsUnparsed) rows before copying
 			// their transmissions. Zero and tsReparse still need ParsedTime
 			// outside the lock. A later report can share the same TX (#2617).
@@ -3154,6 +3165,19 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 			obsSnapshot = append(obsSnapshot, obs)
 			if _, ok := txByID[obs.TransmissionID]; !ok {
 				txByID[obs.TransmissionID] = txAnalyticsFields(s.store.byTxID[obs.TransmissionID])
+			}
+		}
+		for _, obs := range histObs {
+			if _, dup := seenObsID[obs.ID]; dup {
+				continue
+			}
+			obsSnapshot = append(obsSnapshot, obs)
+			if _, ok := txByID[obs.TransmissionID]; !ok {
+				if liveTx := s.store.byTxID[obs.TransmissionID]; liveTx != nil {
+					txByID[obs.TransmissionID] = txAnalyticsFields(liveTx)
+				} else if htx := histTx[obs.TransmissionID]; htx != nil {
+					txByID[obs.TransmissionID] = htx
+				}
 			}
 		}
 	}()

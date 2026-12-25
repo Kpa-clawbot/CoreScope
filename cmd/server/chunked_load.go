@@ -534,6 +534,9 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	}
 	if capped {
 		s.loadCapEdge = capEdge
+		if capBound {
+			s.loadCapStartID = capStartID
+		}
 	}
 	s.setObsCoverage(!capped && s.db.hasLastSeen, hotCutoffUnix)
 	s.loaded = true
@@ -679,9 +682,11 @@ func (s *PacketStore) scanChunk(rows *sql.Rows, relays *relayLoader) (loadedChun
 			reception:      reception,
 		}
 		obs.tsUnixNano.Store(unixNano)
-		for _, pk := range relays.relays(obsPJ, tx) {
-			if !slices.Contains(chunk.relays[txID], pk) {
-				chunk.relays[txID] = append(chunk.relays[txID], pk)
+		if relays != nil {
+			for _, pk := range relays.relays(obsPJ, tx) {
+				if !slices.Contains(chunk.relays[txID], pk) {
+					chunk.relays[txID] = append(chunk.relays[txID], pk)
+				}
 			}
 		}
 		tx.addObservation(obs)
