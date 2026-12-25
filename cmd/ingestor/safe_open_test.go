@@ -52,7 +52,7 @@ func TestUsersDBReadOnlyDSNRoundTripsAwkwardPaths(t *testing.T) {
 	}
 }
 
-// The symlink and FIFO refusals are Unix-only (O_NOFOLLOW, O_NONBLOCK and
+// The symlink and FIFO cases are Unix-only (O_NOFOLLOW, O_NONBLOCK and
 // mkfifo do not exist on Windows): safe_open_unix_test.go.
 func TestReadRegularFile(t *testing.T) {
 	dir := t.TempDir()

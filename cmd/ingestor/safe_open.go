@@ -14,12 +14,14 @@ import (
 const maxChannelKeysFileBytes = 4 << 20
 
 // readRegularFile reads a configuration-named file without trusting what is
-// at the path: it opens read-only, refusing a symlink (O_NOFOLLOW) and never
-// waiting on a FIFO's writer (O_NONBLOCK), then fstats the open descriptor
-// and requires a regular file of at most maxBytes. A missing file returns an
-// error satisfying os.IsNotExist, so callers can treat it as optional.
+// at the path: it opens read-only, never waiting on a FIFO's writer
+// (O_NONBLOCK), then fstats the open descriptor and requires a regular file
+// of at most maxBytes. A symlink is followed, because a mounted Kubernetes
+// ConfigMap or Secret is one (into ..data/); what it leads to must still be a
+// regular file. A missing file, or a symlink to one, returns an error
+// satisfying os.IsNotExist, so callers can treat it as optional.
 func readRegularFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|oNoFollow|oNonBlock, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|oNonBlock, 0)
 	if err != nil {
 		return nil, err
 	}
