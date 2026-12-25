@@ -127,6 +127,15 @@ If `writeEnabled` is true (server has a write-capable `apiKey`), the GeoFilter t
 
 Nodes without GPS coordinates are always kept.
 
+The ingestor performs the deletion and checks every node against the `geo_filter` in **its
+own** config file (the file given with `-config`, re-read every 15 seconds): it deletes only
+nodes that have a position and fall outside that polygon. If that file has no `geo_filter`
+polygon, nothing is deleted and the ingestor logs
+`N skipped (N no geo_filter polygon configured on the ingestor)`. In the Docker image the
+server and the ingestor read the same `config.json`, so a filter saved in the Customizer
+reaches both. If the ingestor runs with a separate config file, put the same `geo_filter`
+block in it as in the server's; no restart is needed.
+
 ### CLI alternative (Python script, SQLite only)
 
 **File:** `scripts/prune-nodes-outside-geo-filter.py`

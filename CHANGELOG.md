@@ -32,6 +32,7 @@
 - Postgres schema version 6 runs the one-time repair of nodes that came back from `inactive_nodes` (SQLite's `node_restore_archived_history_v1`, #2647). `corescope-migrate copy` refuses a SQLite source that has not run that repair yet (start the ingestor on it once first, or pass `-allow-pending-migrations` to copy it as it is).
 - Postgres schema version 7 adds `observers.role` (#2797), as the SQLite ingestor does.
 - CI runs the Go tests and every E2E shard against both SQLite and Postgres, and a new musl job tests the static build.
+- **Geo-prune now needs `geo_filter` in the ingestor's own config file** (SQLite and Postgres). The ingestor used to delete every node the server's prune request listed. It now treats that list as candidates and deletes only nodes that have a position and fall outside the `geo_filter` polygon it reads from its own config file (the `-config` path, re-read on every pass). If that file has no `geo_filter` with a polygon of at least three points, every requested node is skipped and nothing is deleted; the ingestor logs `N skipped (N no geo_filter polygon configured on the ingestor)`. The Docker image is unaffected, since server and ingestor read the same `config.json`. If your ingestor runs from a separate config file, copy the server's `geo_filter` block into it. See [docs/user-guide/geofilter.md](docs/user-guide/geofilter.md#cleaning-up-historical-nodes).
 
 ## [3.22.0] - 2026-12-23
 

@@ -630,6 +630,56 @@ is the deliberate way to start with an empty PostgreSQL database.
 The legacy form `corescope-migrate -db <sqlite path>` is unchanged: it brings a SQLite file to
 the current schema and is used by CI.
 
+### Sizing
+
+**Disk.** Plan the PostgreSQL volume for about 1.5× the size of `meshcore.db`, plus 1 GB for
+the write-ahead log. The SQLite file stays where it is, so during the move both exist at once.
+
+The 1.5× is the measured 1.2× below with headroom for the space updates and deletes leave
+behind until autovacuum reclaims it. Measured by copying one SQLite file with
+`corescope-migrate copy` into PostgreSQL 17 and comparing table plus index sizes (`dbstat`
+on SQLite, `pg_total_relation_size` on PostgreSQL):
+
+| Table | Rows | SQLite | PostgreSQL | Ratio |
+|-------|------|--------|------------|-------|
+| `transmissions` | 99,800 | 69.0 MB (691 B/row) | 74.2 MB (743 B/row) | 1.08 |
+| `observations` | 99,800 | 50.5 MB (506 B/row) | 60.5 MB (607 B/row) | 1.20 |
+| Whole database | | 119.7 MB file | 144.2 MB | 1.20 |
+
+What these numbers are and are not:
+
+- The source was the repository's test fixture (`test-fixtures/e2e-fixture.db`, 499
+  transmissions and 499 observations) with those rows repeated 200 times, not a production
+  database. Its observations have no `raw_hex`. Treat the ratio as per row, and expect your
+  absolute bytes per row to differ.
+- An empty PostgreSQL database is already about 8 MB, and every table and index takes at
+  least one 8 kB page. On the unrepeated fixture that fixed cost dominates: 0.9 MB of SQLite
+  became 10.8 MB of PostgreSQL. It stops mattering beyond a few hundred megabytes.
+- `nodes` was measured only at the fixture's 200 rows (70 kB in SQLite, 147 kB in
+  PostgreSQL), which is too few to give a ratio.
+- The SQLite `observation_hops` index is not copied, and the fixture has none. A database that
+  has it is larger on the SQLite side, so its ratio is lower than the table shows.
+- The copy is one transaction. PostgreSQL recycles the write-ahead log at checkpoints during
+  it, so the log stays near `max_wal_size`, 1 GB unless you changed it. That limit is soft.
+
+To see what you have after the copy:
+
+```sql
+SELECT pg_size_pretty(pg_database_size(current_database()));
+```
+
+**Memory.** `docker-compose.postgres.yml` sets no memory limits and passes no tuning to
+PostgreSQL, so the `postgres:17-alpine` image runs on its defaults: `shared_buffers` 128 MB,
+`work_mem` 4 MB, `maintenance_work_mem` 64 MB, `max_connections` 100. That starts on a small
+host and is not tuned for a large database; see
+[Resource Consumption](https://www.postgresql.org/docs/17/runtime-config-resource.html) in
+the PostgreSQL manual before raising them.
+
+PostgreSQL's memory comes on top of CoreScope's. The server still loads its in-memory packet
+store, bounded by `packetStore.maxMemoryMB` (default 1024) exactly as on SQLite, so moving
+does not make the server smaller. `corescope-migrate copy` streams in batches (`-batch`,
+default 5000 rows) and peaked at 26 MB for the 200,000 rows above.
+
 ## Switching back to SQLite
 
 Copy PostgreSQL into a new SQLite file the same way, then set the driver back.
