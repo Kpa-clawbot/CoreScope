@@ -21,10 +21,22 @@ const (
 // new pod commonly sees right after start (NetworkPolicy not yet admitting its
 // IP, a service name not resolvable yet), or what a client sees while
 // PostgreSQL restarts (its connections shut down, the socket closed under a
-// query, the server still starting), and that is worth retrying. Auth
+// query, the server still starting, a server that accepts the connection and
+// never answers it), and that is worth retrying. Auth
 // failures, a missing database and TLS errors are not transient.
 func IsTransientConnError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	// A connect that ran out of connect_timeout: the server accepted the
+	// connection and never answered (hung, overloaded, a half-open path).
+	// Any other deadline is the caller's own and final; callers that retry
+	// with a context check ctx.Err() themselves (PingWithRetry).
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) && pgconn.Timeout(err) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||

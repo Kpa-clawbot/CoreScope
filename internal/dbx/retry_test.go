@@ -255,3 +255,51 @@ func withHostPort(dsn, hostport string) (string, error) {
 	u.Host = hostport
 	return u.String(), nil
 }
+
+// A server that accepts the connection and never answers: pgconn's
+// connect_timeout ends the attempt with context.DeadlineExceeded inside a
+// ConnectError. That is an outage (a hung or overloaded server, a half-open
+// path), not a caller's own deadline, and worth retrying.
+func TestIsTransientConnErrorConnectTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var held []net.Conn
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c)
+			mu.Unlock()
+		}
+	}()
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			c.Close()
+		}
+	}()
+
+	dsn := "postgres://u@" + ln.Addr().String() + "/d?sslmode=disable&connect_timeout=1"
+	_, err = pgconn.Connect(context.Background(), dsn)
+	if err == nil {
+		t.Fatal("connect to a silent server succeeded")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected a deadline error, got %v", err)
+	}
+	if !dbx.IsTransientConnError(err) {
+		t.Errorf("connect_timeout against a silent server should be transient: %v", err)
+	}
+	// The caller's own deadline, outside a connect, stays permanent.
+	if dbx.IsTransientConnError(fmt.Errorf("query: %w", context.DeadlineExceeded)) {
+		t.Error("a bare context.DeadlineExceeded should not be transient")
+	}
+}
