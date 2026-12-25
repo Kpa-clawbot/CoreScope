@@ -80,6 +80,7 @@ type DB struct {
 	hasDeclaredRegionsTable bool        // node_declared_regions table exists at startup (#1975); read via declaredRegionsTablePresent
 	hasMultibyteSupCols     bool        // nodes/inactive_nodes have multibyte_sup/multibyte_evidence (#903)
 	hasLastSeen             bool        // transmissions.last_seen column exists (#1690)
+	compactStorage          bool        // db.compactStorage; see PacketStore.jobPath
 	observerColsComplete    atomic.Bool // see optionalObserverCols
 
 	// declaredRegionsTableLate latches true once node_declared_regions is found
@@ -1132,17 +1133,17 @@ func (db *DB) GetObservationsForHash(hash string) []map[string]interface{} {
 // the memory saving and paying one query on the packet-detail path, which is a
 // single packet a human is looking at, is the trade this makes.
 //
-// Two indexed lookups, one query, regardless of how many observations the
-// transmission has: transmissions.hash via idx_transmissions_hash (the prepared
-// stmtTxByHash), then observations.transmission_id via
+// Two indexed lookups, regardless of how many observations the
+// transmission has: transmissions.hash via its unique index, then observations.transmission_id via
 // idx_observations_transmission_id.
 func (db *DB) ObservationRawHexForHash(hash string) map[int]string {
 	if db == nil || db.conn == nil || !db.hasObsRawHex || hash == "" {
 		return nil
 	}
 	var txID int
-	if err := db.stmtQueryRow(db.stmtTxByHash, "SELECT id FROM transmissions WHERE hash = ?",
-		strings.ToLower(hash)).Scan(&txID); err != nil {
+	var packetRawHex sql.NullString
+	if err := db.conn.QueryRow("SELECT id, raw_hex FROM transmissions WHERE hash = ?",
+		strings.ToLower(hash)).Scan(&txID, &packetRawHex); err != nil {
 		return nil
 	}
 	rows, err := db.conn.Query(
@@ -1160,8 +1161,13 @@ func (db *DB) ObservationRawHexForHash(hash string) map[int]string {
 		if err := rows.Scan(&id, &hx); err != nil {
 			continue
 		}
-		// Location privacy: a located advert's frame is not served.
-		if v := redactObservationFrame(locFuzz, hx.String); v != "" {
+		// Location privacy: a located advert's frame is not served. The test
+		// reads the payload, which db.compactStorage leaves to the transmission.
+		frame := hx.String
+		if db.compactStorage {
+			frame = packetpath.ReconstructRawHex(frame, packetRawHex.String)
+		}
+		if v := redactObservationFrame(locFuzz, frame); v != "" {
 			out[id] = v
 		}
 	}

@@ -80,6 +80,9 @@ type Store struct {
 	// nil for an in-memory database; use readerDB().
 	readDB *sql.DB
 
+	// compactStorage is db.compactStorage, set once at startup.
+	compactStorage bool
+
 	// plannerStatsAt is when RefreshPlannerStats last succeeded in this
 	// process, in Unix nanoseconds (0: not yet).
 	plannerStatsAt atomic.Int64
@@ -1277,13 +1280,16 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	// via nilIfEmpty.
 	hops := parsePathArray(data.PathJSON)
 	prefixIdx := s.prefixIdx.load()
-	resolvedJSON := marshalResolvedPath(resolveCertainPath(
-		hops,
-		data.FromPubkey,
-		prefixIdx,
-		&s.pathTrust,
-		byte(data.PayloadType),
-	))
+	resolvedJSON := ""
+	if !s.compactStorage {
+		resolvedJSON = marshalResolvedPath(resolveCertainPath(
+			hops,
+			data.FromPubkey,
+			prefixIdx,
+			&s.pathTrust,
+			byte(data.PayloadType),
+		))
+	}
 	// #1598: refresh last_seen from flood relay activity, not just ADVERTs.
 	// #2329: only a unique prefix proves which node transmitted. Liveness
 	// takes one of any length, pathTrust limits mapping evidence only,
@@ -1407,6 +1413,11 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		}
 	}
 
+	obsRawHex := data.RawHex
+	if s.compactStorage {
+		obsRawHex = compactFrame(tx, txID, isNew, data.RawHex)
+	}
+
 	// Insert observation.
 	//
 	// RETURNING id: the upsert's DO UPDATE runs on every conflict, so the row
@@ -1415,7 +1426,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	err = tx.Stmt(s.stmtInsertObservation).QueryRow(
 		txID, observerIdx, data.Direction,
 		snr, rssi, data.Score,
-		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
+		data.PathJSON, epochTs, nilIfEmpty(obsRawHex),
 		nilIfEmpty(resolvedJSON),
 	).Scan(&obsID)
 	if err != nil {
@@ -1445,6 +1456,22 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	s.Stats.WALCommits.Add(1)
 
 	return isNew, nil
+}
+
+// compactFrame returns the form of an observation's frame to store with
+// db.compactStorage: header and path only, if the transmission's own frame
+// supplies the rest exactly, else the whole frame.
+func compactFrame(tx *sql.Tx, txID int64, isNew bool, rawHex string) string {
+	prefix := packetpath.HeaderPrefixHex(rawHex)
+	if isNew || len(prefix) == len(rawHex) {
+		return prefix
+	}
+	var packetRawHex string
+	if err := tx.QueryRow(`SELECT raw_hex FROM transmissions WHERE id = ?`, txID).Scan(&packetRawHex); err != nil ||
+		packetpath.ReconstructRawHex(prefix, packetRawHex) != rawHex {
+		return rawHex
+	}
+	return prefix
 }
 
 // UpsertNode inserts or updates a node.

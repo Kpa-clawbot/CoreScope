@@ -109,6 +109,7 @@ How long (in hours) before a node is marked degraded or silent:
 | Field | Default | Description |
 |-------|---------|-------------|
 | `db.vacuumOnStartup` | `false` | Run a one-time full `VACUUM` on startup to enable incremental auto-vacuum (blocks for minutes on large DBs) |
+| `db.compactStorage` | `false` | Store observations without their payload copy and resolved path; see [Compact storage](database.md#compact-storage) |
 | `db.incrementalVacuumPages` | `1024` | Free pages returned to the OS after each retention reaper cycle |
 
 See [Database](database.md) for details on SQLite auto-vacuum, WAL, and manual maintenance.

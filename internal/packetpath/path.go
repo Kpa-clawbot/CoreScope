@@ -101,6 +101,59 @@ func PathByte(rawHex string) (routeType int, pathByte byte, ok bool) {
 	return routeType, pathByte, ok
 }
 
+// MaxHeaderPrefixLen is the longest HeaderPrefixLen: header, transport codes,
+// path byte and 64 path bytes, in hex.
+const MaxHeaderPrefixLen = 2 * (1 + 4 + 1 + 64)
+
+// HeaderPrefixLen returns how many hex characters of a frame come before its
+// payload: header, transport codes, path byte and path. The path byte frames
+// every payload type alike, TRACE included (firmware Packet::readFrom). It is 0
+// when rawHex is shorter than that, is not hex in the header or path byte, or
+// has a path the firmware rejects (Packet::isValidPathLen).
+func HeaderPrefixLen(rawHex string) int {
+	routeType, pathByte, ok := PathByte(rawHex)
+	if !ok {
+		return 0
+	}
+	size := int(pathByte>>6) + 1
+	pathBytes := int(pathByte&0x3F) * size
+	if size > 3 || pathBytes > 64 {
+		return 0
+	}
+	n := 1 + 1 + pathBytes
+	if IsTransportRoute(routeType) {
+		n += 4
+	}
+	if n *= 2; n > len(rawHex) {
+		return 0
+	}
+	return n
+}
+
+// HeaderPrefixHex returns the part of a frame that differs between the copies
+// of one packet: everything before the payload. The payload is the same in all
+// of them, since the packet's hash covers it. A frame that cannot be split is
+// returned whole.
+func HeaderPrefixHex(rawHex string) string {
+	if n := HeaderPrefixLen(rawHex); n > 0 {
+		return rawHex[:n]
+	}
+	return rawHex
+}
+
+// ReconstructRawHex returns the frame that was stored as stored, given another
+// frame of the same packet: a stored HeaderPrefixHex gets the payload of
+// packetRawHex, anything else is already the whole frame.
+func ReconstructRawHex(stored, packetRawHex string) string {
+	if n := HeaderPrefixLen(stored); n == 0 || n != len(stored) {
+		return stored
+	}
+	if n := HeaderPrefixLen(packetRawHex); n > 0 && n < len(packetRawHex) {
+		return stored + packetRawHex[n:]
+	}
+	return stored
+}
+
 // hexByteAt decodes the byte at byte index i of a hex string, without
 // allocating: PathByte runs per advert on the server's recompute paths.
 func hexByteAt(s string, i int) (byte, bool) {

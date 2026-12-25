@@ -1098,7 +1098,7 @@ func (s *PacketStore) Load() error {
 			obsIDStr := nullStrVal(observerID)
 			obsPJ := internPath(nullStrVal(pathJSON))
 
-			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
+			n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), obsPJ, nullStrVal(direction))
 			// Dedup the observation, but retain a later eligible frame's evidence.
 			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
@@ -1383,7 +1383,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 			obsIDStr := nullStrVal(observerID)
 			obsPJ := internPath(nullStrVal(pathJSON))
 
-			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
+			n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), obsPJ, nullStrVal(direction))
 			if obs := tx.mergeObservationEvidence(localByObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				continue
@@ -3171,7 +3171,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			redactedTxID = txID
 			redRaw, redDecoded, redHidden = redactLocatedAdvert(locFuzz, nullIntPtr(payloadType), nullStrVal(rawHex), nullStrVal(decodedJSON))
 		}
-		n, reception := observedFrameEvidence(nullStrVal(obsRawHex), nullStrVal(pathJSON), nullStrVal(direction))
+		n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), nullStrVal(pathJSON), nullStrVal(direction))
 		timestamp, unixNano := times.parse(obsTimestamp)
 		tr := tempRow{
 			txID:           txID,
@@ -3490,7 +3490,14 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 	var querySQL string
 	obsRHCol2 := ""
 	if s.db.hasObsRawHex {
-		obsRHCol2 = ", o.raw_hex"
+		if s.storesCompact() {
+			// The transmission's frame completes one stored without its payload
+			// (db.compactStorage). A longer frame has its own.
+			obsRHCol2 = fmt.Sprintf(`, o.raw_hex, CASE WHEN length(o.raw_hex) <= %d
+				THEN (SELECT raw_hex FROM transmissions WHERE id = o.transmission_id) END`, packetpath.MaxHeaderPrefixLen)
+		} else {
+			obsRHCol2 = `, o.raw_hex, NULL`
+		}
 	}
 	if s.db.isV3 {
 		querySQL = `SELECT o.id, o.transmission_id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
@@ -3540,19 +3547,19 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 	var times obsTimes
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
-	var obsRawHex sql.NullString
+	var obsRawHex, rawHex sql.NullString
 
 	scanArgs3 := []interface{}{&oid, &txID, &observerID, &observerName, &observerIATA, &direction,
 		&snr, &rssi, &score, &pathJSON, &obsTimestamp}
 	if s.db.hasObsRawHex {
-		scanArgs3 = append(scanArgs3, &obsRawHex)
+		scanArgs3 = append(scanArgs3, &obsRawHex, &rawHex)
 	}
 	for rows.Next() {
 		if err := rows.Scan(scanArgs3...); err != nil {
 			continue
 		}
 
-		n, reception := observedFrameEvidence(nullStrVal(obsRawHex), nullStrVal(pathJSON), nullStrVal(direction))
+		n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), nullStrVal(pathJSON), nullStrVal(direction))
 		timestamp, unixNano := times.parse(obsTimestamp)
 		obsRows = append(obsRows, obsRow{
 			obsID:          oid,
@@ -4324,8 +4331,9 @@ func (s *PacketStore) nodeZeroHopRegionCounts(obsIATA map[string]string) map[str
 // iterating (e.g. handleObserverAnalytics, #1830) must use enrichObsWithTx
 // with a tx pointer resolved during that same snapshot instead.
 func (s *PacketStore) enrichObsRPJob(obs *StoreObs) (map[string]interface{}, rpJob) {
-	m := enrichObsFields(obs, s.byTxID[obs.TransmissionID])
-	return m, obsRPJob(m, obs.ID)
+	tx := s.byTxID[obs.TransmissionID]
+	m := enrichObsFields(obs, tx)
+	return m, obsRPJob(m, obs, tx)
 }
 
 // enrichObsWithTx is enrichObsRPJob with the transmission pointer already
@@ -4340,9 +4348,7 @@ func (s *PacketStore) enrichObsRPJob(obs *StoreObs) (map[string]interface{}, rpJ
 // snapshot and pass it in here. Must be called without s.mu held.
 func (s *PacketStore) enrichObsWithTx(obs *StoreObs, tx *StoreTx) map[string]interface{} {
 	m := enrichObsFields(obs, tx)
-	if rp := s.fetchResolvedPathForObs(obs.ID); rp != nil {
-		m["resolved_path"] = rp
-	}
+	s.setJobPath(obsRPJob(m, obs, tx), s.fetchResolvedPathForObs(obs.ID))
 	return m
 }
 
@@ -4443,7 +4449,7 @@ func txToMapRPJobs(jobs []rpJob, tx *StoreTx, includeObservations ...bool) (map[
 		if obsList, ok := m["observations"].([]map[string]interface{}); ok {
 			for i, o := range tx.Observations {
 				if i < len(obsList) {
-					jobs = append(jobs, obsRPJob(obsList[i], o.ID))
+					jobs = append(jobs, obsRPJob(obsList[i], o, tx))
 				}
 			}
 		}

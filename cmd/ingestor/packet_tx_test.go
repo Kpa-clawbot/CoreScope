@@ -250,8 +250,14 @@ func queryPlan(t *testing.T, db *sql.DB, query string) string {
 // BenchmarkInsertTransmission stores packets each heard by 8 observers, on a
 // file database with the production DSN (WAL, synchronous=FULL). ns/op is per
 // observation.
-func BenchmarkInsertTransmission(b *testing.B) {
+func BenchmarkInsertTransmission(b *testing.B) { benchmarkInsert(b, false) }
+
+// BenchmarkInsertTransmissionCompact is the same with db.compactStorage.
+func BenchmarkInsertTransmissionCompact(b *testing.B) { benchmarkInsert(b, true) }
+
+func benchmarkInsert(b *testing.B, compact bool) {
 	s := newTestStore(b)
+	s.compactStorage = compact
 	const observers = 8
 	for o := 0; o < observers; o++ {
 		if err := s.UpsertObserver(fmt.Sprintf("obs%d", o), "Obs", "SYD", nil); err != nil {

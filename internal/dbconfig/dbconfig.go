@@ -8,6 +8,13 @@ type DBConfig struct {
 	IncrementalVacuumPages int  `json:"incrementalVacuumPages"` // pages returned to OS per reaper cycle (default 1024)
 	AnalysisLimit          int  `json:"analysisLimit"`          // index rows ANALYZE visits per index (default 10000); negative disables the planner stats refresh (#2058)
 
+	// CompactStorage stores observations without what can be derived again:
+	// raw_hex holds only the frame's header and path (the payload is the
+	// transmission's), and resolved_path stays NULL. Both processes read it:
+	// the ingestor to write that form, the server to resolve such paths when
+	// it serves them.
+	CompactStorage bool `json:"compactStorage"`
+
 	// Load controls chunked startup loading (#1009).
 	Load *LoadConfig `json:"load,omitempty"`
 }
@@ -18,6 +25,9 @@ type LoadConfig struct {
 	// during PacketStore.LoadChunked. 0/unset → 10000.
 	ChunkSize int `json:"chunkSize"`
 }
+
+// Compact reports whether compactStorage is on.
+func (c *DBConfig) Compact() bool { return c != nil && c.CompactStorage }
 
 // GetIncrementalVacuumPages returns the configured pages or 1024 default.
 func (c *DBConfig) GetIncrementalVacuumPages() int {

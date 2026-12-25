@@ -88,6 +88,9 @@ func main() {
 		log.Fatalf("db: %v", err)
 	}
 	store.pathTrust = cfg.GetPathTrust()
+	if store.compactStorage = cfg.DB.Compact(); store.compactStorage {
+		log.Printf("[db] compactStorage: observations are stored without payload bytes and resolved_path")
+	}
 	defer store.Close()
 	log.Printf("SQLite opened: %s", cfg.DBPath)
 
