@@ -19,6 +19,7 @@
 - The server dropped observations with fractional scores on both backends.
 - The Docker image failed to build after the Postgres modules were added: the build stages lacked `internal/dbx`. `tests/unit/test-dockerfile-modules.js` now checks every stage.
 - The shared file queues (prune requests, multibyte snapshot) followed planted symlinks; they no longer do.
+- `./manage.sh backup`, `restore` and `promote` treated a Postgres install as SQLite: the backup was the stale `meshcore.db`, and `restore` copied one back and restarted. On the bundled PostgreSQL, `backup` and `promote` now take a `pg_dump` (`corescope.dump`) and fail if it fails; with an external PostgreSQL they say the database is not included; `restore` refuses on Postgres and points to [docs/postgresql.md](docs/postgresql.md#backups-and-restore).
 
 ### Security
 - **Container boundary for the writer DSN.** With the Postgres Compose override the ingestor is its own non-root container and the main container (caddy, mosquitto, server) has only the read-only DSN (`DISABLE_INGESTOR=true`). Running both in one container on Postgres still works but is not recommended and logs a warning; there the server runs as a separate unprivileged user (`SERVER_RUN_AS_UID`, default 1001). The container selects Postgres only from its environment, never from `config.json`, and refuses a `config.json` that carries a `dsn`. The server's environment is an allow-list, and the files it writes live in `/app/data/shared` (share group 61001; the ingestor stats file is mode 0640 there).

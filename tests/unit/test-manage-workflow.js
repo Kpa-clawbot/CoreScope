@@ -206,6 +206,179 @@ test('no production start, stop or recreate names prod alone', () => {
   assert.deepEqual(alone, []);
 });
 
+// Backup, restore and promote. On PostgreSQL the data directory still holds
+// the SQLite meshcore.db from before the switch: copying it is not a backup,
+// and putting it back is not a restore. The bundled database is dumped with
+// pg_dump; an external one is out of reach and must be said to be missing.
+const DUMP = 'PGDMP-fixture';
+const PG_DUMP = db => `compose ${PG} exec -T postgres pg_dump -Fc -U postgres -d ${db}`;
+// Every docker call is recorded. pg_dump prints $dump_out and returns $dump_rc.
+const dockerStub = `
+git(){ printf 'fixture-revision\\n'; }
+dump_out=${DUMP}
+dump_rc=0
+docker(){
+  [ "$*" = 'compose version' ] && return 0
+  printf '%s\\n' "$*" >> calls
+  case "$*" in
+    *pg_dump*) printf '%s' "$dump_out"; return $dump_rc ;;
+    inspect*) printf 'healthy\\n' ;;
+  esac
+}`;
+const confirmStub = 'confirm(){ printf "confirm\\n" >> calls; }\n';
+const calls = dir => fs.existsSync(path.join(dir, 'calls')) ? fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n') : [];
+const install = (dir, ...setups) => {
+  for (const setup of setups) setup(dir);
+  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'data/meshcore.db'), 'live-sqlite');
+  fs.writeFileSync(path.join(dir, 'data/config.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'data/theme.json'), '{}');
+};
+const bundled = env('CORESCOPE_WRITER_PASSWORD=writer-secret');
+
+for (const [name, db, setup] of [
+  ['the default database', 'corescope', bundled],
+  ['CORESCOPE_DB', 'mesh', env('CORESCOPE_WRITER_PASSWORD=writer-secret', 'CORESCOPE_DB=mesh')],
+]) {
+  test('backup on the bundled PostgreSQL is a pg_dump of ' + name, (dir, run) => {
+    install(dir, setup);
+    const result = run(dockerStub, 'cmd_backup out');
+    ok(result);
+    assert.deepEqual(calls(dir), [PG_DUMP(db)]);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'out')).sort(), ['config.json', 'corescope.dump', 'theme.json']);
+    assert.equal(fs.readFileSync(path.join(dir, 'out/corescope.dump'), 'utf8'), DUMP);
+    assert.match(result.stdout, /Backup complete: 3 files/);
+  });
+}
+
+for (const [name, failure] of [
+  ['pg_dump fails part-way', 'dump_rc=1'],
+  ['the postgres container is not running', 'dump_out=; dump_rc=1'],
+  ['pg_dump writes nothing', 'dump_out='],
+]) {
+  test('backup on the bundled PostgreSQL fails when ' + name, (dir, run) => {
+    install(dir, bundled);
+    const result = run(dockerStub + '\n' + failure, 'cmd_backup out');
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /Backup complete/);
+    assert.match(result.stdout, /pg_dump of the bundled PostgreSQL failed/);
+    const files = fs.readdirSync(path.join(dir, 'out'));
+    assert.deepEqual(files.filter(f => /dump|meshcore/.test(f)), [], 'a partial dump or the SQLite file was left as the backup');
+  });
+}
+
+test('backup on an external PostgreSQL says the database is not included', (dir, run) => {
+  install(dir, marker);
+  const result = run(dockerStub, 'cmd_backup out');
+  ok(result);
+  assert.deepEqual(calls(dir), []);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'out')).sort(), ['config.json', 'theme.json']);
+  assert.match(result.stdout, /⚠.*external PostgreSQL/);
+  assert.match(result.stdout, /pg_dump: docs\/postgresql\.md#backups-and-restore/);
+  assert.match(result.stdout, /⚠.*Backup WITHOUT the database: 2 files/);
+  assert.doesNotMatch(result.stdout, /Backup complete/);
+});
+
+for (const [name, setup] of [['the bundled PostgreSQL', bundled], ['an external PostgreSQL', marker]]) {
+  for (const source of ['a backup with a dump', 'a backup with a meshcore.db', 'a .db file']) {
+    test(`restore refuses on ${name}: ${source}`, (dir, run) => {
+      install(dir, setup);
+      fs.mkdirSync(path.join(dir, 'bak'));
+      fs.writeFileSync(path.join(dir, 'bak', source.includes('dump') ? 'corescope.dump' : 'meshcore.db'), 'old');
+      fs.writeFileSync(path.join(dir, 'bak/config.json'), '{"old":true}');
+      const result = run(dockerStub, confirmStub + 'cmd_restore ' + (source === 'a .db file' ? 'bak/meshcore.db' : 'bak/'));
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.deepEqual(calls(dir), [], 'asked, dumped, stopped or started something');
+      assert.ok(!fs.existsSync(path.join(dir, 'backups')), 'took the pre-restore backup');
+      assert.equal(fs.readFileSync(path.join(dir, 'data/meshcore.db'), 'utf8'), 'live-sqlite');
+      assert.equal(fs.readFileSync(path.join(dir, 'data/config.json'), 'utf8'), '{}');
+      assert.match(result.stdout, /docs\/postgresql\.md/);
+      assert.match(result.stdout, /"Backups and restore" → Restore/);
+      assert.doesNotMatch(result.stdout, /Database restored|Restored and restarted/);
+      if (source.includes('dump')) assert.match(result.stdout, /bak\/corescope\.dump/);
+      else assert.doesNotMatch(result.stdout, /corescope\.dump/);
+    });
+  }
+}
+
+test('backup on SQLite copies meshcore.db', (dir, run) => {
+  install(dir);
+  const result = run(dockerStub, 'cmd_backup out');
+  ok(result);
+  assert.deepEqual(calls(dir), []);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'out')).sort(), ['config.json', 'meshcore.db', 'theme.json']);
+  assert.equal(fs.readFileSync(path.join(dir, 'out/meshcore.db'), 'utf8'), 'live-sqlite');
+  assert.match(result.stdout, /✓.*Database \(/);
+  assert.match(result.stdout, /✓.*Backup complete: 3 files, .* total → out\//);
+  assert.doesNotMatch(result.stdout, /PostgreSQL|pg_dump/);
+});
+
+test('backup back on SQLite with the marker allowed copies meshcore.db', (dir, run) => {
+  install(dir, marker, env('CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES=true'));
+  const result = run(dockerStub, 'cmd_backup out');
+  ok(result);
+  assert.deepEqual(calls(dir), []);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'out')).sort(), ['config.json', 'meshcore.db', 'theme.json']);
+  assert.match(result.stdout, /Backup complete: 3 files/);
+});
+
+test('restore on SQLite backs up, stops prod, puts the files back and starts prod', (dir, run) => {
+  install(dir);
+  fs.mkdirSync(path.join(dir, 'bak'));
+  fs.writeFileSync(path.join(dir, 'bak/meshcore.db'), 'old-sqlite');
+  fs.writeFileSync(path.join(dir, 'bak/config.json'), '{"old":true}');
+  const result = run(dockerStub, confirmStub + 'cmd_restore bak');
+  ok(result);
+  assert.deepEqual(calls(dir), ['confirm', 'compose stop prod', 'compose up -d prod']);
+  const [pre] = fs.readdirSync(path.join(dir, 'backups'));
+  assert.match(pre, /^corescope-pre-restore-/);
+  assert.equal(fs.readFileSync(path.join(dir, 'backups', pre, 'meshcore.db'), 'utf8'), 'live-sqlite');
+  assert.equal(fs.readFileSync(path.join(dir, 'data/meshcore.db'), 'utf8'), 'old-sqlite');
+  assert.equal(fs.readFileSync(path.join(dir, 'data/config.json'), 'utf8'), '{"old":true}');
+  assert.match(result.stdout, /Database restored/);
+  assert.match(result.stdout, /Restored and restarted\./);
+});
+
+const promoted = dir => fs.readdirSync(path.join(dir, 'backups', fs.readdirSync(path.join(dir, 'backups'))[0]));
+const RECREATE = 'up -d --force-recreate prod';
+test('promote on the bundled PostgreSQL dumps the database before it recreates prod', (dir, run) => {
+  install(dir, bundled);
+  const result = run(dockerStub, confirmStub + 'cmd_promote');
+  ok(result);
+  const order = calls(dir).filter(c => /pg_dump|force-recreate/.test(c));
+  assert.deepEqual(order, [PG_DUMP('corescope'), `compose ${PG} ${RECREATE} ingestor`]);
+  assert.deepEqual(promoted(dir), ['corescope.dump']);
+  assert.match(result.stdout, /Backup saved to .*corescope\.dump/);
+});
+
+test('promote on the bundled PostgreSQL stops when the dump fails', (dir, run) => {
+  install(dir, bundled);
+  const result = run(dockerStub + '\ndump_rc=1', confirmStub + 'cmd_promote');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.deepEqual(calls(dir).filter(c => /force-recreate/.test(c)), []);
+  assert.deepEqual(promoted(dir), []);
+  assert.doesNotMatch(result.stdout, /Backup saved|Promotion complete/);
+});
+
+test('promote on an external PostgreSQL warns that there is no database backup', (dir, run) => {
+  install(dir, marker);
+  const result = run(dockerStub, confirmStub + 'cmd_promote');
+  ok(result);
+  assert.deepEqual(promoted(dir), []);
+  assert.match(result.stdout, /⚠.*external PostgreSQL/);
+  assert.doesNotMatch(result.stdout, /Backup saved/);
+  assert.deepEqual(calls(dir).filter(c => /force-recreate/.test(c)), ['compose ' + RECREATE]);
+});
+
+test('promote on SQLite copies meshcore.db before it recreates prod', (dir, run) => {
+  install(dir);
+  const result = run(dockerStub, confirmStub + 'cmd_promote');
+  ok(result);
+  assert.deepEqual(promoted(dir), ['meshcore.db']);
+  assert.match(result.stdout, /Backup saved to \.\/backups\/pre-promotion-/);
+  assert.deepEqual(calls(dir).filter(c => /force-recreate/.test(c)), ['compose ' + RECREATE]);
+});
+
 for (const file of ['docker-compose.yml', 'docker-compose.no-mosquitto.yml', 'docker-compose.example.yml',
   'docker-compose.staging.yml', 'docker-compose.staging.no-mosquitto.yml']) {
   test(file + ' requires readiness', () => {

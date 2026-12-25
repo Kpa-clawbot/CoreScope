@@ -1016,6 +1016,14 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml exec -T post
   pg_dump -Fc -U postgres -d corescope > corescope.dump
 ```
 
+`./manage.sh backup [dir]` does this for the bundled database (the one it manages when
+`CORESCOPE_WRITER_PASSWORD` is set): it writes `corescope.dump` next to `config.json`, the
+Caddyfile and `theme.json`, and fails without a dump if `pg_dump` fails or the `postgres`
+container is not running. `./manage.sh promote` takes the same dump before it recreates
+production, and stops if it cannot. With an external PostgreSQL both leave the database out
+and say so: take the dump yourself, as above. `./manage.sh restore` refuses on PostgreSQL and
+changes nothing; follow [Restore](#restore) below.
+
 Keep copies off the host, and test restores. The dump holds everything in the measurement
 database, so protect it like the database itself.
 
