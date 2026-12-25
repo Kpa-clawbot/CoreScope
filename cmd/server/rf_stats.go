@@ -97,6 +97,20 @@ func (a *snrSummary) add(v float64) {
 	a.sum += v
 }
 
+func (a *snrSummary) merge(o snrSummary) {
+	if o.n == 0 {
+		return
+	}
+	if a.n == 0 || o.min < a.min {
+		a.min = o.min
+	}
+	if a.n == 0 || o.max > a.max {
+		a.max = o.max
+	}
+	a.n += o.n
+	a.sum += o.sum
+}
+
 func snrGroup(m map[string]*snrSummary, key string) *snrSummary {
 	a := m[key]
 	if a == nil {
@@ -121,18 +135,24 @@ type rfScatter struct {
 	points []rfScatterPoint
 	step   int
 	seen   int
+	cap    int // 0 defaults to maxScatterPoints
 }
 
 func (s *rfScatter) add(p rfScatterPoint) {
+	limit := s.cap
+	if limit <= 0 {
+		limit = maxScatterPoints
+	}
 	if s.step == 0 {
 		s.step = 1
 	}
 	if s.seen%s.step == 0 {
-		if len(s.points) == maxScatterPoints {
-			for i := 0; i < maxScatterPoints/2; i++ {
+		if len(s.points) == limit {
+			half := limit / 2
+			for i := 0; i < half; i++ {
 				s.points[i] = s.points[2*i]
 			}
-			s.points = s.points[:maxScatterPoints/2]
+			s.points = s.points[:half]
 			s.step *= 2
 		}
 		if s.seen%s.step == 0 {
@@ -404,6 +424,9 @@ func (s *PacketStore) collectRFLocked(regionObs, areaNodes map[string]bool, wind
 			if window.Includes(tx.FirstSeen) && inArea(tx) {
 				r.addTransmission(tx)
 			}
+		}
+		if areaNodes == nil {
+			s.rollup.mergeRF(r, window)
 		}
 		return r
 	}

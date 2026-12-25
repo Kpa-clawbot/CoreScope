@@ -408,6 +408,13 @@ func main() {
 	defer stopAnalyticsRecomp()
 	log.Printf("[analytics-recompute] background recompute enabled (default=%s)", cfg.AnalyticsDefaultRecomputeInterval())
 
+	// Historical 10-minute analytics rollup backfill: scans SQLite rows older
+	// than the memory-capped in-memory store once StartupLoadDone closes so
+	// 7d/30d/"All data" analytics span the full retention window.
+	rollupCtx, stopRollup := context.WithCancel(context.Background())
+	defer stopRollup()
+	go store.BackfillAnalyticsRollup(rollupCtx)
+
 	// #1481 P0-1: background recomputer for the default-shape
 	// /api/analytics/neighbor-graph response (5 min cadence). Reads
 	// hit an atomic pointer; the rebuild path no longer runs on the

@@ -595,6 +595,13 @@ type PacketStore struct {
 	// (the poller starts from the DB's max id), so the store is only
 	// complete from here on.
 	loadCapEdge string
+	// loadCapStartID is the lowest transmission ID admitted by LoadChunked
+	// when memoryCapWindow bounded the startup load (0 = unbounded).
+	loadCapStartID int64
+
+	// rollup holds compact 10-minute historical analytics aggregates for
+	// transmissions older than the memory-capped live store.
+	rollup *AnalyticsRollup
 
 	// Hot startup atomic gates — see contract below.
 	//
@@ -825,6 +832,7 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 		byNode:        make(map[string][]*StoreTx),
 		byPathHop:     make(map[string][]*StoreTx),
 		nodeHashes:    newNodeSets(),
+		rollup:        newAnalyticsRollup(),
 		byPayloadType: make(map[int][]*StoreTx),
 		rfCache:       make(map[string]*cachedResult),
 		topoCache:     make(map[string]*cachedResult),
@@ -5333,12 +5341,18 @@ func (s *PacketStore) evictStaleInternal() int {
 	cutoffIdx := 0
 
 	// Time-based eviction: find how many packets from the head are too old
+	var retentionCutoff time.Time
 	if s.retentionHours > 0 {
-		cutoff := time.Now().UTC().Add(-time.Duration(s.retentionHours * float64(time.Hour))).Format(time.RFC3339)
+		retentionCutoff = time.Now().UTC().Add(-time.Duration(s.retentionHours * float64(time.Hour)))
+		cutoff := retentionCutoff.Format(time.RFC3339)
 		for cutoffIdx < len(s.packets) && s.packets[cutoffIdx].FirstSeen < cutoff {
 			cutoffIdx++
 		}
+		if s.rollup != nil {
+			s.rollup.PruneOlderThan(retentionCutoff)
+		}
 	}
+	timeCutoffIdx := cutoffIdx
 
 	// Memory-based eviction: use self-accounted trackedBytes with watermark hysteresis.
 	// High watermark = maxMemoryMB (trigger), low watermark = 85% (stop).
@@ -5380,6 +5394,12 @@ func (s *PacketStore) evictStaleInternal() int {
 	}
 
 	evicting := s.packets[:cutoffIdx]
+	// Fold packets evicted ONLY due to maxMemoryMB (still within retentionHours)
+	// synchronously under s.mu before releasing the lock so readers never see a
+	// gap or double-count between s.packets and s.rollup.
+	if s.rollup != nil && cutoffIdx > timeCutoffIdx {
+		s.rollup.foldBatch(evicting[timeCutoffIdx:cutoffIdx], s.cachedPMOrNil(), true)
+	}
 	evictedObs := 0
 	var evictedBytes int64
 
@@ -5529,6 +5549,11 @@ func (s *PacketStore) evictStaleInternal() int {
 // RunEviction acquires the write lock and runs eviction. Safe to call from
 // a goroutine. Returns evicted count.
 func (s *PacketStore) RunEviction() int {
+	if s.db != nil && s.db.conn != nil && s.rollup != nil {
+		// Warm the cached prefix map outside s.mu so synchronous rollup
+		// folding during memory eviction never needs SQLite under s.mu.
+		_, _ = s.getCachedNodesAndPM()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.EvictStale()
@@ -6186,6 +6211,7 @@ func (s *PacketStore) computeAnalyticsChannels(regionObs map[string]bool, area s
 	if area != "" {
 		areaNodes = s.resolveAreaNodes(area)
 	}
+	histGrpTxts := s.queryHistoricalChannelTxs(regionObs, window)
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -6230,6 +6256,16 @@ func (s *PacketStore) computeAnalyticsChannels(regionObs map[string]bool, area s
 	timeline := map[string]int{} // hour|channelName → count
 
 	grpTxts := s.byPayloadType[5]
+	if len(histGrpTxts) > 0 {
+		merged := make([]*StoreTx, 0, len(grpTxts)+len(histGrpTxts))
+		for _, tx := range histGrpTxts {
+			if _, live := s.byTxID[tx.ID]; !live {
+				merged = append(merged, tx)
+			}
+		}
+		merged = append(merged, grpTxts...)
+		grpTxts = merged
+	}
 	for _, tx := range grpTxts {
 		if !window.Includes(tx.FirstSeen) {
 			continue
@@ -7061,13 +7097,12 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		return r
 	}
 
-	type reachTally struct{ minDist, maxDist, count int }
 	hopCounts := map[int]int{}
-	nodeCount := map[string]int{}                        // lower pubkey -> hops counted
-	pairCount := map[string]int{}                        // "pkA|pkB", sorted
-	longestHop := map[string]string{}                    // lower pubkey -> longest prefix seen
-	observerMap := map[string]string{}                   // observer_id -> observer_name
-	perObserverPK := map[string]map[string]*reachTally{} // observer_id -> lower pubkey -> tally
+	nodeCount := map[string]int{}                            // lower pubkey -> hops counted
+	pairCount := map[string]int{}                            // "pkA|pkB", sorted
+	longestHop := map[string]string{}                        // lower pubkey -> longest prefix seen
+	observerMap := map[string]string{}                       // observer_id -> observer_name
+	perObserverPK := map[string]map[string]*topoReachTally{} // observer_id -> lower pubkey -> tally
 	nodes := make([]*nodeInfo, 0, 16)
 
 	for _, tx := range s.packets {
@@ -7120,7 +7155,7 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		}
 		reach := perObserverPK[obsID]
 		if reach == nil {
-			reach = map[string]*reachTally{}
+			reach = map[string]*topoReachTally{}
 			perObserverPK[obsID] = reach
 		}
 		for i, r := range nodes {
@@ -7143,7 +7178,7 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 			}
 			t := reach[pk]
 			if t == nil {
-				t = &reachTally{dist, dist, 0}
+				t = &topoReachTally{dist, dist, 0}
 				reach[pk] = t
 			}
 			if dist < t.minDist {
@@ -7167,6 +7202,11 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		}
 	}
 
+	// Merge 10-minute historical topology rollup for unfiltered network queries.
+	if region == "" && area == "" {
+		s.rollup.mergeTopology(window, hopCounts, nodeCount, pairCount, longestHop, observerMap, perObserverPK)
+	}
+
 	// The response names each node by the longest prefix it was seen with.
 	hopFreq := make(map[string]int, len(nodeCount))
 	for pk, c := range nodeCount {
@@ -7181,9 +7221,9 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		}
 		pairFreq[a+"|"+b] = c
 	}
-	perObserver := make(map[string]map[string]*reachTally, len(perObserverPK))
+	perObserver := make(map[string]map[string]*topoReachTally, len(perObserverPK))
 	for obsID, byPK := range perObserverPK {
-		m := make(map[string]*reachTally, len(byPK))
+		m := make(map[string]*topoReachTally, len(byPK))
 		for pk, t := range byPK {
 			m[longestHop[pk]] = t
 		}
@@ -7600,6 +7640,66 @@ func (s *PacketStore) computeSelectedHashSizes(r analyticsRegion, area string, w
 	byNode := map[string]map[string]interface{}{}
 	uniqueHops := map[string]map[string]interface{}{}
 
+	recordNodeAdvert := func(pk, name string, hashSize, packets int, lastSeen string, isUndeclaredZeroHop bool) {
+		if byNode[pk] == nil {
+			role := nodeRoleByPK[pk] // empty if unknown
+			initHS := hashSize
+			if isUndeclaredZeroHop {
+				initHS = 0
+			}
+			byNode[pk] = map[string]interface{}{
+				"hashSize": initHS, "packets": 0,
+				"lastSeen": lastSeen, "name": name,
+				"role": role,
+			}
+		}
+		byNode[pk]["packets"] = byNode[pk]["packets"].(int) + packets
+		if !isUndeclaredZeroHop && hashSize > 0 {
+			byNode[pk]["hashSize"] = hashSize
+		}
+		byNode[pk]["lastSeen"] = lastSeen
+	}
+	recordHop := func(hop string, count int) {
+		if uniqueHops[hop] == nil {
+			hopLower := strings.ToLower(hop)
+			candidates := pm.m[hopLower]
+			var matchName, matchPk interface{}
+			if len(candidates) > 0 {
+				matchName = candidates[0].Name
+				matchPk = candidates[0].PublicKey
+			}
+			uniqueHops[hop] = map[string]interface{}{
+				"size": (len(hop) + 1) / 2, "count": 0,
+				"name": matchName, "pubkey": matchPk,
+			}
+		}
+		uniqueHops[hop]["count"] = uniqueHops[hop]["count"].(int) + count
+	}
+
+	// Merge 10-minute historical hash-size rollup before scanning live packets
+	// so newer live adverts naturally overwrite older node hash sizes.
+	if region == "" && area == "" {
+		s.rollup.mergeHashSizes(
+			window,
+			func(pk, name string, hashSize, packets int, lastSeen string) {
+				recordNodeAdvert(pk, name, hashSize, packets, lastSeen, hashSize == 0)
+			},
+			func(hour string, c1, c2, c3 int) {
+				total += c1 + c2 + c3
+				distribution["1"] += c1
+				distribution["2"] += c2
+				distribution["3"] += c3
+				if byHour[hour] == nil {
+					byHour[hour] = map[string]int{"1": 0, "2": 0, "3": 0}
+				}
+				byHour[hour]["1"] += c1
+				byHour[hour]["2"] += c2
+				byHour[hour]["3"] += c3
+			},
+			recordHop,
+		)
+	}
+
 	for _, tx := range s.packets {
 		if tx.frameHead() == "" {
 			continue
@@ -7685,23 +7785,7 @@ func (s *PacketStore) computeSelectedHashSizes(r analyticsRegion, area string, w
 			// computeNodeHashSizeInfo. Skipped packets still count and still
 			// update lastSeen.
 			isUndeclaredZeroHop := (routeType == RouteDirect || routeType == RouteTransportDirect) && actualPathByte == 0x00
-			if byNode[pk] == nil {
-				role := nodeRoleByPK[pk] // empty if unknown
-				initHS := hashSize
-				if isUndeclaredZeroHop {
-					initHS = 0
-				}
-				byNode[pk] = map[string]interface{}{
-					"hashSize": initHS, "packets": 0,
-					"lastSeen": tx.FirstSeen, "name": name,
-					"role": role,
-				}
-			}
-			byNode[pk]["packets"] = byNode[pk]["packets"].(int) + 1
-			if !isUndeclaredZeroHop {
-				byNode[pk]["hashSize"] = hashSize
-			}
-			byNode[pk]["lastSeen"] = tx.FirstSeen
+			recordNodeAdvert(pk, name, hashSize, 1, tx.FirstSeen, isUndeclaredZeroHop)
 		}
 
 		// Distribution/hourly/uniqueHops only for packets with relay hops
@@ -7731,20 +7815,7 @@ func (s *PacketStore) computeSelectedHashSizes(r analyticsRegion, area string, w
 
 		// Track unique hops with their sizes
 		for _, hop := range hops {
-			if uniqueHops[hop] == nil {
-				hopLower := strings.ToLower(hop)
-				candidates := pm.m[hopLower]
-				var matchName, matchPk interface{}
-				if len(candidates) > 0 {
-					matchName = candidates[0].Name
-					matchPk = candidates[0].PublicKey
-				}
-				uniqueHops[hop] = map[string]interface{}{
-					"size": (len(hop) + 1) / 2, "count": 0,
-					"name": matchName, "pubkey": matchPk,
-				}
-			}
-			uniqueHops[hop]["count"] = uniqueHops[hop]["count"].(int) + 1
+			recordHop(hop, 1)
 		}
 	}
 	s.mu.RUnlock()

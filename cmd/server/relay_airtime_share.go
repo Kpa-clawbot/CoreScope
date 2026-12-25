@@ -374,6 +374,20 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) map[string]int
 		totalScore += score
 	}
 
+	// Merge 10-minute historical rollup under the current LoRa preset.
+	s.rollup.mergeAirtime(window, preset, func(pt int, advertKind string, count int, score int64) {
+		key := bucketKey{payloadType: pt, advertKind: advertKind}
+		b := buckets[key]
+		if b == nil {
+			b = &bucket{}
+			buckets[key] = b
+		}
+		b.count += count
+		b.score += score
+		totalCount += count
+		totalScore += score
+	})
+
 	rows := make([]map[string]interface{}, 0, len(buckets))
 	for key, b := range buckets {
 		pt := key.payloadType
