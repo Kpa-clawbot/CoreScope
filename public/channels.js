@@ -1825,15 +1825,17 @@
     // #1367: Re-render the channel list when the viewport crosses the
     // mobile/desktop boundary so the layout swaps between flat .ch-row
     // and sectioned .ch-item without a navigation.
-    var _chMobileMQ = null;
-    try { _chMobileMQ = window.matchMedia('(max-width: 767px)'); } catch (e) { /* noop */ }
-    if (_chMobileMQ && typeof _chMobileMQ.addEventListener === 'function') {
-      _chMobileMQ.addEventListener('change', function () { renderChannelList(); });
+    try { mobileMQ = window.matchMedia('(max-width: 767px)'); } catch (e) { /* noop */ }
+    if (mobileMQ && typeof mobileMQ.addEventListener === 'function') {
+      mobileMQ.addEventListener('change', onLayoutChange);
     }
 
     document.addEventListener('visibilitychange', syncTimeAgoTimer);
     syncTimeAgoTimer();
   }
+
+  var mobileMQ = null;
+  function onLayoutChange() { renderChannelList(); }
 
   var timeAgoTimer = null;
 
@@ -1871,6 +1873,11 @@
     wsHandler = null;
     document.removeEventListener('visibilitychange', syncTimeAgoTimer);
     stopTimeAgoTimer();
+    // Otherwise every visit to the page leaves one more listener behind.
+    if (mobileMQ && typeof mobileMQ.removeEventListener === 'function') {
+      mobileMQ.removeEventListener('change', onLayoutChange);
+    }
+    mobileMQ = null;
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
     regionChangeHandler = null;
     channels = [];

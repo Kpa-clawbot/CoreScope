@@ -218,6 +218,13 @@
       + '</div>';
   }
 
+  // setVisibleInterval (app.js) where the page has it.
+  function every(fn, ms) {
+    if (typeof window !== 'undefined' && window.setVisibleInterval) return window.setVisibleInterval(fn, ms);
+    var timer = setInterval(fn, ms);
+    return function () { clearInterval(timer); };
+  }
+
   // mount attaches the panel into `container` and starts auto-refresh.
   // Returns a teardown function the caller can invoke on page unmount.
   // The optional `opts.fetchImpl` lets tests inject a fake fetch.
@@ -240,10 +247,10 @@
     }
 
     tick();
-    var timer = setInterval(tick, opts.intervalMs || REFRESH_MS);
+    var stopTimer = every(tick, opts.intervalMs || REFRESH_MS);
     return function teardown() {
       stopped = true;
-      clearInterval(timer);
+      stopTimer();
       if (_active) _active.delete(container);
     };
   }

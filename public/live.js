@@ -157,11 +157,11 @@
   const propagationBuffer = new Map(); // hash -> {timer, packets[]}
   let _resizeCleanup = null;
   let _navCleanup = null;
-  let _timelineRefreshInterval = null;
-  let _lcdClockInterval = null;
+  let _stopTimelineRefresh = null;
+  let _stopLcdClock = null;
   let _rateCounterInterval = null;
   let _pruneInterval = null;
-  let _feedTimestampInterval = null;
+  let _stopFeedTimestamps = null;
   let activeNodeDetailKey = null;
 
   // === VCR State Machine ===
@@ -1918,7 +1918,7 @@
     // Geo filter overlay
     (async function () {
       try {
-        const gf = await api('/config/geo-filter', { ttl: 3600 });
+        const gf = await api('/config/geo-filter', { ttl: 3600000 });
         if (gen !== pageGen) return;
         if (!gf || !gf.polygon || gf.polygon.length < 3) return;
         const geoColor = cssVar('--geo-filter-color') || '#3b82f6';
@@ -2491,13 +2491,13 @@
 
     // Fetch historical timestamps for timeline, then start refresh
     fetchTimelineTimestamps().then(() => updateTimeline());
-    _timelineRefreshInterval = setInterval(() => {
+    _stopTimelineRefresh = setVisibleInterval(() => {
       VCR.timelineFetchedScope = 0; // force refetch
       fetchTimelineTimestamps().then(() => updateTimeline());
     }, 30000);
 
     // Live clock tick — update LCD every second when in LIVE mode
-    _lcdClockInterval = setInterval(() => {
+    _stopLcdClock = setVisibleInterval(() => {
       if (VCR.mode === 'LIVE') updateVCRClock(Date.now());
     }, 1000);
 
@@ -2505,7 +2505,7 @@
     _pruneInterval = setInterval(() => { pruneStaleNodes(); ensureHopResolver(); }, 60000);
 
     // Refresh relative timestamps in feed every 10 seconds (#701)
-    _feedTimestampInterval = setInterval(function() {
+    _stopFeedTimestamps = setVisibleInterval(function() {
       document.querySelectorAll('.feed-time[data-ts]').forEach(function(el) {
         el.innerHTML = formatLiveTimestampHtml(Number(el.dataset.ts));
       });
@@ -2600,8 +2600,8 @@
     content.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Loading…</div>';
     try {
       const [data, healthData] = await Promise.all([
-        api('/nodes/' + encodeURIComponent(pubkey), { ttl: 30 }),
-        api('/nodes/' + encodeURIComponent(pubkey) + '/health', { ttl: 30 }).catch(() => null)
+        api('/nodes/' + encodeURIComponent(pubkey), { ttl: 30000 }),
+        api('/nodes/' + encodeURIComponent(pubkey) + '/health', { ttl: 30000 }).catch(() => null)
       ]);
       const n = data.node;
       const h = healthData || {};
@@ -2675,7 +2675,7 @@
       content.innerHTML = html;
 
       // Fetch paths asynchronously
-      api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: 300 }).then(pathData => {
+      api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: 300000 }).then(pathData => {
         const pathEl = document.getElementById('liveNodePaths');
         if (!pathEl) return;
         if (!pathData || !pathData.paths || !pathData.paths.length) {
@@ -3881,9 +3881,13 @@
       }
 
       rainCtx.shadowBlur = 0; // reset
-      rainRAF = requestAnimationFrame(renderRain);
+      rainRAF = null;
+      rainCanvas._schedule();
     }
-    rainRAF = requestAnimationFrame(renderRain);
+    // Draws only while drops are falling; the last frame of a drop is blank.
+    rainCanvas._schedule = () => {
+      if (!rainRAF && rainDrops.length) rainRAF = requestAnimationFrame(renderRain);
+    };
   }
 
   function stopMatrixRain() {
@@ -3898,7 +3902,8 @@
   }
 
   function addRainDrop(pkt, hopOverride) {
-    if (!rainCanvas || !matrixRain) return;
+    // A hidden tab draws no frames, so the drops would pile up until it is shown.
+    if (!rainCanvas || !matrixRain || document.hidden) return;
     const rawHex = pkt.raw || pkt.raw_hex || (pkt.packet && pkt.packet.raw_hex) || '';
     if (!rawHex) return;
     const decoded = pkt.decoded || {};
@@ -3928,6 +3933,7 @@
       hops: hopCount,
       startTime: performance.now()
     });
+    rainCanvas._schedule();
   }
 
   function applyMatrixTheme(on) {
@@ -4793,11 +4799,11 @@
       _dprChangeHandler = null;
     }
     stopReplay();
-    if (_timelineRefreshInterval) { clearInterval(_timelineRefreshInterval); _timelineRefreshInterval = null; }
-    if (_lcdClockInterval) { clearInterval(_lcdClockInterval); _lcdClockInterval = null; }
+    if (_stopTimelineRefresh) { _stopTimelineRefresh(); _stopTimelineRefresh = null; }
+    if (_stopLcdClock) { _stopLcdClock(); _stopLcdClock = null; }
     if (_rateCounterInterval) { clearInterval(_rateCounterInterval); _rateCounterInterval = null; }
     if (_pruneInterval) { clearInterval(_pruneInterval); _pruneInterval = null; }
-    if (_feedTimestampInterval) { clearInterval(_feedTimestampInterval); _feedTimestampInterval = null; }
+    if (_stopFeedTimestamps) { _stopFeedTimestamps(); _stopFeedTimestamps = null; }
     // Unsubscribe rather than close: the socket belongs to app.js and the
     // rest of the app still needs it.
     if (wsHandler) { offWS(wsHandler); wsHandler = null; }
