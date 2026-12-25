@@ -55,6 +55,7 @@ and holds an exclusive lock.
 |-------|---------|-------------|
 | `db.vacuumOnStartup` | `false` | One-time full VACUUM to enable incremental auto-vacuum |
 | `db.incrementalVacuumPages` | `1024` | Pages returned to OS per reaper cycle |
+| `db.compactStorage` | `false` | See [Compact storage](#compact-storage) |
 
 ## Manual VACUUM
 
@@ -68,6 +69,47 @@ This is equivalent to `vacuumOnStartup: true` but can be done offline.
 
 > ⚠️ Full VACUUM requires **2× the database file size** in free disk space (it
 > creates a temporary copy). Check with `ls -lh data/meshcore.db` before running.
+
+## Compact storage
+
+Off by default. With `db.compactStorage: true` the ingestor stores two columns of
+each new observation in a shorter form:
+
+- `raw_hex` holds the frame's header and path only. The payload is the same in
+  every copy of a packet and stays in `transmissions.raw_hex`; the server puts the
+  two together. A frame that this could not restore exactly is stored whole.
+- `resolved_path` stays empty. The server resolves the path when it shows the
+  packet.
+
+On a test database of 90,000 packets and 1,000,000 observations it halved the file
+(510 MiB to 241 MiB).
+
+What you give up:
+
+- An old packet shows the nodes its hops mean **now**, not those they meant when it
+  was heard: a relay that has left the node list since is no longer named, and a hop
+  that a new node made ambiguous is not either.
+- Other programs that read the database, and the `packets_v` view, get the shortened
+  frames.
+- Switching it off again stops compacting new observations, but observations
+  already stored in compact form keep their shortened frames and empty resolved
+  paths while the server also has `compactStorage: false`. Leave it enabled on
+  the server until those rows age out if you want them reconstructed and
+  resolved. A version of CoreScope without this setting shows the shortened
+  frames as they are.
+
+The server and the ingestor both read the setting: restart both. It applies to new
+observations. To convert the existing ones, stop CoreScope, back up the database and
+run:
+
+```bash
+python3 scripts/compact-db.py data/meshcore.db --dry-run   # what would it save?
+python3 scripts/compact-db.py data/meshcore.db
+```
+
+It refuses to run while CoreScope has the database open, or before this version's
+background migrations are complete. Like any full `VACUUM`, its last step needs **2×
+the database file size** in free disk space (`--no-vacuum` skips it).
 
 ## Checking current mode
 

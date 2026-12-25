@@ -212,3 +212,62 @@ func TestPathByteDoesNotAllocate(t *testing.T) {
 		t.Errorf("PathByte allocates %v times per call, want 0", n)
 	}
 }
+
+func TestHeaderPrefixAndReconstruct(t *testing.T) {
+	const payload = "DEADBEEF"
+	for _, tc := range []struct {
+		name, frame, prefix string // prefix "" = cannot be split
+	}{
+		{"flood without hops", "1500" + payload, "1500"},
+		{"flood, two 1-byte hops", "1502AABB" + payload, "1502AABB"},
+		{"flood, one 3-byte hop, lower case", "1581aabbcc" + payload, "1581aabbcc"},
+		{"direct", "1641AABB" + payload, "1641AABB"},
+		{"transport flood", "140102030401AA" + payload, "140102030401AA"},
+		{"transport direct", "170102030400" + payload, "170102030400"},
+		// The path bytes of a TRACE are SNR readings, framed like any path.
+		{"trace, three readings", "2603101112" + payload, "2603101112"},
+		{"longest path", "1560" + strings.Repeat("ABCD", 32) + payload, "1560" + strings.Repeat("ABCD", 32)},
+		{"reserved hash size", "15C1AABBCCDD" + payload, ""},
+		{"path longer than the frame", "1505AABB", ""},
+		{"no path byte", "15", ""},
+		{"not hex", "zz02AABB" + payload, ""},
+		{"empty", "", ""},
+	} {
+		if got := HeaderPrefixLen(tc.frame); got != len(tc.prefix) {
+			t.Errorf("%s: HeaderPrefixLen = %d, want %d", tc.name, got, len(tc.prefix))
+		}
+		stored, want := HeaderPrefixHex(tc.frame), tc.prefix
+		if want == "" {
+			want = tc.frame
+		}
+		if stored != want {
+			t.Errorf("%s: stored as %q, want %q", tc.name, stored, want)
+		}
+		if got := ReconstructRawHex(stored, tc.frame); got != tc.frame {
+			t.Errorf("%s: got back %q, want %q", tc.name, got, tc.frame)
+		}
+		if len(tc.prefix) > MaxHeaderPrefixLen {
+			t.Errorf("%s: prefix longer than MaxHeaderPrefixLen", tc.name)
+		}
+	}
+}
+
+func TestReconstructRawHexFromAnotherCopy(t *testing.T) {
+	packet := "1501AADEADBEEF"
+	for stored, want := range map[string]string{
+		"1502AABB":         "1502AABBDEADBEEF", // heard over another path
+		"1502AABBDEADBEEF": "1502AABBDEADBEEF", // stored whole
+		"":                 "",
+		"15":               "15",
+	} {
+		if got := ReconstructRawHex(stored, packet); got != want {
+			t.Errorf("%q: got %q, want %q", stored, got, want)
+		}
+	}
+	// Without a usable frame of the packet the header and path are all there is.
+	for _, unusable := range []string{"", "1501AA", "15C1"} {
+		if got := ReconstructRawHex("1502AABB", unusable); got != "1502AABB" {
+			t.Errorf("packet frame %q: got %q", unusable, got)
+		}
+	}
+}

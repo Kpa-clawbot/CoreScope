@@ -656,7 +656,7 @@ func (s *PacketStore) scanChunk(rows *sql.Rows, relays *relayLoader) (loadedChun
 		oid := int(obsID.Int64)
 		obsIDStr := internStr(nullStrVal(observerID))
 		obsPJ := internPath(nullStrVal(pathJSON))
-		n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
+		n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), obsPJ, nullStrVal(direction))
 		if obs := tx.mergeObservationEvidence(anonymous, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 			obs.mergeAdvertReception(oid, reception)
 			continue

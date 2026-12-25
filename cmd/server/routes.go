@@ -2281,7 +2281,14 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			// Without one, resolve the hops as live ingest does: those that
 			// certainly mean one node. The packet then also goes through the
 			// target when another observation's path was indexed for it (#1352).
+			//
+			// With db.compactStorage none is stored, and the canonical path is
+			// the one the packets page resolves.
 			rp, ok := canonicalRP[tx.ID]
+			if !ok && s.store.storesCompact() {
+				rp = resolveBestPath(rpSnapshots[tx.ID], tx, pm)
+				ok = rp != nil
+			}
 			if !ok {
 				rp = resolveCertainHops(hops, tx, pm)
 				containsTarget = confirmedByFullKey[tx.ID]

@@ -567,7 +567,7 @@ func TestApplyResolvedPathsBatchMatchesSingle(t *testing.T) {
 	}
 	jobs := func(s *PacketStore) (out []rpJob) {
 		for _, tx := range s.packets {
-			out = append(out, txRPJob(map[string]interface{}{}, tx), obsRPJob(map[string]interface{}{}, tx.Observations[0].ID))
+			out = append(out, txRPJob(map[string]interface{}{}, tx), obsRPJob(map[string]interface{}{}, tx.Observations[0], tx))
 		}
 		return out
 	}

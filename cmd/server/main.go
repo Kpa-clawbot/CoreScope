@@ -212,6 +212,7 @@ func main() {
 	// Location privacy: node positions are fuzzed as they are read, from
 	// the first query on (node_coords.go).
 	database.setLocationFuzzer(cfg.LocationFuzzer())
+	database.compactStorage = cfg.DB.Compact()
 
 	// Verify DB has expected tables
 	var tableName string

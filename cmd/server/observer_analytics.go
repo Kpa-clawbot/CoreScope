@@ -247,7 +247,8 @@ func buildRecentPackets(store *PacketStore, filtered []*StoreObs, limit int, txB
 		if _, ok := obs.ParsedTime(); !ok {
 			continue
 		}
-		row := enrichObsFields(obs, txByID[obs.TransmissionID])
+		tx := txByID[obs.TransmissionID]
+		row := enrichObsFields(obs, tx)
 		out = append(out, row)
 		if store.db == nil || store.db.conn == nil {
 			continue
@@ -257,9 +258,9 @@ func buildRecentPackets(store *PacketStore, filtered []*StoreObs, limit int, txB
 			if misses == nil {
 				misses = make([]rpJob, 0, min(limit, len(filtered)))
 			}
-			misses = append(misses, obsRPJob(row, obs.ID))
-		} else if rp != nil {
-			row["resolved_path"] = rp
+			misses = append(misses, obsRPJob(row, obs, tx))
+		} else {
+			store.setJobPath(obsRPJob(row, obs, tx), rp)
 		}
 	}
 	store.applyObservationPathMisses(misses)
