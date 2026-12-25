@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/meshcore-analyzer/dbx"
 )
 
@@ -137,6 +138,26 @@ func TestIsTransientConnError(t *testing.T) {
 	for _, e := range no {
 		if dbx.IsTransientConnError(e) {
 			t.Errorf("%v should not be transient", e)
+		}
+	}
+}
+
+// What a client sees while PostgreSQL restarts is transient (review of
+// #2396: packets were dropped across a restart); a refusal is not.
+func TestIsTransientConnErrorPostgresRestart(t *testing.T) {
+	for _, code := range []string{"57P01", "57P02", "57P03", "08006", "08003", "08000", "08001"} {
+		if e := fmt.Errorf("insert: %w", &pgconn.PgError{Code: code}); !dbx.IsTransientConnError(e) {
+			t.Errorf("SQLSTATE %s should be transient", code)
+		}
+	}
+	for _, e := range []error{io.ErrUnexpectedEOF, fmt.Errorf("write: %w", syscall.EPIPE)} {
+		if !dbx.IsTransientConnError(e) {
+			t.Errorf("%v should be transient", e)
+		}
+	}
+	for _, code := range []string{"28P01", "3D000", "08004", "23505", "57014", "42P01"} {
+		if dbx.IsTransientConnError(&pgconn.PgError{Code: code}) {
+			t.Errorf("SQLSTATE %s should not be transient", code)
 		}
 	}
 }

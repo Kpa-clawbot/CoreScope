@@ -35,6 +35,9 @@ type DBStats struct {
 	// ClientUnlinkedDropped counts meshcore/client/<pubkey>/... messages
 	// dropped by the linked-only filter (clientRxCoverage.requireLinkedCompanion).
 	ClientUnlinkedDropped atomic.Int64
+	// InsertRetryGiveUps counts packets dropped after being held for
+	// dbx.ConnectWait while the database was unreachable (insert_retry.go).
+	InsertRetryGiveUps atomic.Int64
 	// RelayTouches counts nodes.last_seen refreshes driven by relay
 	// participation rather than an ADVERT (#1598).
 	RelayTouches atomic.Int64

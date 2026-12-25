@@ -39,10 +39,13 @@ type IngestorStatsSnapshot struct {
 	SignatureDrops  int64  `json:"sig_drops"`
 	// ClientUnlinkedDropped counts client-topic messages dropped by the
 	// linked-only filter (clientRxCoverage.requireLinkedCompanion).
-	ClientUnlinkedDropped int64            `json:"client_unlinked_dropped"`
-	WALCommits            int64            `json:"walCommits"`
-	GroupCommitFlushes    int64            `json:"groupCommitFlushes"` // always 0 — group commit reverted (refs #1129)
-	BackfillUpdates       map[string]int64 `json:"backfillUpdates"`
+	ClientUnlinkedDropped int64 `json:"client_unlinked_dropped"`
+	// InsertRetryGiveUps counts packets dropped after being held for
+	// dbx.ConnectWait while the database was unreachable (insert_retry.go).
+	InsertRetryGiveUps int64            `json:"insert_retry_giveups"`
+	WALCommits         int64            `json:"walCommits"`
+	GroupCommitFlushes int64            `json:"groupCommitFlushes"` // always 0 — group commit reverted (refs #1129)
+	BackfillUpdates    map[string]int64 `json:"backfillUpdates"`
 	// ProcIO is the ingestor's own /proc/self/io rate snapshot. Surfaced via
 	// the server's /api/perf/io endpoint under .ingestor (#1120 — "Both
 	// ingestor and server"). Optional; absent on non-Linux hosts.
@@ -324,6 +327,7 @@ func StartStatsFileWriter(s *Store, interval time.Duration) (stop func()) {
 				NodeUpserts:           s.Stats.NodeUpserts.Load(),
 				ObserverUpserts:       s.Stats.ObserverUpserts.Load(),
 				WriteErrors:           s.Stats.WriteErrors.Load(),
+				InsertRetryGiveUps:    s.Stats.InsertRetryGiveUps.Load(),
 				SignatureDrops:        s.Stats.SignatureDrops.Load(),
 				ClientUnlinkedDropped: s.Stats.ClientUnlinkedDropped.Load(),
 				WALCommits:            s.Stats.WALCommits.Load(),

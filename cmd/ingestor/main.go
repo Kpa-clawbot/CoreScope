@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -1313,17 +1314,32 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 
 		pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionSet)
 		pktData.Foreign = foreign
-		if observerID != "" {
-			// Register an accepted packet's receiver before InsertTransmission resolves
-			// its observer_idx. A NULL index would also prevent replay deduplication.
+		// Register an accepted packet's receiver before InsertTransmission resolves
+		// its observer_idx. A NULL index would also prevent replay deduplication.
+		registerObserver := func() error {
 			name := clampObserverField(mqttMsg.Origin, maxObserverTextLen)
-			if err := store.UpsertObserverAt(observerID, name, pktData.Region, nil, ""); err != nil {
+			return store.UpsertObserverAt(observerID, name, pktData.Region, nil, "")
+		}
+		observerPending := false
+		if observerID != "" {
+			if err := registerObserver(); err != nil {
 				log.Printf("MQTT [%s] observer upsert error: %v", tag, err)
+				observerPending = true
 			}
 		}
-		isNew, err := store.InsertTransmission(pktData)
+		// A database that cannot be reached holds the packet instead of losing
+		// it (insert_retry.go). The observer upsert failed with the insert then,
+		// so a retry registers the observer first.
+		isNew, err := insertRetry.insertTransmissionHolding(store, tag, pktData, func() {
+			if observerPending && registerObserver() == nil {
+				observerPending = false
+			}
+		})
 		if err != nil {
 			log.Printf("MQTT [%s] db insert error: %v", tag, err)
+			if errors.Is(err, errInsertGaveUp) {
+				return // the node writes below would fail the same way
+			}
 		}
 		if isAdvert {
 			role := advertRole(decoded.Payload.Flags)
