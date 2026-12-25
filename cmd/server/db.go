@@ -3234,7 +3234,12 @@ func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRo
 		LEFT JOIN observers o ON o.id = m.observer_id
 		LEFT JOIN ranked r ON r.observer_id = m.observer_id AND r.rn = 1
 		WHERE m.timestamp >= ?
-		GROUP BY m.observer_id, o.name, o.iata, r.noise_floor, r.battery_mv
+		GROUP BY ` + db.sqlFor(
+		// SQLite takes the joined columns as bare columns of the group;
+		// listing them costs a temp B-tree for the GROUP BY (+40% over 7 days
+		// on 200K samples). Postgres requires them listed.
+		"m.observer_id",
+		"m.observer_id, o.name, o.iata, r.noise_floor, r.battery_mv") + `
 		ORDER BY max_nf DESC NULLS LAST, m.observer_id
 	`
 	rows, err := db.conn.Query(query, since, since)
