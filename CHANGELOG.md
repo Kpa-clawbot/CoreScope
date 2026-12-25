@@ -12,6 +12,7 @@
 - `db.statementTimeoutSec` caps each statement the server runs on PostgreSQL (default 120 seconds, `0` disables).
 - `docker-compose.postgres.yml` adds PostgreSQL to the Compose deployment, and `scripts/postgres-roles.sh` creates the writer and read-only roles.
 - The ingestor on Postgres refuses to start on an empty database while the SQLite file at `dbPath` still holds transmissions, so a forgotten copy cannot silently start a fresh history.
+- The ingestor holds a packet while PostgreSQL cannot be reached (a restart, a failover, a dropped connection, a server that accepts the connection and never answers within `connect_timeout`) and retries it for up to 30 seconds, then drops it and counts it as `insert_retry_giveups` in its stats. This covers MQTT packets and companion-bridge channel messages and DMs, and a connection lost after the transmission row is written: the observation and its observer are retried rather than lost.
 
 ### Fixed
 - `corescope-decrypt` printed empty observer names; the join is fixed.

@@ -43,17 +43,28 @@ var insertRetry = insertRetrier{now: time.Now, sleep: time.Sleep}
 //
 // A first attempt that succeeds, or fails for any other reason, costs nothing
 // beyond the call itself.
+//
+// The result is true when any attempt created the transmission row, also when
+// the hold ends in an error. InsertTransmission can create the row and then
+// lose the connection under the observation insert; the retry finds the row by
+// hash and reports false, and the caller would skip what it does once per new
+// transmission (the advert count). That retry also adds one to
+// Stats.DuplicateTransmissions for a packet that is not a duplicate, which is
+// accepted: an outage miscounts by at most the one held packet.
 func (r insertRetrier) insertTransmissionHolding(store *Store, tag string, data *PacketData, beforeRetry func()) (bool, error) {
-	isNew, err := store.InsertTransmission(data)
+	created, err := store.InsertTransmission(data)
 	if err == nil || !dbx.IsTransientConnError(err) {
-		return isNew, err
+		return created, err
 	}
-	return r.hold(tag, err, &store.Stats.InsertRetryGiveUps, func() (bool, error) {
+	_, err = r.hold(tag, err, &store.Stats.InsertRetryGiveUps, func() (bool, error) {
 		if beforeRetry != nil {
 			beforeRetry()
 		}
-		return store.InsertTransmission(data)
+		isNew, err := store.InsertTransmission(data)
+		created = created || isNew
+		return isNew, err
 	})
+	return created, err
 }
 
 // hold retries attempt after firstErr, a transient connection error, with

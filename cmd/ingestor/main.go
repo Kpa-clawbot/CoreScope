@@ -1465,7 +1465,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			ChannelHash:  channelName, // fast channel queries (#762)
 		}
 
-		if _, err := store.InsertTransmission(pktData); err != nil {
+		// Held like a packet while the database is unreachable
+		// (insert_retry.go). Nothing after it writes to the database.
+		if _, err := insertRetry.insertTransmissionHolding(store, tag, pktData, nil); err != nil {
 			log.Printf("MQTT [%s] channel insert error: %v", tag, err)
 		}
 
@@ -1557,7 +1559,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			DecodedJSON:  string(decodedJSON),
 		}
 
-		if _, err := store.InsertTransmission(pktData); err != nil {
+		// Held like a packet while the database is unreachable
+		// (insert_retry.go). Nothing after it writes to the database.
+		if _, err := insertRetry.insertTransmissionHolding(store, tag, pktData, nil); err != nil {
 			log.Printf("MQTT [%s] DM insert error: %v", tag, err)
 		}
 

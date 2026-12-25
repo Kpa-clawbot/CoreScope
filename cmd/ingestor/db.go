@@ -1357,6 +1357,11 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 			// Per-packet rxTime is stored separately on observations/transmissions
 			// using envelope time (see InsertTransmission above). See #1465.
 			_, _ = s.stmtUpdateObserverLastSeen.Exec(ingestNow, ingestNow, ingestNow, ingestNow, idx)
+		} else if dbx.IsTransientConnError(err) {
+			// As for the observation insert below: storing it now would give
+			// it a NULL observer_idx. The caller retries (insert_retry.go).
+			s.Stats.WriteErrors.Add(1)
+			return isNew, fmt.Errorf("observer lookup: %w", err)
 		}
 	}
 
@@ -1404,6 +1409,14 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	).Scan(&obsID)
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
+		// A lost connection is the caller's to retry (insert_retry.go): the
+		// transmission row may be committed already, and returning nil here
+		// would leave it without this observation. The retry finds the row by
+		// hash and every statement above is safe to run again. Anything else
+		// the database refused stays non-fatal.
+		if dbx.IsTransientConnError(err) {
+			return isNew, fmt.Errorf("insert observation: %w", err)
+		}
 		log.Printf("[db] observation insert (non-fatal): %v", err)
 	} else {
 		s.Stats.ObservationsInserted.Add(1)
