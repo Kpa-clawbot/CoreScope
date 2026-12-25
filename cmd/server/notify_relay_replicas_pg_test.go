@@ -144,6 +144,14 @@ func TestPGRelayEnableWithoutKeyExplains(t *testing.T) {
 	}
 }
 
+// The recovery from a lost or changed encryption key
+// (TestPushRelayUnreadableCredential) with the accounts in Postgres. A
+// removed key is not a case here: Postgres stores no credential without one.
+func TestPGRelayUnreadableCredential(t *testing.T) {
+	r := newPGRelayReplicas(t, enabledNotifySettings, false)
+	testRelayUnreadableCredential(t, r[0].authFixture, "admin@example.org", testRelayKey(0xa1), testRelayKey(0xb2))
+}
+
 // pgEnrolledRelay enrolls both replicas' analyzer with a test relay and
 // returns its call counter; user pat watches evPkA with a linked device.
 func pgEnrolledRelay(t *testing.T, r []*pgRelayReplica) (calls *atomic.Int32, uid int64) {

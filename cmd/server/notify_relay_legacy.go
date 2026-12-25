@@ -6,9 +6,11 @@ package main
 // progress (.push-relay-pending-<hash>.json, named after the relay). That
 // works with one process only. importLegacyRelayState moves them into the
 // accounts store once, at startup: only while the store holds no relay state
-// (revision 0), then deletes them. A failed import keeps the files and
-// pauses delivery on this server (fail closed); with state in the store the
-// files are left alone and ignored.
+// (revision 0), then renames each to <name>.imported, so a rollback to
+// v3.22 can rename them back. A .imported file matches none of the legacy
+// names and is never read. A failed import keeps the files and pauses
+// delivery on this server (fail closed); with state in the store the files
+// are left alone and ignored.
 
 import (
 	"crypto/sha256"
@@ -56,6 +58,8 @@ func relayLifecyclePath(dbPath string) string { return dbPath + ".push-relay-lif
 const (
 	relayPendingPrefix = ".push-relay-pending-"
 	relayPendingSuffix = ".json"
+	// legacyImportedSuffix is appended to a legacy file once imported.
+	legacyImportedSuffix = ".imported"
 )
 
 // relayPendingPath is the pending file of relayOrigin: named after the
@@ -131,7 +135,7 @@ type legacyRelayImport struct {
 	phase      relayDeliveryPhase
 	hasState   bool // an enrollment or a lifecycle phase to store
 	pending    []users.RelayPending
-	stateFiles []string // the enrollment and lifecycle files read (removed after the import)
+	stateFiles []string // the enrollment and lifecycle files read (renamed after the import)
 	unmatched  []string // pending files of a relay this server does not know
 	// skipped is the enrollment file when it is not imported (a manual
 	// relay is configured, or it was made for another public origin), and
@@ -354,11 +358,20 @@ func (a *authService) importLegacyRelayState(notifications *NotificationsConfig)
 	if len(imported) == 0 {
 		return
 	}
+	renamed := 0
 	for _, path := range imported {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			// Imported: with state in the store the file is ignored from now on.
-			log.Printf("[notify] remove imported push relay file: %v", err)
+		// Same directory, so the mode (0600) and owner stay. An earlier
+		// .imported file of that name is replaced.
+		if err := os.Rename(path, path+legacyImportedSuffix); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				// Imported: with state in the store the file is ignored from now on.
+				log.Printf("[notify] rename imported push relay file: %v", err)
+			}
+			continue
 		}
+		renamed++
+		log.Printf("[notify] imported push relay file %s renamed to %s", path, filepath.Base(path)+legacyImportedSuffix)
 	}
-	log.Printf("[notify] imported the push relay state from %s into the accounts database (%d file(s)) and removed the files", where, len(imported))
+	log.Printf("[notify] imported the push relay state from %s into the accounts database (%d file(s)) and renamed %d of them to *%s: they are no longer read; to roll back to v3.22, rename them back, otherwise they can be deleted (the enrollment and pending files hold a push relay credential)",
+		where, len(imported), renamed, legacyImportedSuffix)
 }

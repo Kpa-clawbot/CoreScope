@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"time"
 
 	"github.com/meshcore-analyzer/users"
 )
@@ -128,7 +130,69 @@ func (a *authService) startRelayState(notifications *NotificationsConfig) {
 	}
 	if _, err := a.reloadRelayState(); err != nil {
 		log.Printf("[notify] load push relay state: %v; push delivery paused until it can be read", err)
+		if _, ok := a.unreadableRelayState(err); ok {
+			log.Printf("[notify] %s (Admin, Notifications)", relayUnreadableMessage)
+		}
 	}
+}
+
+// relayUnreadableMessage tells the admin about a stored enrollment whose
+// credential this server's key does not open (the key was lost or changed).
+const relayUnreadableMessage = "The stored push relay credential cannot be read with the current encryption key (userManagement.encryptionKey or " +
+	accountsKeyEnv + "). Restore the key it was stored with. Otherwise use Disconnect relay and then Enable: the relay is not told of the disconnect, so if it answers that this origin is already enrolled, ask its operator to revoke the old enrollment."
+
+// unreadableRelayState is for a failed reloadRelayState: when err is a
+// stored credential this server's key does not open, it returns the stored
+// state without the credential. That is a state the admin can see and clear,
+// not a failure to read; delivery stays paused here all the same.
+func (a *authService) unreadableRelayState(err error) (users.RelayState, bool) {
+	if !errors.Is(err, users.ErrRelayCredentialUnreadable) {
+		return users.RelayState{}, false
+	}
+	st, err := a.st.RelayStateSealed()
+	if err != nil || st.Enrollment == nil {
+		return users.RelayState{}, false
+	}
+	return st, true
+}
+
+// unreadableRelayStatus is the admin status of st, an enrollment from
+// unreadableRelayState: connected and paused, so the page offers Disconnect
+// relay, with the reason where the page shows the relay's name.
+func (a *authService) unreadableRelayStatus(st users.RelayState) relayEnrollmentStatus {
+	status := relayEnrollmentStatus{
+		State: "connected", PublicOrigin: relayPublicOrigin(a.set.baseURL),
+		RelayOrigin: st.Enrollment.RelayOrigin, RelayName: relayUnreadableMessage, AnalyzerID: st.Enrollment.AnalyzerID,
+		Paused: true, DisconnectPending: st.Phase >= relayDeliveryDisconnecting,
+	}
+	if st.Enrollment.AnalyzerID == "" {
+		return status
+	}
+	if sum, err := a.st.PushSummaryFor(st.Enrollment.AnalyzerID, a.now().Add(-30*24*time.Hour), 7*24*time.Hour); err != nil {
+		log.Printf("[notify] push admin usage: %v", err)
+	} else {
+		status.Usage = &pushUsage{Users: sum.Users, Devices: sum.Devices, ExpiringSoon: sum.ExpiringSoon, Queued: sum.Queued,
+			Sent30d: sum.Delivered, Failed30d: sum.Failed, LastSentAt: rfc3339Ptr(sum.LastSent)}
+	}
+	return status
+}
+
+// clearUnreadableRelayEnrollment is Disconnect for st, an enrollment from
+// unreadableRelayState: it removes the enrollment, its phase and the pending
+// credential of its relay without opening any of them. The relay is not
+// told: revoking there needs the credential. Clearing prunes every
+// analyzer's push state in the same transaction, as Disconnect does. The
+// caller holds the push relay change lock (lockRelayChange).
+func (a *authService) clearUnreadableRelayEnrollment(st users.RelayState) error {
+	if origin := st.Enrollment.RelayOrigin; origin != "" {
+		if err := a.st.DeleteRelayPending(origin); err != nil {
+			return fmt.Errorf("remove pending relay credential: %w", err)
+		}
+	}
+	if _, err := a.writeRelayState(st.Revision, nil, relayDeliveryActive); err != nil {
+		return fmt.Errorf("clear push relay enrollment: %w", err)
+	}
+	return nil
 }
 
 // pruneForManualRelay removes the push state of every analyzer but the one

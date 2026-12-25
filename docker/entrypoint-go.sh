@@ -101,7 +101,8 @@ prepare_service_user || exit 1
 # over two databases. CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES=true (or removing
 # the marker) allows it. users.db follows the mode: into /app/data/shared on
 # PostgreSQL, back to /app/data on SQLite, with its -wal/-shm, its backups and
-# the push relay files next to it (users.db.push-relay*.json).
+# the push relay files next to it (users.db.push-relay*.json, and the
+# *.json.imported the server renames them to once imported).
 # ---------------------------------------------------------------------------
 _nl='
 '
@@ -267,8 +268,8 @@ restore_users_db() {
       find /app/data/backups -maxdepth 1 -type f -name 'users-*.db' -exec chown "$owner" {} + || return 1
     fi
   fi
-  find "$SHARED_DIR" -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec mv {} /app/data/ \;
-  find /app/data -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec chown "$owner" {} + || return 1
+  find "$SHARED_DIR" -maxdepth 1 -type f \( -name 'users.db.push-relay*.json' -o -name 'users.db.push-relay*.json.imported' \) -exec mv {} /app/data/ \;
+  find /app/data -maxdepth 1 -type f \( -name 'users.db.push-relay*.json' -o -name 'users.db.push-relay*.json.imported' \) -exec chown "$owner" {} + || return 1
   echo "[entrypoint] moved users.db (and its backups) from $SHARED_DIR back to /app/data" >&2
 }
 
@@ -376,7 +377,7 @@ setup_server_account() {
       shared_dir "$SHARED_DIR/backups" 0700 || return 1
       find /app/data/backups -maxdepth 1 -type f -name 'users-*.db' -exec mv {} "$SHARED_DIR/backups/" \;
     fi
-    find /app/data -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec mv {} "$SHARED_DIR/" \;
+    find /app/data -maxdepth 1 -type f \( -name 'users.db.push-relay*.json' -o -name 'users.db.push-relay*.json.imported' \) -exec mv {} "$SHARED_DIR/" \;
     pg_log "moved users.db (and its backups) from /app/data to $SHARED_DIR"
   fi
 
@@ -385,8 +386,8 @@ setup_server_account() {
   chown "$SERVER_ACCOUNT" "$SHARED_DIR/backups" || return 1
   find "$SHARED_DIR/backups" -mindepth 1 ! -type l -exec chown "$SERVER_ACCOUNT:$SHARE_GROUP" {} + || return 1
   # The push relay files hold a credential, so their mode is kept; the server
-  # must own them to remove them from this sticky directory once imported.
-  find "$SHARED_DIR" -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec chown "$SERVER_ACCOUNT:$SHARE_GROUP" {} + || return 1
+  # must own them to rename them in this sticky directory once imported.
+  find "$SHARED_DIR" -maxdepth 1 -type f \( -name 'users.db.push-relay*.json' -o -name 'users.db.push-relay*.json.imported' \) -exec chown "$SERVER_ACCOUNT:$SHARE_GROUP" {} + || return 1
   # An empty file is an empty SQLite database, and an empty -shm one SQLite
   # initialises; created here they are the server's (see above).
   for f in users.db users.db-wal users.db-shm; do

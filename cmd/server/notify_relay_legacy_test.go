@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -55,7 +56,8 @@ func TestPushRelayPendingPathsAreScopedToTheRelay(t *testing.T) {
 }
 
 // The files of an older version become the shared state once, and are
-// removed; a pending file of an unknown relay stays.
+// renamed to <name>.imported (a rollback to v3.22 renames them back); a
+// pending file of an unknown relay stays.
 func TestLegacyRelayFilesImportedOnce(t *testing.T) {
 	skipLegacyRelayModeOnWindows(t)
 	a := legacyRelayService(t)
@@ -80,10 +82,31 @@ func TestLegacyRelayFilesImportedOnce(t *testing.T) {
 	if p, ok, err := a.st.RelayPendingFor("https://push.nodescope.app"); err != nil || !ok || p.SenderCredential != pendingCredential || p.PublicOrigin != testBase {
 		t.Fatalf("imported pending: %+v %v %v", p, ok, err)
 	}
-	for _, path := range []string{relayEnrollmentPath(db), relayLifecyclePath(db), presetPending} {
-		if fileExists(path) {
-			t.Errorf("imported file %s was not removed", path)
+	importedFiles := []string{relayEnrollmentPath(db), relayLifecyclePath(db), presetPending}
+	checkImportedFiles := func(when string) {
+		t.Helper()
+		for _, path := range importedFiles {
+			if fileExists(path) {
+				t.Errorf("%s: imported file %s still has its name", when, path)
+			}
+			info, err := os.Stat(path + ".imported")
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s: %s.imported: %v, %v", when, path, info, err)
+			}
 		}
+		// What a rollback renames back is the file as it was.
+		var kept legacyRelayEnrollment
+		if raw, err := os.ReadFile(relayEnrollmentPath(db) + ".imported"); err != nil || json.Unmarshal(raw, &kept) != nil ||
+			kept.AnalyzerID != "an_legacy" || kept.SenderCredential != sender {
+			t.Errorf("%s: renamed enrollment file holds %+v, %v", when, kept, err)
+		}
+	}
+	checkImportedFiles("after the import")
+	if fileExists(unknownPending + ".imported") {
+		t.Error("a file that was not imported was renamed")
+	}
+	if !strings.Contains(logs, "renamed to "+filepath.Base(relayEnrollmentPath(db))+".imported") || !strings.Contains(logs, "to roll back to v3.22, rename them back") {
+		t.Errorf("the rename is not logged: %q", logs)
 	}
 	if !fileExists(unknownPending) || !strings.Contains(logs, unknownPending+" was not imported") || !strings.Contains(logs, "holds a push relay credential and can be deleted") {
 		t.Fatalf("pending file of an unknown relay: exists %v, log %q", fileExists(unknownPending), logs)
@@ -97,6 +120,42 @@ func TestLegacyRelayFilesImportedOnce(t *testing.T) {
 	b.startRelayState(nil)
 	if st2, err := b.st.RelayState(); err != nil || st2.Revision != 1 {
 		t.Fatalf("second start changed the state: %+v, %v", st2, err)
+	}
+	checkImportedFiles("after the second start")
+}
+
+// A .imported file is never read: alone next to an empty store it imports
+// nothing, stays, and does not pause delivery.
+func TestLegacyRelayImportedFilesAreNotImported(t *testing.T) {
+	skipLegacyRelayModeOnWindows(t)
+	a := legacyRelayService(t)
+	db := a.set.dbPath
+	paths := []string{relayEnrollmentPath(db) + ".imported", relayLifecyclePath(db) + ".imported",
+		relayPendingPath(db, "https://push.nodescope.app") + ".imported"}
+	writeLegacyRelayFile(t, paths[0], 0o600, legacyRelayEnrollment{PublicOrigin: testBase,
+		RelayOrigin: "https://push.nodescope.app", AnalyzerID: "an_legacy", SenderCredential: strings.Repeat("s", 43)})
+	writeLegacyRelayFile(t, paths[1], 0o600, legacyRelayLifecycle{PublicOrigin: testBase,
+		RelayOrigin: "https://push.nodescope.app", AnalyzerID: "an_legacy", Phase: relayDeliveryPaused})
+	writeLegacyRelayFile(t, paths[2], 0o600, legacyRelayPending{PublicOrigin: testBase,
+		SenderCredential: base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("p", 32)))})
+	if legacyRelayFilesExist(db) {
+		t.Fatal(".imported files count as legacy files")
+	}
+
+	logs := captureLog(func() { a.startRelayState(nil) })
+	if st, err := a.st.RelayState(); err != nil || st.Revision != 0 || st.Enrollment != nil {
+		t.Fatalf("state after a start with only .imported files: %+v, %v", st, err)
+	}
+	if _, ok, err := a.st.RelayPendingFor("https://push.nodescope.app"); err != nil || ok {
+		t.Fatalf("pending imported from a .imported file: %v, %v", ok, err)
+	}
+	for _, path := range paths {
+		if !fileExists(path) {
+			t.Errorf("%s was removed", path)
+		}
+	}
+	if a.relayDelivery.hold.Load() || a.relayDeliveryPaused() || strings.Contains(logs, "push relay") {
+		t.Fatalf("a .imported file had an effect: hold %v, log %q", a.relayDelivery.hold.Load(), logs)
 	}
 }
 

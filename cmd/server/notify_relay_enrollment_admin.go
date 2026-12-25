@@ -218,6 +218,10 @@ func (a *authService) selfEnrollRelay(requested string) (origin string, platform
 func (s *Server) handlePushRelayEnrollmentStatus(w http.ResponseWriter, _ *http.Request, actor *users.User, _ *users.Session) {
 	w.Header().Set("Cache-Control", "no-store")
 	if _, err := s.auth.reloadRelayState(); err != nil {
+		if st, ok := s.auth.unreadableRelayState(err); ok {
+			writeJSON(w, s.auth.unreadableRelayStatus(st))
+			return
+		}
 		log.Printf("[notify] read push relay state for admin #%d: %v", actor.ID, err)
 		writeError(w, http.StatusServiceUnavailable, "Could not read the push relay state. Try again.")
 		return
@@ -272,7 +276,11 @@ func (s *Server) handlePushRelayEnrollmentProof(w http.ResponseWriter, r *http.R
 // enrollment after verifying origin control again.
 func (a *authService) relayPendingFor(relayOrigin, publicOrigin string) (users.RelayPending, error) {
 	pending, ok, err := a.st.RelayPendingFor(relayOrigin)
-	if err != nil {
+	if errors.Is(err, users.ErrRelayCredentialUnreadable) {
+		// Sealed with a key this server no longer has: start over too.
+		log.Printf("[notify] pending push relay enrollment with %s: %v; replaced with a new credential", relayOrigin, err)
+		ok = false
+	} else if err != nil {
 		return users.RelayPending{}, err
 	}
 	// A restored users backup keeps the row with its credential blanked:
@@ -328,6 +336,11 @@ func (s *Server) handlePushRelayEnable(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if _, err := a.reloadRelayState(); err != nil {
+		// Not overwritten: with the key restored the enrollment works again.
+		if _, ok := a.unreadableRelayState(err); ok {
+			writeError(w, http.StatusConflict, relayUnreadableMessage)
+			return
+		}
 		log.Printf("[notify] read push relay state: %v", err)
 		writeError(w, http.StatusServiceUnavailable, "Could not read the push relay state. Try again.")
 		return
@@ -440,6 +453,11 @@ func (s *Server) handlePushRelayPause(w http.ResponseWriter, r *http.Request, ac
 	}
 	defer release()
 	if _, err := a.reloadRelayState(); err != nil {
+		// Not overwritten: with the key restored the enrollment works again.
+		if _, ok := a.unreadableRelayState(err); ok {
+			writeError(w, http.StatusConflict, relayUnreadableMessage)
+			return
+		}
 		log.Printf("[notify] read push relay state: %v", err)
 		writeError(w, http.StatusServiceUnavailable, "Could not read the push relay state. Try again.")
 		return
@@ -479,6 +497,12 @@ func (s *Server) handlePushRelayDisconnect(w http.ResponseWriter, r *http.Reques
 	}
 	defer release()
 
+	if _, err := a.reloadRelayState(); err != nil {
+		if st, ok := a.unreadableRelayState(err); ok {
+			s.disconnectUnreadableRelay(w, actor, st)
+			return
+		}
+	}
 	if err := a.disconnectRelayEnrollment(r.Context()); err != nil {
 		switch {
 		case errors.Is(err, errRelayNoEnrollment):
@@ -497,6 +521,27 @@ func (s *Server) handlePushRelayDisconnect(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	a.audit(&actor.ID, "notify.push.disconnect", nil, nil)
+	writeJSON(w, a.relayEnrollmentStatus())
+}
+
+// disconnectUnreadableRelay answers Disconnect for an enrollment whose
+// credential this server cannot read (unreadableRelayState): it is cleared
+// here only, whatever the configuration says otherwise.
+func (s *Server) disconnectUnreadableRelay(w http.ResponseWriter, actor *users.User, st users.RelayState) {
+	a := s.auth
+	if err := a.clearUnreadableRelayEnrollment(st); err != nil {
+		if errors.Is(err, errRelayStateChanged) {
+			writeError(w, http.StatusConflict, relayChangedMessage)
+			return
+		}
+		log.Printf("[notify] disconnect push relay enrollment: %v", err)
+		writeError(w, http.StatusInternalServerError, "Could not finish disconnecting the push relay. Try Disconnect relay again.")
+		return
+	}
+	log.Printf("[notify] push relay enrollment %s with %s removed without its credential (not readable with the current encryption key): the relay was not told and still holds the enrollment until it is revoked there",
+		st.Enrollment.AnalyzerID, st.Enrollment.RelayOrigin)
+	a.audit(&actor.ID, "notify.push.disconnect", nil, map[string]string{
+		"relayOrigin": st.Enrollment.RelayOrigin, "relay": "not told: stored credential unreadable"})
 	writeJSON(w, a.relayEnrollmentStatus())
 }
 

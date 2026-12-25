@@ -47,7 +47,7 @@ CoreScope acts on the status; codes are for logs and operators.
 
 ## Enrollment
 
-Enrollment gives CoreScope an `analyzer_id` and a `sender_credential` for one relay. CoreScope keeps both in the accounts database (`users.db`, or schema `corescope_users` in PostgreSQL), shared by every server replica, never in `config.json`. The credential is stored encrypted (AES-256-GCM) with `userManagement.encryptionKey` when it is set; that key is required with the accounts in PostgreSQL. Older versions kept the enrollment in `<users.db>.push-relay*.json` files; the server imports them once at startup and deletes them.
+Enrollment gives CoreScope an `analyzer_id` and a `sender_credential` for one relay. CoreScope keeps both in the accounts database (`users.db`, or schema `corescope_users` in PostgreSQL), shared by every server replica, never in `config.json`. The credential is stored encrypted (AES-256-GCM) with `userManagement.encryptionKey` when it is set; that key is required with the accounts in PostgreSQL. Older versions kept the enrollment in `<users.db>.push-relay*.json` files; the server imports them once at startup and renames each to `<name>.imported`, which it never reads again.
 
 ### Self-service
 

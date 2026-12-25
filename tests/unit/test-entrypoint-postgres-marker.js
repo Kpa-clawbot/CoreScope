@@ -76,7 +76,9 @@ function test(name, fn) {
 const started = r => /SUPERVISORD/.test(r.stdout);
 const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 const read = file => fs.readFileSync(file, 'utf8');
-const RELAY = ['users.db.push-relay.json', 'users.db.push-relay-lifecycle.json', 'users.db.push-relay-pending-ab12.json'];
+// With the names the server renames them to once imported (*.json.imported).
+const RELAY = ['users.db.push-relay.json', 'users.db.push-relay-lifecycle.json', 'users.db.push-relay-pending-ab12.json',
+  'users.db.push-relay.json.imported', 'users.db.push-relay-pending-ab12.json.imported'];
 const USERS = ['users.db', 'users.db-wal', 'users.db-shm'];
 
 test('a PostgreSQL start writes the marker, once', box => {

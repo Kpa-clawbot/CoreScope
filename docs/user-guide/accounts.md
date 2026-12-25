@@ -124,7 +124,7 @@ incomplete, and the log says what is missing.
 | `publicBaseUrl` | The address visitors use. Every mail link is built from it, never from the request. It must match the browser origin, because state-changing requests from another origin are refused. |
 | `dbPath` | Where accounts are stored. Default: `users.db` next to the analyzer database. Unused with `dsn`. |
 | `dsn` | Keep the accounts in PostgreSQL instead of `users.db`; see [Accounts in PostgreSQL](#accounts-in-postgresql). `DB_DSN_ACCOUNTS` is used when this is empty. |
-| `encryptionKey` | Encrypts the push relay credentials the account database stores (AES-256-GCM): standard base64 of exactly 32 bytes (`openssl rand -base64 32`). `CORESCOPE_ACCOUNTS_KEY` wins over it. Optional with `users.db` (the credentials are then stored unencrypted), required to enroll a push relay with the accounts in PostgreSQL. Keep it apart from the database and its backups. Without the key it was stored with, the server cannot read the enrollment and push stays paused: disconnect and enroll again. The startup log says whether a key is in use, never the key. |
+| `encryptionKey` | Encrypts the push relay credentials the account database stores (AES-256-GCM): standard base64 of exactly 32 bytes (`openssl rand -base64 32`). `CORESCOPE_ACCOUNTS_KEY` wins over it. Optional with `users.db` (the credentials are then stored unencrypted), required to enroll a push relay with the accounts in PostgreSQL. Keep it apart from the database and its backups. Without the key it was stored with, the server cannot read the enrollment and push stays paused: restore the key, or disconnect and enroll again (see [Mobile push](#mobile-push-optional) below for what that leaves at the relay). The startup log says whether a key is in use, never the key. |
 | `sessionDays` | Login lifetime, extended while in use. Default 30, maximum 365. |
 | `trustedProxies` | CIDRs of your reverse proxy, so the per-IP login limits see real client IPs. Without it, behind a proxy every client shares the proxy's IP for the per-IP limits (they are switched off when that IP is loopback or private). Per-address and per-account limits apply either way. |
 | `mail.provider` | `brevo` (default), `postal` or `smtp`. |
@@ -514,13 +514,29 @@ connection attempt is interrupted, click **Enable** again with the same relay.
 CoreScope keeps the retry credential in the account database too, per relay,
 so each relay has its own.
 
+If the encryption key is lost or changed, the stored credential cannot be
+read. Push delivery stays paused, and the card shows the enrollment as
+**Paused**, with the reason on its **Relay** line. **Enable** and **Resume
+delivery** refuse with the same reason and change nothing, so restoring the
+key restores the enrollment and its device links. To enroll again without the
+key, click **Disconnect relay** and then **Enable**. That disconnect clears
+the enrollment and its device links in CoreScope only: revoking at the relay
+needs the credential, so the relay is not told (the server log says so) and
+still holds the old enrollment. A relay refuses a new enrollment for an
+origin that has one, so ask its operator to revoke the old one if **Enable**
+answers that the origin is already enrolled.
+
 Older versions kept this state in `<users.db path>.push-relay*.json` files.
 At the first start of this version CoreScope imports them into the account
-database and deletes them. If a file cannot be imported (for example it is
-readable by other users), CoreScope keeps it, logs why and pauses push
-delivery on that server until an admin resumes it. Once the database holds
-the push relay state, leftover files are ignored and the log says so: delete
-them.
+database and renames each one to `<name>.imported`, in the same directory and
+with the same permissions. It never reads a `.imported` file. To roll back to
+v3.22, remove the `.imported` suffix again before starting the old version;
+otherwise delete them once you no longer need a rollback (the enrollment and
+pending files hold the relay credential). If a file cannot be imported (for
+example it is readable by other users), CoreScope keeps it, logs why and
+pauses push delivery on that server until an admin resumes it. Once the
+database holds the push relay state, leftover files are ignored and the log
+says so: delete them.
 
 **Enroll manually**
 

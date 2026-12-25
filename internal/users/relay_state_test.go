@@ -328,11 +328,11 @@ func TestRelayCredentialsWrongKey(t *testing.T) {
 		}
 		for _, box := range []*SecretBox{testSecretBox(t, 2), nil} {
 			st.SetSecretBox(box)
-			if _, err := st.RelayState(); err == nil {
-				t.Fatalf("box %v: relay state opened", box != nil)
+			if got, err := st.RelayState(); !errors.Is(err, ErrRelayCredentialUnreadable) || got.Enrollment != nil {
+				t.Fatalf("box %v: relay state %+v, %v", box != nil, got, err)
 			}
-			if _, _, err := st.RelayPendingFor(pending.RelayOrigin); err == nil {
-				t.Fatalf("box %v: pending opened", box != nil)
+			if _, _, err := st.RelayPendingFor(pending.RelayOrigin); !errors.Is(err, ErrRelayCredentialUnreadable) {
+				t.Fatalf("box %v: pending: %v", box != nil, err)
 			}
 		}
 		// A plain value (SQLite without a key) reads with or without a box
@@ -351,6 +351,53 @@ func TestRelayCredentialsWrongKey(t *testing.T) {
 			}
 			if err != nil || got.Enrollment.SenderCredential != "copied" {
 				t.Fatalf("plain read back %+v, %v", got, err)
+			}
+		}
+	})
+}
+
+// An enrollment whose credential the store's key does not open (another
+// key, or none) can still be read without it and cleared: RelayStateSealed
+// opens nothing, and SetRelayState and DeleteRelayPending never open what
+// is stored.
+func TestRelayUnreadableCredentialCanBeClearedWithoutTheKey(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, newTestStore storeFactory) {
+		for _, wrong := range []bool{true, false} {
+			st, clk := newRelayTestStore(t, newTestStore)
+			want := mustSetRelayState(t, st, 0, RelayState{Enrollment: testEnrollment("analyzer-a"), Phase: RelayPaused}, clk.Now())
+			pending := RelayPending{RelayOrigin: "https://relay.example.org", SenderCredential: "c", CreatedAt: clk.Now()}
+			if err := st.PutRelayPending(pending); err != nil {
+				t.Fatal(err)
+			}
+			// With the key, the sealed read differs only in the credential.
+			want.Enrollment.SenderCredential = ""
+			if got, err := st.RelayStateSealed(); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("sealed read with the key: %+v, %v, want %+v", got, err, want)
+			}
+			if wrong {
+				st.SetSecretBox(testSecretBox(t, 2))
+			} else {
+				st.SetSecretBox(nil)
+			}
+			if _, err := st.RelayState(); !errors.Is(err, ErrRelayCredentialUnreadable) {
+				t.Fatalf("wrong key %v: RelayState: %v", wrong, err)
+			}
+			got, err := st.RelayStateSealed()
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("wrong key %v: sealed read %+v, %v, want %+v", wrong, got, err, want)
+			}
+			if err := st.DeleteRelayPending(pending.RelayOrigin); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := st.RelayPendingFor(pending.RelayOrigin); err != nil || ok {
+				t.Fatalf("wrong key %v: pending after delete: %v, %v", wrong, ok, err)
+			}
+			cleared := mustSetRelayState(t, st, got.Revision, RelayState{}, clk.Now())
+			if now := mustRelayState(t, st); now.Enrollment != nil || now.Revision != got.Revision+1 || !reflect.DeepEqual(now, cleared) {
+				t.Fatalf("wrong key %v: cleared state %+v", wrong, now)
+			}
+			if sealed, err := st.RelayStateSealed(); err != nil || sealed.Enrollment != nil {
+				t.Fatalf("wrong key %v: sealed read of a cleared state: %+v, %v", wrong, sealed, err)
 			}
 		}
 	})

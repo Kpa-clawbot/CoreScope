@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -400,5 +401,143 @@ func TestRelayProofMessageFormat(t *testing.T) {
 	want := "corescope-push-relay-proof-v1\nhttps://push.nodescope.app\n" + strings.Repeat("c", 32)
 	if got := string(relayProofMessage("https://push.nodescope.app", challenge)); got != want {
 		t.Fatalf("proof message = %q, want %q", got, want)
+	}
+}
+
+// testRelayKey is a 32-byte accounts key of byte b.
+func testRelayKey(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+
+// A lost or changed userManagement.encryptionKey leaves an enrollment whose
+// credential cannot be read: the admin sees it, Enable and Resume refuse
+// without overwriting it, and Disconnect clears it without the relay, after
+// which Enable enrolls as on a fresh install.
+func TestPushRelayUnreadableCredential(t *testing.T) {
+	const adminEmail = "admin-lostkey@example.org"
+	for _, tc := range []struct {
+		name string
+		keyB []byte // nil: the key was removed
+	}{{"changed key", testRelayKey(0xb2)}, {"removed key", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAuthFixture(t, adminEmail)
+			f.srv.auth.set.notify.enabled = true
+			testRelayUnreadableCredential(t, f, adminEmail, testRelayKey(0xa1), tc.keyB)
+		})
+	}
+}
+
+// testRelayUnreadableCredential enrolls f's analyzer with keyA, continues
+// with keyB (nil for none) and walks the admin through the recovery.
+func testRelayUnreadableCredential(t *testing.T, f *authFixture, adminEmail string, keyA, keyB []byte) {
+	t.Helper()
+	const path = "/api/admin/notifications/push-relay"
+	const relayOrigin, nextRelay = "https://relay.example.org", "https://next-relay.example.org"
+	a := f.srv.auth
+	admin := f.registerAndActivate(t, adminEmail, "Admin", pw)
+	useKey := func(key []byte) {
+		t.Helper()
+		a.st.SetSecretBox(nil)
+		if err := setAccountsKey(a.st, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enable := func(origin string) *httptest.ResponseRecorder {
+		return f.do(http.MethodPost, path, struct {
+			RelayOrigin string `json:"relayOrigin"`
+		}{origin}, as(admin))
+	}
+	wantUnreadable := func(what string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "cannot be read with the current encryption key") ||
+			!strings.Contains(w.Body.String(), "Disconnect relay and then Enable") {
+			t.Fatalf("%s: HTTP %d %s", what, w.Code, w.Body.String())
+		}
+	}
+
+	useKey(keyA)
+	credential := strings.Repeat("c", 43)
+	if err := a.activateRelayEnrollment(relayOrigin, nil, "an_lost", credential); err != nil {
+		t.Fatal(err)
+	}
+	// Pending credentials sealed with the lost key: the enrolled relay's,
+	// and the one of the relay enrolled with afterwards.
+	for _, origin := range []string{relayOrigin, nextRelay} {
+		if err := a.st.PutRelayPending(users.RelayPending{RelayOrigin: origin, PublicOrigin: testBase,
+			SenderCredential: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{'p'}, 32)), CreatedAt: a.now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relayCalls := 0
+	var offered string
+	a.relayEnrollment.transport = enrollmentRelayTransport(func(r *http.Request) (*http.Response, error) {
+		relayCalls++
+		w := httptest.NewRecorder()
+		switch {
+		case r.URL.Scheme+"://"+r.URL.Host != nextRelay:
+			t.Errorf("relay request to %s", r.URL.Host)
+		case r.URL.Path == "/v1/analyzers/self-enroll":
+			var req notifyRelaySelfEnrollmentRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			offered = req.SenderCredential
+			writeJSONStatus(w, http.StatusCreated, notifyRelayEnrollment{AnalyzerID: "an_new", SenderCredential: req.SenderCredential})
+		case r.URL.Path == "/v1/analyzer" && r.Method == http.MethodGet:
+			writeJSON(w, notifyRelayAnalyzer{AnalyzerID: "an_new", Origin: testBase, ContractVersion: 1})
+		default:
+			t.Errorf("unexpected relay request: %s %s", r.Method, r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+
+	useKey(keyB)
+	w := f.do(http.MethodGet, path, nil, as(admin))
+	var status relayEnrollmentStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &status); w.Code != http.StatusOK || err != nil || status.State != "connected" ||
+		!status.Paused || status.DisconnectPending || status.AnalyzerID != "an_lost" || status.RelayOrigin != relayOrigin ||
+		!strings.Contains(status.RelayName, "cannot be read with the current encryption key") ||
+		!strings.Contains(status.RelayName, "Disconnect relay and then Enable") {
+		t.Fatalf("status with an unreadable credential: HTTP %d, %+v, %v", w.Code, status, err)
+	}
+	wantUnreadable("Enable", enable(nextRelay))
+	wantUnreadable("Resume", f.do(http.MethodPut, path, struct {
+		Paused bool `json:"paused"`
+	}{false}, as(admin)))
+	// Nothing was overwritten: with the key back the enrollment reads again.
+	useKey(keyA)
+	if st, err := a.st.RelayState(); err != nil || st.Revision != 1 || st.Enrollment == nil || st.Enrollment.SenderCredential != credential {
+		t.Fatalf("the refused requests changed the enrollment: %+v, %v", st, err)
+	}
+	useKey(keyB)
+
+	var disconnected *httptest.ResponseRecorder
+	logs := captureLog(func() { disconnected = f.do(http.MethodDelete, path, nil, as(admin)) })
+	status = relayEnrollmentStatus{}
+	if err := json.Unmarshal(disconnected.Body.Bytes(), &status); disconnected.Code != http.StatusOK || err != nil || status.State != "available" {
+		t.Fatalf("disconnect with an unreadable credential: HTTP %d %s", disconnected.Code, disconnected.Body.String())
+	}
+	if relayCalls != 0 || !strings.Contains(logs, "the relay was not told") {
+		t.Fatalf("disconnect: %d relay call(s), log %q", relayCalls, logs)
+	}
+	if st, err := a.st.RelayState(); err != nil || st.Enrollment != nil || st.Phase != users.RelayActive || st.Revision != 2 {
+		t.Fatalf("state after the disconnect: %+v, %v", st, err)
+	}
+	if _, ok, err := a.st.RelayPendingFor(relayOrigin); err != nil || ok {
+		t.Fatalf("the disconnected relay's pending credential stayed: %v, %v", ok, err)
+	}
+	if w := f.do(http.MethodGet, path, nil, as(admin)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"state":"available"`) {
+		t.Fatalf("status after the disconnect: HTTP %d %s", w.Code, w.Body.String())
+	}
+
+	// Enable as on a fresh install; the next relay's pending credential,
+	// sealed with the lost key too, is replaced.
+	w = enable(nextRelay)
+	status = relayEnrollmentStatus{}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); w.Code != http.StatusOK || err != nil || status.State != "connected" ||
+		status.Paused || status.AnalyzerID != "an_new" || status.RelayOrigin != nextRelay || status.RelayName != "" {
+		t.Fatalf("enable after the disconnect: HTTP %d %s", w.Code, w.Body.String())
+	}
+	if st, err := a.st.RelayState(); err != nil || st.Enrollment == nil || st.Enrollment.AnalyzerID != "an_new" ||
+		offered == "" || st.Enrollment.SenderCredential != offered {
+		t.Fatalf("state after the new enrollment: %+v, %v", st, err)
 	}
 }

@@ -22,7 +22,12 @@ package users
 //     credential returns ErrRelayKeyRequired. Reads accept both forms on
 //     SQLite; on Postgres a plain value (only a manual edit makes one) is
 //     an error. A sealed value without a box, or one that fails to open, is
-//     an error. ResealRelaySecrets seals the plain values once a key is
+//     ErrRelayCredentialUnreadable: RelayState, RelayPendingFor and
+//     RelayProofSigner return it and nothing else (fail closed).
+//     RelayStateSealed reads the same row without opening the credential,
+//     and SetRelayState and DeleteRelayPending never open a stored one, so
+//     an enrollment whose key is lost can still be shown and cleared.
+//     ResealRelaySecrets seals the plain values once a key is
 //     configured. Snapshot copies leave the secrets out (snapshot.go).
 //   - ApplyNotifyChanges queues out.PushEvents only when, inside its
 //     transaction, push_relay_state.revision == out.PushRelayRevision and
@@ -86,6 +91,10 @@ var (
 	// ErrRelayKeyRequired: on Postgres a push relay credential is only
 	// stored sealed, and no encryption key is configured.
 	ErrRelayKeyRequired = errors.New("users: storing a push relay credential needs userManagement.encryptionKey (CORESCOPE_ACCOUNTS_KEY)")
+	// ErrRelayCredentialUnreadable: a stored push relay credential is
+	// sealed and this store's key does not open it (another key, or none).
+	// RelayStateSealed still reads the rest of the row.
+	ErrRelayCredentialUnreadable = errors.New("users: push relay credential cannot be read with the current encryption key")
 )
 
 // relayPlainPrefix marks a credential stored unsealed (SQLite without a
@@ -121,18 +130,27 @@ func (s *Store) openRelaySecret(stored string) (string, error) {
 	case strings.HasPrefix(stored, relayPlainPrefix):
 		return strings.TrimPrefix(stored, relayPlainPrefix), nil
 	case s.box == nil:
-		return "", errors.New("users: push relay credential is sealed and no encryption key is configured")
+		return "", fmt.Errorf("%w: it is sealed and no encryption key is configured", ErrRelayCredentialUnreadable)
 	}
 	v, err := s.box.Open(stored)
 	if err != nil {
-		return "", fmt.Errorf("users: open push relay credential (wrong encryption key?): %w", err)
+		return "", fmt.Errorf("%w: %w", ErrRelayCredentialUnreadable, err)
 	}
 	return v, nil
 }
 
 // RelayState returns the shared relay state (the zero RelayState without a
-// row).
-func (s *Store) RelayState() (RelayState, error) {
+// row). With a stored credential this store's key does not open it returns
+// ErrRelayCredentialUnreadable; RelayStateSealed reads that row.
+func (s *Store) RelayState() (RelayState, error) { return s.relayState(true) }
+
+// RelayStateSealed is RelayState without the credential: the stored one is
+// not opened, and Enrollment.SenderCredential is always "". For showing and
+// clearing an enrollment after ErrRelayCredentialUnreadable; nothing can be
+// sent with it.
+func (s *Store) RelayStateSealed() (RelayState, error) { return s.relayState(false) }
+
+func (s *Store) relayState(open bool) (RelayState, error) {
 	var e RelayEnrollment
 	var credential, platforms string
 	var st RelayState
@@ -147,13 +165,17 @@ func (s *Store) RelayState() (RelayState, error) {
 		return RelayState{}, err
 	}
 	st.UpdatedAt = fromUnix(updated)
-	if e.SenderCredential, err = s.openRelaySecret(credential); err != nil {
-		return RelayState{}, err
+	if open {
+		if e.SenderCredential, err = s.openRelaySecret(credential); err != nil {
+			return RelayState{}, err
+		}
 	}
 	if platforms != "" {
 		e.Platforms = strings.Split(platforms, ",")
 	}
-	if enrolled(e) {
+	// The stored credential counts even unopened: a row holding only that
+	// is still an enrollment to clear.
+	if enrolled(e) || credential != "" {
 		st.Enrollment = &e
 	}
 	return st, nil
