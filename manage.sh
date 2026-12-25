@@ -78,11 +78,47 @@ is_true() {
   esac
 }
 
+# Whether production uses the bundled PostgreSQL of docker-compose.postgres.yml:
+# CORESCOPE_WRITER_PASSWORD is set (in the environment or .env), which that
+# file requires and nothing else here reads. Not DB_DRIVER, a DB_DSN* or the
+# data directory's .corescope-postgres marker: an install on an external
+# PostgreSQL has those too, through its own override, and must not be given
+# the bundled database.
+uses_bundled_postgres() {
+  [ -n "${CORESCOPE_WRITER_PASSWORD:-}" ]
+}
+
+# With it, docker-compose.postgres.yml is an override for the production
+# file. Without it `up` recreates prod on SQLite, on the old meshcore.db.
+# Naming files with -f turns off Compose's own docker-compose.override.yml
+# lookup, so that file is named too, last, where Compose would have read it.
 dc_prod() {
+  local base=docker-compose.yml
   if is_true "${DISABLE_MOSQUITTO:-false}"; then
-    $DC -f docker-compose.no-mosquitto.yml "$@"
+    base=docker-compose.no-mosquitto.yml
+  fi
+  if uses_bundled_postgres; then
+    if [ "$base" = docker-compose.yml ] && [ -f docker-compose.override.yml ]; then
+      $DC -f "$base" -f docker-compose.postgres.yml -f docker-compose.override.yml "$@"
+    else
+      $DC -f "$base" -f docker-compose.postgres.yml "$@"
+    fi
+  elif [ "$base" != docker-compose.yml ]; then
+    $DC -f "$base" "$@"
   else
     $DC "$@"
+  fi
+}
+
+# dc_prod_services <compose command...>: the command, on the services that
+# make up production. On the bundled PostgreSQL the ingestor is its own
+# container in prod's network namespace: it has to be started, stopped and
+# recreated together with prod.
+dc_prod_services() {
+  if uses_bundled_postgres; then
+    dc_prod "$@" prod ingestor
+  else
+    dc_prod "$@" prod
   fi
 }
 
@@ -826,7 +862,7 @@ cmd_setup() {
     log "Container already running."
   else
     mkdir -p "$PROD_DATA"
-    dc_prod up -d prod
+    dc_prod_services up -d
     log "Container started."
   fi
   mark_done "container"
@@ -1056,7 +1092,7 @@ cmd_start() {
 
     info "Starting production container (corescope-prod) on ports ${PROD_HTTP_PORT:-80}/${PROD_HTTPS_PORT:-443}..."
     info "Starting staging container (${STAGING_CONTAINER}) on port ${STAGING_GO_HTTP_PORT:-82}..."
-    dc_prod up -d prod
+    dc_prod_services up -d
     dc_staging up -d staging-go
     if is_true "${DISABLE_MOSQUITTO:-false}"; then
       log "Production started on ports ${PROD_HTTP_PORT:-80}/${PROD_HTTPS_PORT:-443} (MQTT disabled)"
@@ -1067,7 +1103,7 @@ cmd_start() {
     fi
   else
     info "Starting production container (corescope-prod) on ports ${PROD_HTTP_PORT:-80}/${PROD_HTTPS_PORT:-443}..."
-    dc_prod up -d prod
+    dc_prod_services up -d
     log "Production started. Staging NOT running (use --with-staging to start both)."
   fi
 }
@@ -1078,7 +1114,7 @@ cmd_stop() {
   case "$TARGET" in
     prod)
       info "Stopping production container (corescope-prod)..."
-      dc_prod stop prod
+      dc_prod_services stop
       log "Production stopped."
       ;;
     staging)
@@ -1089,7 +1125,7 @@ cmd_stop() {
       ;;
     all)
       info "Stopping all containers..."
-      dc_prod stop prod
+      dc_prod_services stop
       dc_staging rm -sf staging-go 2>/dev/null || true
       docker rm -f "$STAGING_CONTAINER" meshcore-staging-go corescope-staging meshcore-staging 2>/dev/null || true
       log "All containers stopped."
@@ -1106,7 +1142,7 @@ cmd_restart() {
   case "$TARGET" in
     prod)
       info "Restarting production container (corescope-prod)..."
-      dc_prod up -d --force-recreate prod
+      dc_prod_services up -d --force-recreate
       log "Production restarted."
       ;;
     staging)
@@ -1134,7 +1170,7 @@ cmd_restart() {
       ;;
     all)
       info "Restarting all containers..."
-      dc_prod up -d --force-recreate prod
+      dc_prod_services up -d --force-recreate
       dc_staging rm -sf staging-go 2>/dev/null || true
       docker rm -f "$STAGING_CONTAINER" 2>/dev/null || true
       dc_staging up -d staging-go
@@ -1287,7 +1323,7 @@ cmd_promote() {
 
   # Restart prod with latest image
   info "Restarting production with latest image..."
-  dc_prod up -d --force-recreate prod
+  dc_prod_services up -d --force-recreate
 
   # Wait for health
   info "Waiting for production health check..."
@@ -1358,7 +1394,7 @@ cmd_update() {
   dc_prod build prod
 
   info "Restarting with new image..."
-  dc_prod up -d --force-recreate prod
+  dc_prod_services up -d --force-recreate
 
   log "Updated and restarted. Data preserved."
   # Show current version
@@ -1479,7 +1515,7 @@ cmd_restore() {
   info "Backing up current state..."
   cmd_backup "./backups/corescope-pre-restore-$(date +%Y%m%d-%H%M%S)"
 
-  dc_prod stop prod 2>/dev/null || true
+  dc_prod_services stop 2>/dev/null || true
 
   # Restore database
   mkdir -p "$PROD_DATA"
@@ -1507,7 +1543,7 @@ cmd_restore() {
     log "theme.json restored"
   fi
 
-  dc_prod up -d prod
+  dc_prod_services up -d
   log "Restored and restarted."
 }
 

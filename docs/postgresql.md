@@ -303,7 +303,9 @@ Whichever layout, the entrypoint arranges the following on PostgreSQL:
   geo-prune and multibyte exchanges go through the database. The directory is group `corescope-share` (gid `CORESCOPE_SHARE_GID`, default 61001,
   above the range of ordinary users) and sticky. The ingestor's `DB_PATH` points into it (on
   PostgreSQL `DB_PATH` only locates local files such as `users.db`, not the database). A
-  `users.db` left in `/app/data` by an earlier SQLite run is moved there once, with its backups.
+  `users.db` left in `/app/data` by an earlier SQLite run is moved there, with its backups and
+  any `users.db.push-relay*.json`; a later SQLite start moves it back (see
+  [Switching back to SQLite](#in-the-docker-image-the-marker-and-usersdb)).
 - If you set `userManagement.dbPath`, it must be under `/app/data/shared`; the entrypoint warns
   otherwise, because the server can write only there. (Unused when accounts are in PostgreSQL.)
 - `DB_DSN_ACCOUNTS` (the accounts store, see
@@ -650,7 +652,38 @@ Copy PostgreSQL into a new SQLite file the same way, then set the driver back.
 
 3. Remove `db.driver`, `db.dsn`, `DB_DRIVER`, `DB_DSN`, `DB_DSN_INGESTOR` and `DB_DSN_SERVER`
    (or set the driver to `sqlite`), and drop `docker-compose.postgres.yml` from the `-f` list.
+   In the Docker image, also allow SQLite again: see
+   [the marker and `users.db`](#in-the-docker-image-the-marker-and-usersdb) below.
 4. Start the ingestor, then the server.
+
+### In the Docker image: the marker and `users.db`
+
+The first start on PostgreSQL writes a marker into the data directory,
+`/app/data/.corescope-postgres` (one line, the time). From then on a start in SQLite mode is
+**refused**, with a message naming the marker. The usual cause is a start without
+`docker-compose.postgres.yml` in the `-f` list (or without `DB_DRIVER` / `DB_DSN*`), which would
+otherwise record into the old `meshcore.db` and split the history over two databases.
+
+When SQLite is what you want (step 3 above), do one of:
+
+- remove the marker: `rm <data dir>/.corescope-postgres`, or
+- set `CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES=true` on the container (or in `<data dir>/.env`).
+  The container then starts and logs a warning on every start. Only `true` is accepted.
+
+`./manage.sh` does not read the marker. It adds `-f docker-compose.postgres.yml` to every
+production command, and starts, stops and recreates `ingestor` together with `prod`, when
+`CORESCOPE_WRITER_PASSWORD` is set in the environment or `.env` (the override requires it).
+Remove that line from `.env` to have it manage a SQLite install again. With an external
+PostgreSQL through your own override (`docker-compose.override.yml`), leave it unset: the
+bundled database is then never added, and the marker is what catches a start without your
+override.
+
+`users.db` follows the mode. On PostgreSQL it lives in `/app/data/shared`; on a SQLite start
+with no `/app/data/users.db`, the one in `/app/data/shared` is moved back, with its `-wal` and
+`-shm`, `backups/users-*.db` and any `users.db.push-relay*.json`, and given to the account the
+services run as. A refused start moves nothing. Symlinks are never moved, and a `users.db`
+already in `/app/data` is kept as it is. Accounts kept in PostgreSQL (`DB_DSN_ACCOUNTS`) are not
+copied back; see [Roll back to `users.db`](#roll-back-to-usersdb).
 
 ### From a multi-replica Kubernetes deployment
 

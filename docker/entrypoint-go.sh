@@ -93,6 +93,15 @@ prepare_service_user || exit 1
 # SQLite keeps today's arrangement: one account for both services, -db
 # /app/data/meshcore.db, the ingestor's DB_PATH as the container had it, and
 # the environment passed through.
+#
+# Going from one to the other. A start on PostgreSQL leaves a marker,
+# /app/data/.corescope-postgres. A later start in SQLite mode is then refused:
+# it is nearly always a start without docker-compose.postgres.yml (or DB_DSN),
+# which would quietly record into the old meshcore.db and split the history
+# over two databases. CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES=true (or removing
+# the marker) allows it. users.db follows the mode: into /app/data/shared on
+# PostgreSQL, back to /app/data on SQLite, with its -wal/-shm, its backups and
+# the push relay files next to it (users.db.push-relay*.json).
 # ---------------------------------------------------------------------------
 _nl='
 '
@@ -115,6 +124,7 @@ unset _v _nl
 SERVER_ACCOUNT=corescope-server
 SHARE_GROUP=corescope-share
 SHARED_DIR=/app/data/shared
+PG_MARKER=/app/data/.corescope-postgres
 
 pg_log() {
   printf '%s\n' "[entrypoint] postgres: $*" >&2
@@ -166,6 +176,100 @@ db_env_mode() {
 
 as_server() {
   su -s /bin/sh "$SERVER_ACCOUNT" -c "$1"
+}
+
+# note_postgres_run: leave the marker a later SQLite start is refused on. Once
+# only (the first PostgreSQL start), and never through a symlink: noclobber
+# creates the file exclusively. A marker that cannot be written is logged and
+# is no reason to stop.
+note_postgres_run() {
+  if [ -e "$PG_MARKER" ] || [ -L "$PG_MARKER" ]; then
+    return 0
+  fi
+  if ! (set -C; date -u +%Y-%m-%dT%H:%M:%SZ > "$PG_MARKER") 2>/dev/null; then
+    pg_log "WARNING: cannot write $PG_MARKER; a later start without the PostgreSQL settings"
+    pg_log "WARNING: would not be refused and would record into SQLite instead."
+  fi
+  return 0
+}
+
+# sqlite_after_postgres_ok: in SQLite mode, false (with the reason on stderr)
+# when this data directory has run on PostgreSQL and the operator has not said
+# that SQLite is meant.
+sqlite_after_postgres_ok() {
+  if [ ! -e "$PG_MARKER" ] && [ ! -L "$PG_MARKER" ]; then
+    return 0
+  fi
+  if [ "${CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES:-false}" = "true" ]; then
+    echo "[entrypoint] WARNING: this data directory has run on PostgreSQL ($PG_MARKER), and" >&2
+    echo "[entrypoint] WARNING: CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES=true: starting on SQLite." >&2
+    echo "[entrypoint] WARNING: Packets are recorded in SQLite from here on, not in PostgreSQL." >&2
+    return 0
+  fi
+  echo "[entrypoint] This data directory has run on PostgreSQL ($PG_MARKER exists)," >&2
+  echo "[entrypoint] but this start selects SQLite; refusing to start." >&2
+  echo "[entrypoint] Most likely the container was started without docker-compose.postgres.yml" >&2
+  echo "[entrypoint] (docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d)," >&2
+  echo "[entrypoint] or without DB_DRIVER=postgres / DB_DSN. On SQLite it would record into the old" >&2
+  echo "[entrypoint] meshcore.db and split the history over two databases." >&2
+  echo "[entrypoint] If SQLite is what you want, set CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES=true, or" >&2
+  echo "[entrypoint] remove $PG_MARKER. See docs/postgresql.md (Switching back to SQLite)." >&2
+  return 1
+}
+
+# restore_users_db <account>: in SQLite mode, the reverse of the move
+# setup_server_account makes. With no users.db in /app/data and one in the
+# shared directory, it comes back with its -wal/-shm, its backups and the push
+# relay files, and is given to the account the services run as; otherwise the
+# server would open a new, empty users.db. Regular files only, never through a
+# symlink.
+restore_users_db() {
+  local f owner
+  if [ -e /app/data/users.db ] || [ -L /app/data/users.db ]; then
+    return 0
+  fi
+  if [ -L "$SHARED_DIR" ] || [ ! -d "$SHARED_DIR" ]; then
+    return 0
+  fi
+  if [ -L "$SHARED_DIR/users.db" ]; then
+    echo "[entrypoint] $SHARED_DIR/users.db is a symlink; not moved back to /app/data" >&2
+    return 0
+  fi
+  [ -f "$SHARED_DIR/users.db" ] || return 0
+
+  # A -wal or -shm left in /app/data belongs to no database (there is no
+  # users.db), and SQLite would replay such a -wal into the one moved in.
+  for f in users.db-wal users.db-shm; do
+    if [ -e "/app/data/$f" ] || [ -L "/app/data/$f" ]; then
+      mv "/app/data/$f" "/app/data/$f.orphaned" || return 1
+      echo "[entrypoint] /app/data/$f had no users.db; set aside as $f.orphaned" >&2
+    fi
+  done
+  for f in users.db users.db-wal users.db-shm; do
+    if [ -f "$SHARED_DIR/$f" ] && [ ! -L "$SHARED_DIR/$f" ]; then
+      mv "$SHARED_DIR/$f" "/app/data/$f" || return 1
+    fi
+  done
+  owner="$(id -u "$1"):$(id -g "$1")" || return 1
+  for f in users.db users.db-wal users.db-shm; do
+    if [ -f "/app/data/$f" ] && [ ! -L "/app/data/$f" ]; then
+      chown "$owner" "/app/data/$f" || return 1
+    fi
+  done
+  if [ -d "$SHARED_DIR/backups" ] && [ ! -L "$SHARED_DIR/backups" ]; then
+    if [ -L /app/data/backups ] || { [ -e /app/data/backups ] && [ ! -d /app/data/backups ]; }; then
+      echo "[entrypoint] /app/data/backups is not a directory; the users.db backups stay in $SHARED_DIR/backups" >&2
+    else
+      if [ ! -d /app/data/backups ]; then
+        mkdir /app/data/backups && chown "$owner" /app/data/backups || return 1
+      fi
+      find "$SHARED_DIR/backups" -maxdepth 1 -type f -name 'users-*.db' -exec mv {} /app/data/backups/ \;
+      find /app/data/backups -maxdepth 1 -type f -name 'users-*.db' -exec chown "$owner" {} + || return 1
+    fi
+  fi
+  find "$SHARED_DIR" -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec mv {} /app/data/ \;
+  find /app/data -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec chown "$owner" {} + || return 1
+  echo "[entrypoint] moved users.db (and its backups) from $SHARED_DIR back to /app/data" >&2
 }
 
 # shared_dir <path> <mode>: create a directory of the shared tree, refusing a
@@ -261,7 +365,8 @@ setup_server_account() {
       { pg_log "cannot add $CORESCOPE_SERVICE_USER to $SHARE_GROUP"; return 1; }
   fi
 
-  # A users.db from an earlier SQLite run moves over once, with its backups.
+  # A users.db from an earlier SQLite run moves over, with its backups and the
+  # push relay files kept next to it (restore_users_db is the way back).
   if [ ! -e "$SHARED_DIR/users.db" ] && [ -f /app/data/users.db ] && [ ! -L /app/data/users.db ]; then
     shared_dir "$SHARED_DIR" 3770 || return 1
     for f in users.db users.db-wal users.db-shm; do
@@ -271,6 +376,7 @@ setup_server_account() {
       shared_dir "$SHARED_DIR/backups" 0700 || return 1
       find /app/data/backups -maxdepth 1 -type f -name 'users-*.db' -exec mv {} "$SHARED_DIR/backups/" \;
     fi
+    find /app/data -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec mv {} "$SHARED_DIR/" \;
     pg_log "moved users.db (and its backups) from /app/data to $SHARED_DIR"
   fi
 
@@ -278,6 +384,9 @@ setup_server_account() {
   shared_dir "$SHARED_DIR/backups" 0700 || return 1
   chown "$SERVER_ACCOUNT" "$SHARED_DIR/backups" || return 1
   find "$SHARED_DIR/backups" -mindepth 1 ! -type l -exec chown "$SERVER_ACCOUNT:$SHARE_GROUP" {} + || return 1
+  # The push relay files hold a credential, so their mode is kept; the server
+  # must own them to remove them from this sticky directory once imported.
+  find "$SHARED_DIR" -maxdepth 1 -type f -name 'users.db.push-relay*.json' -exec chown "$SERVER_ACCOUNT:$SHARE_GROUP" {} + || return 1
   # An empty file is an empty SQLite database, and an empty -shm one SQLite
   # initialises; created here they are the server's (see above).
   for f in users.db users.db-wal users.db-shm; do
@@ -409,6 +518,7 @@ if [ "$DB_MODE" = postgres ]; then
   # DB_DSN_SERVER); a different DB_DSN here would only be passed along.
   unset DB_DSN
   setup_server_account "$_server_run_as_uid" "$_share_gid" "$WITH_INGESTOR" || exit 1
+  note_postgres_run
   CORESCOPE_SERVER_ENV_WHITELIST=1
 else
   if config_selects_postgres; then
@@ -416,6 +526,9 @@ else
     echo "[entrypoint] Set DB_DRIVER=postgres and the DSN(s) on the container; the database is chosen from the environment only." >&2
     exit 1
   fi
+  # The marker is checked before users.db moves: a refused start moves nothing.
+  sqlite_after_postgres_ok || exit 1
+  restore_users_db "$CORESCOPE_SERVICE_USER" || exit 1
   : "${DB_DSN_INGESTOR:=${DB_DSN:-}}"
   : "${DB_DSN_SERVER:=${DB_DSN:-}}"
   export DB_DSN_INGESTOR DB_DSN_SERVER
