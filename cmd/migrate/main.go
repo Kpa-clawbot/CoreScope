@@ -15,7 +15,7 @@
 // Usage:
 //
 //	migrate -db path/to/file.db
-//	migrate copy   -from <db> -to <db> [-batch 5000]
+//	migrate copy   -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data]
 //	migrate verify -a <db> -b <db>
 //	migrate copy-users   -from sqlite:<users.db> -to postgres://...
 //	migrate verify-users -a <db> -b <db>

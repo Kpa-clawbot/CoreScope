@@ -563,6 +563,7 @@ database and verifies the result. It never deletes or overwrites anything.
    | `-to` | — | Target, same forms. Required. |
    | `-batch` | `5000` | Rows per `COPY` call (PostgreSQL target) or per transaction (SQLite target) |
    | `-allow-pending-migrations` | off | Copy a SQLite source whose async migrations are unfinished (see below) |
+   | `-allow-dropped-data` | off | Copy a source holding data the target schema has no table or column for, without that data (see below) |
 
    What it does:
 
@@ -570,6 +571,11 @@ database and verifies the result. It never deletes or overwrites anything.
      every row in `_async_migrations` must be `done`. If not, start the ingestor once on the
      source and let its migrations finish.
    - The target must be empty. The schema is created if absent. A non-empty target is refused.
+   - A source table the target schema does not have, holding rows, or a source column it does
+     not have, holding a non-NULL value, is refused before any row is written. The error lists
+     each one with its row count. With `-allow-dropped-data` the copy runs without that data,
+     warns about each item and names them in its final summary. An empty table or an all-NULL
+     column only gets a warning.
    - Into PostgreSQL the copy is one transaction, verified before `COMMIT`. A failure leaves
      the target empty; rerun it.
    - Primary keys are preserved and sequences are set afterwards.
@@ -598,7 +604,8 @@ database and verifies the result. It never deletes or overwrites anything.
    ```
 
    It compares per-table row counts and an ordered content digest, prints the first differing
-   primary key, and exits 1 on a mismatch. (`copy` already verifies before it commits; this is
+   primary key, and exits 1 on a mismatch. A table or column only one side has is listed with
+   its row count, and `verify` exits 1 if it holds data. (`copy` already verifies before it commits; this is
    for a second look, or after a later change.)
 
 5. **Switch the configuration** to PostgreSQL as in [Set up with Docker Compose](#set-up-with-docker-compose)

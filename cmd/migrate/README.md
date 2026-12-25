@@ -37,7 +37,7 @@ migrates its own database at start, so you rarely need this.
 ## copy
 
 ```bash
-corescope-migrate copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations]
+corescope-migrate copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data]
 ```
 
 | Flag | Default | Meaning |
@@ -46,6 +46,7 @@ corescope-migrate copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrati
 | `-to` | required | Target database. Must be empty |
 | `-batch` | 5000 | Rows per COPY call (PostgreSQL target) or per transaction (SQLite target) |
 | `-allow-pending-migrations` | off | Accept a SQLite source whose `_async_migrations` table is missing or unfinished |
+| `-allow-dropped-data` | off | Accept a source holding data the target schema has no table or column for; that data is not copied |
 
 Safety behaviour:
 
@@ -61,6 +62,15 @@ Safety behaviour:
   ingestor once on the source. PostgreSQL will not run the skipped backfills
   afterwards. Use the flag only for a source you know does not need them, such
   as a file prepared with `-db`.
+- **Data the target has no place for is refused.** A source table the target
+  schema does not have, holding rows, or a source column it does not have,
+  holding a non-NULL value, fails the copy before any row is written (a SQLite
+  target file is not created), and the error lists every such table with its row
+  count and every such column. An empty table or an all-NULL column only gets a
+  warning. **`-allow-dropped-data` copies without that data:** each item is
+  warned about and named again in the final summary, which then no longer says
+  that all tables match. The tables skipped on purpose (`observation_hops`,
+  below) are not affected.
 - **The target schema is created if absent. A non-empty target is refused.**
   The tool never drops or deletes anything. A PostgreSQL schema that holds
   tables but no `schema_version` is not a CoreScope database and is refused
@@ -91,13 +101,16 @@ corescope-migrate verify -a <db> -b <db>
 ```
 
 Compares row counts and an ordered content digest per table. On a mismatch it
-prints the first differing primary key and exits 1. `copy` runs the same check
+prints the first differing primary key and exits 1. A table or column only one
+side has is listed with its row count (for a column, its non-NULL values); it
+exits 1 if any of them holds data, so a copy made with `-allow-dropped-data`
+does not verify against its source. `copy` runs the same check
 itself; run `verify` again later to confirm a restored or reloaded database.
 
 ## copy-users
 
 ```bash
-corescope-migrate copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000]
+corescope-migrate copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000] [-allow-dropped-data]
 ```
 
 Moves the user-accounts store (`userManagement`, SQLite `users.db`) into the

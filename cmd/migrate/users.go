@@ -153,7 +153,8 @@ func runCopyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scrubW
 	toArg := fs.String("to", "", "target Postgres database as the accounts role (postgres://<accounts role>@host/db); schema "+
 		usersPGSchema+" must already exist, owned by that role (scripts/postgres-roles.sh creates it), and be empty")
 	batch := fs.Int("batch", 5000, "rows per COPY call")
-	fs.Usage = usageFor(fs, "copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000]",
+	allowDropped := fs.Bool("allow-dropped-data", false, allowDroppedHelp)
+	fs.Usage = usageFor(fs, "copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000] [-allow-dropped-data]",
 		"corescope-migrate copy-users -from sqlite:/var/lib/corescope/users.db -to postgres://corescope_accounts@db.example/corescope")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -187,13 +188,13 @@ func runCopyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scrubW
 	}
 	defer closeSrc()
 
-	job := &copyJob{lg: lg, src: src, batch: *batch, users: true,
+	job := &copyJob{lg: lg, src: src, batch: *batch, users: true, allowDropped: *allowDropped,
 		absent: map[string]bool{}, absentCols: map[string]map[string]bool{}}
 	start := time.Now()
 	if err := job.intoPostgres(ctx, to); err != nil {
 		return withUsersPGSetupHint(err)
 	}
-	lg.Printf("OK: copied %d rows into %s schema %s in %s; the copy is verified", job.rows, to.display, usersPGSchema, time.Since(start).Round(time.Millisecond))
+	lg.Printf("OK: copied %d rows into %s schema %s in %s; %s", job.rows, to.display, usersPGSchema, time.Since(start).Round(time.Millisecond), job.verified())
 	return nil
 }
 
@@ -248,5 +249,9 @@ func runVerifyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scru
 	if err != nil {
 		return err
 	}
-	return reportResults(lg, results)
+	onlyA, err := onlyOnA(ctx, sa, sb.schema)
+	if err != nil {
+		return fmt.Errorf("side a: %w", err)
+	}
+	return reportResults(lg, results, onlyA, false)
 }

@@ -35,8 +35,72 @@ type tableResult struct {
 	unfinishedA  int64 // unfinished _async_migrations rows on a, never copied (tolerated)
 	firstDiff    string
 	ok           bool
-	notCompared  []string // columns only a has
 	nullOnA      []string // columns only b has, read as NULL on a
+}
+
+// oneSided is a table (column empty) or a column that side a has and b's
+// schema does not: copy does not carry it over and compareTables never reads
+// it. n is the table's rows, or the column's non-NULL values.
+type oneSided struct {
+	table, column string
+	n             int64
+}
+
+func (o oneSided) String() string {
+	if o.column == "" {
+		return fmt.Sprintf("table %s (%d rows)", o.table, o.n)
+	}
+	return fmt.Sprintf("column %s.%s (%d non-NULL values)", o.table, o.column, o.n)
+}
+
+// onlyOnA lists the tables and columns a has that the schema b lacks, less
+// the tables skipped on purpose, in table order.
+func onlyOnA(ctx context.Context, a side, b *schema) ([]oneSided, error) {
+	var out []oneSided
+	for _, name := range a.schema.sortedNames() {
+		if skipReason(name) != "" {
+			continue
+		}
+		bt := b.tables[name]
+		if bt == nil {
+			o := oneSided{table: name}
+			if err := a.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+dbx.QuoteIdent(name)).Scan(&o.n); err != nil {
+				return nil, fmt.Errorf("count %s: %w", name, err)
+			}
+			out = append(out, o)
+			continue
+		}
+		for _, c := range a.schema.tables[name].cols {
+			if bt.colIndex(c.name) >= 0 {
+				continue
+			}
+			o := oneSided{table: name, column: c.name}
+			if err := a.q.QueryRowContext(ctx, `SELECT COUNT(`+dbx.QuoteIdent(c.name)+`) FROM `+dbx.QuoteIdent(name)).Scan(&o.n); err != nil {
+				return nil, fmt.Errorf("count %s.%s: %w", name, c.name, err)
+			}
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+// holdingData returns the items that hold rows or values.
+func holdingData(items []oneSided) []oneSided {
+	var out []oneSided
+	for _, o := range items {
+		if o.n > 0 {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func joinOneSided(items []oneSided) string {
+	parts := make([]string, len(items))
+	for i, o := range items {
+		parts[i] = o.String()
+	}
+	return strings.Join(parts, ", ")
 }
 
 // compareTables compares every table in b's schema (less skipTables) against
@@ -100,11 +164,6 @@ func compareTables(ctx context.Context, a, b side) ([]tableResult, error) {
 		if res.firstDiff != "" {
 			out = append(out, res)
 			continue
-		}
-		for _, c := range at.cols {
-			if bt.colIndex(c.name) < 0 {
-				res.notCompared = append(res.notCompared, c.name)
-			}
 		}
 		if err := compareTable(ctx, a, b, bt, absent, &res); err != nil {
 			return nil, err
@@ -296,8 +355,11 @@ func redactedValue(v any) string {
 	return fmt.Sprintf("<redacted, %d bytes>", n)
 }
 
-// reportResults logs one line per table and returns an error if any differ.
-func reportResults(lg *log.Logger, results []tableResult) error {
+// reportResults logs one line per table and per item only side a has, and
+// returns an error if a table differs or, unless allowOnlyA (copy with
+// -allow-dropped-data), such an item holds data. It never reports that all
+// tables match while a holds data b lacks.
+func reportResults(lg *log.Logger, results []tableResult, onlyA []oneSided, allowOnlyA bool) error {
 	sort.Slice(results, func(i, j int) bool { return results[i].name < results[j].name })
 	bad := 0
 	for _, r := range results {
@@ -327,14 +389,23 @@ func reportResults(lg *log.Logger, results []tableResult) error {
 		if len(r.nullOnA) > 0 {
 			lg.Printf("verify %s: side a has no column %s; compared as NULL", r.name, strings.Join(r.nullOnA, ", "))
 		}
-		if len(r.notCompared) > 0 {
-			lg.Printf("verify %s: side a has columns b lacks, not compared: %s", r.name, strings.Join(r.notCompared, ", "))
-		}
 	}
-	if bad > 0 {
+	for _, o := range onlyA {
+		lg.Printf("verify: %s exists on side a only; it is not compared", o)
+	}
+	held := joinOneSided(holdingData(onlyA))
+	switch {
+	case bad > 0 && held != "" && !allowOnlyA:
+		return fmt.Errorf("verify: %d of %d tables differ, and side a holds data side b has no counterpart for: %s", bad, len(results), held)
+	case bad > 0:
 		return fmt.Errorf("verify: %d of %d tables differ", bad, len(results))
+	case held != "" && !allowOnlyA:
+		return fmt.Errorf("verify: the %d tables side b has match, but side a holds data side b has no counterpart for: %s", len(results), held)
+	case held != "":
+		lg.Printf("verify: the %d tables side b has match; NOT on side b (-allow-dropped-data): %s", len(results), held)
+	default:
+		lg.Printf("verify: all %d tables match", len(results))
 	}
-	lg.Printf("verify: all %d tables match", len(results))
 	return nil
 }
 
@@ -378,7 +449,11 @@ func runVerify(ctx context.Context, args []string, lg *log.Logger, sw *scrubWrit
 	if err != nil {
 		return err
 	}
-	return reportResults(lg, results)
+	onlyA, err := onlyOnA(ctx, sa, sb.schema)
+	if err != nil {
+		return fmt.Errorf("side a: %w", err)
+	}
+	return reportResults(lg, results, onlyA, false)
 }
 
 var errUsage = errors.New("usage")

@@ -46,6 +46,23 @@ type copyJob struct {
 	allowPending bool
 	absent       map[string]bool            // target tables the source lacks
 	absentCols   map[string]map[string]bool // per table: target columns the source lacks
+
+	// allowDropped is -allow-dropped-data: source tables and columns the
+	// target schema has no counterpart for are left out even when they hold
+	// data, instead of failing the copy. dropped lists the ones that do.
+	allowDropped bool
+	dropped      []oneSided
+}
+
+// allowDroppedHelp is the -allow-dropped-data help text of copy and copy-users.
+const allowDroppedHelp = "accept a source holding rows in a table, or values in a column, that the target schema has no counterpart for; that data is NOT copied"
+
+// verified ends the final OK line: what the verification covered.
+func (j *copyJob) verified() string {
+	if len(j.dropped) == 0 {
+		return "the copy is verified"
+	}
+	return "the copied tables are verified, but -allow-dropped-data left out of the copy: " + joinOneSided(j.dropped)
 }
 
 // runCopy implements `corescope-migrate copy -from <db> -to <db> [-batch N]`.
@@ -57,7 +74,8 @@ func runCopy(ctx context.Context, args []string, lg *log.Logger, sw *scrubWriter
 	batch := fs.Int("batch", 5000, "rows per COPY call (Postgres target) or per transaction (SQLite target)")
 	allowPending := fs.Bool("allow-pending-migrations", false,
 		"accept a SQLite source whose _async_migrations table is missing or unfinished (e.g. one prepared by `-db`); its data is copied as it is")
-	fs.Usage = usageFor(fs, "copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations]",
+	allowDropped := fs.Bool("allow-dropped-data", false, allowDroppedHelp)
+	fs.Usage = usageFor(fs, "copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data]",
 		"corescope-migrate copy -from sqlite:/var/lib/corescope/meshcore.db -to postgres://corescope@db.example/corescope")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -86,7 +104,7 @@ func runCopy(ctx context.Context, args []string, lg *log.Logger, sw *scrubWriter
 	defer closeSrc()
 
 	job := &copyJob{lg: lg, src: src, batch: *batch, allowPending: *allowPending && from.kind == sqliteBackend,
-		absent: map[string]bool{}, absentCols: map[string]map[string]bool{}}
+		allowDropped: *allowDropped, absent: map[string]bool{}, absentCols: map[string]map[string]bool{}}
 	start := time.Now()
 	if to.kind == postgresBackend {
 		err = job.intoPostgres(ctx, to)
@@ -96,13 +114,14 @@ func runCopy(ctx context.Context, args []string, lg *log.Logger, sw *scrubWriter
 	if err != nil {
 		return err
 	}
-	lg.Printf("OK: copied %d rows into %s in %s; the copy is verified", job.rows, to.display, time.Since(start).Round(time.Millisecond))
+	lg.Printf("OK: copied %d rows into %s in %s; %s", job.rows, to.display, time.Since(start).Round(time.Millisecond), job.verified())
 	return nil
 }
 
 // plan returns the target tables to copy in foreign-key order (parents
 // first), after checking the source can supply every target column. Tables
-// and columns only the source has are reported, not copied.
+// and columns only the source has are not copied: each is reported, and the
+// ones holding data fail the plan unless -allow-dropped-data is given.
 func (j *copyJob) plan(ctx context.Context, tgt *schema) ([]*table, error) {
 	var names []string
 	for _, name := range tgt.sortedNames() {
@@ -143,11 +162,6 @@ func (j *copyJob) plan(ctx context.Context, tgt *schema) ([]*table, error) {
 			}
 			j.absentCols[name][c.name] = true
 		}
-		for _, c := range st.cols {
-			if tt.colIndex(c.name) < 0 {
-				j.lg.Printf("WARNING: source column %s.%s has no counterpart in the target schema; it is NOT copied", name, c.name)
-			}
-		}
 		names = append(names, name)
 	}
 
@@ -166,13 +180,18 @@ func (j *copyJob) plan(ctx context.Context, tgt *schema) ([]*table, error) {
 	for _, n := range seen {
 		if r := skipReason(n); r != "" {
 			j.lg.Printf("skipping %s: %s", n, r)
-		} else if tgt.tables[n] == nil {
-			var cnt int64
-			if err := j.src.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+dbx.QuoteIdent(n)).Scan(&cnt); err != nil {
-				return nil, fmt.Errorf("count source table %s: %w", n, err)
-			}
-			j.lg.Printf("WARNING: source table %s (%d rows) has no counterpart in the target schema; it is NOT copied", n, cnt)
 		}
+	}
+	only, err := onlyOnA(ctx, j.src, tgt)
+	if err != nil {
+		return nil, fmt.Errorf("source: %w", err)
+	}
+	for _, o := range only {
+		j.lg.Printf("WARNING: source %s has no counterpart in the target schema; it is NOT copied", o)
+	}
+	if j.dropped = holdingData(only); len(j.dropped) > 0 && !j.allowDropped {
+		return nil, fmt.Errorf("source holds data the target schema has no counterpart for, which the copy would drop: %s. Nothing was copied. Pass -allow-dropped-data to copy without it",
+			joinOneSided(j.dropped))
 	}
 
 	order, err := fkOrder(tgt, names)
@@ -479,7 +498,7 @@ func (j *copyJob) intoPostgres(ctx context.Context, to dbRef) (err error) {
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
-	if err := reportResults(j.lg, results); err != nil {
+	if err := reportResults(j.lg, results, j.dropped, true); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -716,7 +735,7 @@ func (j *copyJob) intoSQLite(ctx context.Context, to dbRef) (err error) {
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
-	if err := reportResults(j.lg, results); err != nil {
+	if err := reportResults(j.lg, results, j.dropped, true); err != nil {
 		return err
 	}
 
