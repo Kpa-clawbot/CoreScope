@@ -46,7 +46,42 @@
   // when present so backend-pushed role colors still win over CSS vars.
   var _roleOverrides = {};
 
+  // ROLE_COLORS is read once per row, marker or packet, and every read asked for
+  // the computed style and built a Proxy. The answer depends on the theme, the
+  // variables set inline on the root element (customizer, colour-blind presets)
+  // and the overrides, so it is reused until one of them changes. takeRecords()
+  // reports a change made earlier in the same task, before the observer's
+  // callback has run. (Comparing style.cssText instead costs more than the read.)
+  var _roleColors = null;
+  var _roleColorsOverrides = 0; // how many overrides _roleColors was read with
+  var _rootChanges = null;
+  if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+    var observer = new MutationObserver(function () { _roleColors = null; });
+    if (typeof observer.takeRecords === 'function') { // not in every test sandbox
+      observer.observe(document.documentElement, { attributes: true });
+      _rootChanges = observer;
+    }
+  }
+
+  function _roleColorsCurrent() {
+    if (!_rootChanges || _rootChanges.takeRecords().length || !_roleColors) return false;
+    var n = 0;
+    for (var role in _roleOverrides) {
+      if (_roleColors[role] !== _roleOverrides[role]) return false;
+      n++;
+    }
+    return n === _roleColorsOverrides;
+  }
+
   function _liveRoleColors() {
+    if (!_roleColorsCurrent()) {
+      _roleColors = _readRoleColors();
+      _roleColorsOverrides = Object.keys(_roleOverrides).length;
+    }
+    return _roleColors;
+  }
+
+  function _readRoleColors() {
     var base = {};
     var roles = ['repeater', 'companion', 'room', 'sensor', 'observer'];
     for (var i = 0; i < roles.length; i++) {
