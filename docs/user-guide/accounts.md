@@ -789,8 +789,12 @@ accounts changes for users or admins.
 > section is about `users.db`.
 
 `users.db` holds password hashes and addresses, and the push relay credential. Keep it
-readable by the server's user only (mode 0600): the server sets that mode on `users.db`
-and its `-wal` and `-shm` files at startup, and logs a warning when it cannot. Set
+out of reach of other users: the server creates it readable by its own user only (mode
+0600), and at startup takes away all access for "other" from `users.db` and its `-wal`
+and `-shm` files, logging a warning when it cannot. It leaves the group bits alone: an
+ingestor running as a different user reads `users.db` (approved channels, linked
+companions) through a shared group, mode 0660 or 0640, which the Docker image sets up
+itself. Set
 `userManagement.encryptionKey` so the push relay credential is stored encrypted (required
 with the accounts in PostgreSQL). The server keeps its own snapshots of
 it: at startup when the newest snapshot is older than 24 hours (or there is none), then

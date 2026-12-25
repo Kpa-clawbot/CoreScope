@@ -90,7 +90,8 @@ func Open(path string, forbidden ...string) (*Store, error) {
 		return nil, fmt.Errorf("users: create dir for %s: %w", path, err)
 	}
 	// A new file is created owner-only (SQLite gives -wal and -shm the main
-	// file's mode); restrictDBFiles fixes an existing one after opening.
+	// file's mode); restrictDBFiles takes "other" off an existing one after
+	// opening.
 	if f, err := os.OpenFile(abs, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
 		f.Close()
 	}
@@ -109,29 +110,48 @@ func Open(path string, forbidden ...string) (*Store, error) {
 	// A file this process can write but not chmod (a volume owned by
 	// another user) keeps working as it did; the operator is told.
 	if err := restrictDBFiles(abs); err != nil {
-		log.Printf("[users] %v; set it to 0600 (it holds password hashes and push relay credentials)", err)
+		log.Printf("[users] %v; take away access for other users, chmod o-rwx (it holds password hashes and push relay credentials)", err)
 	}
 	return s, nil
 }
 
-// restrictDBFiles makes users.db and its -wal and -shm readable by the
-// owner only: they hold password hashes and the push relay credentials.
-// The main file must take the mode; a missing -wal or -shm is fine. Windows
-// has no such mode (Chmod sets only the read-only attribute), so there it
-// does nothing: the directory's ACL is what protects the file.
+// restrictDBFiles takes all access for "other" away from users.db and its
+// -wal and -shm: they hold password hashes and the push relay credentials.
+// It never adds a bit and keeps the owner and group bits as they are: the
+// group is how an ingestor running as another user reads users.db (the
+// Docker entrypoint sets the files to 0660 with a share group; forcing 0600
+// here locked the ingestor out). The main file must take the mode; a missing
+// -wal or -shm is fine. Windows has no such mode (Chmod sets only the
+// read-only attribute), so there it does nothing: the directory's ACL is
+// what protects the file.
 func restrictDBFiles(abs string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	if err := os.Chmod(abs, 0o600); err != nil {
+	if err := dropOtherAccess(abs); err != nil {
 		return fmt.Errorf("users: restrict mode of %s: %w", abs, err)
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Chmod(abs+suffix, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := dropOtherAccess(abs + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("users: restrict mode of %s: %w", abs+suffix, err)
 		}
 	}
 	return nil
+}
+
+// dropOtherAccess clears the "other" permission bits of path, and leaves a
+// file that has none alone (so a file this process cannot chmod is no error
+// when there is nothing to change).
+func dropOtherAccess(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	mode := fi.Mode().Perm()
+	if mode&0o007 == 0 {
+		return nil
+	}
+	return os.Chmod(path, mode&^0o007)
 }
 
 func samePath(abs, other string) bool {
