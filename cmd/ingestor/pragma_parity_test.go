@@ -41,7 +41,10 @@ func TestOpenStorePragmas(t *testing.T) {
 		{"auto_vacuum", "2", "INCREMENTAL; maintenance.go drives incremental_vacuum"},
 		{"foreign_keys", "1", "schema relies on FK enforcement"},
 		{"busy_timeout", "5000", "writer serialises behind the reader"},
-		{"cache_size", "-2000", "2 MiB of C-allocated page cache, pinned: it sits outside GOMEMLIMIT"},
+		{"cache_size", "-32768", "32 MiB of C-allocated page cache, pinned: it sits outside GOMEMLIMIT"},
+		{"temp_store", "2", "MEMORY; sorts are small"},
+		{"wal_autocheckpoint", "4000", "16 MiB; fewer inserts pay for a checkpoint"},
+		{"journal_size_limit", "67108864", "the PASSIVE checkpoints never truncate the WAL file"},
 	} {
 		var got string
 		if err := store.db.QueryRow("PRAGMA " + want.pragma).Scan(&got); err != nil {

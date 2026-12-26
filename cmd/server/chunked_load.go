@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -442,7 +443,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 					t.payload_type, t.payload_version, t.decoded_json,
 					o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-					o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
+					o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 				FROM (SELECT * FROM transmissions t2 ` + whereClause + ` ORDER BY t2.id ASC LIMIT ` + fmt.Sprintf("%d", chunkSize) + `) AS t
 				LEFT JOIN observations o ON o.transmission_id = t.id
 				LEFT JOIN observers obs ON obs.idx = o.observer_idx
@@ -503,18 +504,13 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 		}
 	}
 
-	// Post-load: pick best observation, build indexes — same shape as
-	// legacy Load().
+	// Post-load: build indexes — same shape as legacy Load(). The merge of
+	// each chunk already picked the best observations.
 	var capEdge string
 	if capped {
 		capEdge = s.capEdge(capBound, capStartID, baseConditions)
 	}
 	s.mu.Lock()
-	for _, tx := range s.packets {
-		pickBestObservation(tx)
-		s.trackedBytes += rechargeTx(tx)
-		s.indexByNode(tx)
-	}
 	// Restore the "s.packets sorted oldest-first by FirstSeen" invariant
 	// that legacy Load() got for free from "ORDER BY t.first_seen ASC".
 	// LoadChunked walks chunks in id-ASC order so the slice ends up
@@ -538,7 +534,11 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	}
 	if capped {
 		s.loadCapEdge = capEdge
+		if capBound {
+			s.loadCapStartID = capStartID
+		}
 	}
+	s.setObsCoverage(!capped && s.db.hasLastSeen, hotCutoffUnix)
 	s.loaded = true
 	s.mu.Unlock()
 
@@ -566,17 +566,40 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	return nil
 }
 
-// scanAndMergeChunk consumes one chunk's rows under s.mu.Lock and
-// returns the number of distinct transmissions seen + the max
-// transmission id (cursor for the next chunk).
+// scanAndMergeChunk consumes one chunk's rows and returns the number of
+// distinct transmissions seen + the max transmission id (cursor for the next
+// chunk). Reading and decoding happen without s.mu, so requests are answered
+// while SQLite works; the merge then holds it once.
 func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (int, int64, error) {
-	relayPM := relays.pm
+	chunk, err := s.scanChunk(rows, relays)
+	rows.Close()
+	if err != nil {
+		return len(chunk.packets), chunk.maxTxID, err
+	}
+	masks, err := s.db.advertEvidenceForIDs(advertTxIDs(chunk.packets))
+	if err != nil {
+		return len(chunk.packets), chunk.maxTxID, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.mergeChunkLocked(chunk, relays.pm)
+	s.mergeAdvertEvidence(masks)
+	return len(chunk.packets), chunk.maxTxID, nil
+}
 
-	hopsSeen := make(map[string]bool)
-	seenTxIDs := make(map[int]bool)
-	var maxID int64
+// loadedChunk is one chunk of transmissions with all their observations, not
+// yet visible to readers.
+type loadedChunk struct {
+	packets []*StoreTx
+	relays  map[int][]string // transmission id → relays its paths certainly name
+	maxTxID int64
+}
+
+func (s *PacketStore) scanChunk(rows *sql.Rows, relays *relayLoader) (loadedChunk, error) {
+	chunk := loadedChunk{relays: make(map[int][]string)}
+	byTxID := make(map[int]*StoreTx)
+	anonymous := make(map[int]*StoreObs) // by id, see mergeObservationEvidence
+	locFuzz := s.db.locationFuzzer()
 
 	// Scan overwrites every target on each row, so one set (and one
 	// argument slice) serves the whole loop instead of escaping per row.
@@ -584,7 +607,9 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (in
 	var rawHex, hash, firstSeen, decodedJSON sql.NullString
 	var routeType, payloadType, payloadVersion sql.NullInt64
 	var obsID sql.NullInt64
-	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
+	var observerID, observerName, observerIATA, direction, pathJSON sql.NullString
+	var obsTimestamp interface{}
+	var times obsTimes
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
@@ -606,19 +631,14 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (in
 			log.Printf("[store] LoadChunked scan error: %v", err)
 			continue
 		}
+		chunk.maxTxID = max(chunk.maxTxID, int64(txID))
 
-		if int64(txID) > maxID {
-			maxID = int64(txID)
-		}
-		seenTxIDs[txID] = true
-
-		hashStr := nullStrVal(hash)
-		tx := s.byHash[hashStr]
+		tx := byTxID[txID]
 		if tx == nil {
 			tx = &StoreTx{
 				ID:          txID,
 				RawHex:      nullStrVal(rawHex),
-				Hash:        hashStr,
+				Hash:        nullStrVal(hash),
 				FirstSeen:   nullStrVal(firstSeen),
 				LatestSeen:  nullStrVal(firstSeen),
 				RouteType:   nullIntPtr(routeType),
@@ -628,86 +648,106 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relays *relayLoader) (in
 			}
 			// Location privacy: keep only the served form (packet_redact.go).
 			s.markShiftedCopy(tx) // before redaction blanks RawHex
-			redactStoreTx(s.db.locationFuzzer(), tx)
-			s.byHash[hashStr] = tx
-			s.packets = append(s.packets, tx)
-			s.byTxID[txID] = tx
-			if txID > s.maxTxID {
-				s.maxTxID = txID
+			redactStoreTx(locFuzz, tx)
+			byTxID[txID] = tx
+			chunk.packets = append(chunk.packets, tx)
+		}
+		if !obsID.Valid {
+			continue
+		}
+
+		oid := int(obsID.Int64)
+		obsIDStr := internStr(nullStrVal(observerID))
+		obsPJ := internPath(nullStrVal(pathJSON))
+		n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), obsPJ, nullStrVal(direction))
+		if obs := tx.mergeObservationEvidence(anonymous, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
+			obs.mergeAdvertReception(oid, reception)
+			continue
+		}
+		timestamp, unixNano := times.parse(obsTimestamp)
+		obs := &StoreObs{
+			ID:             oid,
+			TransmissionID: txID,
+			ObserverID:     obsIDStr,
+			ObserverName:   internStr(nullStrVal(observerName)),
+			ObserverIATA:   internStr(nullStrVal(observerIATA)),
+			Direction:      internStr(nullStrVal(direction)),
+			SNR:            obsSNR(snr, rssi),
+			RSSI:           obsRSSI(snr, rssi),
+			Score:          nullIntPtr(score),
+			PathJSON:       obsPJ,
+			// Keep only this frame's relay eligibility, not its raw bytes.
+			Timestamp:      timestamp,
+			relayHopHexLen: n,
+			reception:      reception,
+		}
+		obs.tsUnixNano.Store(unixNano)
+		if relays != nil {
+			for _, pk := range relays.relays(obsPJ, tx) {
+				if !slices.Contains(chunk.relays[txID], pk) {
+					chunk.relays[txID] = append(chunk.relays[txID], pk)
+				}
 			}
+		}
+		tx.addObservation(obs)
+		tx.LatestSeen = max(tx.LatestSeen, obs.Timestamp)
+		if obsIDStr == "" {
+			anonymous[oid] = obs
+		}
+	}
+	for _, tx := range chunk.packets {
+		pickBestObservation(tx)
+	}
+	return chunk, rows.Err()
+}
+
+// mergeChunkLocked makes a chunk visible. Caller holds s.mu for writing.
+func (s *PacketStore) mergeChunkLocked(chunk loadedChunk, pm *prefixMap) {
+	hopsSeen := make(map[string]bool)
+	addObs := func(tx *StoreTx, obs *StoreObs) {
+		s.byObsID[obs.ID] = obs
+		s.maxObsID = max(s.maxObsID, obs.ID)
+		if obs.ObserverID != "" {
+			s.byObserver[obs.ObserverID] = append(s.byObserver[obs.ObserverID], obs)
+		}
+		s.totalObs++
+		s.trackedBytes += estimateStoreObsBytes(obs)
+		s.noteCertainRelays(tx, obs, pm)
+	}
+	for _, loaded := range chunk.packets {
+		tx := s.byHash[loaded.Hash]
+		if tx == nil {
+			tx = loaded
+			s.byHash[tx.Hash] = tx
+			s.packets = append(s.packets, tx)
+			s.byTxID[tx.ID] = tx
+			s.maxTxID = max(s.maxTxID, tx.ID)
 			s.indexByNode(tx)
 			if tx.PayloadType != nil {
 				pt := *tx.PayloadType
 				s.byPayloadType[pt] = append(s.byPayloadType[pt], tx)
 			}
 			s.trackAdvertPubkey(tx)
-			s.trackedBytes += rechargeTx(tx)
+			for _, obs := range tx.Observations {
+				addObs(tx, obs)
+			}
+		} else {
+			// The poller merged this transmission while the load ran.
+			for _, obs := range loaded.Observations {
+				if have := tx.mergeObservationEvidence(s.byObsID, obs.ID, obs.ObserverID, obs.PathJSON, obs.Direction, obs.relayHopHexLen); have != nil {
+					have.mergeAdvertReception(obs.ID, obs.reception)
+					s.noteCertainRelays(tx, have, pm)
+					continue
+				}
+				tx.addObservation(obs)
+				tx.LatestSeen = max(tx.LatestSeen, obs.Timestamp)
+				addObs(tx, obs)
+			}
+			pickBestObservation(tx)
 		}
-
-		if obsID.Valid {
-			oid := int(obsID.Int64)
-			obsIDStr := nullStrVal(observerID)
-			obsPJ := nullStrVal(pathJSON)
-
-			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
-			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
-				obs.mergeAdvertReception(oid, reception)
-				s.noteCertainRelays(tx, obs, relayPM)
-				continue
-			}
-
-			obs := &StoreObs{
-				ID:             oid,
-				TransmissionID: txID,
-				ObserverID:     internStr(obsIDStr),
-				ObserverName:   internStr(nullStrVal(observerName)),
-				ObserverIATA:   internStr(nullStrVal(observerIATA)),
-				Direction:      internStr(nullStrVal(direction)),
-				SNR:            obsSNR(snr, rssi),
-				RSSI:           obsRSSI(snr, rssi),
-				Score:          nullIntPtr(score),
-				PathJSON:       obsPJ,
-				// Keep only this frame's relay eligibility, not its raw bytes.
-				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
-				relayHopHexLen: n,
-				reception:      reception,
-			}
-
-			s.indexResolvedPathHops(tx, relays.relays(obsPJ, tx), hopsSeen, relayPM, obs)
-
-			tx.addObservation(obs)
-			if obs.Timestamp > tx.LatestSeen {
-				tx.LatestSeen = obs.Timestamp
-			}
-
-			s.byObsID[oid] = obs
-			if oid > s.maxObsID {
-				s.maxObsID = oid
-			}
-			if obsIDStr != "" {
-				s.byObserver[obsIDStr] = append(s.byObserver[obsIDStr], obs)
-			}
-			s.totalObs++
-			s.trackedBytes += estimateStoreObsBytes(obs)
-		}
+		s.trackedBytes += rechargeTx(tx)
+		s.indexResolvedPathHops(tx, chunk.relays[loaded.ID], hopsSeen, pm, nil)
 	}
-	if err := rows.Err(); err != nil {
-		return len(seenTxIDs), maxID, err
-	}
-	rows.Close()
-	txs := make([]*StoreTx, 0, len(seenTxIDs))
-	for id := range seenTxIDs {
-		txs = append(txs, s.byTxID[id])
-	}
-	ids := advertTxIDs(txs)
-	s.mu.Unlock()
-	masks, err := s.db.advertEvidenceForIDs(ids)
-	s.mu.Lock()
-	if err != nil {
-		return len(seenTxIDs), maxID, err
-	}
-	s.mergeAdvertEvidence(masks)
-	return len(seenTxIDs), maxID, nil
 }
 
 // loadStatusMiddleware sets X-CoreScope-Load-Status on every response.

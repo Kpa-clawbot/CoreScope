@@ -68,6 +68,8 @@ func (s *PacketStore) StartNodeHomeRegionsRecomputer(interval time.Duration) fun
 	done := make(chan struct{})
 	nodeHomeRegionsRecompStartedMu.Unlock()
 
+	gate := s.idleGate()
+	s.nodeRegionGate.Store(gate)
 	s.recomputeNodeHomeRegionSets()
 
 	// main.go starts this at the first load chunk, so the prewarm saw only
@@ -78,19 +80,7 @@ func (s *PacketStore) StartNodeHomeRegionsRecomputer(interval time.Duration) fun
 	var stopOnce sync.Once
 	go func() {
 		defer close(done)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-loaded:
-				loaded = nil // once
-				s.recomputeNodeHomeRegionSets()
-			case <-t.C:
-				s.recomputeNodeHomeRegionSets()
-			case <-stop:
-				return
-			}
-		}
+		gate.loop(interval, loaded, stop, s.recomputeNodeHomeRegionSets)
 	}()
 
 	return func() {
@@ -350,6 +340,7 @@ func regionPlacements(zeroHop, fewest map[string]map[string]int, maxHops int) ma
 // or an empty map before the first compute. A node absent from it is placed by
 // the observer scan. Read-only by convention: the map is shared by all readers.
 func (s *PacketStore) GetNodeRegionPlacements() map[string]NodeRegionPlacement {
+	s.nodeRegionGate.Load().markRead()
 	snap := s.nodeRegionPlacements.Load()
 	if snap == nil {
 		return map[string]NodeRegionPlacement{}

@@ -2064,15 +2064,15 @@
     const pins = savedPins();
     renderedPins = JSON.stringify(pins);
     const myKeys = new Set(pins.claimed);
-    const favs = pins.favs;
+    const favs = new Set(pins.favs);
     const sorted = sortNodes([...nodes]);
     // Stable re-sort: claimed first, then favorites, preserving sort within each group
     sorted.sort((a, b) => {
       const aMy = myKeys.has(a.public_key) ? 0 : 1;
       const bMy = myKeys.has(b.public_key) ? 0 : 1;
       if (aMy !== bMy) return aMy - bMy;
-      const aFav = favs.includes(a.public_key) ? 0 : 1;
-      const bFav = favs.includes(b.public_key) ? 0 : 1;
+      const aFav = favs.has(a.public_key) ? 0 : 1;
+      const bFav = favs.has(b.public_key) ? 0 : 1;
       return aFav - bFav;
     });
 

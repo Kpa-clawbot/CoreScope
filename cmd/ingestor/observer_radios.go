@@ -99,12 +99,13 @@ func (s *Store) RecordObserverRadios(observerID string, reports []RadioReport, n
 }
 
 // recordObservationRadio notes which radio of a multi-radio observer heard
-// the observation. Caller holds writerMu (InsertTransmission).
-func (s *Store) recordObservationRadio(observationID int64, radioID string) {
+// the observation. Caller holds writerMu (InsertTransmission) and passes its
+// transaction.
+func (s *Store) recordObservationRadio(tx *sql.Tx, observationID int64, radioID string) {
 	if observationID == 0 || radioID == "" {
 		return
 	}
-	if _, err := s.stmtInsertObservationRadio.Exec(observationID, radioID); err != nil {
+	if _, err := tx.Stmt(s.stmtInsertObservationRadio).Exec(observationID, radioID); err != nil {
 		s.Stats.WriteErrors.Add(1)
 		log.Printf("[db] observation radio (non-fatal): %v", err)
 	}

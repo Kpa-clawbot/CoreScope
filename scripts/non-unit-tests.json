@@ -117,6 +117,7 @@
       "tests/e2e/test-nav-priority-1102-e2e.js",
       "tests/e2e/test-nav-priority-1311-e2e.js",
       "tests/e2e/test-nav-priority-1391-e2e.js",
+      "tests/e2e/test-neighbor-graph-idle-e2e.js",
       "tests/e2e/test-neighbor-map-btn-clip-e2e.js",
       "tests/e2e/test-neighbor-rank-e2e.js",
       "tests/e2e/test-node-quick-actions-e2e.js",
