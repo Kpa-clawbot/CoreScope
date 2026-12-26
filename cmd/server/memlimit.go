@@ -44,13 +44,15 @@ func applyMemoryLimit(maxMemoryMB int, envSet bool) (int64, string) {
 	// plus the native allocations plus whatever the runtime has reserved
 	// but not returned.
 	//
-	// The page cache, at least, is deliberately bounded: both DSNs pin
-	// _cache_size=-2000, i.e. ~2 MiB per connection, ~8 MiB across
-	// SetMaxOpenConns(4). That fits inside the headroom above rather than
-	// eating into the store budget. It does not bound SQLite's other native
-	// allocations, so if the connection count or _cache_size grows
-	// materially, or a workload starts holding many prepared statements,
-	// this derivation needs revisiting against measured RSS.
+	// The page cache, at least, is deliberately bounded: OpenDB pins
+	// _cache_size=-16384, i.e. at most 16 MiB per connection, 64 MiB across
+	// SetMaxOpenConns(4), filled only as far as queries read distinct pages.
+	// It comes on top of this limit. The 64 MiB each connection may map
+	// (mmap_size) are shared, file-backed pages the kernel can drop. Neither
+	// bounds SQLite's other native allocations, so if the connection count or
+	// _cache_size grows materially, or a workload starts holding many
+	// prepared statements, this derivation needs revisiting against measured
+	// RSS.
 	limit := int64(maxMemoryMB) * 1024 * 1024 * 3 / 2
 	debug.SetMemoryLimit(limit)
 	return limit, "derived"
@@ -82,6 +84,46 @@ func readCgroupMemoryMB() int64 {
 		}
 	}
 	return 0
+}
+
+// readHostMemoryMB returns the machine's memory in MiB, 0 when unknown
+// (non-Linux).
+func readHostMemoryMB() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	return parseMemTotalMB(string(b))
+}
+
+func parseMemTotalMB(meminfo string) int64 {
+	for _, line := range strings.Split(meminfo, "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+			kb, _ := strconv.ParseInt(f[1], 10, 64)
+			return kb / 1024
+		}
+	}
+	return 0
+}
+
+// autoStoreBudgetMB returns the packet store budget for a configuration that
+// sets no memory limit at all: half of what the process can use (its cgroup
+// limit, else the machine's memory), so that the GOMEMLIMIT derived from it,
+// 1.5 times as much, ends at three quarters. It replaces no choice: any of
+// GOMEMLIMIT, runtime.maxMemoryMB and packetStore.maxMemoryMB (0 included,
+// "unlimited") turns it off, and so does unknown memory (0).
+func autoStoreBudgetMB(cfg *Config, gomemlimitSet bool, cgroupMB, hostMB int64) int {
+	if gomemlimitSet || cfg.Runtime != nil && cfg.Runtime.MaxMemoryMB > 0 {
+		return 0
+	}
+	if p := cfg.PacketStore; p != nil && (p.maxMemoryMBSet || p.MaxMemoryMB > 0) {
+		return 0
+	}
+	available := hostMB
+	if cgroupMB > 0 && (cgroupMB < available || available == 0) {
+		available = cgroupMB
+	}
+	return int(available / 2)
 }
 
 // memlimitUnderprovisioned reports whether effectiveMB is less than half of
