@@ -146,14 +146,19 @@ if (typeof window !== 'undefined') {
       '<div id="compareContent"></div>' +
     '</div>';
 
-    // #209 — Keyboard accessibility for compare table rows
-    document.getElementById('compareContent').addEventListener('keydown', function (e) {
+    // Delegate once so switching tabs or rerunning a comparison keeps rows interactive.
+    var content = document.getElementById('compareContent');
+    function navigateRow(e) {
       var row = e.target.closest('tr[data-action="navigate"]');
       if (!row) return;
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
+      if (e.type === 'keydown') {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+      }
       location.hash = row.dataset.value;
-    });
+    }
+    content.addEventListener('click', navigateRow);
+    content.addEventListener('keydown', navigateRow);
 
     regionContainer = fleetMode ? document.getElementById('compareRegions') : null;
     loadObservers(regionContainer && RegionFilter.init(regionContainer));
@@ -654,7 +659,7 @@ if (typeof window !== 'undefined') {
           } else {
             obsLabel = nameB;
           }
-          return '<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/packets/' + escapeHtml(h) + '" onclick="location.hash=\'#/packets/' + escapeHtml(h) + '\'">' +
+          return '<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/packets/' + escapeHtml(h) + '">' +
             '<td class="mono" style="font-size:0.85em">' + escapeHtml(h.substring(0, 12)) + '</td>' +
             '<td>' + timeAgo(p.timestamp || p.first_seen) + '</td>' +
             '<td><span class="payload-badge badge-' + payloadTypeColor(p.payload_type) + '">' + escapeHtml(typeName) + '</span></td>' +
