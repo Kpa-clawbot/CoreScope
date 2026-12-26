@@ -7,5 +7,6 @@
 #   }
 
 :80 {
+    encode zstd gzip
     reverse_proxy localhost:3000
 }
