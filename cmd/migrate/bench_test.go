@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"log"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -115,4 +117,25 @@ func BenchmarkCopyPostgresToSQLite(b *testing.B) {
 	}
 	b.ReportMetric(obsRate/float64(b.N), "obs_rows/s")
 	b.ReportMetric(300_000*float64(b.N)/total, "rows/s_incl_verify")
+}
+
+// BenchmarkNormalizeRow is what every copied row costs before it is written:
+// one production-shaped observations row checked for a Postgres target.
+func BenchmarkNormalizeRow(b *testing.B) {
+	t := &table{name: "observations", pk: []int{0}, cols: []column{
+		{name: "id", class: clsInt}, {name: "transmission_id", class: clsInt}, {name: "observer_idx", class: clsInt},
+		{name: "direction", class: clsText}, {name: "snr", class: clsFloat}, {name: "rssi", class: clsFloat},
+		{name: "score", class: clsFloat}, {name: "path_json", class: clsText}, {name: "timestamp", class: clsInt},
+		{name: "resolved_path", class: clsText}, {name: "raw_hex", class: clsText}}}
+	raw := []any{int64(5_000_000), int64(2_000_000), int64(3), "rx", 7.25, -101.0, 0.75,
+		`["A1","B2","C3","D4","E5","F6","07","18","29","3A"]`, int64(1740823200),
+		`["a1b2c3d4","b2c3d4e5",null,"d4e5f607","e5f60718",null,"07182930","18293a4b","293a4b5c","3a4b5c6d"]`, nil}
+	dst := make([]any, len(raw))
+	j := &copyJob{lg: log.New(io.Discard, "", 0)}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if !j.normalizeRow(t, raw, dst, true) {
+			b.Fatal("a clean row was refused")
+		}
+	}
 }

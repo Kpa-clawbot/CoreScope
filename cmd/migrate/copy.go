@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/dbschema/pgschema"
@@ -20,14 +21,12 @@ import (
 	"github.com/meshcore-analyzer/users"
 )
 
-// pgxStdlibDriver is pgx's own database/sql driver (registered by its stdlib
-// package). The Postgres write session uses it instead of dbx's wrapper
-// because COPY needs the *stdlib.Conn that sql.Conn.Raw hands out, which the
-// wrapper hides. SQL sent on it uses $n placeholders (dbx.Rebind).
-const pgxStdlibDriver = "pgx"
-
 // progressEvery is how often a long table logs an interim row count.
 const progressEvery = 30 * time.Second
+
+// slowAnalyze is how long one table's ANALYZE takes before it gets a log
+// line of its own.
+const slowAnalyze = time.Second
 
 type copyJob struct {
 	lg    *log.Logger
@@ -52,17 +51,42 @@ type copyJob struct {
 	// data, instead of failing the copy. dropped lists the ones that do.
 	allowDropped bool
 	dropped      []oneSided
+
+	// rejected lists the source values the target cannot store; see
+	// checkOnly. repairableRejects counts those -repair-text would repair.
+	rejected          valueReport
+	repairableRejects int64
+
+	// repairText is -repair-text on a Postgres target: text only Postgres
+	// refuses is stored as repairText returns it instead of being rejected.
+	// repaired lists those values.
+	repairText bool
+	repaired   valueReport
+
+	// pgWarning is the first warning the Postgres write session received
+	// since analyzeTables last cleared it. analyzeOwed: the copy is
+	// committed, but ANALYZE did not cover every table.
+	pgWarning   string
+	analyzeOwed bool
 }
 
 // allowDroppedHelp is the -allow-dropped-data help text of copy and copy-users.
 const allowDroppedHelp = "accept a source holding rows in a table, or values in a column, that the target schema has no counterpart for; that data is NOT copied"
 
-// verified ends the final OK line: what the verification covered.
+// verified ends the final OK line: what the verification covered, what
+// -repair-text changed, and whether ANALYZE is still owed.
 func (j *copyJob) verified() string {
-	if len(j.dropped) == 0 {
-		return "the copy is verified"
+	s := "the copy is verified"
+	if len(j.dropped) > 0 {
+		s = "the copied tables are verified, but -allow-dropped-data left out of the copy: " + joinOneSided(j.dropped)
 	}
-	return "the copied tables are verified, but -allow-dropped-data left out of the copy: " + joinOneSided(j.dropped)
+	if n := j.repaired.total; n > 0 {
+		s += "; -repair-text stored " + plural(n, "text value") + " with U+FFFD in place of invalid UTF-8 and NUL bytes"
+	}
+	if j.analyzeOwed {
+		s += "; planner statistics are incomplete: run ANALYZE (see the WARNING above)"
+	}
+	return s
 }
 
 // runCopy implements `corescope-migrate copy -from <db> -to <db> [-batch N]`.
@@ -75,7 +99,8 @@ func runCopy(ctx context.Context, args []string, lg *log.Logger, sw *scrubWriter
 	allowPending := fs.Bool("allow-pending-migrations", false,
 		"accept a SQLite source whose _async_migrations table is missing or unfinished (e.g. one prepared by `-db`); its data is copied as it is")
 	allowDropped := fs.Bool("allow-dropped-data", false, allowDroppedHelp)
-	fs.Usage = usageFor(fs, "copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data]",
+	repair := fs.Bool("repair-text", false, repairTextHelp)
+	fs.Usage = usageFor(fs, "copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data] [-repair-text]",
 		"corescope-migrate copy -from sqlite:/var/lib/corescope/meshcore.db -to postgres://corescope@db.example/corescope")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -104,7 +129,11 @@ func runCopy(ctx context.Context, args []string, lg *log.Logger, sw *scrubWriter
 	defer closeSrc()
 
 	job := &copyJob{lg: lg, src: src, batch: *batch, allowPending: *allowPending && from.kind == sqliteBackend,
-		allowDropped: *allowDropped, absent: map[string]bool{}, absentCols: map[string]map[string]bool{}}
+		allowDropped: *allowDropped, repairText: *repair && to.kind == postgresBackend,
+		absent: map[string]bool{}, absentCols: map[string]map[string]bool{}}
+	if *repair && to.kind != postgresBackend {
+		lg.Printf("-repair-text has no effect on a SQLite target: SQLite stores text as it is")
+	}
 	start := time.Now()
 	if to.kind == postgresBackend {
 		err = job.intoPostgres(ctx, to)
@@ -242,30 +271,6 @@ func checkEmpty(ctx context.Context, q queryer, ref dbRef, plan []*table) error 
 	return nil
 }
 
-// normalizeRow normalises raw (in t.cols order) into dst, failing with the
-// table, primary key and column named. pgTarget: see normalize.
-func normalizeRow(t *table, raw, dst []any, pgTarget bool) error {
-	isPK := func(i int) bool {
-		for _, p := range t.pk {
-			if p == i {
-				return true
-			}
-		}
-		return false
-	}
-	for i, c := range t.cols {
-		v, err := normalize(c.class, raw[i], pgTarget)
-		if err == nil && v == nil && isPK(i) {
-			err = errors.New("NULL in a primary-key column")
-		}
-		if err != nil {
-			return fmt.Errorf("table %s, row %s, column %s: %v", t.name, describePK(t, raw), c.name, err)
-		}
-		dst[i] = v
-	}
-	return nil
-}
-
 // progress logs one line per table, plus an interim line on long tables.
 type progress struct {
 	lg    *log.Logger
@@ -288,10 +293,15 @@ func (p *progress) add(k int64) {
 	}
 }
 
-func (p *progress) done() {
+func (p *progress) done() { p.finish("copied", 28) }
+
+// checked is done for a table that was only checked, not written.
+func (p *progress) checked() { p.finish("checked", 27) }
+
+func (p *progress) finish(verb string, width int) {
 	el := time.Since(p.start)
 	rate := float64(p.n) / el.Seconds()
-	p.lg.Printf("copied %-28s %10d rows in %8s (%.0f rows/s)", p.table, p.n, el.Round(time.Millisecond), rate)
+	p.lg.Printf("%s %-*s %10d rows in %8s (%.0f rows/s)", verb, width, p.table, p.n, el.Round(time.Millisecond), rate)
 }
 
 // upsertStmt writes a bookkeeping row over the seeded one with the same key.
@@ -383,11 +393,12 @@ func (j *copyJob) upsertTable(ctx context.Context, ex execer, kind backend, t *t
 			// ingestor run a backfill meant for SQLite.
 			continue
 		}
-		if err := normalizeRow(t, s.vals, row, kind == postgresBackend); err != nil {
-			return err
+		if !j.normalizeRow(t, s.vals, row, kind == postgresBackend) {
+			p.add(1)
+			return j.checkRows(t, s, row, kind == postgresBackend, p)
 		}
 		if _, err := ex.ExecContext(ctx, q, row...); err != nil {
-			return fmt.Errorf("write %s row %s: %w", t.name, describePK(t, s.vals), err)
+			return j.repairCollision(t, fmt.Errorf("write %s row %s: %w", t.name, describePK(t, s.vals, j.users), err))
 		}
 		p.add(1)
 	}
@@ -456,7 +467,7 @@ func (j *copyJob) intoPostgres(ctx context.Context, to dbRef) (err error) {
 		return err
 	}
 
-	wdb, err := sql.Open(pgxStdlibDriver, connURL)
+	wdb, err := j.openPGWriter(connURL)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", to.display, err)
 	}
@@ -470,42 +481,92 @@ func (j *copyJob) intoPostgres(ctx context.Context, to dbRef) (err error) {
 	if err != nil {
 		return fmt.Errorf("begin on %s: %w", to.display, err)
 	}
-	committed := false
+	committed, commitUnknown := false, false
 	defer func() {
-		if !committed {
+		switch {
+		case committed:
+		case commitUnknown:
+			verify := "verify"
+			if j.users {
+				verify = "verify-users"
+			}
+			if j.repairText {
+				verify += " -repair-text"
+			}
+			j.lg.Printf("COMMIT was sent to %s but its answer did not arrive, so the outcome is unknown: the target holds the whole copy or none of it. "+
+				"Compare it with the source (corescope-migrate %s). If they match, the copy is in and only ANALYZE is left to run; "+
+				"if the target is empty, rerun the same command", to.display, verify)
+		default:
 			tx.Rollback()
-			j.lg.Printf("the target transaction was rolled back: %s has the CoreScope schema but none of the copied rows, so it is still an empty target; fix the cause above and rerun the same command", to.display)
+			next := "; fix the cause above and rerun the same command"
+			if j.repairableRejects > 0 {
+				next = "" // the failure names the other way to rerun: -repair-text
+			}
+			j.lg.Printf("the target transaction was rolled back: %s has the CoreScope schema but none of the copied rows, so it is still an empty target%s", to.display, next)
 		}
 	}()
 
-	for _, t := range plan {
-		if j.absent[t.name] {
-			continue
-		}
+	err = j.copyTables(ctx, plan, postgresBackend, func(t *table) error {
 		if bookkeepingTables[t.name] {
-			err = j.upsertTable(ctx, tx, postgresBackend, t)
-		} else {
-			err = j.copyToPostgres(ctx, conn, t)
+			return j.upsertTable(ctx, tx, postgresBackend, t)
 		}
-		if err != nil {
-			return err
-		}
+		return j.copyToPostgres(ctx, conn, t)
+	})
+	if err != nil {
+		return err
 	}
+	j.repaired.log(j.lg, "repaired", "")
 	if err := resetIdentities(ctx, tx, plan); err != nil {
 		return err
 	}
-	results, err := compareTables(ctx, j.src, side{q: tx, kind: postgresBackend, schema: tgt})
+	results, err := compareTables(ctx, j.src, side{q: tx, kind: postgresBackend, schema: tgt, redact: j.users}, j.repairText)
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
 	if err := reportResults(j.lg, results, j.dropped, true); err != nil {
 		return err
 	}
+	if beforeCommit != nil {
+		beforeCommit()
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("commit on %s: %w", to.display, err) // interrupted before COMMIT was sent
+	}
 	if err := tx.Commit(); err != nil {
+		commitUnknown = !commitRefused(err)
 		return fmt.Errorf("commit on %s: %w", to.display, err)
 	}
 	committed = true
+	if afterCommit != nil {
+		afterCommit()
+	}
+	j.analyzeOwed = !j.analyzeTables(ctx, conn, plan)
 	return nil
+}
+
+// beforeCommit and afterCommit, when set (tests only), run just before the
+// COMMIT of a Postgres copy and between it and ANALYZE.
+var beforeCommit, afterCommit func()
+
+// commitRefused reports whether err, returned by COMMIT, means the
+// transaction was not committed: the server answered with an error, or with
+// ROLLBACK because the transaction had already failed, or COMMIT never left
+// this process. Anything else (a lost connection, a session the server
+// ended, a timeout) leaves the outcome unknown: the server may have
+// committed before its answer was lost.
+func commitRefused(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.SeverityUnlocalized == "ERROR"
+	}
+	// database/sql returns sql.ErrTxDone itself, without sending COMMIT, for
+	// a transaction it already rolled back (an interrupt that landed after
+	// the caller's check). A bare context error stays "unknown": it cannot
+	// be told apart from one the driver returns after COMMIT left.
+	if errors.Is(err, sql.ErrTxDone) {
+		return true
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err)
 }
 
 // refuseForeignSchema refuses a target schema that already holds tables,
@@ -532,13 +593,109 @@ func refuseForeignSchema(ctx context.Context, q queryer, to dbRef) error {
 	return nil
 }
 
-// copySource feeds at most limit normalised rows to one CopyFrom call.
+// openPGWriter opens the Postgres write session on pgx's own database/sql
+// driver instead of dbx's wrapper: COPY needs the *stdlib.Conn that
+// sql.Conn.Raw hands out, which the wrapper hides. SQL sent on it uses $n
+// placeholders (dbx.Rebind). A warning from the server is kept in
+// j.pgWarning: see analyzeTables.
+func (j *copyJob) openPGWriter(connURL string) (*sql.DB, error) {
+	cfg, err := pgx.ParseConfig(connURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		if n.SeverityUnlocalized == "WARNING" && j.pgWarning == "" {
+			j.pgWarning = n.Message
+		}
+	}
+	return stdlib.OpenDB(*cfg), nil
+}
+
+// analyzeTables collects planner statistics for the copied tables, one
+// ANALYZE per table. A bulk load leaves none until autovacuum reaches each
+// table, and until then queries are planned blind: on one 9.25M-row install
+// the first start after a copy took 168 s, against 40 s with statistics.
+//
+// It runs after COMMIT and cannot fail the copy, which is complete and
+// verified by then: it reports whether every table was analyzed, and
+// otherwise logs which were not and what the operator should run. The role
+// that created the tables owns them and may analyze them (the writer; for
+// copy-users the accounts role). For a table the role may not analyze the
+// server only warns, so a warning during the statement counts as not
+// analyzed.
+func (j *copyJob) analyzeTables(ctx context.Context, ex execer, plan []*table) bool {
+	j.lg.Printf("the copy is committed; collecting planner statistics for %d tables (ANALYZE)", len(plan))
+	start := time.Now()
+	var missed []string // tables left without statistics
+	var why string      // the reason for the first of them
+	miss := func(t *table, reason string) {
+		if missed = append(missed, t.name); why == "" {
+			why = reason
+		}
+	}
+	// dead: the run was interrupted or the session is gone, so nothing more
+	// can be analyzed. An interrupt is reported as such, not as what the
+	// driver makes of a statement sent after it.
+	dead := ctx.Err()
+	if dead == nil {
+		// The warning has to reach this session whatever client_min_messages
+		// the role or the database sets.
+		_, dead = ex.ExecContext(ctx, `SET client_min_messages = warning`)
+	}
+	for _, t := range plan {
+		if dead == nil {
+			dead = ctx.Err()
+		}
+		if dead != nil {
+			miss(t, dead.Error())
+			continue
+		}
+		j.pgWarning = ""
+		t0 := time.Now()
+		_, err := ex.ExecContext(ctx, `ANALYZE `+dbx.QuoteIdent(t.name))
+		var pgErr *pgconn.PgError
+		switch {
+		case err == nil && j.pgWarning != "":
+			miss(t, "the server said: "+j.pgWarning)
+		case err == nil:
+			if el := time.Since(t0); el >= slowAnalyze {
+				j.lg.Printf("analyzed %-26s in %8s", t.name, el.Round(time.Millisecond))
+			}
+		case errors.As(err, &pgErr) && ctx.Err() == nil:
+			// The server refused this statement (a timeout, a lock): the
+			// next table may still work.
+			miss(t, err.Error())
+		default:
+			if dead = ctx.Err(); dead == nil {
+				dead = err
+			}
+			miss(t, dead.Error())
+		}
+	}
+	if len(missed) > 0 {
+		which := fmt.Sprintf("any of the %d tables", len(plan))
+		if len(missed) < len(plan) {
+			which = fmt.Sprintf("%d of %d tables (%s)", len(missed), len(plan), strings.Join(missed, ", "))
+		}
+		j.lg.Printf("WARNING: no planner statistics for %s: %s. The copy itself is committed and verified. "+
+			"Until those tables are analyzed, PostgreSQL plans queries on them without statistics, which makes the first start slow: "+
+			"run ANALYZE in this database as the tables' owner or a superuser", which, why)
+		return false
+	}
+	j.lg.Printf("analyzed %d tables in %s: the planner has statistics for the copied data", len(plan), time.Since(start).Round(time.Millisecond))
+	return true
+}
+
+// copySource feeds at most limit normalised rows to one CopyFrom call. A row
+// the target cannot store ends the call with errRejected.
 type copySource struct {
+	j     *copyJob
 	s     *rowStream
 	t     *table
 	row   []any
 	limit int
 	n     int
+	read  int64 // rows taken from s, over every CopyFrom call
 	done  bool
 	err   error
 }
@@ -556,8 +713,9 @@ func (c *copySource) Next() bool {
 		c.done = true
 		return false
 	}
-	if err := normalizeRow(c.t, c.s.vals, c.row, true); err != nil {
-		c.err = err
+	c.read++
+	if !c.j.normalizeRow(c.t, c.s.vals, c.row, true) {
+		c.err = errRejected
 		return false
 	}
 	c.n++
@@ -570,7 +728,8 @@ func (c *copySource) Values() ([]any, error) { return c.row, nil }
 func (c *copySource) Err() error             { return c.err }
 
 // copyToPostgres streams one table into the open transaction on conn with
-// COPY, batch rows per CopyFrom call.
+// COPY, batch rows per CopyFrom call. At the first row Postgres cannot store
+// it stops writing and only checks the rest of the table.
 func (j *copyJob) copyToPostgres(ctx context.Context, conn *sql.Conn, t *table) error {
 	p := newProgress(j.lg, t.name)
 	// SQLite reads in rowid/primary-key order for free; Postgres heap order
@@ -580,7 +739,7 @@ func (j *copyJob) copyToPostgres(ctx context.Context, conn *sql.Conn, t *table) 
 		return err
 	}
 	defer s.close()
-	cs := &copySource{s: s, t: t, row: make([]any, len(t.cols)), limit: j.batch}
+	cs := &copySource{j: j, s: s, t: t, row: make([]any, len(t.cols)), limit: j.batch}
 	ident := pgx.Identifier{t.name}
 	cols := t.colNames()
 	err = conn.Raw(func(dc any) error {
@@ -596,12 +755,16 @@ func (j *copyJob) copyToPostgres(ctx context.Context, conn *sql.Conn, t *table) 
 				if cs.err != nil {
 					return cs.err
 				}
-				return fmt.Errorf("COPY into %s (rows %d to %d): %w", t.name, p.n+1, p.n+int64(j.batch), err)
+				return j.repairCollision(t, fmt.Errorf("COPY into %s (rows %d to %d): %w", t.name, p.n+1, p.n+int64(j.batch), err))
 			}
 			p.add(n)
 		}
 		return nil
 	})
+	if errors.Is(err, errRejected) {
+		p.n = cs.read
+		return j.checkRows(t, s, cs.row, true, p)
+	}
 	if err != nil {
 		return err
 	}
@@ -715,23 +878,19 @@ func (j *copyJob) intoSQLite(ctx context.Context, to dbRef) (err error) {
 		return err
 	}
 
-	for _, t := range plan {
-		if j.absent[t.name] {
-			continue
-		}
+	err = j.copyTables(ctx, plan, sqliteBackend, func(t *table) error {
 		if bookkeepingTables[t.name] {
-			err = j.inSQLiteTx(ctx, db, func(tx *sql.Tx) error { return j.upsertTable(ctx, tx, sqliteBackend, t) })
-		} else {
-			err = j.insertIntoSQLite(ctx, db, t)
+			return j.inSQLiteTx(ctx, db, func(tx *sql.Tx) error { return j.upsertTable(ctx, tx, sqliteBackend, t) })
 		}
-		if err != nil {
-			return err
-		}
+		return j.insertIntoSQLite(ctx, db, t)
+	})
+	if err != nil {
+		return err
 	}
 	if err := fixSQLiteSequence(ctx, db, plan); err != nil {
 		return err
 	}
-	results, err := compareTables(ctx, j.src, side{q: db, kind: sqliteBackend, schema: tgt})
+	results, err := compareTables(ctx, j.src, side{q: db, kind: sqliteBackend, schema: tgt}, false)
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
@@ -806,7 +965,8 @@ func (j *copyJob) inSQLiteTx(ctx context.Context, db *sql.DB, f func(*sql.Tx) er
 }
 
 // insertIntoSQLite streams one table into the target with a prepared INSERT,
-// committing every batch rows.
+// committing every batch rows. At the first row the target cannot store it
+// stops writing and only checks the rest of the table.
 func (j *copyJob) insertIntoSQLite(ctx context.Context, db *sql.DB, t *table) error {
 	p := newProgress(j.lg, t.name)
 	s, err := openStream(ctx, j.src.q, j.src.kind, t, t.colNames(), j.absentCols[t.name], j.src.kind == sqliteBackend)
@@ -834,11 +994,13 @@ func (j *copyJob) insertIntoSQLite(ctx context.Context, db *sql.DB, t *table) er
 					done = true
 					break
 				}
-				if err := normalizeRow(t, s.vals, row, false); err != nil {
-					return err
+				if !j.normalizeRow(t, s.vals, row, false) {
+					n++ // the refused row was read too
+					done = true
+					break
 				}
 				if _, err := ts.ExecContext(ctx, row...); err != nil {
-					return fmt.Errorf("insert into %s row %s: %w", t.name, describePK(t, s.vals), err)
+					return fmt.Errorf("insert into %s row %s: %w", t.name, describePK(t, s.vals, j.users), err)
 				}
 			}
 			p.add(int64(n))
@@ -847,6 +1009,9 @@ func (j *copyJob) insertIntoSQLite(ctx context.Context, db *sql.DB, t *table) er
 		if err != nil {
 			return err
 		}
+	}
+	if j.checkOnly() {
+		return j.checkRows(t, s, row, false, p)
 	}
 	j.rows += p.n
 	p.done()

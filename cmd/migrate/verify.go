@@ -36,6 +36,11 @@ type tableResult struct {
 	firstDiff    string
 	ok           bool
 	nullOnA      []string // columns only b has, read as NULL on a
+
+	// With -repair-text: the text values each side had compared as repairText
+	// stores them. Without it: the differing rows that would then be equal.
+	repairedA, repairedB int64
+	repairOnly           int64
 }
 
 // oneSided is a table (column empty) or a column that side a has and b's
@@ -108,8 +113,8 @@ func joinOneSided(items []oneSided) string {
 // a must have every one. Each side is streamed in primary-key order and
 // merge-joined, so a missing, extra or differing row is located exactly, and
 // each side's rows feed an ordered SHA-256 digest of their canonical
-// encoding.
-func compareTables(ctx context.Context, a, b side) ([]tableResult, error) {
+// encoding. repair is -repair-text: see normRow.
+func compareTables(ctx context.Context, a, b side, repair bool) ([]tableResult, error) {
 	var out []tableResult
 	for _, name := range b.schema.sortedNames() {
 		if _, skip := skipTables[name]; skip {
@@ -165,7 +170,7 @@ func compareTables(ctx context.Context, a, b side) ([]tableResult, error) {
 			out = append(out, res)
 			continue
 		}
-		if err := compareTable(ctx, a, b, bt, absent, &res); err != nil {
+		if err := compareTable(ctx, a, b, bt, absent, repair, &res); err != nil {
 			return nil, err
 		}
 		out = append(out, res)
@@ -175,18 +180,59 @@ func compareTables(ctx context.Context, a, b side) ([]tableResult, error) {
 
 // normRow normalises a raw row into dst for comparison. A value that cannot
 // be normalised is kept raw, so it still compares (unequal to anything but
-// itself) instead of aborting the comparison.
-func normRow(t *table, raw, dst []any) {
+// itself) instead of aborting the comparison. With repair (-repair-text),
+// text is compared as copy -repair-text stores it, under the same rule: the
+// values repairText changes are returned as a count.
+func normRow(t *table, raw, dst []any, repair bool) (repaired int64) {
 	for i, c := range t.cols {
 		v, err := normalize(c.class, raw[i], false)
 		if err != nil {
 			v = raw[i]
+		} else if repair {
+			if s, ok := v.(string); ok && pgRejectsText(s) && t.repairable(i) {
+				v = repairText(s)
+				repaired++
+			}
 		}
 		dst[i] = v
 	}
+	return repaired
 }
 
-func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string]bool, res *tableResult) error {
+// sameAfterRepair reports whether two normalised rows differ only in text
+// that is equal once repairText is applied: a row copied with -repair-text,
+// compared without it.
+func sameAfterRepair(t *table, a, b []any) bool {
+	for i := range t.cols {
+		sa, okA := a[i].(string)
+		sb, okB := b[i].(string)
+		switch {
+		case okA && okB:
+			if sa != sb && (!t.repairable(i) || repairText(sa) != repairText(sb)) {
+				return false
+			}
+		case string(appendValue(nil, a[i])) != string(appendValue(nil, b[i])):
+			return false
+		}
+	}
+	return true
+}
+
+// secret reports whether column i of t is never printed: a secret column of
+// the users store when redact, or one of analyzerSecretColumns.
+func (t *table) secret(i int, redact bool) bool {
+	return (redact && secretColumn(t.cols[i].name)) || analyzerSecretColumns[t.name][t.cols[i].name]
+}
+
+// show renders v, a value of column i of t, for a report line.
+func (t *table) show(i int, v any, redact bool) string {
+	if t.secret(i, redact) {
+		return redactedValue(v)
+	}
+	return formatValue(v)
+}
+
+func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string]bool, repair bool, res *tableResult) error {
 	cols := t.colNames()
 	sa, err := openStream(ctx, a.q, a.kind, t, cols, absentOnA, true)
 	if err != nil {
@@ -216,37 +262,27 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 		}
 	}
 
-	advance := func(s *rowStream, dst []any, label string) (bool, error) {
+	advance := func(s *rowStream, dst []any, label string, repaired *int64) (bool, error) {
 		ok, err := s.next()
 		if err != nil {
 			return false, fmt.Errorf("side %s: read %s: %w", label, t.name, err)
 		}
 		if ok {
-			normRow(t, s.vals, dst)
+			*repaired += normRow(t, s.vals, dst, repair)
 		}
 		return ok, nil
 	}
-	okA, err := advance(sa, na, "a")
+	okA, err := advance(sa, na, "a", &res.repairedA)
 	if err != nil {
 		return err
 	}
-	okB, err := advance(sb, nb, "b")
+	okB, err := advance(sb, nb, "b", &res.repairedB)
 	if err != nil {
 		return err
 	}
-	show := func(idx int, v any) string {
-		if ((a.redact || b.redact) && secretColumn(cols[idx])) || analyzerSecretColumns[t.name][cols[idx]] {
-			return redactedValue(v)
-		}
-		return formatValue(v)
-	}
-	describe := func(row []any) string {
-		parts := make([]string, len(t.pk))
-		for i, idx := range t.pk {
-			parts[i] = t.cols[idx].name + "=" + show(idx, row[idx])
-		}
-		return strings.Join(parts, ", ")
-	}
+	redact := a.redact || b.redact
+	show := func(idx int, v any) string { return t.show(idx, v, redact) }
+	describe := func(row []any) string { return describePK(t, row, redact) }
 	diffs := 0
 	for okA || okB {
 		c := 0
@@ -272,7 +308,7 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 				diffs++
 				note(fmt.Sprintf("first difference at %s: row exists on side a only", describe(na)))
 			}
-			if okA, err = advance(sa, na, "a"); err != nil {
+			if okA, err = advance(sa, na, "a", &res.repairedA); err != nil {
 				return err
 			}
 		case c > 0: // row only in b
@@ -284,7 +320,7 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 				diffs++
 				note(fmt.Sprintf("first difference at %s: row exists on side b only", describe(nb)))
 			}
-			if okB, err = advance(sb, nb, "b"); err != nil {
+			if okB, err = advance(sb, nb, "b", &res.repairedB); err != nil {
 				return err
 			}
 		default:
@@ -296,6 +332,9 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 				res.unfinishedA++
 			} else if ea != string(eb) {
 				diffs++
+				if !repair && sameAfterRepair(t, na, nb) {
+					res.repairOnly++
+				}
 				for i := range cols {
 					if string(appendValue(nil, na[i])) != string(appendValue(nil, nb[i])) {
 						note(fmt.Sprintf("first difference at %s: column %s is %s on side a, %s on side b",
@@ -304,10 +343,10 @@ func compareTable(ctx context.Context, a, b side, t *table, absentOnA map[string
 					}
 				}
 			}
-			if okA, err = advance(sa, na, "a"); err != nil {
+			if okA, err = advance(sa, na, "a", &res.repairedA); err != nil {
 				return err
 			}
-			if okB, err = advance(sb, nb, "b"); err != nil {
+			if okB, err = advance(sb, nb, "b", &res.repairedB); err != nil {
 				return err
 			}
 		}
@@ -358,11 +397,15 @@ func redactedValue(v any) string {
 // reportResults logs one line per table and per item only side a has, and
 // returns an error if a table differs or, unless allowOnlyA (copy with
 // -allow-dropped-data), such an item holds data. It never reports that all
-// tables match while a holds data b lacks.
+// tables match while a holds data b lacks, and it says so when they match
+// only because -repair-text compared text repaired.
 func reportResults(lg *log.Logger, results []tableResult, onlyA []oneSided, allowOnlyA bool) error {
 	sort.Slice(results, func(i, j int) bool { return results[i].name < results[j].name })
 	bad := 0
+	var repaired, repairOnly int64
 	for _, r := range results {
+		repaired += r.repairedA + r.repairedB
+		repairOnly += r.repairOnly
 		mark := "ok"
 		if !r.ok {
 			mark = "MISMATCH"
@@ -382,6 +425,17 @@ func reportResults(lg *log.Logger, results []tableResult, onlyA []oneSided, allo
 		if r.unfinishedA > 0 {
 			line += fmt.Sprintf(" (a has %d unfinished async migration row(s) that copy does not carry over; tolerated)", r.unfinishedA)
 		}
+		switch {
+		case r.repairedA > 0 && r.repairedB > 0:
+			line += fmt.Sprintf(" (%s on side a and %d on side b compared as repaired by -repair-text)", plural(r.repairedA, "text value"), r.repairedB)
+		case r.repairedA > 0:
+			line += fmt.Sprintf(" (%s on side a compared as repaired by -repair-text)", plural(r.repairedA, "text value"))
+		case r.repairedB > 0:
+			line += fmt.Sprintf(" (%s on side b compared as repaired by -repair-text)", plural(r.repairedB, "text value"))
+		}
+		if r.repairOnly > 0 {
+			line += fmt.Sprintf(" (-repair-text accounts for %s)", plural(r.repairOnly, "differing row"))
+		}
 		if r.firstDiff != "" {
 			line += " — " + r.firstDiff
 		}
@@ -394,17 +448,25 @@ func reportResults(lg *log.Logger, results []tableResult, onlyA []oneSided, allo
 		lg.Printf("verify: %s exists on side a only; it is not compared", o)
 	}
 	held := joinOneSided(holdingData(onlyA))
+	// note qualifies a match, hint a mismatch a copy made with -repair-text explains.
+	var note, hint string
+	if repaired > 0 {
+		note = ", with " + plural(repaired, "text value") + " compared as repaired by -repair-text"
+	}
+	if repairOnly > 0 {
+		hint = fmt.Sprintf("; -repair-text accounts for %s: pass -repair-text to verify to compare text as a copy made with that flag stores it", plural(repairOnly, "differing row"))
+	}
 	switch {
 	case bad > 0 && held != "" && !allowOnlyA:
-		return fmt.Errorf("verify: %d of %d tables differ, and side a holds data side b has no counterpart for: %s", bad, len(results), held)
+		return fmt.Errorf("verify: %d of %d tables differ, and side a holds data side b has no counterpart for: %s%s", bad, len(results), held, hint)
 	case bad > 0:
-		return fmt.Errorf("verify: %d of %d tables differ", bad, len(results))
+		return fmt.Errorf("verify: %d of %d tables differ%s", bad, len(results), hint)
 	case held != "" && !allowOnlyA:
-		return fmt.Errorf("verify: the %d tables side b has match, but side a holds data side b has no counterpart for: %s", len(results), held)
+		return fmt.Errorf("verify: the %d tables side b has match%s, but side a holds data side b has no counterpart for: %s", len(results), note, held)
 	case held != "":
-		lg.Printf("verify: the %d tables side b has match; NOT on side b (-allow-dropped-data): %s", len(results), held)
+		lg.Printf("verify: the %d tables side b has match%s; NOT on side b (-allow-dropped-data): %s", len(results), note, held)
 	default:
-		lg.Printf("verify: all %d tables match", len(results))
+		lg.Printf("verify: all %d tables match%s", len(results), note)
 	}
 	return nil
 }
@@ -415,7 +477,8 @@ func runVerify(ctx context.Context, args []string, lg *log.Logger, sw *scrubWrit
 	fs.SetOutput(lg.Writer())
 	aArg := fs.String("a", "", "first database (sqlite:<path> or postgres://user@host/db)")
 	bArg := fs.String("b", "", "second database; its schema is the reference (normally the copy)")
-	fs.Usage = usageFor(fs, "verify -a <db> -b <db>",
+	repair := fs.Bool("repair-text", false, repairTextVerifyHelp)
+	fs.Usage = usageFor(fs, "verify -a <db> -b <db> [-repair-text]",
 		"corescope-migrate verify -a sqlite:/var/lib/corescope/meshcore.db -b postgres://corescope@db.example/corescope")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -445,7 +508,7 @@ func runVerify(ctx context.Context, args []string, lg *log.Logger, sw *scrubWrit
 	}
 	defer closeB()
 	lg.Printf("verifying %s (a) against %s (b)", a.display, b.display)
-	results, err := compareTables(ctx, sa, sb)
+	results, err := compareTables(ctx, sa, sb, *repair)
 	if err != nil {
 		return err
 	}

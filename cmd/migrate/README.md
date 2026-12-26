@@ -37,7 +37,7 @@ migrates its own database at start, so you rarely need this.
 ## copy
 
 ```bash
-corescope-migrate copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data]
+corescope-migrate copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data] [-repair-text]
 ```
 
 | Flag | Default | Meaning |
@@ -47,6 +47,7 @@ corescope-migrate copy -from <db> -to <db> [-batch 5000] [-allow-pending-migrati
 | `-batch` | 5000 | Rows per COPY call (PostgreSQL target) or per transaction (SQLite target) |
 | `-allow-pending-migrations` | off | Accept a SQLite source whose `_async_migrations` table is missing or unfinished |
 | `-allow-dropped-data` | off | Accept a source holding data the target schema has no table or column for; that data is not copied |
+| `-repair-text` | off | Store text PostgreSQL rejects (invalid UTF-8, NUL bytes) with U+FFFD in place of those bytes, instead of failing the copy |
 
 Safety behaviour:
 
@@ -78,15 +79,41 @@ Safety behaviour:
   empty file or a symlink, is always refused, as are leftover `-wal`, `-shm` or
   `.partial` files next to it: give a path that does not exist yet.
 - **Into PostgreSQL:** one transaction using COPY, verified before COMMIT. A
-  failure leaves the target empty; fix the cause and rerun.
+  failure leaves the target empty; fix the cause and rerun. If the connection
+  is lost while COMMIT is under way, the tool cannot know the outcome and says
+  so: run `verify` to see whether the target holds the copy or nothing.
 - **Into SQLite:** builds `<path>.partial`, verifies it, then publishes it as
   `<path>` with a hard link and removes the `.partial` name. The link fails
   rather than replace anything, so an existing target is never overwritten. On
   failure the `.partial` file stays (it is not a usable database) and the tool
   prints the exact `rm` command.
-- Every primary key is preserved and sequences are set afterwards. A value in a
-  SQLite INTEGER column that cannot be converted fails the copy, naming the
-  table, primary key and column.
+- Every primary key is preserved and sequences are set afterwards.
+- **A value the target cannot store fails the copy, and one run lists them
+  all.** PostgreSQL takes only valid UTF-8 without NUL bytes as text. SQLite
+  stores any bytes, so a SQLite database can hold, for example, a node name cut
+  in the middle of a character. Text in an INTEGER column that is not a number
+  cannot be stored either, on any target. At the first such value the copy
+  stops writing and only checks the remaining rows and tables. It then prints
+  every value with its table, primary key, column and the place of the fault
+  (the first 20 per column, the rest counted) and exits 1. Nothing is
+  committed, and a SQLite target is not published.
+- **`-repair-text` copies such text anyway.** Each byte that is not valid
+  UTF-8 and each NUL byte is stored as one U+FFFD, the replacement character.
+  The repaired values are listed like the rejected ones. The source is not
+  changed. A value in a primary-key column is never repaired, and neither is a
+  value of the wrong type: correct those in the source. Two values that differ
+  only in the replaced bytes become equal; under a unique index the copy then
+  fails with a duplicate key, names the constraint and lists the table's
+  repaired values. The flag has no effect on a SQLite target, which stores
+  text as it is.
+- **Into PostgreSQL the copy ends with `ANALYZE`** of the copied tables, after
+  COMMIT. Without planner statistics the first start is slow: 168 s against
+  40 s on one install with 9.25 million rows. The role that ran the copy
+  created the tables and may analyze them. If the server skips a table or the
+  statement fails, the copy still succeeds, and a WARNING says to run `ANALYZE`
+  as the tables' owner or a superuser. A SQLite target needs none from the
+  tool: the ingestor builds SQLite's planner statistics at its first start on
+  the new file.
 - The `observation_hops` tables (an opt-in SQLite-only index) are not copied;
   the ingestor rebuilds them.
 
@@ -97,7 +124,7 @@ rows/s.
 ## verify
 
 ```bash
-corescope-migrate verify -a <db> -b <db>
+corescope-migrate verify -a <db> -b <db> [-repair-text]
 ```
 
 Compares row counts and an ordered content digest per table. On a mismatch it
@@ -107,16 +134,26 @@ exits 1 if any of them holds data, so a copy made with `-allow-dropped-data`
 does not verify against its source. `copy` runs the same check
 itself; run `verify` again later to confirm a restored or reloaded database.
 
+A copy made with `-repair-text` differs from its source in the repaired rows.
+Plain `verify` reports them as mismatches, says how many differing rows the
+repair accounts for, and exits 1. Pass `-repair-text` to `verify` as well: it
+then compares text as `copy -repair-text` stores it, on both sides, and names
+the number of values it compared that way. Values that differ only in the
+bytes the repair replaces compare equal under the flag.
+
 ## copy-users
 
 ```bash
-corescope-migrate copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000] [-allow-dropped-data]
+corescope-migrate copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000] [-allow-dropped-data] [-repair-text]
 ```
 
 Moves the user-accounts store (`userManagement`, SQLite `users.db`) into the
 PostgreSQL schema `corescope_users`. It reuses the `copy` machinery, so the
 same guarantees apply: one transaction with COPY, digests verified before
-COMMIT, a failure leaves the target empty, passwords redacted in all output.
+COMMIT, a failure leaves the target empty, `ANALYZE` afterwards, passwords
+redacted in all output. Values PostgreSQL cannot store are listed in one run
+and `-repair-text` works as for `copy`; a value in a column that holds a
+secret or a mail address is listed with its size only.
 
 - Source is a SQLite `users.db` only, opened read-only; the target is
   PostgreSQL only. **Stop the CoreScope server first.**
@@ -136,13 +173,14 @@ COMMIT, a failure leaves the target empty, passwords redacted in all output.
 ## verify-users
 
 ```bash
-corescope-migrate verify-users -a sqlite:<users.db> -b postgres://<accounts role>@host/db
+corescope-migrate verify-users -a sqlite:<users.db> -b postgres://<accounts role>@host/db [-repair-text]
 ```
 
 `verify` for account stores: row counts and an ordered digest per table, on a
 SQLite `users.db` or the Postgres `corescope_users` schema. Put the Postgres
 store (the copy) as `-b`; its schema is the reference. `copy-users` runs the
-same check itself.
+same check itself. `-repair-text` is for a copy made with that flag, as in
+`verify`.
 
 ## Examples
 

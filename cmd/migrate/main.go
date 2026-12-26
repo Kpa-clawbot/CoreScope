@@ -15,10 +15,10 @@
 // Usage:
 //
 //	migrate -db path/to/file.db
-//	migrate copy   -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data]
-//	migrate verify -a <db> -b <db>
-//	migrate copy-users   -from sqlite:<users.db> -to postgres://...
-//	migrate verify-users -a <db> -b <db>
+//	migrate copy   -from <db> -to <db> [-batch 5000] [-allow-pending-migrations] [-allow-dropped-data] [-repair-text]
+//	migrate verify -a <db> -b <db> [-repair-text]
+//	migrate copy-users   -from sqlite:<users.db> -to postgres://... [-repair-text]
+//	migrate verify-users -a <db> -b <db> [-repair-text]
 //
 // where <db> is sqlite:<path> or a postgres:// / postgresql:// URL. Keep the
 // password out of the URL (argv is visible in ps): use PGPASSWORD or

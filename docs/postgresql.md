@@ -564,6 +564,7 @@ database and verifies the result. It never deletes or overwrites anything.
    | `-batch` | `5000` | Rows per `COPY` call (PostgreSQL target) or per transaction (SQLite target) |
    | `-allow-pending-migrations` | off | Copy a SQLite source whose async migrations are unfinished (see below) |
    | `-allow-dropped-data` | off | Copy a source holding data the target schema has no table or column for, without that data (see below) |
+   | `-repair-text` | off | Copy text PostgreSQL rejects (invalid UTF-8, NUL bytes) with U+FFFD in place of those bytes (see below) |
 
    What it does:
 
@@ -580,8 +581,16 @@ database and verifies the result. It never deletes or overwrites anything.
      the target empty; rerun it.
    - Primary keys are preserved and sequences are set afterwards.
    - The `observation_hops` tables (the SQLite-only hop index) are skipped.
-   - Text in a SQLite `INTEGER` column that cannot be converted fails the copy and names the
-     table, primary key and column.
+   - A value PostgreSQL cannot store fails the copy. That is text that is not valid UTF-8 or
+     contains a NUL byte (SQLite stores any bytes, so an old database can hold a node name cut
+     in the middle of a character), and text in an `INTEGER` column that is not a number. The
+     copy does not stop at the first one: it stops writing, checks the remaining rows and
+     tables, and lists every such value with its table, primary key and column (the first 20
+     per column, then a count). Nothing is committed. `-repair-text` copies the text anyway
+     (see below).
+   - After `COMMIT` it runs `ANALYZE` on the copied tables, so that the first start plans its
+     queries with statistics. On one install (5.3 GB, 9.25 million rows) the first server start
+     took 168 seconds without them and 40 seconds with them; `ANALYZE` took 11 seconds there.
 
    Measured throughput was about 36.7k rows/s into PostgreSQL, roughly 9 minutes per 20
    million observations.
@@ -595,6 +604,12 @@ database and verifies the result. It never deletes or overwrites anything.
    you with a PostgreSQL database that is missing the results of migrations the source never
    finished, and CoreScope will not repair that on its own.
 
+   **`-repair-text`.** Each byte that is not valid UTF-8, and each NUL byte, is stored as one
+   U+FFFD (the Unicode replacement character). The tool lists the values it repaired, the same
+   way it lists rejected ones, and the SQLite file is not changed. A value in a primary-key
+   column, or one of the wrong type, is never repaired: correct it in the SQLite file and rerun.
+   Run the copy without the flag first to see what it would change.
+
 4. **Verify**:
 
    ```bash
@@ -606,7 +621,8 @@ database and verifies the result. It never deletes or overwrites anything.
    It compares per-table row counts and an ordered content digest, prints the first differing
    primary key, and exits 1 on a mismatch. A table or column only one side has is listed with
    its row count, and `verify` exits 1 if it holds data. (`copy` already verifies before it commits; this is
-   for a second look, or after a later change.)
+   for a second look, or after a later change.) After a copy made with `-repair-text`, pass
+   `-repair-text` to `verify` too: without it the repaired rows are reported as mismatches.
 
 5. **Switch the configuration** to PostgreSQL as in [Set up with Docker Compose](#set-up-with-docker-compose)
    or [Set up without Compose](#set-up-without-compose).
@@ -711,7 +727,9 @@ Copy PostgreSQL into a new SQLite file the same way, then set the driver back.
    (or set the driver to `sqlite`), and drop `docker-compose.postgres.yml` from the `-f` list.
    In the Docker image, also allow SQLite again: see
    [the marker and `users.db`](#in-the-docker-image-the-marker-and-usersdb) below.
-4. Start the ingestor, then the server.
+4. Start the ingestor, then the server. The ingestor builds SQLite's planner statistics at its
+   first start on the new file (`[analyze]` in its log), as on any SQLite database that has
+   none; the copy does not.
 
 ### In the Docker image: the marker and `users.db`
 
@@ -914,7 +932,8 @@ corescope-migrate copy-users \
 ```
 
 `-batch` (default 5000) sets the rows per `COPY` call. The copy is verified before it finishes.
-To check the two stores again later, or compare a backup:
+`-repair-text` works as for [`copy`](#moving-an-existing-sqlite-install), and `verify-users` takes
+it too. To check the two stores again later, or compare a backup:
 
 ```bash
 corescope-migrate verify-users \
@@ -1294,6 +1313,33 @@ Give a path that does not exist yet, or remove the leftover file.
 **A failed copy into SQLite leaves `<path>.partial`.**
 The tool prints the `rm` command. Run it and rerun the copy. A failed copy into PostgreSQL leaves
 the target empty.
+
+**`the source holds N values in M columns that Postgres cannot store (listed above). Nothing was copied. ...`**
+The lines above it name each value: `rejected: table <table>, row <primary key>, column <column>:
+<what is wrong>`, at most 20 per column, then a total. Text that is not valid UTF-8 or contains
+a NUL byte can be copied with `-repair-text`, which stores U+FFFD in place of those bytes. The
+rest (a primary-key value, text in a number column) must be corrected in the SQLite file, with
+the ingestor stopped. The target is still empty, so rerun the copy afterwards.
+
+**`COPY into <table> ...: duplicate key value violates unique constraint "<name>" (SQLSTATE 23505). -repair-text repaired N values in table <table> ...`**
+A value that differed from another only in invalid UTF-8 or NUL bytes is the same value once
+repaired, and the column is unique. The repaired values of that table are listed above the
+error: correct such a row in the SQLite file and rerun. Nothing was committed.
+
+**`COMMIT was sent to <target> but its answer did not arrive, so the outcome is unknown: ...`**
+The connection was lost while the copy committed, so the target holds the whole copy or none of
+it. Run `verify` (with `-repair-text` if the copy used it). If it passes, the copy is in: run
+`ANALYZE;` and carry on. If the target is empty, rerun the copy.
+
+**`verify: N of M tables differ; -repair-text accounts for K differing rows: ...`**
+The copy was made with `-repair-text`, so those rows hold U+FFFD where the source holds bytes
+PostgreSQL rejects. Run `verify -repair-text` to compare with that repair applied.
+
+**`WARNING: no planner statistics for N of M tables (...): ...`**, **`WARNING: no planner statistics for any of the M tables: ...`**
+The copy is committed and verified; only the planner statistics are missing, which makes the
+first start slow until autovacuum has analyzed the tables. The text after the first colon is the
+reason. Connect as the role that owns the tables (the writer; after `copy-users`, the accounts
+role) or as a superuser and run `ANALYZE;`.
 
 ### `scripts/postgres-roles.sh`
 

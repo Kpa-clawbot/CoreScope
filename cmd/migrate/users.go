@@ -154,7 +154,8 @@ func runCopyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scrubW
 		usersPGSchema+" must already exist, owned by that role (scripts/postgres-roles.sh creates it), and be empty")
 	batch := fs.Int("batch", 5000, "rows per COPY call")
 	allowDropped := fs.Bool("allow-dropped-data", false, allowDroppedHelp)
-	fs.Usage = usageFor(fs, "copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000] [-allow-dropped-data]",
+	repair := fs.Bool("repair-text", false, repairTextHelp)
+	fs.Usage = usageFor(fs, "copy-users -from sqlite:<users.db> -to postgres://<accounts role>@host/db [-batch 5000] [-allow-dropped-data] [-repair-text]",
 		"corescope-migrate copy-users -from sqlite:/var/lib/corescope/users.db -to postgres://corescope_accounts@db.example/corescope")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -188,7 +189,7 @@ func runCopyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scrubW
 	}
 	defer closeSrc()
 
-	job := &copyJob{lg: lg, src: src, batch: *batch, users: true, allowDropped: *allowDropped,
+	job := &copyJob{lg: lg, src: src, batch: *batch, users: true, allowDropped: *allowDropped, repairText: *repair,
 		absent: map[string]bool{}, absentCols: map[string]map[string]bool{}}
 	start := time.Now()
 	if err := job.intoPostgres(ctx, to); err != nil {
@@ -206,7 +207,8 @@ func runVerifyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scru
 	fs.SetOutput(lg.Writer())
 	aArg := fs.String("a", "", "first account store (sqlite:<users.db> or postgres://user@host/db)")
 	bArg := fs.String("b", "", "second account store; its schema is the reference (normally the copy)")
-	fs.Usage = usageFor(fs, "verify-users -a <db> -b <db>",
+	repair := fs.Bool("repair-text", false, repairTextVerifyHelp)
+	fs.Usage = usageFor(fs, "verify-users -a <db> -b <db> [-repair-text]",
 		"corescope-migrate verify-users -a sqlite:/var/lib/corescope/users.db -b postgres://corescope_accounts@db.example/corescope")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -245,7 +247,7 @@ func runVerifyUsers(ctx context.Context, args []string, lg *log.Logger, sw *scru
 	fixupUsersSchema(sb.schema, sb.kind)
 	sa.redact, sb.redact = true, true
 	lg.Printf("verifying %s (a) against %s (b)", a.display, b.display)
-	results, err := compareTables(ctx, sa, sb)
+	results, err := compareTables(ctx, sa, sb, *repair)
 	if err != nil {
 		return err
 	}

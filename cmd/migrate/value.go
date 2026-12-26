@@ -9,14 +9,14 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/meshcore-analyzer/dbx"
 )
 
 // normalize converts one value read from either driver into cls. Results are
 // only ever nil, int64, float64, string or []byte. Every conversion is
-// lossless; anything else is an error the caller reports with its location.
+// lossless; anything else is a *valueError the caller reports with its
+// location.
 //
 // pgTarget says the value is bound for Postgres, whose types are strict:
 // text must be valid UTF-8 without NUL bytes, and an integer column cannot
@@ -52,7 +52,7 @@ func normalize(cls colClass, v any, pgTarget bool) (any, error) {
 			if !pgTarget {
 				return x, nil
 			}
-			return nil, fmt.Errorf("real %s cannot be stored in an integer column", strconv.FormatFloat(x, 'g', -1, 64))
+			// Postgres keeps no fraction in an integer column: refused below.
 		}
 	case clsFloat:
 		switch x := v.(type) {
@@ -62,18 +62,13 @@ func normalize(cls colClass, v any, pgTarget bool) (any, error) {
 			if f := float64(x); f >= -(1<<63) && f < (1<<63) && int64(f) == x {
 				return f, nil
 			}
-			return nil, fmt.Errorf("integer %d has no exact float representation", x)
+			return nil, &valueError{v: x, why: "has no exact float representation"}
 		}
 	case clsText:
 		switch x := v.(type) {
 		case string:
-			if pgTarget {
-				if !utf8.ValidString(x) {
-					return nil, fmt.Errorf("text is not valid UTF-8 (Postgres rejects it): %s", preview(x))
-				}
-				if strings.IndexByte(x, 0) >= 0 {
-					return nil, fmt.Errorf("text contains a NUL byte (Postgres rejects it): %s", preview(x))
-				}
+			if pgTarget && pgRejectsText(x) {
+				return nil, &valueError{v: x, text: true}
 			}
 			return x, nil
 		case int64:
@@ -90,29 +85,54 @@ func normalize(cls colClass, v any, pgTarget bool) (any, error) {
 	if cls == clsInt {
 		article = "an"
 	}
-	return nil, fmt.Errorf("%s cannot be stored in %s %s column", describe(v), article, cls)
+	return nil, &valueError{v: v, why: fmt.Sprintf("cannot be stored in %s %s column", article, cls)}
 }
 
-func describe(v any) string {
+// valueError is why normalize, or the row check around it, refused a value.
+type valueError struct {
+	v    any    // the refused value; nil when why says it all
+	why  string // what is wrong with v
+	text bool   // v is text only Postgres refuses (invalid UTF-8, NUL bytes): what -repair-text repairs
+}
+
+func (e *valueError) Error() string { return e.describe(false) }
+
+// describe renders the refusal. redact shows the size of a text value
+// instead of its content, for a column whose values are never printed.
+func (e *valueError) describe(redact bool) string {
+	switch {
+	case e.v == nil:
+		return e.why
+	case e.text:
+		return describeTextFault(e.v.(string), redact)
+	}
+	return describe(e.v, redact) + " " + e.why
+}
+
+// describe names a refused value by kind and content: `text "abc"`,
+// `integer 5`. redact shows the size of the content instead.
+func describe(v any, redact bool) string {
+	var kind, shown string
 	switch x := v.(type) {
 	case string:
-		return "text " + preview(x)
+		kind, shown = "text", preview(x)
+	case int64:
+		kind, shown = "integer", strconv.FormatInt(x, 10)
+	case float64:
+		kind, shown = "real", strconv.FormatFloat(x, 'g', -1, 64)
 	case []byte:
 		return fmt.Sprintf("blob of %d bytes", len(x))
-	case int64:
-		return "integer " + strconv.FormatInt(x, 10)
-	case float64:
-		return "real " + strconv.FormatFloat(x, 'g', -1, 64)
+	default:
+		return fmt.Sprintf("value of Go type %T", v)
 	}
-	return fmt.Sprintf("value of Go type %T", v)
+	if redact {
+		shown = redactedValue(v)
+	}
+	return kind + " " + shown
 }
 
-func preview(s string) string {
-	if len(s) > 60 {
-		s = s[:60] + "…"
-	}
-	return strconv.Quote(s)
-}
+// preview quotes the start of s; see quoteAround.
+func preview(s string) string { return quoteAround(s, 0) }
 
 // appendValue appends the canonical digest encoding of a normalised value: a
 // type tag, then the value. Variable-length values are length-prefixed so the
@@ -283,11 +303,12 @@ func (s *rowStream) next() (bool, error) {
 
 func (s *rowStream) close() { s.rows.Close() }
 
-// describePK renders the primary key of the current row, e.g. "id=42".
-func describePK(t *table, vals []any) string {
+// describePK renders the primary key of the row vals, e.g. "id=42". redact:
+// see table.secret.
+func describePK(t *table, vals []any, redact bool) string {
 	parts := make([]string, len(t.pk))
 	for i, idx := range t.pk {
-		parts[i] = t.cols[idx].name + "=" + formatValue(vals[idx])
+		parts[i] = t.cols[idx].name + "=" + t.show(idx, vals[idx], redact)
 	}
 	return strings.Join(parts, ", ")
 }
