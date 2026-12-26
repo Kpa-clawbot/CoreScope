@@ -986,7 +986,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 	}()
 
-	topic := m.Topic()
+	// The topic and the payload are where a publisher's text comes in: both
+	// are made storable here (db_text.go), before anything reads a field.
+	topic := dbText(m.Topic())
 	// Skip status/connection topics
 	if topic == "meshcore/status" || topic == "meshcore/events/connection" {
 		return
@@ -1004,7 +1006,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	}
 
 	var msg map[string]interface{}
-	if err := json.Unmarshal(m.Payload(), &msg); err != nil {
+	if err := json.Unmarshal(withoutNULEscapes(m.Payload()), &msg); err != nil {
 		return
 	}
 

@@ -114,8 +114,9 @@ var wallClockSlack = map[string]time.Duration{"observer_metrics.timestamp": 300 
 // with a path, transport-coded), group text decrypted at ingest and later by
 // the key backfill, one packet heard by three observers plus exact and
 // path-differing duplicates, observer status (live and retained, with radios
-// and metrics), a clock-skewed observer, an invalid signature (dropped), the
-// four mobile-client topics, a neighbors report, the multibyte snapshot, the
+// and metrics), a clock-skewed observer, an invalid signature (dropped), text
+// PostgreSQL refuses (a name cut inside a character, NULs), the four
+// mobile-client topics, a neighbors report, the multibyte snapshot, the
 // neighbor-edge build, stale-node and stale-observer retention, and every
 // retention prune with data on both sides of its cutoff.
 func TestIngestSameOnBothBackends(t *testing.T) {
@@ -191,7 +192,9 @@ func TestIngestSameOnBothBackends(t *testing.T) {
 	// Synthetic frames (unsigned: ingested with signature checks off).
 	advStale := "1100" + hex.EncodeToString(advertPayload(0x77, "Stale"))
 	advScoped := transportFrame(regionKey("#be"), 4, advertPayload(0x55, "Scoped"))
-	advBadSig := "1100" + hex.EncodeToString(advertPayload(0x66, "Forged"))
+	// Forged, and named with the bytes of a corrupted frame.
+	advBadSig := "1100" + hex.EncodeToString(namedAdvertPayload(0x66, strings.Repeat("\xff", 20)))
+	advCut := "1100" + hex.EncodeToString(namedAdvertPayload(0x99, cutAdvertName))
 	grpNow := grpTxtFrame(t, keyNow, "alice: hello mesh")
 	grpLater := grpTxtFrame(t, keyLater, "bob: decrypted later")
 	grpOld := grpTxtFrame(t, keyNow, "carol: ancient")
@@ -249,6 +252,14 @@ func TestIngestSameOnBothBackends(t *testing.T) {
 	pkt(cfg, "obsc", advB, at(recent, -60), `,"SNR":4`)
 	// A forged advert is dropped and recorded.
 	pkt(cfg, "obsc", advBadSig, at(recent, 10), "")
+	// Text PostgreSQL refuses (invalid UTF-8, NUL) is repaired before either
+	// backend sees it: a name cut inside a character, and NULs in the
+	// envelope and in what a client or an observer relays.
+	pkt(cfgNoSig, "obsa", advCut, at(recent, 11), `,"direction":"rx\u0000","region":"SJ\u0000C"`)
+	send(cfg, "meshcore/client/"+strings.Repeat("c1", 32)+"/packets", false,
+		`{"raw":"`+advC+`","direction":"rx","timestamp":"`+at(recent, 12)+`","origin":"My\u0000Mob","gps":{"lat":51.05,"lon":3.72}}`)
+	send(cfg, "meshcore/client/"+testCompanionPK+"/regions", false,
+		`{"timestamp":"`+at(recent, 13)+`","target":"`+testTargetPK+`","regions":["be\u0000vlg","nl\u0000\u0000"]}`)
 
 	// A node not heard for 20 days (adverts stamp ingest time, so it is
 	// written directly): MoveStaleNodes moves it to inactive_nodes.
@@ -310,6 +321,9 @@ func TestIngestSameOnBothBackends(t *testing.T) {
 		`"total_neighbors":2,"queried_neighbors":2,"self":{"scopes":"#be","default_scope":"*"},"neighbors":[`+
 		`{"pubkey":"`+strings.ToUpper(pubs[0])+`","snr":5.5,"heard_secs_ago":30,"status":"responded","scopes":"be,eu"},`+
 		`{"pubkey":"`+pubs[1]+`","snr":-2,"heard_secs_ago":90,"status":"timeout","scopes":""}]}`)
+	// Scopes as a repeater's reply pads them, with NULs.
+	send(cfg, "meshcore/SJC/obsb/neighbors", false, `{"timestamp":"`+at(recent, 41)+`","origin":"OBSB","origin_id":"obsb",`+
+		`"self":{"scopes":"#be\u0000\u0000"},"neighbors":[{"pubkey":"`+pubs[2]+`","status":"responded","scopes":"nl\u0000\u0000"}]}`)
 
 	// Server-written multibyte snapshot, applied through each store's queue
 	// (the file on SQLite, the control table on Postgres).
@@ -490,6 +504,11 @@ func compareBackends(t *testing.T, lite, pg *sql.DB, lo, hi time.Time) {
 						t.Errorf("%s row %d (%s=%v) wall-clock column %s: %v", table, r, order[0], a[r][0], cols[i], err)
 					}
 					continue
+				}
+				for _, v := range []any{va, vb} {
+					if s, ok := v.(string); ok && !storable(s) {
+						t.Errorf("%s row %d (%s): %s is text PostgreSQL refuses", table, r, cols[i], render(v))
+					}
 				}
 				if render(va) != render(vb) {
 					t.Errorf("%s row %d (%s): sqlite %s, postgres %s\n  sqlite row:   %v\n  postgres row: %v",

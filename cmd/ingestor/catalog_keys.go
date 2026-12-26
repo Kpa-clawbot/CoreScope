@@ -124,10 +124,11 @@ type catalogPayload struct {
 
 // parseKeyCatalog accepts the knownChannelsUrl shape ({"countries":{cc:[{
 // "channel","key"}]}}, channels only) and {"channels":[{"n","s"}],"regions":
-// [name | {"n"}]}. Unusable entries are dropped, not fatal.
+// [name | {"n"}]}. Unusable entries are dropped, not fatal. A channel name is
+// stored as given, so it is made storable here (db_text.go).
 func parseKeyCatalog(raw []byte) (*keyCatalog, error) {
 	var p catalogPayload
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := json.Unmarshal(withoutNULEscapes(raw), &p); err != nil {
 		return nil, fmt.Errorf("decode catalogue: %w", err)
 	}
 	out := &keyCatalog{}

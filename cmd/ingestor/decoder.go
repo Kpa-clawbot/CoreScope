@@ -401,9 +401,11 @@ func decodeAdvert(buf []byte, validateSignatures bool) Payload {
 			// Firmware writes the node name into a 32-byte buffer
 			// (MAX_ADVERT_DATA_SIZE, firmware/src/MeshCore.h:11). Truncate
 			// here so adversarial on-wire adverts can't pollute Payload.Name
-			// with bytes firmware would never emit.
+			// with bytes firmware would never emit. The cut must not split a
+			// character (sanitizeName wrote 3 bytes for every stray one):
+			// part of one is invalid UTF-8, which PostgreSQL refuses.
 			if len(name) > 32 {
-				name = name[:32]
+				name = strings.ToValidUTF8(name[:32], "")
 			}
 			p.Name = name
 			off = nameEnd
