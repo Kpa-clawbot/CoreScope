@@ -222,10 +222,12 @@ regression.
 heap, stacks, runtime structures — and nothing else, so it is not an RSS ceiling
 now that SQLite allocates in C.
 
-What is bounded is the page cache specifically: both DSNs pin
-`_cache_size=-2000`, i.e. ~2 MiB per connection, so ~8 MiB across the server's
-`SetMaxOpenConns(4)` and ~2 MiB in the ingestor, comfortably inside the 1.5×
-headroom `applyMemoryLimit` derives. That caps the page cache, not everything
+What is bounded is the page cache specifically. The server pins
+`_cache_size=-16384`: at most 16 MiB per connection, 64 MiB across its
+`SetMaxOpenConns(4)`. The ingestor pins 32 MiB for its writer and 8 MiB for its
+read connection. SQLite's default of 2 MiB does not hold the interior pages of a
+multi-million-row `observations` table and its indexes. This comes on top of the
+limit `applyMemoryLimit` derives. That caps the page cache, not everything
 SQLite allocates — statement and schema memory sit outside it — so revisit
 against measured RSS if the connection count or `_cache_size` grows, or if a
 workload starts holding many prepared statements.
