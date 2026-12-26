@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/meshcore-analyzer/dbconfig"
 )
 
 // finishIngestStartup keeps required migrations ahead of ingestion, but lets
@@ -83,13 +85,28 @@ func main() {
 
 	sources := cfg.ResolvedSources()
 
-	store, err := OpenStoreWithInterval(cfg.DBPath, cfg.MetricsSampleInterval())
-	if err != nil {
-		log.Fatalf("db: %v", err)
+	if err := cfg.DB.Validate(); err != nil {
+		log.Fatalf("[db] %v", err)
+	}
+	var store *Store
+	if d, _ := cfg.DB.GetDriver(); d == dbconfig.DriverPostgres {
+		// cfg.DBPath is only what the empty-target guard checks: the
+		// exchanges with the server go through the database. Never log the
+		// DSN: it carries the password.
+		store, err = OpenPostgresStore(cfg.DB.DSN, cfg.DBPath, cfg.MetricsSampleInterval())
+		if err != nil {
+			log.Fatalf("db: %v", err)
+		}
+		log.Printf("[db] opened postgres")
+	} else {
+		store, err = OpenStoreWithInterval(cfg.DBPath, cfg.MetricsSampleInterval())
+		if err != nil {
+			log.Fatalf("db: %v", err)
+		}
+		log.Printf("SQLite opened: %s", cfg.DBPath)
 	}
 	store.pathTrust = cfg.GetPathTrust()
 	defer store.Close()
-	log.Printf("SQLite opened: %s", cfg.DBPath)
 
 	// Async backfill: path_json from raw_hex (#888) — must not block MQTT startup
 	store.BackfillPathJSONAsync()
@@ -114,14 +131,25 @@ func main() {
 	}
 
 	keySet := newChannelKeySet(channelKeys, cfg.UsersDBPath(), cfg.ApprovedChannelsMax())
+	// On PostgreSQL each set reads the accounts on a read-only connection of
+	// its own, opened on its first read, never on the writer's (see
+	// users_postgres.go); the set closes it.
+	var linkedAccounts *accountsReader
+	if store.pg {
+		keySet.usePostgres(newAccountsReader(cfg.DB.DSN))
+		linkedAccounts = newAccountsReader(cfg.DB.DSN)
+	}
 	if cfg.ApprovedChannelsEnabled() {
+		if store.pg {
+			log.Printf("[proposals] reading approved channels from %s.proposals while that schema exists (accounts in PostgreSQL), else from users.db:", usersPGSchema)
+		}
 		logApprovedChannelsSource(cfg.UsersDBPath())
 		keySet.refresh()
 	}
 
 	// Linked-only ingest (clientRxCoverage.requireLinkedCompanion): nil when
 	// off or ignored. Installed before any MQTT source connects.
-	if lc := newLinkedCompanionFilter(cfg); lc != nil {
+	if lc := newLinkedCompanionFilter(cfg, linkedAccounts); lc != nil {
 		store.linkedCompanions = lc
 		go lc.refreshLoop()
 	}
@@ -589,15 +617,18 @@ func main() {
 	// if the server's read connection holds frames, remaining pages stay in the
 	// WAL until the next tick. Staggered 30s after startup to avoid competing
 	// with the initial burst of ingest writes.
+	// SQLite only: Postgres has no WAL file to truncate (postgresMaintenanceNote).
 	walCheckpointTicker := time.NewTicker(1 * time.Hour)
-	go func() {
-		time.Sleep(30 * time.Second)
-		store.Checkpoint()
-		for range walCheckpointTicker.C {
+	if !store.pg {
+		go func() {
+			time.Sleep(30 * time.Second)
 			store.Checkpoint()
-		}
-	}()
-	log.Printf("[db] WAL checkpoint scheduled every 1h")
+			for range walCheckpointTicker.C {
+				store.Checkpoint()
+			}
+		}()
+		log.Printf("[db] WAL checkpoint scheduled every 1h")
+	}
 
 	// Daily planner statistics refresh (#2058), in two parts.
 	//
@@ -615,10 +646,14 @@ func main() {
 	// an unbounded ANALYZE does: 2.0s against 242.9s on a 9.4 GB database, both
 	// timed warm. Cold, on a first start, it is 3m43.9s.
 	{
+		// SQLite only: Postgres keeps its own statistics (autovacuum's
+		// ANALYZE), and has no sqlite_stat1 or stamp file next to a database.
 		analysisLimit := cfg.AnalysisLimit()
-		if analysisLimit < 0 {
+		switch {
+		case store.pg:
+		case analysisLimit < 0:
 			log.Printf("[analyze] planner statistics refresh disabled (db.analysisLimit=%d)", analysisLimit)
-		} else {
+		default:
 			go func() {
 				// Before the stagger, and only on a database that has never been
 				// analyzed: the stagger is a 2 minute window in which the first
@@ -684,24 +719,29 @@ func main() {
 	}()
 
 	// Prune-request queue (#669 M4 / #738): the read-only server enqueues
-	// geo-prune requests as marker files; the ingestor (which holds the
+	// geo-prune requests (marker files on SQLite, control-table rows on
+	// Postgres); the ingestor (which holds the
 	// write handle) executes the DELETEs. Process on startup, then every
 	// 15 seconds — short enough for a one-click UX, long enough to avoid
-	// useless wake-ups.
-	store.RunPendingPruneRequests()
+	// useless wake-ups. Each pass re-reads geo_filter from the config file
+	// (newGeoFilterSource), so a filter saved through the server applies
+	// without a restart.
+	pruneGeoFilter := newGeoFilterSource(*configPath, cfg.GeoFilter)
+	store.RunPendingPruneRequests(pruneGeoFilter.Current())
 	pruneQueueTicker := time.NewTicker(15 * time.Second)
 	go func() {
 		for range pruneQueueTicker.C {
-			store.RunPendingPruneRequests()
+			store.RunPendingPruneRequests(pruneGeoFilter.Current())
 		}
 	}()
 
-	// Per-second stats file writer for the server's /api/perf/write-sources
-	// endpoint (#1120). Best-effort; never fatal.
+	// Per-second stats writer for the server's /api/perf/write-sources
+	// endpoint (#1120): the stats file on SQLite, the ingestor_stats row on
+	// Postgres. Best-effort; never fatal.
 	StartStatsFileWriter(store, time.Second)
 
 	// Multi-byte capability persister (#1324 follow-up): the server's
-	// analytics cycle publishes a snapshot file via internal/mbcapqueue
+	// analytics cycle publishes a snapshot via internal/mbcapqueue
 	// (it cannot UPDATE itself, mode=ro since #1289). The ingestor
 	// applies the snapshot here every 5 minutes — derived/cached
 	// columns, ingestor owns the write.
@@ -766,6 +806,10 @@ func main() {
 	store.LogStats() // final stats on shutdown
 	for _, c := range clients {
 		c.Disconnect(5000) // 5s to allow in-flight messages to drain
+	}
+	keySet.Close()
+	if store.linkedCompanions != nil {
+		store.linkedCompanions.Close()
 	}
 	log.Println("Done.")
 }
@@ -942,7 +986,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 	}()
 
-	topic := m.Topic()
+	// The topic and the payload are where a publisher's text comes in: both
+	// are made storable here (db_text.go), before anything reads a field.
+	topic := dbText(m.Topic())
 	// Skip status/connection topics
 	if topic == "meshcore/status" || topic == "meshcore/events/connection" {
 		return
@@ -960,7 +1006,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	}
 
 	var msg map[string]interface{}
-	if err := json.Unmarshal(m.Payload(), &msg); err != nil {
+	if err := json.Unmarshal(withoutNULEscapes(m.Payload()), &msg); err != nil {
 		return
 	}
 
@@ -1270,17 +1316,32 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 
 		pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionSet)
 		pktData.Foreign = foreign
-		if observerID != "" {
-			// Register an accepted packet's receiver before InsertTransmission resolves
-			// its observer_idx. A NULL index would also prevent replay deduplication.
+		// Register an accepted packet's receiver before InsertTransmission resolves
+		// its observer_idx. A NULL index would also prevent replay deduplication.
+		registerObserver := func() error {
 			name := clampObserverField(mqttMsg.Origin, maxObserverTextLen)
-			if err := store.UpsertObserverAt(observerID, name, pktData.Region, nil, ""); err != nil {
+			return store.UpsertObserverAt(observerID, name, pktData.Region, nil, "")
+		}
+		observerPending := false
+		if observerID != "" {
+			if err := registerObserver(); err != nil {
 				log.Printf("MQTT [%s] observer upsert error: %v", tag, err)
+				observerPending = true
 			}
 		}
-		isNew, err := store.InsertTransmission(pktData)
+		// A database that cannot be reached holds the packet instead of losing
+		// it (insert_retry.go). The observer upsert failed with the insert then,
+		// so a retry registers the observer first.
+		isNew, err := insertRetry.insertTransmissionHolding(store, tag, pktData, func() {
+			if observerPending && registerObserver() == nil {
+				observerPending = false
+			}
+		})
 		if err != nil {
 			log.Printf("MQTT [%s] db insert error: %v", tag, err)
+			if errors.Is(err, errInsertGaveUp) {
+				return // the node writes below would fail the same way
+			}
 		}
 		if isAdvert {
 			role := advertRole(decoded.Payload.Flags)
@@ -1406,7 +1467,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			ChannelHash:  channelName, // fast channel queries (#762)
 		}
 
-		if _, err := store.InsertTransmission(pktData); err != nil {
+		// Held like a packet while the database is unreachable
+		// (insert_retry.go). Nothing after it writes to the database.
+		if _, err := insertRetry.insertTransmissionHolding(store, tag, pktData, nil); err != nil {
 			log.Printf("MQTT [%s] channel insert error: %v", tag, err)
 		}
 
@@ -1498,7 +1561,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			DecodedJSON:  string(decodedJSON),
 		}
 
-		if _, err := store.InsertTransmission(pktData); err != nil {
+		// Held like a packet while the database is unreachable
+		// (insert_retry.go). Nothing after it writes to the database.
+		if _, err := insertRetry.insertTransmissionHolding(store, tag, pktData, nil); err != nil {
 			log.Printf("MQTT [%s] DM insert error: %v", tag, err)
 		}
 
@@ -1876,7 +1941,11 @@ func loadChannelKeys(cfg *Config, configPath string) map[string]string {
 	}
 
 	rainbowCount := 0
-	if data, err := os.ReadFile(keysPath); err == nil {
+	data, readErr := readRegularFile(keysPath, maxChannelKeysFileBytes)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		log.Printf("Warning: not loading channel keys file %s: %v", keysPath, readErr)
+	}
+	if readErr == nil {
 		var fileKeys map[string]string
 		if err := json.Unmarshal(data, &fileKeys); err == nil {
 			for k, v := range fileKeys {

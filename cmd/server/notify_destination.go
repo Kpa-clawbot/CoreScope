@@ -34,6 +34,13 @@ type notifyWorker interface {
 	run(stop <-chan struct{})
 }
 
+// notifyTickSkipper is a destination that can tell the notifier not to
+// evaluate this tick: its own state is unreadable, so states committed now
+// would never reach it (the push relay, notify_push.go).
+type notifyTickSkipper interface {
+	skipTick() bool
+}
+
 // notifyChanges is one evaluation's result as the destinations see it.
 type notifyChanges struct {
 	byUser   map[int64][]notifyChange
@@ -42,6 +49,11 @@ type notifyChanges struct {
 	// evaluated with the defaults.
 	prefs map[int64]users.NotifyPrefs
 	nodes map[string]notifyNode
+	// claim, when not nil (PostgreSQL, several replicas), returns the
+	// changes of a user this evaluation may mail: an evaluation that
+	// overlaps another after a lost lock mails nothing twice
+	// (notifier.claimChanges). Email applies it right before sending.
+	claim func(uid int64, changes []notifyChange) []notifyChange
 }
 
 // notifyDestinations lists the destinations in the order they are logged.

@@ -9,15 +9,26 @@ import (
 	"github.com/meshcore-analyzer/packetpath"
 )
 
-// Unlike INSERT OR IGNORE, a duplicate must not write sqlite_sequence.
+// Unlike ON CONFLICT DO NOTHING, a duplicate must not write sqlite_sequence
+// (nor, on Postgres, draw from the id sequence). The SELECT-list placeholders
+// are cast because Postgres cannot infer their type there.
 const insertAdvertEvidenceSQL = `INSERT INTO advert_route_evidence(tx_id,bit)
-	SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM advert_route_evidence WHERE tx_id=? AND bit=?)`
+	SELECT CAST(? AS BIGINT),CAST(? AS BIGINT) WHERE NOT EXISTS (SELECT 1 FROM advert_route_evidence WHERE tx_id=? AND bit=?)`
 
 // Match the UPSERT's exact expression-index key. NULL observer_idx cannot
 // conflict, so the caller skips it. Only an uncheckpointed old row needs work.
 const legacyAdvertObservationSQL = `SELECT raw_hex FROM observations
 	WHERE transmission_id=? AND observer_idx=? AND COALESCE(path_json,'')=?
 	AND (direction IS 'tx') = (? IS 'tx')
+	AND id > COALESCE((SELECT obs_cursor FROM advert_evidence_backfill WHERE id=1),0)`
+
+// legacyAdvertObservationSQLPG is legacyAdvertObservationSQL with the
+// direction test spelled as dbschema.ObservationDedupKeyPG spells it: Postgres
+// rejects IS 'tx'. It is prepared there but normally never runs: the baseline
+// records advert_route_evidence_v1 as done, so preservation returns early.
+const legacyAdvertObservationSQLPG = `SELECT raw_hex FROM observations
+	WHERE transmission_id=? AND observer_idx=? AND COALESCE(path_json,'')=?
+	AND (direction IS NOT DISTINCT FROM 'tx') = (? IS NOT DISTINCT FROM 'tx')
 	AND id > COALESCE((SELECT obs_cursor FROM advert_evidence_backfill WHERE id=1),0)`
 
 // Caller holds writerMu, including through the subsequent observation UPSERT.
@@ -45,7 +56,7 @@ func (s *Store) preserveLegacyAdvertObservation(txID, observerIdx int64, path st
 // cursors and 500-row transactions make this cancellable/resumable; new traffic
 // records evidence synchronously, so rows beyond either scan need no replay.
 func (s *Store) backfillAdvertEvidence(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO advert_evidence_backfill(id) VALUES(1)`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO advert_evidence_backfill(id) VALUES(1) ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
 	for _, source := range []struct{ cursor, table, query string }{

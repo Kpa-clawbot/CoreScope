@@ -1,5 +1,44 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **PostgreSQL as an alternative database** - set `db.driver` to `postgres` and `db.dsn` (or `DB_DRIVER` / `DB_DSN`). SQLite stays the default and nothing migrates automatically. The ingestor is the only writer; the server connects with a read-only role and refuses to start if its role can write. Optional user accounts stay in the SQLite `users.db` unless you opt in to keeping them in PostgreSQL (`userManagement.dsn` / `DB_DSN_ACCOUNTS`, their own role, several server replicas; `corescope-migrate copy-users` moves an existing `users.db`). See [docs/postgresql.md](docs/postgresql.md).
+- `corescope-migrate copy -from <db> -to <db>` and `corescope-migrate verify -a <db> -b <db>` move an installation between SQLite and Postgres in either direction and compare the result. `<db>` is `sqlite:<path>` or a `postgres://` URL. The copy refuses a non-empty target and is verified before it commits. Into Postgres it lists every value Postgres cannot store in one run (`-repair-text` stores invalid UTF-8 and NUL bytes as U+FFFD), and it ends with `ANALYZE`. See [cmd/migrate/README.md](cmd/migrate/README.md).
+- The Docker image takes `DB_DSN_INGESTOR` (writer role) and `DB_DSN_SERVER` (read-only role), so the server process never sees the writer credentials.
+- `corescope-decrypt -db` reads a Postgres database (a `postgres://` URL, opened read-only) as well as a SQLite file.
+- `DISABLE_INGESTOR=true` starts the Docker image without the ingestor, so it can run as its own container. `docker-compose.postgres.yml` now runs the ingestor that way.
+- `corescope-migrate` ships in the Docker image at `/app/corescope-migrate`.
+- `db.statementTimeoutSec` caps each statement the server runs on PostgreSQL (default 120 seconds, `0` disables).
+- `docker-compose.postgres.yml` adds PostgreSQL to the Compose deployment, and `scripts/postgres-roles.sh` creates the writer and read-only roles.
+- The ingestor on Postgres refuses to start on an empty database while the SQLite file at `dbPath` still holds transmissions, so a forgotten copy cannot silently start a fresh history.
+- The ingestor holds a packet while PostgreSQL cannot be reached (a restart, a failover, a dropped connection, a server that accepts the connection and never answers within `connect_timeout`) and retries it for up to 30 seconds, then drops it and counts it as `insert_retry_giveups` in its stats. This covers MQTT packets and companion-bridge channel messages and DMs, and a connection lost after the transmission row is written: the observation and its observer are retried rather than lost.
+
+### Fixed
+- `corescope-decrypt` printed empty observer names; the join is fixed.
+- The server dropped observations with fractional scores on both backends.
+- The Docker image failed to build after the Postgres modules were added: the build stages lacked `internal/dbx`. `tests/unit/test-dockerfile-modules.js` now checks every stage.
+- The shared file queues (prune requests, multibyte snapshot) followed planted symlinks; they no longer do.
+- `./manage.sh backup`, `restore` and `promote` treated a Postgres install as SQLite: the backup was the stale `meshcore.db`, and `restore` copied one back and restarted. On the bundled PostgreSQL, `backup` and `promote` now take a `pg_dump` (`corescope.dump`) and fail if it fails; with an external PostgreSQL they say the database is not included; `restore` refuses on Postgres and points to [docs/postgresql.md](docs/postgresql.md#backups-and-restore).
+- The ingestor stored text Postgres refuses (SQLSTATE 22021), so on Postgres the row was lost: a node whose advert name the 32-byte cap cut inside a character never got its `nodes` row, a forged advert's `dropped_packets` row was lost, and a NUL (`\u0000`) in an MQTT message's `direction`, `region` or `origin` lost the observation or the observer update. The cap now ends on a character boundary, and text from MQTT topics, MQTT JSON and the key catalogue is stored with U+FFFD for each invalid byte and without NUL, on SQLite as on Postgres. Rows already stored are unchanged.
+- On Postgres, a server started together with the ingestor (as in the Docker image) exited while the ingestor was still upgrading the schema, and after a long migration the supervisor stopped restarting it. It now waits up to 30 minutes for the schema, logging every 30 seconds.
+
+### Security
+- **Container boundary for the writer DSN.** With the Postgres Compose override the ingestor is its own non-root container and the main container (caddy, mosquitto, server) has only the read-only DSN (`DISABLE_INGESTOR=true`). Running both in one container on Postgres still works but is not recommended and logs a warning; there the server runs as a separate unprivileged user (`SERVER_RUN_AS_UID`, default 1001). The container selects Postgres only from its environment, never from `config.json`, and refuses a `config.json` that carries a `dsn`. The server's environment is an allow-list, and the files it writes live in `/app/data/shared` (share group 61001; the ingestor stats file is mode 0640 there).
+- **Caddy's admin API is off** in the image Caddyfiles (`admin off`). This applies to every deployment, SQLite included.
+- The server caps PostgreSQL statements with a timeout (`db.statementTimeoutSec`).
+- `scripts/postgres-roles.sh` refuses a `PG_ADMIN_URL` that contains a password, and refuses to adopt a database or role it did not create unless `CORESCOPE_ADOPT=1`.
+
+### Changed
+- `GET /api/perf` `sqlite` block gains `engine` (`"sqlite"` or `"postgres"`). On Postgres `dbSizeMB` is the database size, `rows` are planner estimates, and the WAL and freelist figures are 0. The Perf page labels the card and hides the WAL and freelist rows accordingly.
+- On Postgres, `GET /api/perf/sqlite` answers 404 and `GET /api/backup` answers 501 (use `pg_dump`).
+- `users.db` migrates from schema v15 to v17 with user accounts on: v16 adds a `rate_limits` table, shared by several server replicas for the account rate limits and notification claims; v17 holds the push relay state and Pushover connect tokens, which move out of the `users.db.push-relay*.json` files. A v3.21.x binary refuses it afterwards, so keep the pre-upgrade copy for a rollback.
+- Postgres schema version 6 runs the one-time repair of nodes that came back from `inactive_nodes` (SQLite's `node_restore_archived_history_v1`, #2647). `corescope-migrate copy` refuses a SQLite source that has not run that repair yet (start the ingestor on it once first, or pass `-allow-pending-migrations` to copy it as it is).
+- Postgres schema version 7 adds `observers.role` (#2797), as the SQLite ingestor does.
+- Postgres schema version 8 rebuilds `idx_transmissions_from_pubkey` as `(from_pubkey, id)`. The node detail request read every packet a node had sent before it kept the newest 20; it now reads those 20 from the index. SQLite needs no change, because its index already ends in the row id. The first ingestor start after the upgrade rebuilds the index: see [Upgrading](docs/postgresql.md#upgrading).
+- CI runs the Go tests and every E2E shard against both SQLite and Postgres, and a new musl job tests the static build.
+- **Geo-prune now needs `geo_filter` in the ingestor's own config file** (SQLite and Postgres). The ingestor used to delete every node the server's prune request listed. It now treats that list as candidates and deletes only nodes that have a position and fall outside the `geo_filter` polygon it reads from its own config file (the `-config` path, re-read on every pass). If that file has no `geo_filter` with a polygon of at least three points, every requested node is skipped and nothing is deleted; the ingestor logs `N skipped (N no geo_filter polygon configured on the ingestor)`. The Docker image is unaffected, since server and ingestor read the same `config.json`. If your ingestor runs from a separate config file, copy the server's `geo_filter` block into it. See [docs/user-guide/geofilter.md](docs/user-guide/geofilter.md#cleaning-up-historical-nodes).
+
 ## [3.22.0] - 2026-12-23
 
 See [docs/release-notes/v3.22.0.md](docs/release-notes/v3.22.0.md) for the full notes. 82 commits since v3.21.0: 12 fix, 4 feat, 1 perf, 1 docs, 1 ci, 1 test, 62 untyped.

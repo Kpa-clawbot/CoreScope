@@ -160,7 +160,10 @@ func TestParseKeyCatalogBothShapes(t *testing.T) {
 // --- channel gate ---
 
 func TestCatalogChannelConfirmedByStoredTrafficAndBackfilled(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogChannelConfirmedByStoredTrafficAndBackfilled)
+}
+
+func testCatalogChannelConfirmedByStoredTrafficAndBackfilled(t *testing.T, s *Store) {
 	key := deriveHashtagChannelKey("#saarland")
 	row := insertTx(t, s, grpTxtFrame(t, key, "Alice: moin"), 5, encTag(t, key), `{"type":"GRP_TXT"}`, nil)
 
@@ -194,7 +197,10 @@ func TestCatalogChannelConfirmedByStoredTrafficAndBackfilled(t *testing.T) {
 }
 
 func TestCatalogChannelRejectsImplausibleTimestamp(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogChannelRejectsImplausibleTimestamp)
+}
+
+func testCatalogChannelRejectsImplausibleTimestamp(t *testing.T, s *Store) {
 	key := deriveHashtagChannelKey("#oldclock")
 	tag := encTag(t, key)
 	tooOld := uint32(testFirstSeen.Add(-2 * catalogTimestampPast).Unix())
@@ -211,8 +217,9 @@ func TestCatalogChannelRejectsImplausibleTimestamp(t *testing.T) {
 	}
 }
 
-func TestCatalogChannelMinHits(t *testing.T) {
-	s := newTestStore(t)
+func TestCatalogChannelMinHits(t *testing.T) { onBothStores(t, testCatalogChannelMinHits) }
+
+func testCatalogChannelMinHits(t *testing.T, s *Store) {
 	key := deriveHashtagChannelKey("#twice")
 	insertTx(t, s, grpTxtFrame(t, key, "A: 1"), 5, encTag(t, key), "{}", nil)
 	set := testCatalogSettings()
@@ -235,7 +242,10 @@ func TestCatalogChannelMinHits(t *testing.T) {
 }
 
 func TestCatalogChannelExplicitSecretsAreOptIn(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogChannelExplicitSecretsAreOptIn)
+}
+
+func testCatalogChannelExplicitSecretsAreOptIn(t *testing.T, s *Store) {
 	key := "00112233445566778899aabbccddeeff"
 	insertTx(t, s, grpTxtFrame(t, key, "A: private"), 5, encTag(t, key), "{}", nil)
 	cat := &keyCatalog{Channels: []catalogChannel{{Name: "#priv", KeyHex: key, Explicit: true}}}
@@ -318,7 +328,10 @@ func TestRegionEvidenceThresholdIsPopulationAware(t *testing.T) {
 }
 
 func TestCatalogRegionUniqueEvidenceOnlyAndProposedByDefault(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogRegionUniqueEvidenceOnlyAndProposedByDefault)
+}
+
+func testCatalogRegionUniqueEvidenceOnlyAndProposedByDefault(t *testing.T, s *Store) {
 	rm := regionKey("#rhein-main")
 	for i := 0; i < 3; i++ {
 		insertTx(t, s, transportFrame(rm, 5, []byte(fmt.Sprintf("rm-%d", i))), 5, "", "{}", strp(""))
@@ -371,7 +384,10 @@ func TestCatalogRegionUniqueEvidenceOnlyAndProposedByDefault(t *testing.T) {
 }
 
 func TestCatalogRegionIgnoresTrafficKeysInForceMatch(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogRegionIgnoresTrafficKeysInForceMatch)
+}
+
+func testCatalogRegionIgnoresTrafficKeysInForceMatch(t *testing.T, s *Store) {
 	saar := regionKey("#saar")
 	cand := regionKey("#cand")
 	// Rows matching a key in force (stored before the key existed, waiting
@@ -391,8 +407,9 @@ func TestCatalogRegionIgnoresTrafficKeysInForceMatch(t *testing.T) {
 	}
 }
 
-func TestCatalogRegionWindow(t *testing.T) {
-	s := newTestStore(t)
+func TestCatalogRegionWindow(t *testing.T) { onBothStores(t, testCatalogRegionWindow) }
+
+func testCatalogRegionWindow(t *testing.T, s *Store) {
 	rm := regionKey("#rhein-main")
 	for i := 0; i < 3; i++ {
 		insertTx(t, s, transportFrame(rm, 5, []byte(fmt.Sprintf("rm-%d", i))), 5, "", "{}", strp(""))
@@ -468,7 +485,10 @@ func TestRegionTiersSurviveEachOthersRefresh(t *testing.T) {
 // --- persistence ---
 
 func TestCatalogPromotionIsStickyAndReloadedAtStartup(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogPromotionIsStickyAndReloadedAtStartup)
+}
+
+func testCatalogPromotionIsStickyAndReloadedAtStartup(t *testing.T, s *Store) {
 	key := deriveHashtagChannelKey("#sticky")
 	row := insertTx(t, s, grpTxtFrame(t, key, "A: hi"), 5, encTag(t, key), "{}", nil)
 	set := testCatalogSettings()
@@ -508,7 +528,10 @@ func TestCatalogPromotionIsStickyAndReloadedAtStartup(t *testing.T) {
 }
 
 func TestCatalogStaleProposalsAreDropped(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogStaleProposalsAreDropped)
+}
+
+func testCatalogStaleProposalsAreDropped(t *testing.T, s *Store) {
 	rm := regionKey("#rhein-main")
 	ids := []int64{}
 	for i := 0; i < 3; i++ {
@@ -611,7 +634,10 @@ func TestCatalogSecretHexAccepts256BitSecrets(t *testing.T) {
 }
 
 func TestCatalogChannel256BitSecretConfirmedAndDecoded(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogChannel256BitSecretConfirmedAndDecoded)
+}
+
+func testCatalogChannel256BitSecretConfirmedAndDecoded(t *testing.T, s *Store) {
 	k32 := "8f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0"
 	frame := grpTxtFrameAt(t, k32, "Op: twofiftysix", uint32(testFirstSeen.Unix()))
 	insertTx(t, s, frame, 5, encTag(t, k32), "{}", nil)
@@ -725,7 +751,10 @@ func TestCatalogFetchHTTPAndSizeCap(t *testing.T) {
 }
 
 func TestCatalogAutoPromoteOffKeepsPromotedRegions(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogAutoPromoteOffKeepsPromotedRegions)
+}
+
+func testCatalogAutoPromoteOffKeepsPromotedRegions(t *testing.T, s *Store) {
 	first, second := regionKey("#first"), regionKey("#second")
 	for i := 0; i < 3; i++ {
 		insertTx(t, s, transportFrame(first, 5, []byte(fmt.Sprintf("first-%d", i))), 5, "", "{}", strp(""))
@@ -770,7 +799,10 @@ func TestCatalogAutoPromoteOffKeepsPromotedRegions(t *testing.T) {
 // TestCatalogRegionRevertProcedure runs the steps in docs/catalogue-keys.md:
 // reject the name, un-name its history, forget the region passes, restart.
 func TestCatalogRegionRevertProcedure(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogRegionRevertProcedure)
+}
+
+func testCatalogRegionRevertProcedure(t *testing.T, s *Store) {
 	wrong := regionKey("#wrong")
 	var ids []int64
 	for i := 0; i < 3; i++ {
@@ -921,7 +953,10 @@ func TestCatalogRegionRevertProcedure(t *testing.T) {
 }
 
 func TestCatalogRejectedChannelIsSkipped(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogRejectedChannelIsSkipped)
+}
+
+func testCatalogRejectedChannelIsSkipped(t *testing.T, s *Store) {
 	key := deriveHashtagChannelKey("#nope")
 	insertTx(t, s, grpTxtFrame(t, key, "A: hi"), 5, encTag(t, key), "{}", nil)
 	if _, err := s.db.Exec(`INSERT INTO catalog_keys(kind, name, key_hex, status) VALUES('channel','#nope',?,'rejected')`, key); err != nil {
@@ -1019,7 +1054,10 @@ func BenchmarkRegionGatePerTransmission(b *testing.B) {
 // Rejecting a private channel must hold when its secret turns up again under
 // another name, in the gate and for a row promoted before the rejection.
 func TestCatalogRejectedChannelSecretUnderAnotherName(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testCatalogRejectedChannelSecretUnderAnotherName)
+}
+
+func testCatalogRejectedChannelSecretUnderAnotherName(t *testing.T, s *Store) {
 	secret := "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 	insertTx(t, s, grpTxtFrameAt(t, secret, "B: private", uint32(testFirstSeen.Unix())), 5, encTag(t, secret), "{}", nil)
 	for _, q := range []string{

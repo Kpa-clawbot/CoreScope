@@ -80,7 +80,8 @@ func (ns *notifySettings) configureRelay(cfg *NotifyRelayConfig, getenv func(str
 	return nil
 }
 
-// Prune at user management startup, before any notification workers run.
+// pruneUnconfiguredPushState removes the push state of every analyzer but
+// analyzerID ("": all), logging what it removed.
 func pruneUnconfiguredPushState(st *users.Store, analyzerID string) error {
 	counts, err := st.PrunePushState(analyzerID)
 	if err != nil {
@@ -161,30 +162,68 @@ func notifyPushRetry(err error, attempts int) time.Duration {
 type relayDestination struct {
 	a   *authService
 	now func() time.Time
-	// tickEpoch is the enrollment epoch when the current tick began. Only
-	// the notifier loop goroutine touches it.
-	tickEpoch uint64
+	// tick is the relay state read when the current tick began; nil when
+	// that read failed. readFailing keeps that failure's log to one line
+	// per streak. Only the notifier loop goroutine touches them.
+	tick        *relaySnapshot
+	readFailing bool
+	// job is the push queue's cluster lock, so one replica drains it. Only
+	// the run loop touches it; dispatch names it on first use.
+	job exclusiveJob
 }
 
-func (d *relayDestination) beginTick() { d.tickEpoch = d.a.relayDelivery.epoch.Load() }
+// pushDispatchJobName is the push queue's single-instance lock.
+const pushDispatchJobName = "push-dispatch"
 
-// stage queues push jobs for the enrolled relay unless delivery is paused
-// or the enrollment changed since the tick began. It holds the delivery
-// state's read lock until the states and jobs are written, so a disconnect
-// or pause cannot slip between the check and the write.
+// notifyDispatchBatch is how many due jobs one dispatch pass claims, for
+// the push and the Pushover queue. A pass must finish within users.JobLease
+// (TestDispatchBatchFitsTheJobLease), or a claimed job is due again and
+// another replica could send it a second time.
+const notifyDispatchBatch = 25
+
+func (d *relayDestination) beginTick() {
+	snap, err := d.a.reloadRelayState()
+	switch {
+	case err != nil && !d.readFailing:
+		d.readFailing = true
+		log.Printf("[notify] read push relay state: %v; evaluations wait until it can be read", err)
+	case err == nil && d.readFailing:
+		d.readFailing = false
+		log.Printf("[notify] push relay state readable again; evaluations resume")
+	}
+	d.tick = snap
+}
+
+// skipTick reports whether the tick must not evaluate: the relay state
+// could not be read while push is configured (an enrollment is cached, or
+// config.json names a manual relay). Committing the states then would
+// record changes whose pushes were never queued.
+func (d *relayDestination) skipTick() bool {
+	if d.tick != nil {
+		return false
+	}
+	return d.a.relaySettings().relay != nil
+}
+
+// stage queues push jobs for the relay in use unless the shared state is
+// paused or not active. This replica's hold (a failed legacy import) stops
+// only its sending, not the queueing. The store queues them only if the
+// relay state's revision is still the one this tick began with, and active,
+// when the states commit; that check replaces the in-process lock that used
+// to span the check and the write.
 func (d *relayDestination) stage(c notifyChanges, out *users.NotifyOutbox) func() {
-	state := &d.a.relayDelivery
-	state.mu.RLock()
-	settings := d.a.relaySettings()
-	if settings.relay == nil {
-		state.mu.RUnlock()
+	snap := d.tick
+	if snap == nil || snap.failed || snap.state.Phase != relayDeliveryActive {
 		return nil
 	}
-	if !d.a.relayDeliveryPaused() && d.tickEpoch == state.epoch.Load() {
-		out.PushAnalyzerID = settings.relayAnalyzerID
-		out.PushEvents = notifyPushEvents(c.byUser, c.accounts, c.nodes)
+	settings := d.a.relaySettingsOf(snap)
+	if settings.relay == nil {
+		return nil
 	}
-	return state.mu.RUnlock
+	out.PushAnalyzerID = settings.relayAnalyzerID
+	out.PushRelayRevision = snap.state.Revision
+	out.PushEvents = notifyPushEvents(c.byUser, c.accounts, c.nodes)
+	return nil
 }
 
 // deliver sends nothing within the tick: run drains the queue.
@@ -215,17 +254,27 @@ func (d *relayDestination) run(stop <-chan struct{}) {
 	}
 }
 
+// dispatch sends a batch of due push jobs on the replica holding the push
+// queue's lock. Every replica reloads the relay state first, so each acts
+// on a view at most one pass old; the sending one sends only under the
+// state read at the start of this pass.
 func (d *relayDestination) dispatch(ctx context.Context) error {
-	state := &d.a.relayDelivery
-	state.mu.RLock()
-	settings := d.a.relaySettings()
-	epoch := state.epoch.Load()
-	if settings.relay == nil || d.a.relayDeliveryPaused() {
-		state.mu.RUnlock()
+	if d.job.name == "" {
+		d.job.name = pushDispatchJobName
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, exclusiveLockTimeout)
+	release, ok := d.job.acquire(lockCtx, d.a.exclusive())
+	cancel()
+	defer release()
+	snap, err := d.a.reloadRelayState()
+	if err != nil || !ok {
+		return err
+	}
+	settings := d.a.relaySettingsOf(snap)
+	if settings.relay == nil || d.a.relayPausedIn(snap) {
 		return nil
 	}
-	jobs, err := d.a.st.DuePushJobs(settings.relayAnalyzerID, d.now(), 25)
-	state.mu.RUnlock()
+	jobs, err := d.a.st.DuePushJobs(settings.relayAnalyzerID, d.now(), notifyDispatchBatch)
 	if err != nil {
 		return err
 	}
@@ -233,20 +282,30 @@ func (d *relayDestination) dispatch(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := d.dispatchJob(ctx, settings, job, epoch); err != nil {
+		if sent, err := d.dispatchJob(ctx, settings, job, snap.state.Revision); err != nil || !sent {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *relayDestination) dispatchJob(ctx context.Context, settings notifySettings, job users.PushJob, epoch uint64) error {
-	state := &d.a.relayDelivery
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	if epoch != state.epoch.Load() || d.a.relayDeliveryPaused() {
-		return nil
+// dispatchJob re-reads the shared relay state and sends one job, unless
+// the state changed since the pass began or stops delivery (a pause or
+// disconnect on any replica): then it reports !handled and the pass ends,
+// the job claimed until its lease ends. So a change on another replica
+// stops a running pass after at most the send in progress.
+func (d *relayDestination) dispatchJob(ctx context.Context, settings notifySettings, job users.PushJob, revision int64) (handled bool, err error) {
+	cur, err := d.a.reloadRelayState()
+	if err != nil {
+		return false, err
 	}
+	if cur.state.Revision != revision || d.a.relayPausedIn(cur) {
+		return false, nil
+	}
+	return true, d.sendJob(ctx, settings, job)
+}
+
+func (d *relayDestination) sendJob(ctx context.Context, settings notifySettings, job users.PushJob) error {
 	st := d.a.st
 	eligible, err := st.PushJobEligible(job, d.now())
 	if err != nil {

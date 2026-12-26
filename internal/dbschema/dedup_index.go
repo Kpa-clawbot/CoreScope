@@ -37,6 +37,13 @@ var upsertMergedColumns = []string{"snr", "rssi", "score", "raw_hex", "resolved_
 // direction remains in the reception bucket. IS makes the key non-NULL.
 const ObservationDedupKey = `transmission_id, observer_idx, COALESCE(path_json, ''), (direction IS 'tx')`
 
+// ObservationDedupKeyPG is ObservationDedupKey for Postgres, whose IS takes
+// only NULL/TRUE/FALSE. IS NOT DISTINCT FROM is the same non-NULL test, and
+// pgschema's 0005 migration builds idx_observations_dedup from this exact
+// text, which ON CONFLICT must match. SQLite parses it to the same expression
+// as IS, so it also resolves against a SQLite index built from the key above.
+const ObservationDedupKeyPG = `transmission_id, observer_idx, COALESCE(path_json, ''), (direction IS NOT DISTINCT FROM 'tx')`
+
 // dupGroupsDDL materialises one row per duplicate group: the group key plus the
 // earliest id, which is the row that is kept and merged into.
 //

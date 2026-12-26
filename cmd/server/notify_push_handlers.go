@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -46,30 +47,90 @@ func (s *Server) registerNotifyPushRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/notifications/devices/{installationID}", s.withUser(s.handleNotifyPushUnlink)).Methods(http.MethodDelete)
 }
 
-// Only one link or unlink may be in flight for an installation on this
-// analyzer. Skipping concurrent work prevents a slow relay response from
-// overwriting a later device change. The entries live for one request.
-func (s *Server) beginNotifyPushDevice(w http.ResponseWriter, r *http.Request, ns notifySettings) (notifyPushDeviceKey, bool) {
-	if ns.relay == nil || s.auth.relayDisconnectPending() {
-		writeError(w, http.StatusNotFound, "Push is not enabled")
-		return notifyPushDeviceKey{}, false
+// notifyPushSettings reloads the relay state and returns the relay this
+// analyzer links devices with, or answers 404 when push is off or a
+// disconnect is pending.
+func (s *Server) notifyPushSettings(w http.ResponseWriter, u *users.User) (notifySettings, bool) {
+	snap, err := s.auth.reloadRelayState()
+	if err != nil {
+		log.Printf("[notify] read push relay state for user #%d: %v", u.ID, err)
+		writeError(w, http.StatusServiceUnavailable, "push relay state unavailable")
+		return notifySettings{}, false
 	}
+	ns := s.auth.relaySettingsOf(snap)
+	if ns.relay == nil || snap.state.Phase >= relayDeliveryDisconnecting {
+		writeError(w, http.StatusNotFound, "Push is not enabled")
+		return notifySettings{}, false
+	}
+	return ns, true
+}
+
+// pushDeviceLockTimeout bounds taking the device lock within a request: a
+// full lock pool answers 503 after it instead of holding the request.
+const pushDeviceLockTimeout = 2 * time.Second
+
+// pushDeviceLockName is the cluster lock of one installation's link or
+// unlink on one analyzer.
+func pushDeviceLockName(key notifyPushDeviceKey) string {
+	return "push-device:" + key.analyzerID + "/" + key.installationID
+}
+
+// Only one link or unlink may be in flight for an installation on this
+// analyzer, on any replica: the in-process map covers this process (where
+// SQLite's TryExclusive always succeeds), the cluster lock the others.
+// Skipping concurrent work prevents a slow relay response from overwriting
+// a later device change. The entries live for one request; release is nil
+// unless ok.
+func (s *Server) beginNotifyPushDevice(w http.ResponseWriter, r *http.Request, ns notifySettings) (notifyPushDeviceKey, func(), bool) {
 	key := notifyPushDeviceKey{ns.relayAnalyzerID, mux.Vars(r)["installationID"]}
 	if !notifyPushIDPattern.MatchString(key.installationID) {
 		writeError(w, http.StatusBadRequest, "invalid installation ID")
-		return key, false
+		return key, nil, false
 	}
-	if _, busy := notifyPushDeviceRequests.LoadOrStore(key, struct{}{}); busy {
+	busy := func() {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, "device change in progress")
-		return key, false
 	}
-	return key, true
+	if _, inFlight := notifyPushDeviceRequests.LoadOrStore(key, struct{}{}); inFlight {
+		busy()
+		return key, nil, false
+	}
+	lockCtx, cancel := context.WithTimeout(r.Context(), pushDeviceLockTimeout)
+	unlock, ok, err := s.auth.exclusive()(lockCtx, pushDeviceLockName(key))
+	cancel()
+	if err != nil {
+		notifyPushDeviceRequests.Delete(key)
+		log.Printf("[notify] push device lock: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "push device changes are unavailable. Try again.")
+		return key, nil, false
+	}
+	if !ok {
+		notifyPushDeviceRequests.Delete(key)
+		busy()
+		return key, nil, false
+	}
+	return key, func() {
+		unlock()
+		notifyPushDeviceRequests.Delete(key)
+	}, true
+}
+
+// allowPushDeviceChange takes one of u's link or unlink tokens (l), or
+// answers 429 with Retry-After. Shared across replicas on PostgreSQL.
+func allowPushDeviceChange(w http.ResponseWriter, l *rateLimiter, u *users.User) bool {
+	if ok, wait := l.take("user:" + strconv.FormatInt(u.ID, 10)); !ok {
+		writeTooManyRequests(w, wait)
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleNotifyPushLink(w http.ResponseWriter, r *http.Request, u *users.User, _ *users.Session) {
-	if s.auth.relaySettings().relay == nil || s.auth.relayDisconnectPending() {
-		writeError(w, http.StatusNotFound, "Push is not enabled")
+	if !allowPushDeviceChange(w, s.auth.pushLink, u) {
+		return
+	}
+	ns, ok := s.notifyPushSettings(w, u)
+	if !ok {
 		return
 	}
 	var request notifyPushLinkJSON
@@ -81,14 +142,11 @@ func (s *Server) handleNotifyPushLink(w http.ResponseWriter, r *http.Request, u 
 		return
 	}
 
-	s.auth.relayDelivery.mu.RLock()
-	defer s.auth.relayDelivery.mu.RUnlock()
-	ns := s.auth.relaySettings()
-	key, ok := s.beginNotifyPushDevice(w, r, ns)
+	key, release, ok := s.beginNotifyPushDevice(w, r, ns)
 	if !ok {
 		return
 	}
-	defer notifyPushDeviceRequests.Delete(key)
+	defer release()
 
 	st := s.auth.st
 	bindingID, _, err := users.NewToken()
@@ -166,13 +224,18 @@ func (s *Server) writeNotifyPushLinkError(w http.ResponseWriter, binding users.P
 }
 
 func (s *Server) handleNotifyPushUnlink(w http.ResponseWriter, r *http.Request, u *users.User, _ *users.Session) {
-	s.auth.relayDelivery.mu.RLock()
-	defer s.auth.relayDelivery.mu.RUnlock()
-	key, ok := s.beginNotifyPushDevice(w, r, s.auth.relaySettings())
+	if !allowPushDeviceChange(w, s.auth.pushUnlink, u) {
+		return
+	}
+	ns, ok := s.notifyPushSettings(w, u)
 	if !ok {
 		return
 	}
-	defer notifyPushDeviceRequests.Delete(key)
+	key, release, ok := s.beginNotifyPushDevice(w, r, ns)
+	if !ok {
+		return
+	}
+	defer release()
 
 	if err := s.auth.st.RevokePushBinding(key.analyzerID, key.installationID, u.ID); err != nil {
 		notifyInternal(w, "revoke push binding", u.ID, err)

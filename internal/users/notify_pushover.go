@@ -3,6 +3,7 @@ package users
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -82,8 +83,12 @@ func (s *Store) SetPushoverKey(userID int64, userKey string) (PushoverSettings, 
 // SetPushoverEnabled turns a stored destination on or off. Off drops its
 // queued messages. ErrNotFound without a stored key.
 func (s *Store) SetPushoverEnabled(userID int64, enabled bool) (PushoverSettings, error) {
+	en := 0 // a BIGINT column: Postgres won't take a bool for it
+	if enabled {
+		en = 1
+	}
 	res, err := s.db.Exec(`UPDATE notification_pushover SET enabled = ?, updated_at = ? WHERE user_id = ?`,
-		enabled, unix(s.now()), userID)
+		en, unix(s.now()), userID)
 	if err != nil {
 		return PushoverSettings{}, err
 	}
@@ -112,10 +117,23 @@ func (s *Store) DisablePushoverKey(userID int64, userKey string) (bool, error) {
 	return n > 0, nil
 }
 
-func queuePushoverMessages(tx *sql.Tx, now time.Time, messages []PushoverMessage, perUserPerDay int) error {
+// queuePushoverMessages inserts messages within each user's daily limit.
+// The users are locked first, in id order (no deadlock between two
+// evaluations), so the count each insert checks holds until commit.
+func (s *Store) queuePushoverMessages(tx *sql.Tx, now time.Time, messages []PushoverMessage, perUserPerDay int) error {
 	limit := perUserPerDay
 	if limit <= 0 {
 		limit = -1 // no per-user limit
+	}
+	uids := make([]int64, 0, len(messages))
+	for _, m := range messages {
+		uids = append(uids, m.UserID)
+	}
+	slices.Sort(uids)
+	for _, uid := range slices.Compact(uids) {
+		if err := s.lockUser(tx, uid); err != nil {
+			return err
+		}
 	}
 	stmt, err := tx.Prepare(`INSERT INTO notification_pushover_jobs
 			(user_id, title, message, url, url_title, created_at, expires_at)
@@ -149,32 +167,47 @@ func (s *Store) PrunePushoverJobs(now time.Time) error {
 
 // DuePushoverJobs returns up to limit due, unexpired messages for active
 // users with Pushover on, with their current key. Expired messages are
-// left for PrunePushoverJobs.
+// left for PrunePushoverJobs. The returned jobs are claimed for JobLease
+// (claimJobs); only the job rows are locked, not the users or keys.
 func (s *Store) DuePushoverJobs(now time.Time, limit int) ([]PushoverJob, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT j.id, j.user_id, o.user_key, j.title, j.message, j.url, j.url_title, j.expires_at, j.attempts
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT j.id, j.user_id, o.user_key, j.title, j.message, j.url, j.url_title, j.expires_at, j.attempts
 		FROM notification_pushover_jobs j
 		JOIN notification_pushover o ON o.user_id = j.user_id AND o.enabled = 1
 		JOIN users u ON u.id = j.user_id AND u.status = 'active'
 		WHERE j.next_at <= ? AND j.expires_at > ?
-		ORDER BY j.next_at, j.id LIMIT ?`, unix(now), unix(now), limit)
+		ORDER BY j.next_at, j.id LIMIT ?`+s.forUpdateSkipLocked("j"), unix(now), unix(now), limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var jobs []PushoverJob
+	var ids []int64
 	for rows.Next() {
 		var j PushoverJob
 		var expires int64
 		if err := rows.Scan(&j.ID, &j.UserID, &j.UserKey, &j.Title, &j.Message, &j.URL, &j.URLTitle, &expires, &j.Attempts); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		j.ExpiresAt = fromUnix(expires)
 		jobs = append(jobs, j)
+		ids = append(ids, j.ID)
 	}
-	return jobs, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := claimJobs(tx, `notification_pushover_jobs`, ids, now); err != nil {
+		return nil, err
+	}
+	return jobs, tx.Commit()
 }
 
 // CompletePushoverJob removes a job; sent also records the send, for the

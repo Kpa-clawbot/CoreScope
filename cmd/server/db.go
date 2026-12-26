@@ -14,9 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/meshcore-analyzer/dbschema"
+	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
+	"github.com/meshcore-analyzer/prunequeue"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -50,7 +52,9 @@ type DB struct {
 	locFuzz                 atomic.Pointer[locationFuzzer] // location privacy; nil: off (node_coords.go)
 	advertEvidenceReadHook  func()                         // test-only: immediately before a bulk mask query
 	conn                    *sql.DB
-	path                    string // filesystem path to the database file
+	pg                      bool   // opened on Postgres (see backend.go); always the v3 schema
+	path                    string // filesystem path to the database file; empty on Postgres
+	queuePath               string // anchor for files kept beside the database when path is empty (Postgres); see queueAnchor
 	isV3                    bool   // v3 schema: observer_idx in observations (vs observer_id in v2)
 	hasObsRawHex            bool   // observations table has raw_hex column (#881)
 	hasScopeName            bool   // transmissions.scope_name column exists (#899)
@@ -59,6 +63,13 @@ type DB struct {
 	hasDeclaredRegionsTable bool   // node_declared_regions table exists at startup (#1975); read via declaredRegionsTablePresent
 	hasMultibyteSupCols     bool   // nodes/inactive_nodes have multibyte_sup/multibyte_evidence (#903)
 	hasLastSeen             bool   // transmissions.last_seen column exists (#1690)
+
+	// Postgres only, set by openPostgresControl (control_pg.go) and nil when
+	// the control tables are unavailable: the control pool and the queues on
+	// it. Use them through pruneQueue / mbcapStore (backend.go).
+	ctl    *sql.DB
+	pruneQ prunequeue.Queue
+	mbcap  mbcapqueue.Store
 
 	// declaredRegionsTableLate latches true once node_declared_regions is found
 	// after startup. The ingestor creates that table, and the two processes
@@ -104,7 +115,7 @@ type DB struct {
 	stmtCountObservers      *sql.Stmt
 	stmtCountObsLastHour    *sql.Stmt // WHERE timestamp > ?
 	stmtCountObsLastDay     *sql.Stmt // WHERE timestamp > ?
-	stmtNodeLookup          *sql.Stmt // WHERE public_key = ? OR name = ?
+	stmtNodeLookup          *sql.Stmt // nodeLookupSQL
 	stmtTxByHash            *sql.Stmt // WHERE hash = ?
 	stmtCountNodesByRole    *sql.Stmt // WHERE role = ? AND last_seen > ?
 	stmtCountNodesByRoleAll *sql.Stmt // WHERE role = ?
@@ -246,7 +257,7 @@ func (db *DB) prepareStatements() error {
 	db.stmtCountObservers = prepare("SELECT COUNT(*) FROM observers WHERE inactive IS NULL OR inactive = 0")
 	db.stmtCountObsLastHour = prepare("SELECT COUNT(*) FROM observations WHERE timestamp > ?")
 	db.stmtCountObsLastDay = prepare("SELECT COUNT(*) FROM observations WHERE timestamp > ?")
-	db.stmtNodeLookup = prepare("SELECT public_key FROM nodes WHERE public_key = ? OR name = ? LIMIT 1")
+	db.stmtNodeLookup = prepare(nodeLookupSQL)
 	db.stmtTxByHash = prepare("SELECT id FROM transmissions WHERE hash = ?")
 	db.stmtCountNodesByRole = prepare("SELECT COUNT(*) FROM nodes WHERE role = ? AND last_seen > ?")
 	db.stmtCountNodesByRoleAll = prepare("SELECT COUNT(*) FROM nodes WHERE role = ?")
@@ -275,6 +286,7 @@ func (db *DB) Close() error {
 	// error (778)" on it. Attempting it emitted a misleading storage-fault line
 	// on every shutdown that wasted incident investigation time (#1901); the
 	// ingestor (the writer) owns checkpointing.
+	db.closeControl()
 	return db.conn.Close()
 }
 
@@ -331,11 +343,31 @@ type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// schemaColumns returns the set of column names present on the given table via
-// PRAGMA table_info. Unlike the previous inline scans, a query or scan error is
-// returned rather than swallowed (#1901). The table name is a trusted literal
-// supplied by the caller, not user input.
+// schemaColumns returns the set of column names present on the given table. It
+// asks information_schema first (Postgres) and falls back to PRAGMA table_info
+// when that does not exist (SQLite), the same order as dbschema's probes and
+// for the same reason. A missing table yields an empty set on both. Unlike the
+// previous inline scans, a query or scan error is returned rather than
+// swallowed (#1901). The table name is a trusted literal supplied by the
+// caller, not user input.
 func schemaColumns(ctx context.Context, q rowQuerier, table string) (map[string]bool, error) {
+	pgRows, err := q.QueryContext(ctx, `SELECT column_name FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = ?`, table)
+	if err == nil {
+		defer pgRows.Close()
+		cols := make(map[string]bool)
+		for pgRows.Next() {
+			var name string
+			if err := pgRows.Scan(&name); err != nil {
+				return nil, err
+			}
+			cols[name] = true
+		}
+		return cols, pgRows.Err()
+	}
+	if !strings.Contains(err.Error(), "no such table") {
+		return nil, err
+	}
 	rows, err := q.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
 		return nil, err
@@ -356,6 +388,97 @@ func schemaColumns(ctx context.Context, q rowQuerier, table string) (map[string]
 	return cols, rows.Err()
 }
 
+// observerRowOrder names the observers column that orders rows by insertion,
+// for tie-breaks that keep the order SQLite already returned. On SQLite that
+// is rowid (idx aliases it where present; v2 and some test schemas lack idx);
+// Postgres always has idx.
+func (db *DB) observerRowOrder() string { return db.sqlFor("rowid", "idx") }
+
+// likeEscapeSQL is appended to a LIKE whose pattern holds user text.
+// Postgres's LIKE treats backslash as an escape by default and SQLite's has no
+// escape at all; an empty ESCAPE string gives Postgres SQLite's meaning (SQLite rejects
+// that clause, so it gets none).
+func (db *DB) likeEscapeSQL() string { return db.sqlFor("", " ESCAPE ''") }
+
+// asciiLower lowercases ASCII letters only. A LIKE against LOWER(col) with
+// an asciiLower'd pattern matches exactly what SQLite's LIKE matches: ASCII
+// case-insensitive, everything else byte-exact. (SQLite's LOWER is ASCII-only
+// too, and so is Postgres's under the columns' COLLATE "C".)
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// sqlEpochISO renders an epoch-seconds INTEGER column as the API's
+// millisecond ISO-8601 UTC text, e.g. 2026-01-01T00:00:00.000Z. The text
+// reaches clients, so both forms must produce the same bytes
+// (TestPgDBTimeFormats); col is a trusted column reference.
+func (db *DB) sqlEpochISO(col string) string {
+	return db.sqlFor(
+		`strftime('%Y-%m-%dT%H:%M:%fZ', `+col+`, 'unixepoch')`,
+		`to_char(to_timestamp(`+col+`) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`)
+}
+
+// pgTextTimestamp parses a TEXT timestamp column into a UTC timestamp on
+// Postgres, the way SQLite's date functions read the same text: an ISO-8601
+// date or date-time ('T' or space, optional seconds and fraction) with no zone
+// is taken as UTC, and one with Z or ±HH:MM is converted to UTC. Anything
+// else is NULL, as SQLite's strftime returns NULL for it — a bare cast would
+// instead fail the whole query on one malformed row. The regexes only gate
+// the cast, so a well-shaped but impossible value (month 13) still errors
+// where SQLite returns NULL; CoreScope writes these columns from time.Time.
+func pgTextTimestamp(col string) string {
+	const date = `^[0-9]{4}-[0-9]{2}-[0-9]{2}`
+	const clock = `[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?`
+	return `(CASE WHEN ` + col + ` ~ '` + date + `(` + clock + `)?$' THEN CAST(` + col + ` AS timestamp)` +
+		` WHEN ` + col + ` ~ '` + date + clock + `(Z|[+-][0-9]{2}:[0-9]{2})$' THEN CAST(` + col + ` AS timestamptz) AT TIME ZONE 'UTC' END)`
+}
+
+// timeBucket is a time-series bucket width for sqlTimeBucket.
+type timeBucket int
+
+const (
+	bucket5Min timeBucket = iota
+	bucketHour
+	bucket6Hour
+	bucketDay
+)
+
+// sqlTimeBucket truncates a TEXT timestamp column to the start of its bucket,
+// rendered as YYYY-MM-DDTHH:MM:00Z (UTC), or NULL when the text is not a
+// timestamp. Bucket keys reach the API, so both forms must produce the same
+// bytes (TestPgDBTimeFormats); col is a trusted column reference.
+func (db *DB) sqlTimeBucket(col string, b timeBucket) string {
+	if db.isPostgres() {
+		ts := pgTextTimestamp(col)
+		switch b {
+		case bucket5Min:
+			return `to_char(date_bin('5 minutes', ` + ts + `, TIMESTAMP '2000-01-01'), 'YYYY-MM-DD"T"HH24:MI":00Z"')`
+		case bucket6Hour:
+			return `to_char(date_bin('6 hours', ` + ts + `, TIMESTAMP '2000-01-01'), 'YYYY-MM-DD"T"HH24":00:00Z"')`
+		case bucketDay:
+			return `to_char(` + ts + `, 'YYYY-MM-DD"T00:00:00Z"')`
+		default:
+			return `to_char(` + ts + `, 'YYYY-MM-DD"T"HH24":00:00Z"')`
+		}
+	}
+	switch b {
+	case bucket5Min:
+		return `strftime('%Y-%m-%dT%H:', ` + col + `) || printf('%02d', (CAST(strftime('%M', ` + col + `) AS INTEGER) / 5) * 5) || ':00Z'`
+	case bucket6Hour:
+		return `strftime('%Y-%m-%dT', ` + col + `) || printf('%02d', (CAST(strftime('%H', ` + col + `) AS INTEGER) / 6) * 6) || ':00:00Z'`
+	case bucketDay:
+		return `strftime('%Y-%m-%dT00:00:00Z', ` + col + `)`
+	default:
+		return `strftime('%Y-%m-%dT%H:00:00Z', ` + col + `)`
+	}
+}
+
 // transmissionBaseSQL returns the SELECT columns and JOIN clause for transmission-centric queries.
 func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 	if db.isV3 {
@@ -365,7 +488,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 			o.snr, o.rssi, o.path_json, o.direction`
 		observerJoin = `LEFT JOIN observations o ON o.id = (
 				SELECT id FROM observations WHERE transmission_id = t.id
-				ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+				ORDER BY length(COALESCE(path_json,'')) DESC, id ASC LIMIT 1
 			)
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx`
 	} else {
@@ -375,7 +498,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 			o.snr, o.rssi, o.path_json, o.direction`
 		observerJoin = `LEFT JOIN observations o ON o.id = (
 				SELECT id FROM observations WHERE transmission_id = t.id
-				ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+				ORDER BY length(COALESCE(path_json,'')) DESC, id ASC LIMIT 1
 			)
 			LEFT JOIN observers obs2 ON obs2.id = o.observer_id`
 	}
@@ -501,7 +624,7 @@ type Observation struct {
 	Direction    *string  `json:"direction"`
 	SNR          *float64 `json:"snr"`
 	RSSI         *float64 `json:"rssi"`
-	Score        *int     `json:"score"`
+	Score        *float64 `json:"score"`
 	Hash         *string  `json:"hash"`
 	RouteType    *int     `json:"route_type"`
 	PayloadType  *int     `json:"payload_type"`
@@ -859,13 +982,23 @@ func (db *DB) groupedPacketSelectSQL(where string) string {
 		// The covering index can seek the newest numeric epoch. SQLite ranks
 		// text and BLOB values above numbers, so imported storage classes and
 		// unformattable epochs need the MAX of the normalized timestamps.
-		latest = `COALESCE(
+		//
+		// Postgres stores a BIGINT, so the newest epoch is always numeric
+		// and formats to the newest text. strftime returns NULL past
+		// 9999-12-31, which SQLite's MAX then skips; the bound skips the same
+		// receptions (to_timestamp would render a five-digit year).
+		latest = db.sqlFor(`COALESCE(
 			(SELECT CASE WHEN typeof(MAX(oi.timestamp)) IN ('integer','real')
 			             THEN strftime('%Y-%m-%dT%H:%M:%fZ', MAX(oi.timestamp), 'unixepoch') END
 			 FROM observations oi WHERE oi.transmission_id = t.id AND oi.timestamp >= 0),
 			(SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', oi.timestamp, 'unixepoch'))
-			 FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen)`
+			 FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen)`,
+			`COALESCE(
+			(SELECT `+db.sqlEpochISO("MAX(oi.timestamp)")+`
+			 FROM observations oi WHERE oi.transmission_id = t.id AND oi.timestamp < 253402300800),
+			t.first_seen)`)
 	}
+	iataAgg := db.sqlFor(`GROUP_CONCAT(DISTINCT obi.iata)`, `string_agg(DISTINCT obi.iata, ',')`)
 	// Filters decide which transmissions qualify. Rank their IDs before
 	// joining the representative observation and computing full-group details.
 	// ID order makes adjacent pages stable when several receptions tie.
@@ -880,20 +1013,20 @@ func (db *DB) groupedPacketSelectSQL(where string) string {
 		COALESCE((SELECT COUNT(DISTINCT oi.%s) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
 		page.latest, %s AS observer_id, %s AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
 		o.snr, o.rssi, o.path_json,
-		COALESCE((SELECT GROUP_CONCAT(DISTINCT obi.iata) FROM observations oi JOIN observers obi ON %s
+		COALESCE((SELECT %s FROM observations oi JOIN observers obi ON %s
 			WHERE oi.transmission_id = t.id AND obi.iata IS NOT NULL AND obi.iata != ''), '') AS distinct_iatas%s
 		FROM (%s) AS page
 		JOIN transmissions t ON t.id = page.id
 		LEFT JOIN observations o ON o.id = (
 			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+			ORDER BY length(COALESCE(path_json,'')) DESC, id ASC LIMIT 1
 		)
 		LEFT JOIN observers obs ON %s
 		ORDER BY page.latest DESC, t.id ASC`,
-		observerKey, observerID, observerName, iataJoin, scopeNameCol, page, observerJoin)
+		observerKey, observerID, observerName, iataAgg, iataJoin, scopeNameCol, page, observerJoin)
 }
 
-// parseDistinctIatasCSV turns SQLite GROUP_CONCAT output ("SJC,SFO,OAK") into
+// parseDistinctIatasCSV turns GROUP_CONCAT / string_agg output ("SJC,SFO,OAK") into
 // a sorted, deduped []string. Returns an empty (non-nil) slice when the input
 // is empty/nil so JSON serialization stays consistent (`[]` not `null`).
 func parseDistinctIatasCSV(v interface{}) []string {
@@ -914,48 +1047,6 @@ func parseDistinctIatasCSV(v interface{}) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func (db *DB) buildPacketWhere(q PacketQuery) ([]string, []interface{}) {
-	var where []string
-	var args []interface{}
-
-	if q.Type != nil {
-		where = append(where, "payload_type = ?")
-		args = append(args, *q.Type)
-	}
-	if q.Route != nil {
-		where = append(where, "route_type = ?")
-		args = append(args, *q.Route)
-	}
-	if q.Observer != "" {
-		where = append(where, "observer_id = ?")
-		args = append(args, q.Observer)
-	}
-	if q.Hash != "" {
-		where = append(where, "hash = ?")
-		args = append(args, strings.ToLower(q.Hash))
-	}
-	if q.Since != "" {
-		where = append(where, "timestamp > ?")
-		args = append(args, q.Since)
-	}
-	if q.Until != "" {
-		where = append(where, "timestamp < ?")
-		args = append(args, q.Until)
-	}
-	if q.Region != "" {
-		where = append(where, "observer_id IN (SELECT id FROM observers WHERE iata = ?)")
-		args = append(args, q.Region)
-	}
-	if q.Node != "" {
-		pk := db.resolveNodePubkey(q.Node)
-		// #1143: exact-match on the dedicated from_pubkey column instead of
-		// LIKE-on-JSON substring (adversarial spoof + same-name false positives).
-		where = append(where, "from_pubkey = ?")
-		args = append(args, pk)
-	}
-	return where, args
 }
 
 // buildTransmissionWhere builds WHERE clauses for transmission-centric queries.
@@ -1011,7 +1102,7 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 	}
 	directionFilter := ""
 	if q.ExcludeTx {
-		directionFilter = " AND oi.direction IS NOT 'tx'"
+		directionFilter = " AND oi.direction IS DISTINCT FROM 'tx'"
 	}
 	if q.Observer != "" {
 		ids := strings.Split(q.Observer, ",")
@@ -1039,9 +1130,15 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 	return where, args
 }
 
+// nodeLookupSQL resolves a pubkey or node name to a pubkey. Names are not
+// unique, so the order makes the pick deterministic on both backends: an
+// exact pubkey match first, then the lowest pubkey among same-named nodes.
+const nodeLookupSQL = `SELECT public_key FROM nodes WHERE public_key = ? OR name = ?
+	ORDER BY CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key LIMIT 1`
+
 func (db *DB) resolveNodePubkey(nodeIDOrName string) string {
 	var pk string
-	err := db.stmtQueryRow(db.stmtNodeLookup, "SELECT public_key FROM nodes WHERE public_key = ? OR name = ? LIMIT 1", nodeIDOrName, nodeIDOrName).Scan(&pk)
+	err := db.stmtQueryRow(db.stmtNodeLookup, nodeLookupSQL, nodeIDOrName, nodeIDOrName, nodeIDOrName).Scan(&pk)
 	if err != nil {
 		return nodeIDOrName
 	}
@@ -1176,8 +1273,8 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 		args = append(args, role)
 	}
 	if search != "" {
-		where = append(where, "name LIKE ?")
-		args = append(args, "%"+search+"%")
+		where = append(where, "LOWER(name) LIKE ?"+db.likeEscapeSQL())
+		args = append(args, "%"+asciiLower(search)+"%")
 	}
 	if before != "" {
 		where = append(where, "first_seen <= ?")
@@ -1217,7 +1314,7 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 				JOIN observations o ON o.transmission_id = t.id
 				JOIN observers obs ON %s
 				WHERE t.payload_type = 4
-				AND o.direction IS NOT 'tx'
+				AND o.direction IS DISTINCT FROM 'tx'
 				AND UPPER(TRIM(obs.iata)) IN (%s)
 			)`, joinCond, strings.Join(placeholders, ","))
 			where = append(where, subq)
@@ -1226,7 +1323,7 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 	}
 	if nq.RegionPubkeys != nil {
 		if len(nq.RegionPubkeys) == 0 {
-			where = append(where, "0")
+			where = append(where, "1 = 0")
 		} else {
 			// One JSON parameter rather than one placeholder per key: a region
 			// can hold thousands of nodes, and the IN list stays a primary-key
@@ -1235,7 +1332,8 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 			if err != nil {
 				return nil, 0, nil, err
 			}
-			where = append(where, "public_key IN (SELECT value FROM json_each(?))")
+			where = append(where, db.sqlFor("public_key IN (SELECT value FROM json_each(?))",
+				"public_key IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb)))"))
 			args = append(args, string(keysJSON))
 		}
 	}
@@ -1245,10 +1343,15 @@ func (db *DB) GetNodes(nq NodeQuery) ([]map[string]interface{}, int, map[string]
 		w = "WHERE " + strings.Join(where, " AND ")
 	}
 
+	// NULLS FIRST/LAST spell out SQLite's own NULL placement (smallest), which
+	// Postgres reverses by default; public_key breaks ties so a page boundary
+	// is the same on both backends.
 	sortMap := map[string]string{
-		"name": "name ASC", "lastSeen": "last_seen DESC", "packetCount": "advert_count DESC",
+		"name":        "name ASC NULLS FIRST, public_key ASC",
+		"lastSeen":    "last_seen DESC NULLS LAST, public_key DESC",
+		"packetCount": "advert_count DESC NULLS LAST, public_key ASC",
 	}
-	order := "last_seen DESC"
+	order := sortMap["lastSeen"]
 	if s, ok := sortMap[sortBy]; ok {
 		order = s
 	}
@@ -1288,11 +1391,17 @@ func (db *DB) SearchNodes(query string, limit int, exact bool) ([]map[string]int
 	if limit <= 0 {
 		limit = 10
 	}
-	where, args := "name LIKE ? OR public_key LIKE ?", []interface{}{"%" + query + "%", query + "%"}
+	// Public keys are stored lowercase, so lowering the input keeps
+	// public_key LIKE a plain prefix match. LOWER(name) = ? is the portable
+	// form of SQLite's name = ? COLLATE NOCASE (ASCII case-insensitive).
+	esc := db.likeEscapeSQL()
+	q := asciiLower(query)
+	where := fmt.Sprintf("LOWER(name) LIKE ?%s OR public_key LIKE ?%s", esc, esc)
+	args := []interface{}{"%" + q + "%", q + "%"}
 	if exact {
-		where, args = "name = ? COLLATE NOCASE", []interface{}{query}
+		where, args = "LOWER(name) = ?", []interface{}{q}
 	}
-	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE %s ORDER BY last_seen DESC LIMIT ?", db.nodeSelectCols(), where),
+	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE %s ORDER BY last_seen DESC NULLS LAST, public_key DESC LIMIT ?", db.nodeSelectCols(), where),
 		append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -1329,9 +1438,11 @@ func (db *DB) GetNodeByPrefix(prefix string) (map[string]interface{}, bool, erro
 			return nil, false, nil
 		}
 	}
+	// Public keys are stored lowercase: lowering the (hex-only) input keeps a
+	// plain prefix match, which Postgres's case-sensitive LIKE needs.
 	rows, err := db.conn.Query(
 		fmt.Sprintf("SELECT %s FROM nodes WHERE public_key LIKE ? LIMIT 2", db.nodeSelectCols()),
-		prefix+"%",
+		strings.ToLower(prefix)+"%",
 	)
 	if err != nil {
 		return nil, false, err
@@ -1370,6 +1481,23 @@ func (db *DB) GetNodeByPubkey(pubkey string) (map[string]interface{}, error) {
 	return nil, nil
 }
 
+// recentTransmissionsForNodeSQL is GetRecentTransmissionsForNode's query; its
+// arguments are the pubkey and the row limit.
+//
+// #1345: order by ingest id, not first_seen (=rxTime). Buffered observer
+// uploads with old rxTime would otherwise displace fresh activity from
+// the "recent transmissions for node" list.
+//
+// The plan must be one range of idx_transmissions_from_pubkey that stops after
+// the limit. SQLite's index ends in the rowid; Postgres's names id as its
+// second column (pgschema migration 0008, pinned by
+// TestRecentTransmissionsForNodePlanPG).
+func (db *DB) recentTransmissionsForNodeSQL() string {
+	selectCols, observerJoin := db.transmissionBaseSQL()
+	return fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE t.from_pubkey = ? ORDER BY t.id DESC LIMIT ?",
+		selectCols, observerJoin)
+}
+
 // GetRecentTransmissionsForNode returns recent transmissions originated by a
 // node, identified by exact pubkey match on the indexed from_pubkey column
 // (#1143). The legacy `name` substring fallback was removed: it produced
@@ -1381,16 +1509,7 @@ func (db *DB) GetRecentTransmissionsForNode(pubkey string, limit int) ([]map[str
 		limit = 20
 	}
 
-	selectCols, observerJoin := db.transmissionBaseSQL()
-
-	// #1345: order by ingest id, not first_seen (=rxTime). Buffered observer
-	// uploads with old rxTime would otherwise displace fresh activity from
-	// the "recent transmissions for node" list.
-	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE t.from_pubkey = ? ORDER BY t.id DESC LIMIT ?",
-		selectCols, observerJoin)
-	args := []interface{}{pubkey, limit}
-
-	rows, err := db.conn.Query(querySQL, args...)
+	rows, err := db.conn.Query(db.recentTransmissionsForNodeSQL(), pubkey, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1457,19 +1576,19 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 
 	var querySQL string
 	if db.isV3 {
-		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, obs.id AS observer_id, obs.name AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.direction, o.snr, o.rssi, o.path_json, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', o.timestamp, 'unixepoch') AS obs_timestamp
+		querySQL = `SELECT o.transmission_id, o.id, obs.id AS observer_id, obs.name AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
+			o.direction, o.snr, o.rssi, o.path_json, ` + db.sqlEpochISO("o.timestamp") + ` AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
-			WHERE o.transmission_id IN (%s)
-			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (` + strings.Join(placeholders, ",") + `)
+			ORDER BY o.timestamp DESC, o.id DESC`
 	} else {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, '') AS observer_iata,
 			o.direction, o.snr, o.rssi, o.path_json, o.timestamp AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
-			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
+			ORDER BY o.timestamp DESC, o.id DESC`, strings.Join(placeholders, ","))
 	}
 
 	rows, err := db.conn.Query(querySQL, args...)
@@ -1536,7 +1655,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
 		` + canRelayClause + `, ` + canRelaySeenClause + `, ` + roleClause + `
-		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
+		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC NULLS LAST, ` + db.observerRowOrder() + ` DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1594,7 +1713,7 @@ func (db *DB) GetNonRelayObserverPubkeys() ([]string, error) {
 	}
 	rows, err := db.conn.Query(`SELECT LOWER(id) FROM observers
 		WHERE COALESCE(can_relay, 1) = 0
-		  AND (inactive IS NULL OR inactive = 0)`)
+		  AND (inactive IS NULL OR inactive = 0) ORDER BY ` + db.observerRowOrder())
 	if err != nil {
 		return nil, err
 	}
@@ -1620,7 +1739,7 @@ func (db *DB) GetCanRelaySeenObserverPubkeys() ([]string, error) {
 	}
 	rows, err := db.conn.Query(`SELECT LOWER(id) FROM observers
 		WHERE COALESCE(can_relay_seen, 0) = 1
-		  AND (inactive IS NULL OR inactive = 0)`)
+		  AND (inactive IS NULL OR inactive = 0) ORDER BY ` + db.observerRowOrder())
 	if err != nil {
 		return nil, err
 	}
@@ -1701,7 +1820,8 @@ func (db *DB) GetObserverIdsForRegion(regionParam string) ([]string, error) {
 		placeholders[i] = "?"
 		args[i] = c
 	}
-	rows, err := db.conn.Query(fmt.Sprintf("SELECT id FROM observers WHERE UPPER(TRIM(iata)) IN (%s)", strings.Join(placeholders, ",")), args...)
+	// Ordered as SQLite's walk of idx_observers_iata_norm returned them.
+	rows, err := db.conn.Query(fmt.Sprintf("SELECT id FROM observers WHERE UPPER(TRIM(iata)) IN (%s) ORDER BY UPPER(TRIM(iata)), %s", strings.Join(placeholders, ","), db.observerRowOrder()), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1752,7 +1872,7 @@ func normalizeRegionCodes(regionParam string) []string {
 
 // GetDistinctIATAs returns all distinct IATA codes from observers.
 func (db *DB) GetDistinctIATAs() ([]string, error) {
-	rows, err := db.conn.Query("SELECT DISTINCT iata FROM observers WHERE iata IS NOT NULL")
+	rows, err := db.conn.Query("SELECT DISTINCT iata FROM observers WHERE iata IS NOT NULL ORDER BY iata")
 	if err != nil {
 		return nil, err
 	}
@@ -1818,13 +1938,13 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 	var querySQL string
 	if db.isV3 {
 		querySQL = `SELECT obs.id AS observer_id, obs.name AS observer_name,
-			strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch') AS timestamp,
+			` + db.sqlEpochISO("o.timestamp") + ` AS timestamp,
 			o.snr, o.rssi, o.path_json
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
 			WHERE t.hash = ?
-			ORDER BY o.timestamp ASC`
+			ORDER BY o.timestamp ASC, o.id ASC`
 	} else {
 		querySQL = `SELECT o.observer_id, o.observer_name,
 			strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch') AS timestamp,
@@ -1832,7 +1952,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.hash = ?
-			ORDER BY o.timestamp ASC`
+			ORDER BY o.timestamp ASC, o.id ASC`
 	}
 	rows, err := db.conn.Query(querySQL, strings.ToLower(hash))
 	if err != nil {
@@ -1915,6 +2035,13 @@ func channelRegionMatchV3(txAlias, placeholders string) string {
 // Queries transmissions directly (not a VIEW) to avoid observation-level
 // duplicates that could cause stale lastMessage when an older message has
 // a later re-observation timestamp.
+//
+// Undecrypted channels are stored as "enc_<HEX>"; this list and
+// GetEncryptedChannels split on LOWER(channel_hash) LIKE 'enc_%'. LOWER keeps
+// SQLite's case-insensitive LIKE on Postgres (so a decrypted channel named
+// "Enclave" lands in the encrypted list on both) and costs no index: SQLite
+// never used one for this LIKE. Ties on last_activity order by channel_hash
+// DESC, the order SQLite returned them in.
 func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 	regionParam := ""
 	if len(region) > 0 {
@@ -1959,14 +2086,14 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 						(SELECT t2.decoded_json FROM transmissions t2
 						 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
 						 AND %s
-						 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
+						 ORDER BY t2.first_seen DESC, t2.id DESC LIMIT 1) AS sample_json
 					FROM transmissions t
 					WHERE t.payload_type = 5
 					AND t.channel_hash IS NOT NULL
-					AND t.channel_hash NOT LIKE 'enc_%%'
+					AND LOWER(t.channel_hash) NOT LIKE 'enc_%%'
 					AND %s
 					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`,
+					ORDER BY last_activity DESC, t.channel_hash DESC`,
 					channelRegionMatchV3("t2", regionPlaceholder), channelRegionMatchV3("t", regionPlaceholder))
 			} else {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
@@ -1980,19 +2107,19 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 							WHERE obs2.id = o2.observer_id
 							AND UPPER(TRIM(obs2.iata)) IN (%s)
 						 )
-						 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
+						 ORDER BY t2.first_seen DESC, t2.id DESC LIMIT 1) AS sample_json
 					FROM transmissions t
 					JOIN observations o ON o.transmission_id = t.id
 					WHERE t.payload_type = 5
 					AND t.channel_hash IS NOT NULL
-					AND t.channel_hash NOT LIKE 'enc_%%'
+					AND LOWER(t.channel_hash) NOT LIKE 'enc_%%'
 					AND EXISTS (
 						SELECT 1 FROM observers obs
 						WHERE obs.id = o.observer_id
 						AND UPPER(TRIM(obs.iata)) IN (%s)
 					)
 					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, regionPlaceholder, regionPlaceholder)
+					ORDER BY last_activity DESC, t.channel_hash DESC`, regionPlaceholder, regionPlaceholder)
 			}
 		} else {
 			querySQL = `SELECT channel_hash,
@@ -2000,13 +2127,13 @@ func (db *DB) GetChannels(region ...string) ([]map[string]interface{}, error) {
 					MAX(first_seen) AS last_activity,
 					(SELECT t2.decoded_json FROM transmissions t2
 					 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
-					 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
+					 ORDER BY t2.first_seen DESC, t2.id DESC LIMIT 1) AS sample_json
 				FROM transmissions t
 				WHERE payload_type = 5
 				AND channel_hash IS NOT NULL
-				AND channel_hash NOT LIKE 'enc_%%'
+				AND LOWER(channel_hash) NOT LIKE 'enc_%'
 				GROUP BY channel_hash
-				ORDER BY last_activity DESC`
+				ORDER BY last_activity DESC, channel_hash DESC`
 		}
 
 		rows, err := db.conn.Query(querySQL, args...)
@@ -2103,10 +2230,10 @@ func (db *DB) GetEncryptedChannels(region ...string) ([]map[string]interface{}, 
 						MAX(t.first_seen) AS last_activity
 					FROM transmissions t
 					WHERE t.payload_type = 5
-					AND t.channel_hash LIKE 'enc_%%'
+					AND LOWER(t.channel_hash) LIKE 'enc_%%'
 					AND %s
 					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, channelRegionMatchV3("t", regionPlaceholder))
+					ORDER BY last_activity DESC, t.channel_hash DESC`, channelRegionMatchV3("t", regionPlaceholder))
 			} else {
 				querySQL = fmt.Sprintf(`SELECT t.channel_hash,
 						COUNT(DISTINCT t.id) AS msg_count,
@@ -2114,14 +2241,14 @@ func (db *DB) GetEncryptedChannels(region ...string) ([]map[string]interface{}, 
 					FROM transmissions t
 					JOIN observations o ON o.transmission_id = t.id
 					WHERE t.payload_type = 5
-					AND t.channel_hash LIKE 'enc_%%'
+					AND LOWER(t.channel_hash) LIKE 'enc_%%'
 					AND EXISTS (
 						SELECT 1 FROM observers obs
 						WHERE obs.id = o.observer_id
 						AND UPPER(TRIM(obs.iata)) IN (%s)
 					)
 					GROUP BY t.channel_hash
-					ORDER BY last_activity DESC`, regionPlaceholder)
+					ORDER BY last_activity DESC, t.channel_hash DESC`, regionPlaceholder)
 			}
 		} else {
 			querySQL = `SELECT channel_hash,
@@ -2129,9 +2256,9 @@ func (db *DB) GetEncryptedChannels(region ...string) ([]map[string]interface{}, 
 					MAX(first_seen) AS last_activity
 				FROM transmissions
 				WHERE payload_type = 5
-				AND channel_hash LIKE 'enc_%%'
+				AND LOWER(channel_hash) LIKE 'enc_%'
 				GROUP BY channel_hash
-				ORDER BY last_activity DESC`
+				ORDER BY last_activity DESC, channel_hash DESC`
 		}
 
 		rows, err := db.conn.Query(querySQL, args...)
@@ -2696,7 +2823,8 @@ func scanPacketRow(rows *sql.Rows) map[string]interface{} {
 	var id int
 	var rawHex, ts, obsID, obsName, direction, hash, pathJSON, decodedJSON, createdAt sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score, routeType, payloadType, payloadVersion sql.NullInt64
+	var routeType, payloadType, payloadVersion sql.NullInt64
+	var score sql.NullFloat64
 
 	if err := rows.Scan(&id, &rawHex, &ts, &obsID, &obsName, &direction, &snr, &rssi, &score, &hash, &routeType, &payloadType, &payloadVersion, &pathJSON, &decodedJSON, &createdAt); err != nil {
 		return nil
@@ -2710,7 +2838,7 @@ func scanPacketRow(rows *sql.Rows) map[string]interface{} {
 		"direction":       nullStr(direction),
 		"snr":             nullFloat(snr),
 		"rssi":            nullFloat(rssi),
-		"score":           nullInt(score),
+		"score":           nullFloat(score),
 		"hash":            nullStr(hash),
 		"route_type":      nullInt(routeType),
 		"payload_type":    nullInt(payloadType),
@@ -3091,6 +3219,9 @@ type MetricsSummaryRow struct {
 
 // GetMetricsSummary returns a fleet summary of observer metrics within a time window.
 // Uses a CTE with ROW_NUMBER to get latest values in a single pass (no correlated subqueries).
+// Every non-aggregate column is in the GROUP BY, as Postgres requires; each is
+// single-valued per observer (observers.id is unique, ranked has one rn = 1
+// row per observer), so the groups are exactly SQLite's GROUP BY observer_id.
 // Also returns sparkline data (noise_floor time series) per observer, and the
 // TX/RX airtime share over the hour before now.
 func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
@@ -3111,8 +3242,13 @@ func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRo
 		LEFT JOIN observers o ON o.id = m.observer_id
 		LEFT JOIN ranked r ON r.observer_id = m.observer_id AND r.rn = 1
 		WHERE m.timestamp >= ?
-		GROUP BY m.observer_id
-		ORDER BY max_nf DESC
+		GROUP BY ` + db.sqlFor(
+		// SQLite takes the joined columns as bare columns of the group;
+		// listing them costs a temp B-tree for the GROUP BY (+40% over 7 days
+		// on 200K samples). Postgres requires them listed.
+		"m.observer_id",
+		"m.observer_id, o.name, o.iata, r.noise_floor, r.battery_mv") + `
+		ORDER BY max_nf DESC NULLS LAST, m.observer_id
 	`
 	rows, err := db.conn.Query(query, since, since)
 	if err != nil {
@@ -3227,7 +3363,8 @@ func (db *DB) GetDroppedPackets(limit int, observerID, nodePubkey string) ([]map
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
-	query += " ORDER BY dropped_at DESC LIMIT ?"
+	// Ties on dropped_at (second resolution) in id order, as SQLite returned them.
+	query += " ORDER BY dropped_at DESC NULLS LAST, id ASC LIMIT ?"
 	args = append(args, limit)
 
 	rows, err := db.conn.Query(query, args...)
@@ -3242,6 +3379,9 @@ func (db *DB) GetDroppedPackets(limit int, observerID, nodePubkey string) ([]map
 		var hash, rawHex, reason, obsID, obsName, pubkey, name, droppedAt sql.NullString
 		if err := rows.Scan(&id, &hash, &rawHex, &reason, &obsID, &obsName, &pubkey, &name, &droppedAt); err != nil {
 			continue
+		}
+		if droppedAt.Valid && db.isPostgres() {
+			droppedAt.String = sqliteDatetimeText(droppedAt.String)
 		}
 		row := map[string]interface{}{
 			"id":            id,
@@ -3265,6 +3405,22 @@ func (db *DB) GetDroppedPackets(limit int, observerID, nodePubkey string) ([]map
 	return results, nil
 }
 
+// sqliteDatetimeText returns a stored timestamp as the server reads it from
+// a DATETIME-declared SQLite column (dropped_packets.dropped_at): the SQLite
+// driver parses the text with SQLiteTimestampFormats into a time.Time — the
+// zero time when nothing matches — and database/sql formats that as
+// RFC3339Nano when scanning into a string. Postgres hands back the stored text
+// unchanged, so its rows go through this to reach the API identically.
+func sqliteDatetimeText(s string) string {
+	s = strings.TrimSuffix(s, "Z")
+	for _, f := range sqlite3.SQLiteTimestampFormats {
+		if t, err := time.ParseInLocation(f, s, time.UTC); err == nil {
+			return t.Format(time.RFC3339Nano)
+		}
+	}
+	return time.Time{}.Format(time.RFC3339Nano)
+}
+
 // GetSignatureDropCount returns the total number of dropped packets.
 func (db *DB) GetSignatureDropCount() int64 {
 	var count int64
@@ -3285,13 +3441,28 @@ func (db *DB) GetSignatureDropCount() int64 {
 // a production database whatever the window. The window is the selective
 // condition, so the query searches idx_transmissions_first_seen and groups in a
 // temp b-tree (same idiom as the advertsByRole query below).
+//
+// The unary + is SQLite planner syntax only — Postgres has no unary + for
+// text, and its planner needs no such hint — so Postgres runs the plain
+// column form (scopeStatsByRegionSQL). Ties on cnt order by scope_name DESC,
+// the order SQLite returned them in.
 var scopeStatsByRegionQuery = `
 		SELECT scope_name, COUNT(*) AS cnt
 		FROM transmissions
 		WHERE ` + routeTypeTransportSQL + ` AND +scope_name IS NOT NULL AND +scope_name != '' AND first_seen >= ?
 		GROUP BY +scope_name
-		ORDER BY cnt DESC
+		ORDER BY cnt DESC, scope_name DESC
 	`
+
+func (db *DB) scopeStatsByRegionSQL() string {
+	return db.sqlFor(scopeStatsByRegionQuery, `
+		SELECT scope_name, COUNT(*) AS cnt
+		FROM transmissions
+		WHERE `+routeTypeTransportSQL+` AND scope_name IS NOT NULL AND scope_name != '' AND first_seen >= ?
+		GROUP BY scope_name
+		ORDER BY cnt DESC, scope_name DESC
+	`)
+}
 
 func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	if !db.hasScopeName {
@@ -3299,21 +3470,18 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	}
 
 	var since string
-	var bucketExpr string
+	var bucket timeBucket
 	switch window {
 	case "1h":
 		since = time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
-		// 5-minute buckets
-		bucketExpr = `strftime('%Y-%m-%dT%H:', first_seen) || printf('%02d', (CAST(strftime('%M', first_seen) AS INTEGER) / 5) * 5) || ':00Z'`
+		bucket = bucket5Min
 	case "7d":
 		since = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
-		// 6-hour buckets
-		bucketExpr = `strftime('%Y-%m-%dT', first_seen) || printf('%02d', (CAST(strftime('%H', first_seen) AS INTEGER) / 6) * 6) || ':00:00Z'`
+		bucket = bucket6Hour
 	default: // "24h"
 		window = "24h"
 		since = time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
-		// 1-hour buckets
-		bucketExpr = `strftime('%Y-%m-%dT%H:00:00Z', first_seen)`
+		bucket = bucketHour
 	}
 
 	resp := &ScopeStatsResponse{Window: window}
@@ -3362,7 +3530,7 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	resp.Summary.FloodTotal = transportFlood + resp.Summary.UnscopedFlood
 
 	// Per-region counts (named regions only)
-	rows, err := db.conn.Query(scopeStatsByRegionQuery, since)
+	rows, err := db.conn.Query(db.scopeStatsByRegionSQL(), since)
 	if err != nil {
 		return nil, fmt.Errorf("scope byRegion query: %w", err)
 	}
@@ -3385,15 +3553,15 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 	// plus every FLOOD and DIRECT transmission, so the chart's lines add up to
 	// the cards. route_type IN (0, 1, 2, 3) leaves out NULL route types, as
 	// the summary queries do.
-	tsQuery := fmt.Sprintf(`
-		SELECT %s AS bucket,
-			SUM(CASE WHEN `+routeTypeTransportSQL+` AND scope_name IS NOT NULL THEN 1 ELSE 0 END) AS scoped,
-			SUM(CASE WHEN `+routeTypeNonTransportSQL+` OR scope_name IS NULL THEN 1 ELSE 0 END) AS unscoped
+	tsQuery := `
+		SELECT ` + db.sqlTimeBucket("first_seen", bucket) + ` AS bucket,
+			SUM(CASE WHEN ` + routeTypeTransportSQL + ` AND scope_name IS NOT NULL THEN 1 ELSE 0 END) AS scoped,
+			SUM(CASE WHEN ` + routeTypeNonTransportSQL + ` OR scope_name IS NULL THEN 1 ELSE 0 END) AS unscoped
 		FROM transmissions
 		WHERE route_type IN (0, 1, 2, 3) AND first_seen >= ?
 		GROUP BY bucket
-		ORDER BY bucket
-	`, bucketExpr)
+		ORDER BY bucket NULLS FIRST
+	`
 	tsRows, err := db.conn.Query(tsQuery, since)
 	if err != nil {
 		return nil, fmt.Errorf("scope timeseries query: %w", err)

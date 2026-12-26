@@ -99,13 +99,13 @@ func insertTx(t *testing.T, s *Store, raw string, payloadType int, channel strin
 	if channel != "" {
 		ch = channel
 	}
-	res, err := s.db.Exec(`INSERT INTO transmissions(raw_hex, hash, first_seen, payload_type, decoded_json, channel_hash, scope_name)
-		VALUES(?,?,?,?,?,?,?)`, raw, fmt.Sprintf("kb-%d", txSeq.Add(1)), "2026-10-01T00:00:00Z",
-		payloadType, decoded, ch, scope)
-	if err != nil {
+	// RETURNING id works on both backends; Postgres has no LastInsertId.
+	var id int64
+	if err := s.db.QueryRow(`INSERT INTO transmissions(raw_hex, hash, first_seen, payload_type, decoded_json, channel_hash, scope_name)
+		VALUES(?,?,?,?,?,?,?) RETURNING id`, raw, fmt.Sprintf("kb-%d", txSeq.Add(1)), "2026-10-01T00:00:00Z",
+		payloadType, decoded, ch, scope).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	id, _ := res.LastInsertId()
 	return id
 }
 
