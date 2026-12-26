@@ -75,7 +75,25 @@ var (
 	obsRadioIDs = map[int]string{}
 
 	radioRefreshMu sync.Mutex // one refresh at a time (poller, full reload)
+
+	// radioTablesOn is the database known to have both radio tables. The
+	// ingestor creates them and nothing drops them, so the per-tick refresh
+	// stops asking once they are there.
+	radioTablesOn atomic.Pointer[sql.DB]
 )
+
+func radioTableExists(conn *sql.DB, name string) bool {
+	if radioTablesOn.Load() == conn {
+		return true
+	}
+	if !tableExists(conn, name) {
+		return false
+	}
+	if tableExists(conn, "observer_radios") && tableExists(conn, "observation_radios") {
+		radioTablesOn.Store(conn)
+	}
+	return true
+}
 
 func tableExists(conn *sql.DB, name string) bool {
 	var n int
@@ -87,7 +105,7 @@ func tableExists(conn *sql.DB, name string) bool {
 // is probed again on the next refresh.
 func loadRadioStints(conn *sql.DB) (*radioHistorySnapshot, error) {
 	snap := &radioHistorySnapshot{observers: map[string]*observerRadios{}}
-	if !tableExists(conn, "observer_radios") {
+	if !radioTableExists(conn, "observer_radios") {
 		return snap, nil
 	}
 	rows, err := conn.Query(`SELECT id, observer_id, radio_id, radio, first_seen, last_seen
@@ -132,7 +150,7 @@ func loadRadioStints(conn *sql.DB) (*radioHistorySnapshot, error) {
 func loadObservationRadios(conn *sql.DB, sinceID int64) (map[int]string, int64, error) {
 	out := map[int]string{}
 	maxID := sinceID
-	if !tableExists(conn, "observation_radios") {
+	if !radioTableExists(conn, "observation_radios") {
 		return out, maxID, nil
 	}
 	rows, err := conn.Query(`SELECT observation_id, radio_id FROM observation_radios
@@ -165,7 +183,7 @@ func refreshRadioHistory(conn *sql.DB, full bool) {
 
 	cur := radioHistory.Load()
 	reloadStints := full || cur == nil
-	if !reloadStints && tableExists(conn, "observer_radios") {
+	if !reloadStints && radioTableExists(conn, "observer_radios") {
 		var maxID, count int64
 		if err := conn.QueryRow(`SELECT COALESCE(MAX(id), 0), COUNT(*) FROM observer_radios`).Scan(&maxID, &count); err != nil {
 			log.Printf("[radio-history] check failed: %v", err)
@@ -197,6 +215,9 @@ func refreshRadioHistory(conn *sql.DB, full bool) {
 	if err != nil {
 		log.Printf("[radio-history] observation radios: %v", err)
 		return
+	}
+	if !reloadStints && len(ids) == 0 {
+		return // the usual tick: nothing new, keep the snapshot
 	}
 	next.maxObsRadio = maxID
 	obsRadioMu.Lock()

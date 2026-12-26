@@ -1321,6 +1321,12 @@ func (s *Server) computeScopeAudit(window, sinceISO string, regionCodes []string
 		return nil, err
 	}
 
+	if len(declared) == 0 {
+		// Every row audits a declaration; the scans below would find nothing to
+		// attribute their evidence to.
+		return &ScopeAuditResponse{Window: window, Since: sinceISO, Region: strings.Join(regionCodes, ","), Repeaters: []ScopeAuditRow{}}, nil
+	}
+
 	targets := make([]string, 0, len(declared))
 	for _, d := range declared {
 		targets = append(targets, strings.ToLower(d.Target))

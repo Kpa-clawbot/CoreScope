@@ -73,8 +73,11 @@ func (s *PacketStore) StartRepeaterEnrichmentRecomputer(windowHours float64, int
 	// Issue #1008 review M1: skip the prewarm if the background
 	// subpath+pathHop index builds haven't finished — otherwise we'd
 	// snapshot against an empty s.byPathHop and serve relay_count_24h=0
-	// for the entire `interval` window. The next ticker fire will pick
-	// up the populated index.
+	// for the entire `interval` window. The end of the startup load or the
+	// next ticker fire picks up the populated index.
+	gate := s.idleGate()
+	s.repeaterEnrichGate.Store(gate)
+	loaded := s.StartupLoadDone()
 	if s.WaitIndexesReady(repeaterEnrichmentPrewarmWait) {
 		recomputeRepeaterEnrichmentSafe(s, windowHours)
 	}
@@ -82,16 +85,7 @@ func (s *PacketStore) StartRepeaterEnrichmentRecomputer(windowHours float64, int
 	var stopOnce sync.Once
 	go func() {
 		defer close(done)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				recomputeRepeaterEnrichmentSafe(s, windowHours)
-			case <-stop:
-				return
-			}
-		}
+		gate.loop(interval, loaded, stop, func() { recomputeRepeaterEnrichmentSafe(s, windowHours) })
 	}()
 
 	return func() {

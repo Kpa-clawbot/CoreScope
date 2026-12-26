@@ -37,27 +37,26 @@ type neighborGraphCacheField struct {
 	// tab also benefits from the warm path; client-side sliders then
 	// filter from full data. #1483 follow-up to perf claim.
 	unfilteredPtr atomic.Pointer[neighborGraphCacheEntry]
+	gate          atomic.Pointer[idleGate]
 }
 
 // startNeighborGraphRecomputer launches a background goroutine that
-// rebuilds the default-shape response every interval. Returns when
-// the stop channel is closed.
+// rebuilds the default-shape response every interval, and once when the
+// startup load is done: the first build sees only the first chunk of the
+// store. Returns when the stop channel is closed.
 func (s *Server) startNeighborGraphRecomputer(interval time.Duration, stop <-chan struct{}) {
 	if interval <= 0 {
 		interval = neighborGraphCacheInterval
 	}
+	gate := newIdleGate(s.cfg.AnalyticsPauseWhenIdle())
+	s.neighborGraphCache.gate.Store(gate)
+	var loaded <-chan struct{}
+	if s.store != nil {
+		loaded = s.store.StartupLoadDone()
+	}
 	go func() {
 		s.recomputeNeighborGraphCache()
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				s.recomputeNeighborGraphCache()
-			case <-stop:
-				return
-			}
-		}
+		gate.loop(interval, loaded, stop, s.recomputeNeighborGraphCache)
 	}()
 }
 
@@ -120,6 +119,7 @@ func (s *Server) loadNeighborGraphCache() (NeighborGraphResponse, bool) {
 // cached default response if present, along with the age of the
 // snapshot (zero when no entry is present).
 func (s *Server) loadNeighborGraphCacheBytes() ([]byte, time.Duration, bool) {
+	s.neighborGraphCache.gate.Load().markRead()
 	e := s.neighborGraphCache.ptr.Load()
 	if e == nil || len(e.json) == 0 {
 		return nil, 0, false
@@ -135,6 +135,7 @@ func (s *Server) loadNeighborGraphCacheBytes() ([]byte, time.Duration, bool) {
 // for the (minCount=1, minScore=0) cache shape used by the analytics
 // tab. #1483 follow-up.
 func (s *Server) loadNeighborGraphCacheBytesUnfiltered() ([]byte, time.Duration, bool) {
+	s.neighborGraphCache.gate.Load().markRead()
 	e := s.neighborGraphCache.unfilteredPtr.Load()
 	if e == nil || len(e.json) == 0 {
 		return nil, 0, false

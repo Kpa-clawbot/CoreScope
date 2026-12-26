@@ -46,7 +46,7 @@ func (w TimeWindow) CacheKey() string {
 // ("...HH:MM:SSZ"), and '.' (0x2e) sorts before 'Z' (0x5a). If a timestamp
 // fails to parse we fall back to lex compare to preserve old behavior.
 func (w TimeWindow) Includes(ts string) bool {
-	if ts == "" {
+	if ts == "" || w.IsZero() {
 		return true
 	}
 	tt, terr := parseAnyRFC3339(ts)
