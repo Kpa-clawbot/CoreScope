@@ -467,9 +467,27 @@ type ObserversCacheConfig struct {
 // PacketStoreConfig controls in-memory packet store limits.
 type PacketStoreConfig struct {
 	RetentionHours                float64 `json:"retentionHours"`                // max age of packets in hours (0 = unlimited)
-	MaxMemoryMB                   int     `json:"maxMemoryMB"`                   // hard memory ceiling in MB (0 = unlimited)
+	MaxMemoryMB                   int     `json:"maxMemoryMB"`                   // hard memory ceiling in MB (0 = unlimited, absent = autoStoreBudgetMB)
 	MaxResolvedPubkeyIndexEntries int     `json:"maxResolvedPubkeyIndexEntries"` // warning threshold for index size (0 = 5M default)
 	HotStartupHours               float64 `json:"hotStartupHours"`               // load only this many hours synchronously; 0 = disabled
+
+	maxMemoryMBSet bool // the config names maxMemoryMB, so 0 is a choice
+}
+
+// UnmarshalJSON notes whether maxMemoryMB is present.
+func (c *PacketStoreConfig) UnmarshalJSON(data []byte) error {
+	type plain PacketStoreConfig // without this method
+	if err := json.Unmarshal(data, (*plain)(c)); err != nil {
+		return err
+	}
+	var present struct {
+		MaxMemoryMB *json.RawMessage `json:"maxMemoryMB"`
+	}
+	if err := json.Unmarshal(data, &present); err != nil {
+		return err
+	}
+	c.maxMemoryMBSet = present.MaxMemoryMB != nil
+	return nil
 }
 
 // GeoFilterConfig is an alias for the shared geofilter.Config type.

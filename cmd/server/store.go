@@ -84,6 +84,15 @@ type StoreTx struct {
 	// shifted copy of a recent frame (#2569, markShiftedCopy). Set once,
 	// before the tx is published.
 	shiftedCopy bool
+	// firstSeenNano caches parseRelayTS(FirstSeen), which never changes, as
+	// StoreObs.tsUnixNano does for Timestamp.
+	firstSeenNano atomic.Int64
+}
+
+// firstSeenTime is parseRelayTS(tx.FirstSeen), parsed once. Safe for
+// concurrent use.
+func (tx *StoreTx) firstSeenTime() (time.Time, bool) {
+	return cachedTime(&tx.firstSeenNano, tx.FirstSeen, parseRelayTS)
 }
 
 // isOwnTransmission reports whether the observation is the observer's own
@@ -129,26 +138,31 @@ type StoreObs struct {
 // Safe for concurrent use: callers racing on the first call each parse and
 // store the same value.
 func (o *StoreObs) ParsedTime() (time.Time, bool) {
-	switch n := o.tsUnixNano.Load(); n {
+	return cachedTime(&o.tsUnixNano, o.Timestamp, parseObsTimestamp)
+}
+
+// cachedTime returns parse(ts), keeping the result in cache.
+func cachedTime(cache *atomic.Int64, ts string, parse func(string) (time.Time, bool)) (time.Time, bool) {
+	switch n := cache.Load(); n {
 	case 0:
 	case tsUnparsed:
 		return time.Time{}, false
 	case tsReparse:
-		return parseObsTimestamp(o.Timestamp)
+		return parse(ts)
 	default:
 		return time.Unix(0, n).UTC(), true
 	}
-	t, ok := parseObsTimestamp(o.Timestamp)
+	t, ok := parse(ts)
 	switch {
 	case !ok:
-		o.tsUnixNano.Store(tsUnparsed)
+		cache.Store(tsUnparsed)
 	case t.Location() != time.UTC || t.Year() < 1678 || t.Year() > 2261 || t.UnixNano() == 0:
 		// Kept only as UTC nanoseconds; a time with another offset (or one
 		// UnixNano cannot hold) is parsed again on each call so its
 		// location is kept.
-		o.tsUnixNano.Store(tsReparse)
+		cache.Store(tsReparse)
 	default:
-		o.tsUnixNano.Store(t.UnixNano())
+		cache.Store(t.UnixNano())
 		return time.Unix(0, t.UnixNano()).UTC(), true
 	}
 	return t, ok
@@ -487,6 +501,10 @@ type PacketStore struct {
 	// pointer load — no lock contention with the per-request enrichment
 	// path in handleNodes (same discipline as #1248).
 	bridgeScoreMap atomic.Pointer[map[string]float64]
+
+	// The idle gates of the per-node snapshots /api/nodes reads
+	// (analytics.pauseWhenIdle), set when their recomputer starts.
+	bridgeGate, usefulnessAxesGate, repeaterEnrichGate, nodeRegionGate atomic.Pointer[idleGate]
 	// #1879: pubkey → which rule places it for the /api/nodes region filter,
 	// and in which regions. Written by the node-home-regions recomputer.
 	nodeRegionPlacements atomic.Pointer[map[string]NodeRegionPlacement]
@@ -561,6 +579,12 @@ type PacketStore struct {
 	// Empty string means all data is in memory (no limit applied).
 	oldestLoaded string
 
+	// Every observation from obsCoveredFrom (Unix seconds) on was loaded, if
+	// obsCovered; missingObsThrough is the newest one missing since, see
+	// noteMissingObs.
+	obsCovered        bool
+	obsCoveredFrom    int64
+	missingObsThrough string
 	// evictedThrough is the newest FirstSeen eviction has removed (#748).
 	// Retention eviction stays behind now-retentionHours, but memory-pressure
 	// eviction cuts further in; coverageStart needs that edge.
@@ -737,6 +761,30 @@ func (s *PacketStore) cachedRegionalAnalytics(r analyticsRegion, lookup func() *
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 	return nil
+}
+
+// maxAnalyticsCacheEntries bounds each analytics cache. Its keys hold the
+// region, area and window of a request, so a client can make up any number.
+const maxAnalyticsCacheEntries = 64
+
+// putAnalyticsCache stores entry in m, making room by dropping the expired
+// entries, or the one that expires first. Caller holds cacheMu.
+func putAnalyticsCache(m map[string]*cachedResult, key string, entry *cachedResult) {
+	if _, ok := m[key]; !ok && len(m) >= maxAnalyticsCacheEntries {
+		now := time.Now()
+		next := ""
+		for k, e := range m {
+			if now.After(e.expiresAt) {
+				delete(m, k)
+			} else if next == "" || e.expiresAt.Before(m[next].expiresAt) {
+				next = k
+			}
+		}
+		if len(m) >= maxAnalyticsCacheEntries {
+			delete(m, next)
+		}
+	}
+	m[key] = entry
 }
 
 // cacheTTLSec extracts a duration from the cacheTTL config map.
@@ -950,7 +998,7 @@ func (s *PacketStore) Load() error {
 		loadSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx` + filterClause + `
@@ -988,7 +1036,9 @@ func (s *PacketStore) Load() error {
 	var rawHex, hash, firstSeen, decodedJSON sql.NullString
 	var routeType, payloadType, payloadVersion sql.NullInt64
 	var obsID sql.NullInt64
-	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
+	var observerID, observerName, observerIATA, direction, pathJSON sql.NullString
+	var obsTimestamp interface{}
+	var times obsTimes
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
@@ -1046,9 +1096,9 @@ func (s *PacketStore) Load() error {
 		if obsID.Valid {
 			oid := int(obsID.Int64)
 			obsIDStr := nullStrVal(observerID)
-			obsPJ := nullStrVal(pathJSON)
+			obsPJ := internPath(nullStrVal(pathJSON))
 
-			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
+			n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), obsPJ, nullStrVal(direction))
 			// Dedup the observation, but retain a later eligible frame's evidence.
 			if obs := tx.mergeObservationEvidence(s.byObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
@@ -1056,6 +1106,7 @@ func (s *PacketStore) Load() error {
 				continue
 			}
 
+			timestamp, unixNano := times.parse(obsTimestamp)
 			obs := &StoreObs{
 				ID:             oid,
 				TransmissionID: txID,
@@ -1067,10 +1118,11 @@ func (s *PacketStore) Load() error {
 				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
-				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
+				Timestamp:      timestamp,
 				relayHopHexLen: n,
 				reception:      reception,
 			}
+			obs.tsUnixNano.Store(unixNano)
 
 			s.indexResolvedPathHops(tx, relays.relays(obsPJ, tx), hopsSeen, relayPM, obs)
 
@@ -1108,15 +1160,10 @@ func (s *PacketStore) Load() error {
 	}
 	s.mergeAdvertEvidence(masks)
 
-	// Post-load: pick best observation (longest path) for each transmission,
-	// then re-index byNode.
-	// indexByNode was called earlier (on StoreTx creation) before observations
-	// were appended, so tx.ResolvedPath was nil at that point — call it again
-	// now that pickBestObservation has propagated the best path.
+	// Post-load: pick best observation (longest path) for each transmission.
 	for _, tx := range s.packets {
 		pickBestObservation(tx)
 		s.trackedBytes += rechargeTx(tx)
-		s.indexByNode(tx)
 	}
 
 	// Build path-hop index for O(1) node path lookups
@@ -1229,7 +1276,7 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 		chunkSQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRawHexCol + scopeNameCol + `
+				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRawHexCol + scopeNameCol + `
 			FROM transmissions t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx` + filterClause + `
@@ -1280,7 +1327,9 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 	var rawHex, hash, firstSeen, decodedJSON sql.NullString
 	var routeType, payloadType, payloadVersion sql.NullInt64
 	var obsID sql.NullInt64
-	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
+	var observerID, observerName, observerIATA, direction, pathJSON sql.NullString
+	var obsTimestamp interface{}
+	var times obsTimes
 	var snr, rssi sql.NullFloat64
 	var score sql.NullInt64
 	var obsRawHex sql.NullString
@@ -1332,14 +1381,15 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 		if obsID.Valid {
 			oid := int(obsID.Int64)
 			obsIDStr := nullStrVal(observerID)
-			obsPJ := nullStrVal(pathJSON)
+			obsPJ := internPath(nullStrVal(pathJSON))
 
-			n, reception := observedFrameEvidence(nullStrVal(obsRawHex), obsPJ, nullStrVal(direction))
+			n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), obsPJ, nullStrVal(direction))
 			if obs := tx.mergeObservationEvidence(localByObsID, oid, obsIDStr, obsPJ, nullStrVal(direction), n); obs != nil {
 				obs.mergeAdvertReception(oid, reception)
 				continue
 			}
 
+			timestamp, unixNano := times.parse(obsTimestamp)
 			obs := &StoreObs{
 				ID:             oid,
 				TransmissionID: txID,
@@ -1351,10 +1401,11 @@ func (s *PacketStore) loadChunk(from, to time.Time) error {
 				RSSI:           obsRSSI(snr, rssi),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
-				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
+				Timestamp:      timestamp,
 				relayHopHexLen: n,
 				reception:      reception,
 			}
+			obs.tsUnixNano.Store(unixNano)
 
 			tx.addObservation(obs)
 			if obs.Timestamp > tx.LatestSeen {
@@ -1609,11 +1660,18 @@ func (s *PacketStore) loadBackgroundChunks() {
 	}
 
 	for {
-		s.mu.RLock()
+		s.mu.Lock()
 		oldest := s.oldestLoaded
-		s.mu.RUnlock()
+		// The hot window honours the budget (LoadChunked); so must the fill,
+		// or it loads what the next eviction throws away, over the budget
+		// until then.
+		full := s.maxMemoryMB > 0 && s.trackedBytes >= int64(s.maxMemoryMB)*1048576
+		if full && s.loadCapEdge == "" {
+			s.loadCapEdge = oldest
+		}
+		s.mu.Unlock()
 
-		if oldest == "" {
+		if oldest == "" || full {
 			break
 		}
 		chunkEnd, err := time.Parse(time.RFC3339, oldest)
@@ -1709,6 +1767,11 @@ func (s *PacketStore) loadBackgroundChunks() {
 	// to load" — making it lie was the cascading failure.
 	if !s.backgroundLoadFailed.Load() {
 		s.backgroundLoadDone.Store(true)
+		s.mu.Lock()
+		if s.obsCovered && s.loadCapEdge == "" && retentionFloor < s.obsCoveredFrom {
+			s.setObsCoverage(true, retentionFloor)
+		}
+		s.mu.Unlock()
 	}
 	s.backgroundLoadProgress.Store(100)
 
@@ -1914,8 +1977,6 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 // JSON. Resolved path pubkeys are handled separately via the decode-window.
 // Returns true if any genuinely new node was discovered.
 func (s *PacketStore) indexByNode(tx *StoreTx) bool {
-	// Track which pubkeys have been indexed for this packet to avoid duplicates.
-	indexed := make(map[string]bool)
 	foundNew := false
 
 	// Index by decoded JSON fields (pubKey, destPubKey, srcPubKey).
@@ -1926,7 +1987,6 @@ func (s *PacketStore) indexByNode(tx *StoreTx) bool {
 					if s.addToByNode(tx, v) {
 						foundNew = true
 					}
-					indexed[v] = true
 					// The sender's own packet is certain evidence (#2260);
 					// a destination is not, the node need not be alive, and
 					// neither is an advert whose signature failed.
@@ -2042,17 +2102,8 @@ func (s *PacketStore) queryPacketsLocked(q PacketQuery, f packetFilterSets) (*Pa
 	// EXCEPT where rxTime ≠ ingest time — exactly the buffered-observer-upload
 	// case that hides fresh activity. Sort by ID DESC so "page 0" is always
 	// the most-recently-ingested transmissions, matching the DB-path fix.
-	// Cost: O(n log n) on the filtered set per query; acceptable for the
-	// typical filter-then-paginate flow (filterPackets already O(n)).
-	sortedByID := make([]*StoreTx, len(results))
-	copy(sortedByID, results)
-	sort.Slice(sortedByID, func(i, j int) bool {
-		return sortedByID[i].ID < sortedByID[j].ID
-	})
-	results = sortedByID
-
-	// results is oldest-first (ASC). For DESC (default) read backwards from the tail;
-	// for ASC read forwards. Both are O(page_size) — no sort copy needed.
+	// Cost: one pass over the filtered set, which filterPackets already
+	// walked, and O(k log k) for the first k = offset+limit (firstByID).
 	start := q.Offset
 	if start >= total {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}, nil
@@ -2064,26 +2115,63 @@ func (s *PacketStore) queryPacketsLocked(q PacketQuery, f packetFilterSets) (*Pa
 
 	packets := make([]map[string]interface{}, 0, pageSize)
 	var jobs []rpJob
-	if q.Order == "ASC" {
-		for _, tx := range results[start : start+pageSize] {
-			var m map[string]interface{}
-			m, jobs = txToMapRPJobs(jobs, tx, q.ExpandObservations)
-			packets = append(packets, m)
-		}
-	} else {
-		// DESC: newest items are at the tail; page 0 = last pageSize items reversed
-		endIdx := total - start
-		startIdx := endIdx - pageSize
-		if startIdx < 0 {
-			startIdx = 0
-		}
-		for i := endIdx - 1; i >= startIdx; i-- {
-			var m map[string]interface{}
-			m, jobs = txToMapRPJobs(jobs, results[i], q.ExpandObservations)
-			packets = append(packets, m)
-		}
+	for _, tx := range firstByID(results, start+pageSize, q.Order == "ASC")[start:] {
+		var m map[string]interface{}
+		m, jobs = txToMapRPJobs(jobs, tx, q.ExpandObservations)
+		packets = append(packets, m)
 	}
 	return &PacketResult{Packets: packets, Total: total}, jobs
+}
+
+// firstByID returns the first k of txs in ID order, ascending or descending,
+// without changing txs. k must not exceed len(txs). txs is close to ascending
+// ID order, so starting at the end the page comes from, hardly any packet
+// after the first k displaces one of them.
+func firstByID(txs []*StoreTx, k int, ascending bool) []*StoreTx {
+	if k == 0 {
+		return nil
+	}
+	before := func(a, b *StoreTx) bool { return (a.ID < b.ID) == ascending && a.ID != b.ID }
+	// A heap of the best k so far with the worst of them on top.
+	h, rest := slices.Clone(txs[:k]), txs[k:]
+	if !ascending {
+		h, rest = slices.Clone(txs[len(txs)-k:]), txs[:len(txs)-k]
+	}
+	down := func(i int) {
+		for {
+			worst := i
+			for c := 2*i + 1; c <= 2*i+2 && c < len(h); c++ {
+				if before(h[worst], h[c]) {
+					worst = c
+				}
+			}
+			if worst == i {
+				return
+			}
+			h[i], h[worst] = h[worst], h[i]
+			i = worst
+		}
+	}
+	for i := k/2 - 1; i >= 0; i-- {
+		down(i)
+	}
+	for i := range rest {
+		tx := rest[i]
+		if !ascending {
+			tx = rest[len(rest)-1-i]
+		}
+		if before(tx, h[0]) {
+			h[0] = tx
+			down(0)
+		}
+	}
+	slices.SortFunc(h, func(a, b *StoreTx) int {
+		if ascending {
+			return a.ID - b.ID
+		}
+		return b.ID - a.ID
+	})
+	return h
 }
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
@@ -2994,25 +3082,23 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		querySQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRHCol + scopeNameCol + `
-			FROM transmissions t
+				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRHCol + scopeNameCol + `
+			FROM (SELECT * FROM transmissions WHERE id > ? ORDER BY id LIMIT ?) t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
-			WHERE t.id > ?
 			ORDER BY t.id ASC, o.timestamp DESC`
 	} else {
 		querySQL = `SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
 				t.payload_type, t.payload_version, t.decoded_json,
 				o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, ''), o.direction,
 				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRHCol + scopeNameCol + `
-			FROM transmissions t
+			FROM (SELECT * FROM transmissions WHERE id > ? ORDER BY id LIMIT ?) t
 			LEFT JOIN observations o ON o.transmission_id = t.id
 			LEFT JOIN observers obs ON obs.id = o.observer_id
-			WHERE t.id > ?
 			ORDER BY t.id ASC, o.timestamp DESC`
 	}
 
-	rows, err := s.db.conn.Query(querySQL, sinceID)
+	rows, err := s.db.conn.Query(querySQL, sinceID, limit)
 	if err != nil {
 		return nil, sinceID, fmt.Errorf("ingest query error: %w", err)
 	}
@@ -3030,6 +3116,7 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 		scopeName                                                          *string
 		snr, rssi                                                          *float64
 		score                                                              *int
+		unixNano                                                           int64
 		hidden                                                             *hiddenFrame
 	}
 
@@ -3043,27 +3130,31 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 	var redRaw, redDecoded string
 	var redHidden *hiddenFrame
 
-	for rows.Next() {
-		var txID int
-		var rawHex, hash, firstSeen, decodedJSON sql.NullString
-		var routeType, payloadType, payloadVersion sql.NullInt64
-		var obsIDVal sql.NullInt64
-		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
-		var snrVal, rssiVal sql.NullFloat64
-		var scoreVal sql.NullInt64
-		var obsRawHex sql.NullString
-		var scopeName sql.NullString
+	// Scan overwrites every target on each row, as in Load.
+	var txID int
+	var rawHex, hash, firstSeen, decodedJSON sql.NullString
+	var routeType, payloadType, payloadVersion sql.NullInt64
+	var obsIDVal sql.NullInt64
+	var observerID, observerName, observerIATA, direction, pathJSON sql.NullString
+	var obsTimestamp interface{}
+	var times obsTimes
+	var snrVal, rssiVal sql.NullFloat64
+	var scoreVal sql.NullInt64
+	var obsRawHex sql.NullString
+	var scopeName sql.NullString
 
-		scanArgs2 := []interface{}{&txID, &rawHex, &hash, &firstSeen, &routeType, &payloadType,
-			&payloadVersion, &decodedJSON,
-			&obsIDVal, &observerID, &observerName, &observerIATA, &direction,
-			&snrVal, &rssiVal, &scoreVal, &pathJSON, &obsTimestamp}
-		if s.db.hasObsRawHex {
-			scanArgs2 = append(scanArgs2, &obsRawHex)
-		}
-		if s.db.hasScopeName {
-			scanArgs2 = append(scanArgs2, &scopeName)
-		}
+	scanArgs2 := []interface{}{&txID, &rawHex, &hash, &firstSeen, &routeType, &payloadType,
+		&payloadVersion, &decodedJSON,
+		&obsIDVal, &observerID, &observerName, &observerIATA, &direction,
+		&snrVal, &rssiVal, &scoreVal, &pathJSON, &obsTimestamp}
+	if s.db.hasObsRawHex {
+		scanArgs2 = append(scanArgs2, &obsRawHex)
+	}
+	if s.db.hasScopeName {
+		scanArgs2 = append(scanArgs2, &scopeName)
+	}
+
+	for rows.Next() {
 		if err := rows.Scan(scanArgs2...); err != nil {
 			continue
 		}
@@ -3080,7 +3171,8 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			redactedTxID = txID
 			redRaw, redDecoded, redHidden = redactLocatedAdvert(locFuzz, nullIntPtr(payloadType), nullStrVal(rawHex), nullStrVal(decodedJSON))
 		}
-		n, reception := observedFrameEvidence(nullStrVal(obsRawHex), nullStrVal(pathJSON), nullStrVal(direction))
+		n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), nullStrVal(pathJSON), nullStrVal(direction))
+		timestamp, unixNano := times.parse(obsTimestamp)
 		tr := tempRow{
 			txID:           txID,
 			rawHex:         redRaw,
@@ -3094,8 +3186,9 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 			observerName:   internStr(nullStrVal(observerName)),
 			observerIATA:   internStr(nullStrVal(observerIATA)),
 			direction:      internStr(nullStrVal(direction)),
-			pathJSON:       nullStrVal(pathJSON),
-			obsTS:          nullStrVal(obsTimestamp),
+			pathJSON:       internPath(nullStrVal(pathJSON)),
+			obsTS:          timestamp,
+			unixNano:       unixNano,
 			relayHopHexLen: n,
 			reception:      reception,
 			scopeName:      nullStrPtr(scopeName),
@@ -3220,10 +3313,11 @@ func (s *PacketStore) ingestNewFromDB(sinceID, limit int, clientCount func() int
 				RSSI:           r.rssi,
 				Score:          r.score,
 				PathJSON:       r.pathJSON,
-				Timestamp:      normalizeTimestamp(r.obsTS),
+				Timestamp:      r.obsTS,
 				relayHopHexLen: r.relayHopHexLen,
 				reception:      r.reception,
 			}
+			obs.tsUnixNano.Store(r.unixNano)
 
 			// Resolve the certain hops at ingest time — decode-window discipline:
 			// decode once, feed consumers, never store on struct.
@@ -3396,11 +3490,18 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 	var querySQL string
 	obsRHCol2 := ""
 	if s.db.hasObsRawHex {
-		obsRHCol2 = ", o.raw_hex"
+		if s.storesCompact() {
+			// The transmission's frame completes one stored without its payload
+			// (db.compactStorage). A longer frame has its own.
+			obsRHCol2 = fmt.Sprintf(`, o.raw_hex, CASE WHEN length(o.raw_hex) <= %d
+				THEN (SELECT raw_hex FROM transmissions WHERE id = o.transmission_id) END`, packetpath.MaxHeaderPrefixLen)
+		} else {
+			obsRHCol2 = `, o.raw_hex, NULL`
+		}
 	}
 	if s.db.isV3 {
 		querySQL = `SELECT o.id, o.transmission_id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
-				o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch')` + obsRHCol2 + `
+				o.snr, o.rssi, o.score, o.path_json, o.timestamp` + obsRHCol2 + `
 			FROM observations o
 			LEFT JOIN observers obs ON obs.idx = o.observer_idx
 			WHERE o.id > ?
@@ -3435,26 +3536,31 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 		relayHopHexLen uint8
 		reception      advertReception
 		timestamp      string
+		unixNano       int64
 	}
 
 	var obsRows []obsRow
-	for rows.Next() {
-		var oid, txID int
-		var observerID, observerName, observerIATA, direction, pathJSON, ts sql.NullString
-		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
-		var obsRawHex sql.NullString
+	// Scan overwrites every target on each row, as in Load.
+	var oid, txID int
+	var observerID, observerName, observerIATA, direction, pathJSON sql.NullString
+	var obsTimestamp interface{}
+	var times obsTimes
+	var snr, rssi sql.NullFloat64
+	var score sql.NullInt64
+	var obsRawHex, rawHex sql.NullString
 
-		scanArgs3 := []interface{}{&oid, &txID, &observerID, &observerName, &observerIATA, &direction,
-			&snr, &rssi, &score, &pathJSON, &ts}
-		if s.db.hasObsRawHex {
-			scanArgs3 = append(scanArgs3, &obsRawHex)
-		}
+	scanArgs3 := []interface{}{&oid, &txID, &observerID, &observerName, &observerIATA, &direction,
+		&snr, &rssi, &score, &pathJSON, &obsTimestamp}
+	if s.db.hasObsRawHex {
+		scanArgs3 = append(scanArgs3, &obsRawHex, &rawHex)
+	}
+	for rows.Next() {
 		if err := rows.Scan(scanArgs3...); err != nil {
 			continue
 		}
 
-		n, reception := observedFrameEvidence(nullStrVal(obsRawHex), nullStrVal(pathJSON), nullStrVal(direction))
+		n, reception := observedFrameEvidence(s.obsFrameRaw(nullStrVal(obsRawHex), nullStrVal(rawHex)), nullStrVal(pathJSON), nullStrVal(direction))
+		timestamp, unixNano := times.parse(obsTimestamp)
 		obsRows = append(obsRows, obsRow{
 			obsID:          oid,
 			txID:           txID,
@@ -3465,10 +3571,11 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			snr:            obsSNR(snr, rssi),
 			rssi:           obsRSSI(snr, rssi),
 			score:          nullIntPtr(score),
-			pathJSON:       nullStrVal(pathJSON),
+			pathJSON:       internPath(nullStrVal(pathJSON)),
 			relayHopHexLen: n,
 			reception:      reception,
-			timestamp:      nullStrVal(ts),
+			timestamp:      timestamp,
+			unixNano:       unixNano,
 		})
 	}
 
@@ -3503,6 +3610,7 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 
 		tx := s.byTxID[r.txID]
 		if tx == nil {
+			s.noteMissingObs(r.timestamp)
 			continue // transmission not yet in store
 		}
 
@@ -3523,10 +3631,11 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 			RSSI:           r.rssi,
 			Score:          r.score,
 			PathJSON:       r.pathJSON,
-			Timestamp:      normalizeTimestamp(r.timestamp),
+			Timestamp:      r.timestamp,
 			relayHopHexLen: r.relayHopHexLen,
 			reception:      r.reception,
 		}
+		obs.tsUnixNano.Store(r.unixNano)
 
 		// Resolve path at ingest time for late-arriving observations (review item #2).
 		// Decode-window discipline: decode, feed consumers, don't store on struct.
@@ -4222,8 +4331,9 @@ func (s *PacketStore) nodeZeroHopRegionCounts(obsIATA map[string]string) map[str
 // iterating (e.g. handleObserverAnalytics, #1830) must use enrichObsWithTx
 // with a tx pointer resolved during that same snapshot instead.
 func (s *PacketStore) enrichObsRPJob(obs *StoreObs) (map[string]interface{}, rpJob) {
-	m := enrichObsFields(obs, s.byTxID[obs.TransmissionID])
-	return m, obsRPJob(m, obs.ID)
+	tx := s.byTxID[obs.TransmissionID]
+	m := enrichObsFields(obs, tx)
+	return m, obsRPJob(m, obs, tx)
 }
 
 // enrichObsWithTx is enrichObsRPJob with the transmission pointer already
@@ -4238,9 +4348,7 @@ func (s *PacketStore) enrichObsRPJob(obs *StoreObs) (map[string]interface{}, rpJ
 // snapshot and pass it in here. Must be called without s.mu held.
 func (s *PacketStore) enrichObsWithTx(obs *StoreObs, tx *StoreTx) map[string]interface{} {
 	m := enrichObsFields(obs, tx)
-	if rp := s.fetchResolvedPathForObs(obs.ID); rp != nil {
-		m["resolved_path"] = rp
-	}
+	s.setJobPath(obsRPJob(m, obs, tx), s.fetchResolvedPathForObs(obs.ID))
 	return m
 }
 
@@ -4341,7 +4449,7 @@ func txToMapRPJobs(jobs []rpJob, tx *StoreTx, includeObservations ...bool) (map[
 		if obsList, ok := m["observations"].([]map[string]interface{}); ok {
 			for i, o := range tx.Observations {
 				if i < len(obsList) {
-					jobs = append(jobs, obsRPJob(obsList[i], o.ID))
+					jobs = append(jobs, obsRPJob(obsList[i], o, tx))
 				}
 			}
 		}
@@ -4359,8 +4467,8 @@ func strOrNil(s string) interface{} {
 // normalizeTimestamp converts SQLite datetime format ("YYYY-MM-DD HH:MM:SS")
 // to ISO 8601 ("YYYY-MM-DDTHH:MM:SSZ"). Already-ISO strings pass through.
 func normalizeTimestamp(s string) string {
-	if s == "" {
-		return s
+	if len(s) < 19 || s[10] != ' ' {
+		return s // not SQLite's format, which has a space after the date
 	}
 	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
 		return t.UTC().Format("2006-01-02T15:04:05.000Z")
@@ -4391,8 +4499,7 @@ func floatPtrOrNil(p *float64) interface{} {
 
 func nullIntPtr(ni sql.NullInt64) *int {
 	if ni.Valid {
-		v := int(ni.Int64)
-		return &v
+		return sharedInt(int(ni.Int64))
 	}
 	return nil
 }
@@ -4404,8 +4511,7 @@ func obsSNR(snr, rssi sql.NullFloat64) *float64 {
 	if !snr.Valid || !lora.SNRMeasured(snr.Float64, rssi.Float64, rssi.Valid) {
 		return nil
 	}
-	v := snr.Float64
-	return &v
+	return sharedSNR(snr.Float64)
 }
 
 // measuredSNR is obsSNR as a NullFloat64, for code that passes the scanned value on.
@@ -4424,7 +4530,7 @@ func obsRSSI(_, rssi sql.NullFloat64) *float64 {
 	if !ok {
 		return nil
 	}
-	return &v
+	return sharedRSSI(v)
 }
 
 // measuredSNRSQL is obsSNR for SQL aggregates over observations aliased p:
@@ -5192,6 +5298,33 @@ func mergeChunkIntoPackets(chunk, existing []*StoreTx) []*StoreTx {
 	return out
 }
 
+// setObsCoverage records what a finished load read: every observation made
+// from the given time on (0: every one there is), or, when it was capped or
+// failed, no such range. Caller holds s.mu.
+func (s *PacketStore) setObsCoverage(covered bool, from int64) {
+	s.obsCovered, s.obsCoveredFrom = covered, from
+}
+
+// holdsAllObsSince reports whether every observation made from since on is in
+// memory. Caller holds s.mu.
+func (s *PacketStore) holdsAllObsSince(since time.Time) bool {
+	// Stored timestamps have milliseconds and sort before the same second
+	// without them, so compare against the second before.
+	before := since.Add(-time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+	return s.obsCovered && s.obsCoveredFrom <= since.Unix() && s.missingObsThrough < before
+}
+
+// noteMissingObs records that an observation made at ts is in the database
+// but not (or no longer) in memory: it was evicted with its transmission, or
+// arrived for one that was. A packet can be heard again long after it was
+// first seen, so this is not implied by the first_seen of what is left.
+// Caller holds s.mu.
+func (s *PacketStore) noteMissingObs(ts string) {
+	if ts > s.missingObsThrough {
+		s.missingObsThrough = ts
+	}
+}
+
 func (s *PacketStore) evictStaleInternal() int {
 	if s.retentionHours <= 0 && s.maxMemoryMB <= 0 {
 		return 0
@@ -5285,10 +5418,9 @@ func (s *PacketStore) evictStaleInternal() int {
 		if tx.PayloadType != nil {
 			affectedPayloadTypes[*tx.PayloadType] = struct{}{}
 		}
-
-		// Remove from resolved pubkey index
-		s.removeFromResolvedPubkeyIndex(tx.ID)
+		s.noteMissingObs(tx.LatestSeen)
 	}
+	s.removeBatchFromResolvedPubkeyIndex(evictedTxIDs)
 	// Sweep raw AND resolved hop keys once per batch (#1908). The hash-only
 	// membership index cannot recover full pubkey strings. Reuse the evicted
 	// ID set for O(total path-hop entries) work, with no per-tx string storage
@@ -5365,6 +5497,9 @@ func (s *PacketStore) evictStaleInternal() int {
 	n := copy(s.packets, s.packets[cutoffIdx:])
 	clear(s.packets[n:])
 	s.packets = s.packets[:n]
+	if cap(s.packets) > 65536 && n < cap(s.packets)/2 {
+		s.packets = slices.Clone(s.packets) // give the oversized array back
+	}
 	s.totalObs -= evictedObs
 
 	evictCount := cutoffIdx
@@ -6018,11 +6153,11 @@ func (s *PacketStore) GetAnalyticsChannelsWithWindow(region, area string, window
 	result := s.computeAnalyticsChannels(r.observers, area, window)
 
 	s.cacheMu.Lock()
-	s.chanCache[cacheKey] = &cachedResult{
+	putAnalyticsCache(s.chanCache, cacheKey, &cachedResult{
 		data:            result,
 		expiresAt:       time.Now().Add(s.rfCacheTTL),
 		regionObservers: r.observers,
-	}
+	})
 	s.cacheMu.Unlock()
 
 	return result
@@ -6313,567 +6448,10 @@ func (s *PacketStore) GetAnalyticsRFWithWindow(region, area string, window TimeW
 	result := s.computeAnalyticsRF(regionObs, area, window)
 
 	s.cacheMu.Lock()
-	s.rfCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
+	putAnalyticsCache(s.rfCache, cacheKey, &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)})
 	s.cacheMu.Unlock()
 
 	return result
-}
-
-func (s *PacketStore) computeAnalyticsRF(regionObs map[string]bool, area string, window TimeWindow) map[string]interface{} {
-	var areaNodes map[string]bool
-	if area != "" {
-		areaNodes = s.resolveAreaNodes(area)
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	ptNames := payloadTypeNames
-
-	// Collect all observations matching the region
-	estCap := s.totalObs
-	if estCap > 2000000 {
-		estCap = 2000000
-	}
-	snrVals := make([]float64, 0, estCap/2)
-	rssiVals := make([]float64, 0, estCap/2)
-	packetSizes := make([]int, 0, len(s.packets))
-	seenSizeHashes := make(map[string]bool, len(s.packets))
-	seenTypeHashes := make(map[string]bool, len(s.packets))
-	typeBuckets := map[int]int{}
-	hourBuckets := map[string]int{}
-	seenHourHash := make(map[string]bool, len(s.packets)) // dedup packets-per-hour by hash+hour
-	snrByType := map[string]*struct{ vals []float64 }{}
-	sigTime := map[string]*struct {
-		snrs  []float64
-		count int
-	}{}
-	scatterAll := make([]struct{ snr, rssi float64 }, 0, estCap/4)
-	totalObs := 0
-	regionalHashes := make(map[string]bool, len(s.packets))
-	var minTimestamp, maxTimestamp string
-
-	if regionObs != nil {
-		// Regional: iterate observations from matching observers
-		for obsID := range regionObs {
-			obsList := s.byObserver[obsID]
-			for _, obs := range obsList {
-				if !window.Includes(obs.Timestamp) {
-					continue
-				}
-				tx := s.byTxID[obs.TransmissionID]
-				if areaNodes != nil && tx != nil {
-					d := tx.ParsedDecoded()
-					pk, _ := d["public_key"].(string)
-					if pk == "" {
-						pk, _ = d["pubKey"].(string)
-					}
-					if pk == "" || !areaNodes[pk] {
-						continue
-					}
-				}
-				totalObs++
-				hash := ""
-				if tx != nil {
-					hash = tx.Hash
-				}
-				if hash != "" {
-					regionalHashes[hash] = true
-				}
-
-				ts := obs.Timestamp
-				if ts != "" {
-					if minTimestamp == "" || ts < minTimestamp {
-						minTimestamp = ts
-					}
-					if ts > maxTimestamp {
-						maxTimestamp = ts
-					}
-				}
-
-				// TX reports count as traffic but carry no reception samples.
-				includeSignal := !obs.isOwnTransmission()
-				if includeSignal && obs.SNR != nil {
-					snrVals = append(snrVals, *obs.SNR)
-					typeName := "UNK"
-					if tx != nil && tx.PayloadType != nil {
-						if n, ok := ptNames[*tx.PayloadType]; ok {
-							typeName = n
-						} else {
-							typeName = fmt.Sprintf("UNK(%d)", *tx.PayloadType)
-						}
-					}
-					if snrByType[typeName] == nil {
-						snrByType[typeName] = &struct{ vals []float64 }{}
-					}
-					snrByType[typeName].vals = append(snrByType[typeName].vals, *obs.SNR)
-
-					if obs.RSSI != nil {
-						scatterAll = append(scatterAll, struct{ snr, rssi float64 }{*obs.SNR, *obs.RSSI})
-					}
-
-					// Signal over time
-					if len(ts) >= 13 {
-						hr := ts[:13]
-						if sigTime[hr] == nil {
-							sigTime[hr] = &struct {
-								snrs  []float64
-								count int
-							}{}
-						}
-						sigTime[hr].snrs = append(sigTime[hr].snrs, *obs.SNR)
-						sigTime[hr].count++
-					}
-				}
-				if includeSignal && obs.RSSI != nil {
-					rssiVals = append(rssiVals, *obs.RSSI)
-				}
-
-				// Packets per hour (unique by hash per hour)
-				if len(ts) >= 13 {
-					hr := ts[:13]
-					hk := hash + "|" + hr
-					if hash == "" || !seenHourHash[hk] {
-						if hash != "" {
-							seenHourHash[hk] = true
-						}
-						hourBuckets[hr]++
-					}
-				}
-
-				// Packet sizes (unique by hash)
-				if hash != "" && !seenSizeHashes[hash] && tx != nil && tx.frameBytes() > 0 {
-					seenSizeHashes[hash] = true
-					packetSizes = append(packetSizes, tx.frameBytes())
-				}
-
-				// Payload type distribution (unique by hash)
-				if hash != "" && !seenTypeHashes[hash] && tx != nil && tx.PayloadType != nil {
-					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
-				}
-			}
-		}
-	} else {
-		// No region: iterate all transmissions and their observations
-		for _, tx := range s.packets {
-			// Window filter: skip transmissions outside the requested window.
-			// We use tx.FirstSeen as the bounding timestamp; per-obs window
-			// filter below handles cases where individual obs timestamps differ.
-			if !window.Includes(tx.FirstSeen) {
-				continue
-			}
-			if areaNodes != nil {
-				d := tx.ParsedDecoded()
-				pk, _ := d["public_key"].(string)
-				if pk == "" {
-					pk, _ = d["pubKey"].(string)
-				}
-				if pk == "" || !areaNodes[pk] {
-					continue
-				}
-			}
-			hash := tx.Hash
-			if hash != "" {
-				regionalHashes[hash] = true
-				if !seenSizeHashes[hash] && tx.frameBytes() > 0 {
-					seenSizeHashes[hash] = true
-					packetSizes = append(packetSizes, tx.frameBytes())
-				}
-				if !seenTypeHashes[hash] && tx.PayloadType != nil {
-					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
-				}
-			}
-
-			// Pre-resolve type name once per transmission
-			typeName := "UNK"
-			if tx.PayloadType != nil {
-				if n, ok := ptNames[*tx.PayloadType]; ok {
-					typeName = n
-				} else {
-					typeName = fmt.Sprintf("UNK(%d)", *tx.PayloadType)
-				}
-			}
-
-			if len(tx.Observations) > 0 {
-				for _, obs := range tx.Observations {
-					totalObs++
-					ts := obs.Timestamp
-					if ts != "" {
-						if minTimestamp == "" || ts < minTimestamp {
-							minTimestamp = ts
-						}
-						if ts > maxTimestamp {
-							maxTimestamp = ts
-						}
-					}
-
-					includeSignal := !obs.isOwnTransmission()
-					if includeSignal && obs.SNR != nil {
-						snr := *obs.SNR
-						snrVals = append(snrVals, snr)
-						entry := snrByType[typeName]
-						if entry == nil {
-							entry = &struct{ vals []float64 }{}
-							snrByType[typeName] = entry
-						}
-						entry.vals = append(entry.vals, snr)
-
-						if obs.RSSI != nil {
-							scatterAll = append(scatterAll, struct{ snr, rssi float64 }{snr, *obs.RSSI})
-						}
-
-						if len(ts) >= 13 {
-							hr := ts[:13]
-							st := sigTime[hr]
-							if st == nil {
-								st = &struct {
-									snrs  []float64
-									count int
-								}{}
-								sigTime[hr] = st
-							}
-							st.snrs = append(st.snrs, snr)
-							st.count++
-						}
-					}
-					if includeSignal && obs.RSSI != nil {
-						rssiVals = append(rssiVals, *obs.RSSI)
-					}
-
-					if len(ts) >= 13 {
-						hr := ts[:13]
-						hk := hash + "|" + hr
-						if hash == "" || !seenHourHash[hk] {
-							if hash != "" {
-								seenHourHash[hk] = true
-							}
-							hourBuckets[hr]++
-						}
-					}
-				}
-			} else {
-				// Legacy: transmission without observations
-				totalObs++
-				includeSignal := !isObserverTX(tx.Direction)
-				if includeSignal && tx.SNR != nil {
-					snrVals = append(snrVals, *tx.SNR)
-				}
-				if includeSignal && tx.RSSI != nil {
-					rssiVals = append(rssiVals, *tx.RSSI)
-				}
-				ts := tx.FirstSeen
-				if ts != "" {
-					if minTimestamp == "" || ts < minTimestamp {
-						minTimestamp = ts
-					}
-					if ts > maxTimestamp {
-						maxTimestamp = ts
-					}
-				}
-				if len(ts) >= 13 {
-					hourBuckets[ts[:13]]++
-				}
-			}
-		}
-	}
-
-	// Stats helpers
-	stddevF64 := func(arr []float64, avg float64) float64 {
-		if len(arr) == 0 {
-			return 0
-		}
-		sum := 0.0
-		for _, v := range arr {
-			d := v - avg
-			sum += d * d
-		}
-		return math.Sqrt(sum / float64(len(arr)))
-	}
-	minF64 := func(arr []float64) float64 {
-		if len(arr) == 0 {
-			return 0
-		}
-		m := arr[0]
-		for _, v := range arr[1:] {
-			if v < m {
-				m = v
-			}
-		}
-		return m
-	}
-	maxF64 := func(arr []float64) float64 {
-		if len(arr) == 0 {
-			return 0
-		}
-		m := arr[0]
-		for _, v := range arr[1:] {
-			if v > m {
-				m = v
-			}
-		}
-		return m
-	}
-	minInt := func(arr []int) int {
-		if len(arr) == 0 {
-			return 0
-		}
-		m := arr[0]
-		for _, v := range arr[1:] {
-			if v < m {
-				m = v
-			}
-		}
-		return m
-	}
-	maxInt := func(arr []int) int {
-		if len(arr) == 0 {
-			return 0
-		}
-		m := arr[0]
-		for _, v := range arr[1:] {
-			if v > m {
-				m = v
-			}
-		}
-		return m
-	}
-
-	// Sort snrVals and rssiVals once; reuse sorted order for min/max/median
-	// instead of copying+sorting per stat call (#366).
-	sort.Float64s(snrVals)
-	sort.Float64s(rssiVals)
-
-	snrAvg := 0.0
-	if len(snrVals) > 0 {
-		sum := 0.0
-		for _, v := range snrVals {
-			sum += v
-		}
-		snrAvg = sum / float64(len(snrVals))
-	}
-	rssiAvg := 0.0
-	if len(rssiVals) > 0 {
-		sum := 0.0
-		for _, v := range rssiVals {
-			sum += v
-		}
-		rssiAvg = sum / float64(len(rssiVals))
-	}
-
-	// Packets per hour
-	type hourCount struct {
-		Hour  string `json:"hour"`
-		Count int    `json:"count"`
-	}
-	hourKeys := make([]string, 0, len(hourBuckets))
-	for k := range hourBuckets {
-		hourKeys = append(hourKeys, k)
-	}
-	sort.Strings(hourKeys)
-	packetsPerHour := make([]hourCount, len(hourKeys))
-	for i, k := range hourKeys {
-		packetsPerHour[i] = hourCount{Hour: k, Count: hourBuckets[k]}
-	}
-
-	// Payload types
-	type ptEntry struct {
-		Type  int    `json:"type"`
-		Name  string `json:"name"`
-		Count int    `json:"count"`
-	}
-	payloadTypes := make([]ptEntry, 0, len(typeBuckets))
-	for t, c := range typeBuckets {
-		name := ptNames[t]
-		if name == "" {
-			name = fmt.Sprintf("UNK(%d)", t)
-		}
-		payloadTypes = append(payloadTypes, ptEntry{Type: t, Name: name, Count: c})
-	}
-	sort.Slice(payloadTypes, func(i, j int) bool { return payloadTypes[i].Count > payloadTypes[j].Count })
-
-	// SNR by type
-	type snrTypeEntry struct {
-		Name  string  `json:"name"`
-		Count int     `json:"count"`
-		Avg   float64 `json:"avg"`
-		Min   float64 `json:"min"`
-		Max   float64 `json:"max"`
-	}
-	snrByTypeArr := make([]snrTypeEntry, 0, len(snrByType))
-	for name, d := range snrByType {
-		sum := 0.0
-		for _, v := range d.vals {
-			sum += v
-		}
-		snrByTypeArr = append(snrByTypeArr, snrTypeEntry{
-			Name: name, Count: len(d.vals),
-			Avg: sum / float64(len(d.vals)),
-			Min: minF64(d.vals), Max: maxF64(d.vals),
-		})
-	}
-	sort.Slice(snrByTypeArr, func(i, j int) bool { return snrByTypeArr[i].Count > snrByTypeArr[j].Count })
-
-	// Signal over time
-	type sigTimeEntry struct {
-		Hour   string  `json:"hour"`
-		Count  int     `json:"count"`
-		AvgSnr float64 `json:"avgSnr"`
-	}
-	sigKeys := make([]string, 0, len(sigTime))
-	for k := range sigTime {
-		sigKeys = append(sigKeys, k)
-	}
-	sort.Strings(sigKeys)
-	signalOverTime := make([]sigTimeEntry, len(sigKeys))
-	for i, k := range sigKeys {
-		d := sigTime[k]
-		sum := 0.0
-		for _, v := range d.snrs {
-			sum += v
-		}
-		signalOverTime[i] = sigTimeEntry{Hour: k, Count: d.count, AvgSnr: sum / float64(d.count)}
-	}
-
-	// Scatter (downsample to 500)
-	type scatterPoint struct {
-		SNR  float64 `json:"snr"`
-		RSSI float64 `json:"rssi"`
-	}
-	scatterStep := 1
-	if len(scatterAll) > 500 {
-		scatterStep = len(scatterAll) / 500
-	}
-	scatterData := make([]scatterPoint, 0, 500)
-	for i, p := range scatterAll {
-		if i%scatterStep == 0 {
-			scatterData = append(scatterData, scatterPoint{SNR: p.snr, RSSI: p.rssi})
-		}
-	}
-
-	// Histograms
-	buildHistogramF64 := func(values []float64, bins int) map[string]interface{} {
-		if len(values) == 0 {
-			return map[string]interface{}{"bins": []interface{}{}, "min": 0, "max": 0}
-		}
-		mn, mx := minF64(values), maxF64(values)
-		rng := mx - mn
-		if rng == 0 {
-			rng = 1
-		}
-		binWidth := rng / float64(bins)
-		counts := make([]int, bins)
-		for _, v := range values {
-			idx := int((v - mn) / binWidth)
-			if idx >= bins {
-				idx = bins - 1
-			}
-			counts[idx]++
-		}
-		binArr := make([]map[string]interface{}, bins)
-		for i, c := range counts {
-			binArr[i] = map[string]interface{}{"x": mn + float64(i)*binWidth, "w": binWidth, "count": c}
-		}
-		return map[string]interface{}{"bins": binArr, "min": mn, "max": mx}
-	}
-	buildHistogramInt := func(values []int, bins int) map[string]interface{} {
-		if len(values) == 0 {
-			return map[string]interface{}{"bins": []interface{}{}, "min": 0, "max": 0}
-		}
-		mn, mx := float64(minInt(values)), float64(maxInt(values))
-		rng := mx - mn
-		if rng == 0 {
-			rng = 1
-		}
-		binWidth := rng / float64(bins)
-		counts := make([]int, bins)
-		for _, v := range values {
-			idx := int((float64(v) - mn) / binWidth)
-			if idx >= bins {
-				idx = bins - 1
-			}
-			counts[idx]++
-		}
-		binArr := make([]map[string]interface{}, bins)
-		for i, c := range counts {
-			binArr[i] = map[string]interface{}{"x": mn + float64(i)*binWidth, "w": binWidth, "count": c}
-		}
-		return map[string]interface{}{"bins": binArr, "min": mn, "max": mx}
-	}
-
-	snrHistogram := buildHistogramF64(snrVals, 20)
-	rssiHistogram := buildHistogramF64(rssiVals, 20)
-	sizeHistogram := buildHistogramInt(packetSizes, 25)
-
-	// Time span from min/max timestamps tracked during first pass
-	timeSpanHours := 0.0
-	if minTimestamp != "" && maxTimestamp != "" && minTimestamp != maxTimestamp {
-		// Parse only 2 timestamps instead of 1.2M
-		parseTS := func(ts string) (time.Time, bool) {
-			t, err := time.Parse("2006-01-02 15:04:05", ts)
-			if err != nil {
-				t, err = time.Parse(time.RFC3339, ts)
-			}
-			if err != nil {
-				return time.Time{}, false
-			}
-			return t, true
-		}
-		if tMin, ok := parseTS(minTimestamp); ok {
-			if tMax, ok := parseTS(maxTimestamp); ok {
-				timeSpanHours = float64(tMax.UnixMilli()-tMin.UnixMilli()) / 3600000.0
-			}
-		}
-	}
-
-	// Avg packet size
-	avgPktSize := 0
-	if len(packetSizes) > 0 {
-		sum := 0
-		for _, v := range packetSizes {
-			sum += v
-		}
-		avgPktSize = sum / len(packetSizes)
-	}
-
-	// snrVals and rssiVals are already sorted — read min/max/median directly.
-	snrStats := map[string]interface{}{"min": 0.0, "max": 0.0, "avg": 0.0, "median": 0.0, "stddev": 0.0}
-	if len(snrVals) > 0 {
-		snrStats = map[string]interface{}{
-			"min": snrVals[0], "max": snrVals[len(snrVals)-1],
-			"avg": snrAvg, "median": snrVals[len(snrVals)/2],
-			"stddev": stddevF64(snrVals, snrAvg),
-		}
-	}
-	rssiStats := map[string]interface{}{"min": 0.0, "max": 0.0, "avg": 0.0, "median": 0.0, "stddev": 0.0}
-	if len(rssiVals) > 0 {
-		rssiStats = map[string]interface{}{
-			"min": rssiVals[0], "max": rssiVals[len(rssiVals)-1],
-			"avg": rssiAvg, "median": rssiVals[len(rssiVals)/2],
-			"stddev": stddevF64(rssiVals, rssiAvg),
-		}
-	}
-
-	return map[string]interface{}{
-		"totalPackets":       len(snrVals),
-		"totalAllPackets":    totalObs,
-		"totalTransmissions": len(regionalHashes),
-		"snr":                snrStats,
-		"rssi":               rssiStats,
-		"snrValues":          snrHistogram,
-		"rssiValues":         rssiHistogram,
-		"packetSizes":        sizeHistogram,
-		"minPacketSize":      minInt(packetSizes),
-		"maxPacketSize":      maxInt(packetSizes),
-		"avgPacketSize":      avgPktSize,
-		"packetsPerHour":     packetsPerHour,
-		"payloadTypes":       payloadTypes,
-		"snrByType":          snrByTypeArr,
-		"signalOverTime":     signalOverTime,
-		"scatterData":        scatterData,
-		"timeSpanHours":      timeSpanHours,
-	}
 }
 
 // --- Topology Analytics ---
@@ -7440,7 +7018,7 @@ func (s *PacketStore) GetAnalyticsTopologyWithWindow(region, area string, window
 	result := s.computeAnalyticsTopology(region, area, window)
 
 	s.cacheMu.Lock()
-	s.topoCache[cacheKey] = &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)}
+	putAnalyticsCache(s.topoCache, cacheKey, &cachedResult{data: result, expiresAt: time.Now().Add(s.rfCacheTTL)})
 	s.cacheMu.Unlock()
 
 	return result
@@ -7485,7 +7063,6 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 
 	type reachTally struct{ minDist, maxDist, count int }
 	hopCounts := map[int]int{}
-	var allHopsList []int
 	nodeCount := map[string]int{}                        // lower pubkey -> hops counted
 	pairCount := map[string]int{}                        // "pkA|pkB", sorted
 	longestHop := map[string]string{}                    // lower pubkey -> longest prefix seen
@@ -7533,7 +7110,6 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 
 		n := len(hops)
 		hopCounts[n]++
-		allHopsList = append(allHopsList, n)
 		if !certain {
 			continue
 		}
@@ -7614,9 +7190,11 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		perObserver[obsID] = m
 	}
 
-	// Hop distribution
+	// Hop distribution. Average, median and maximum come from the same counts.
 	hopDist := make([]map[string]interface{}, 0)
+	hopStats := valueCounts{}
 	for h, c := range hopCounts {
+		hopStats[float64(h)] = c
 		if h <= 25 {
 			hopDist = append(hopDist, map[string]interface{}{"hops": h, "count": c})
 		}
@@ -7625,27 +7203,8 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 		return hopDist[i]["hops"].(int) < hopDist[j]["hops"].(int)
 	})
 
-	avgHops := 0.0
-	if len(allHopsList) > 0 {
-		sum := 0
-		for _, v := range allHopsList {
-			sum += v
-		}
-		avgHops = float64(sum) / float64(len(allHopsList))
-	}
-	medianHops := 0
-	if len(allHopsList) > 0 {
-		sorted := make([]int, len(allHopsList))
-		copy(sorted, allHopsList)
-		sort.Ints(sorted)
-		medianHops = sorted[len(sorted)/2]
-	}
-	maxHops := 0
-	for _, v := range allHopsList {
-		if v > maxHops {
-			maxHops = v
-		}
-	}
+	hops := hopStats.stats()
+	avgHops, medianHops, maxHops := hops.avg, int(hops.median), int(hops.max)
 
 	// Top repeaters
 	type freqEntry struct {
@@ -7905,7 +7464,7 @@ func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, windo
 	if r.codes == "" || generation == s.regionObsGen.Load() {
 		result.regionObsGen = generation
 		result.expiresAt = time.Now().Add(s.rfCacheTTL)
-		s.hashCache[cacheKey] = result
+		putAnalyticsCache(s.hashCache, cacheKey, result)
 	}
 	s.cacheMu.Unlock()
 
@@ -8338,7 +7897,7 @@ func (s *PacketStore) hashCollisionResult(region, area string, useCache bool) *c
 
 	s.cacheMu.Lock()
 	result.expiresAt = time.Now().Add(s.collisionCacheTTL)
-	s.collisionCache[cacheKey] = result
+	putAnalyticsCache(s.collisionCache, cacheKey, result)
 	s.cacheMu.Unlock()
 
 	return result
@@ -9899,7 +9458,7 @@ func (s *PacketStore) GetAnalyticsSubpathsBulkWithWindow(region string, groups [
 
 	s.cacheMu.Lock()
 	for i, key := range keys {
-		s.subpathCache[key] = &cachedResult{data: results[i], expiresAt: time.Now().Add(s.rfCacheTTL)}
+		putAnalyticsCache(s.subpathCache, key, &cachedResult{data: results[i], expiresAt: time.Now().Add(s.rfCacheTTL)})
 	}
 	s.cacheMu.Unlock()
 	return results

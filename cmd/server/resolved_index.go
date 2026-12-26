@@ -16,6 +16,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // resolvedPubkeyHash computes a fast 64-bit hash for membership index keying.
@@ -70,29 +72,38 @@ func (s *PacketStore) txHasResolvedHash(txID int, h uint64) bool {
 	return false
 }
 
-// removeFromResolvedPubkeyIndex removes all index entries for a txID using the reverse map.
+// removeBatchFromResolvedPubkeyIndex removes all index entries of an eviction
+// batch in one pass over the affected buckets. Removing the transmissions one
+// by one scans a busy relay's bucket once per evicted packet.
 // Must be called under s.mu write lock.
-func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
+func (s *PacketStore) removeBatchFromResolvedPubkeyIndex(txIDs map[int]struct{}) {
 	if !s.useResolvedPathIndex {
 		return
 	}
-	hashes := s.resolvedPubkeyReverse[txID]
-	for _, h := range hashes {
-		list := s.resolvedPubkeyIndex[h]
-		// Remove ALL occurrences of txID (not just the first) to prevent orphans.
-		filtered := list[:0]
-		for _, id := range list {
-			if id != txID {
-				filtered = append(filtered, id)
-			}
+	affected := make(map[uint64]struct{})
+	for txID := range txIDs {
+		for _, h := range s.resolvedPubkeyReverse[txID] {
+			affected[h] = struct{}{}
 		}
-		if len(filtered) == 0 {
+		delete(s.resolvedPubkeyReverse, txID)
+	}
+	for h := range affected {
+		list := slices.DeleteFunc(s.resolvedPubkeyIndex[h], func(id int) bool {
+			_, evicted := txIDs[id]
+			return evicted
+		})
+		if len(list) == 0 {
 			delete(s.resolvedPubkeyIndex, h)
 		} else {
-			s.resolvedPubkeyIndex[h] = filtered
+			s.resolvedPubkeyIndex[h] = list
 		}
 	}
-	delete(s.resolvedPubkeyReverse, txID)
+}
+
+// removeFromResolvedPubkeyIndex removes all index entries for a txID using the reverse map.
+// Must be called under s.mu write lock.
+func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
+	s.removeBatchFromResolvedPubkeyIndex(map[int]struct{}{txID: {}})
 }
 
 // extractResolvedPubkeys extracts all non-nil, non-empty pubkeys from a resolved path.
@@ -228,9 +239,7 @@ func (s *PacketStore) applyObservationPathMisses(jobs []rpJob) {
 		}
 		s.lruMu.Unlock()
 		for _, job := range chunk {
-			if rp := paths[job.obsID]; rp != nil {
-				job.m["resolved_path"] = rp
-			}
+			s.setJobPath(job, paths[job.obsID])
 		}
 	}
 }
@@ -507,14 +516,80 @@ type rpJob struct {
 	txID  int
 	txObs []rpObs
 	obsID int
+
+	// What setJobPath resolves when nothing is stored: tx and, for an
+	// observation, its path_json.
+	tx       *StoreTx
+	pathJSON string
 }
 
 func txRPJob(m map[string]interface{}, tx *StoreTx) rpJob {
-	return rpJob{m: m, forTx: true, txID: tx.ID, txObs: snapshotRPObs(tx)}
+	return rpJob{m: m, forTx: true, txID: tx.ID, txObs: snapshotRPObs(tx), tx: tx}
 }
 
-func obsRPJob(m map[string]interface{}, obsID int) rpJob {
-	return rpJob{m: m, obsID: obsID}
+func obsRPJob(m map[string]interface{}, obs *StoreObs, tx *StoreTx) rpJob {
+	return rpJob{m: m, obsID: obs.ID, tx: tx, pathJSON: obs.PathJSON}
+}
+
+// storesCompact reports whether the ingestor leaves observation payloads and
+// resolved paths to us (db.compactStorage).
+func (s *PacketStore) storesCompact() bool { return s.db != nil && s.db.compactStorage }
+
+// obsFrameRaw returns the wire frame of an observation, reconstructing the
+// payload from txRaw only when db.compactStorage is enabled so truncated frames
+// in normal databases are never synthesized into valid ones.
+func (s *PacketStore) obsFrameRaw(obsRaw, txRaw string) string {
+	if s.storesCompact() {
+		return packetpath.ReconstructRawHex(obsRaw, txRaw)
+	}
+	return obsRaw
+}
+
+// setJobPath puts the stored path of a job into its map. With db.compactStorage
+// the ingestor stores none: the path is then resolved from its hops, by the
+// rule live packets are resolved by (resolveCertainHops), so it names the nodes
+// known now rather than those known at reception. Call without s.mu held.
+func (s *PacketStore) setJobPath(j rpJob, stored []*string) {
+	rp := stored
+	if rp == nil && s.storesCompact() {
+		rp = s.resolveJobPath(j)
+	}
+	if rp != nil {
+		j.m["resolved_path"] = rp
+	}
+}
+
+func (s *PacketStore) resolveJobPath(j rpJob) []*string {
+	_, pm := s.getCachedNodesAndPM()
+	if j.forTx {
+		return resolveBestPath(j.txObs, j.tx, pm)
+	}
+	return resolveNamedPath(j.pathJSON, j.tx, pm)
+}
+
+// resolveNamedPath is resolvePathForObs, nil when it names no hop at all: the
+// ingestor stores no such path either.
+func resolveNamedPath(pathJSON string, tx *StoreTx, pm *prefixMap) []*string {
+	rp := resolvePathForObs(pathJSON, tx, pm)
+	if !slices.ContainsFunc(rp, func(pk *string) bool { return pk != nil }) {
+		return nil
+	}
+	return rp
+}
+
+// resolveBestPath is bestResolvedPath for observations without stored paths:
+// the longest path that names a hop, the first one of equals.
+func resolveBestPath(observations []rpObs, tx *StoreTx, pm *prefixMap) []*string {
+	var best []*string
+	bestLen := -1
+	for _, o := range observations {
+		if l := pathLen(o.pathJSON); l > bestLen {
+			if rp := resolveNamedPath(o.pathJSON, tx, pm); rp != nil {
+				best, bestLen = rp, l
+			}
+		}
+	}
+	return best
 }
 
 // applyPacketDetailPaths consumes one packet's private job slice after s.mu
@@ -537,26 +612,40 @@ func (s *PacketStore) applyPacketDetailPaths(jobs []rpJob) {
 	for _, job := range jobs {
 		if rp, ok := s.cachedObservationPath(job.obsID); !ok {
 			misses = append(misses, job)
-		} else if rp != nil {
-			job.m["resolved_path"] = rp
+		} else {
+			s.setJobPath(job, rp)
 		}
 	}
 	s.applyObservationPathMisses(misses)
 }
 
 // applyResolvedPaths sets "resolved_path" on each job's map. Must be called
-// without s.mu held.
+// without s.mu held. A page of packets takes one query per
+// resolvedPathBatchSize transmissions instead of one or two per packet.
 func (s *PacketStore) applyResolvedPaths(jobs []rpJob) {
+	var canonical map[int][]*string
+	if len(jobs) > 1 && s.db != nil && s.db.conn != nil {
+		snapshots := make(map[int][]rpObs, len(jobs))
+		for _, j := range jobs {
+			if j.forTx {
+				snapshots[j.txID] = j.txObs
+			}
+		}
+		if len(snapshots) > 1 {
+			canonical = s.loadCanonicalResolvedPaths(snapshots)
+		}
+	}
 	for _, j := range jobs {
 		var rp []*string
-		if j.forTx {
-			rp = s.bestResolvedPath(j.txID, j.txObs)
-		} else {
+		switch {
+		case !j.forTx:
 			rp = s.fetchResolvedPathForObs(j.obsID)
+		case canonical != nil:
+			rp = canonical[j.txID]
+		default:
+			rp = s.bestResolvedPath(j.txID, j.txObs)
 		}
-		if rp != nil {
-			j.m["resolved_path"] = rp
-		}
+		s.setJobPath(j, rp)
 	}
 }
 

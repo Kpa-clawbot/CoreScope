@@ -8,17 +8,38 @@ import (
 	"log"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
-	"github.com/meshcore-analyzer/dbschema"
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
 )
+
+// sqliteRODriver is go-sqlite3 with the read pragmas its DSN has no parameter
+// for, set on every connection of the pool.
+const sqliteRODriver = "sqlite3_ro_tuned"
+
+func init() {
+	sql.Register(sqliteRODriver, &sqlite3.SQLiteDriver{
+		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			for _, p := range []string{
+				"PRAGMA temp_store = MEMORY",  // sorts and groupings, otherwise in temp files
+				"PRAGMA mmap_size = 67108864", // 64 MiB: page reads without a syscall and copy
+			} {
+				if _, err := conn.Exec(p, nil); err != nil {
+					// Costs speed, not correctness.
+					log.Printf("[db] warning: %s: %v", p, err)
+				}
+			}
+			return nil
+		},
+	})
+}
 
 // routeTypeTransport covers TRANSPORT_FLOOD (0) and TRANSPORT_DIRECT (3) —
 // the only route types that carry transport_code_1 (transport-level scope).
@@ -50,15 +71,17 @@ type DB struct {
 	locFuzz                 atomic.Pointer[locationFuzzer] // location privacy; nil: off (node_coords.go)
 	advertEvidenceReadHook  func()                         // test-only: immediately before a bulk mask query
 	conn                    *sql.DB
-	path                    string // filesystem path to the database file
-	isV3                    bool   // v3 schema: observer_idx in observations (vs observer_id in v2)
-	hasObsRawHex            bool   // observations table has raw_hex column (#881)
-	hasScopeName            bool   // transmissions.scope_name column exists (#899)
-	hasDefaultScope         bool   // nodes.default_scope column exists (#899)
-	hasConfiguredScope      bool   // nodes.configured_scope column exists (#1865)
-	hasDeclaredRegionsTable bool   // node_declared_regions table exists at startup (#1975); read via declaredRegionsTablePresent
-	hasMultibyteSupCols     bool   // nodes/inactive_nodes have multibyte_sup/multibyte_evidence (#903)
-	hasLastSeen             bool   // transmissions.last_seen column exists (#1690)
+	path                    string      // filesystem path to the database file
+	isV3                    bool        // v3 schema: observer_idx in observations (vs observer_id in v2)
+	hasObsRawHex            bool        // observations table has raw_hex column (#881)
+	hasScopeName            bool        // transmissions.scope_name column exists (#899)
+	hasDefaultScope         bool        // nodes.default_scope column exists (#899)
+	hasConfiguredScope      bool        // nodes.configured_scope column exists (#1865)
+	hasDeclaredRegionsTable bool        // node_declared_regions table exists at startup (#1975); read via declaredRegionsTablePresent
+	hasMultibyteSupCols     bool        // nodes/inactive_nodes have multibyte_sup/multibyte_evidence (#903)
+	hasLastSeen             bool        // transmissions.last_seen column exists (#1690)
+	compactStorage          bool        // db.compactStorage; see PacketStore.jobPath
+	observerColsComplete    atomic.Bool // see optionalObserverCols
 
 	// declaredRegionsTableLate latches true once node_declared_regions is found
 	// after startup. The ingestor creates that table, and the two processes
@@ -94,22 +117,21 @@ type DB struct {
 	// view/poll re-ran the full paginated query.
 	msgCacheMu sync.Mutex
 	msgCache   map[string]channelMessagesCacheEntry
+	msgSF      singleflight.Group // one query per uncached page, however many ask
 
 	// Prepared statements for frequently-called queries.
 	// Prepared once at initDB time, reused across all requests.
-	stmtCountTransmissions  *sql.Stmt
-	stmtCountObservations   *sql.Stmt
-	stmtCountNodesActive    *sql.Stmt // WHERE last_seen > ?
-	stmtCountNodesAll       *sql.Stmt
-	stmtCountObservers      *sql.Stmt
-	stmtCountObsLastHour    *sql.Stmt // WHERE timestamp > ?
-	stmtCountObsLastDay     *sql.Stmt // WHERE timestamp > ?
-	stmtNodeLookup          *sql.Stmt // WHERE public_key = ? OR name = ?
-	stmtTxByHash            *sql.Stmt // WHERE hash = ?
-	stmtCountNodesByRole    *sql.Stmt // WHERE role = ? AND last_seen > ?
-	stmtCountNodesByRoleAll *sql.Stmt // WHERE role = ?
-	stmtMaxTxID             *sql.Stmt // COALESCE(MAX(id), 0) FROM transmissions
-	stmtMaxObsID            *sql.Stmt // COALESCE(MAX(id), 0) FROM observations
+	stmtCountTransmissions *sql.Stmt
+	stmtCountObservations  *sql.Stmt
+	stmtCountNodesActive   *sql.Stmt // WHERE last_seen > ?
+	stmtCountNodesAll      *sql.Stmt
+	stmtCountObservers     *sql.Stmt
+	stmtCountObsLastHour   *sql.Stmt // WHERE timestamp > ?
+	stmtCountObsLastDay    *sql.Stmt // WHERE timestamp > ?
+	stmtNodeLookup         *sql.Stmt // WHERE public_key = ? OR name = ?
+	stmtTxByHash           *sql.Stmt // WHERE hash = ?
+	stmtMaxTxID            *sql.Stmt // COALESCE(MAX(id), 0) FROM transmissions
+	stmtMaxObsID           *sql.Stmt // COALESCE(MAX(id), 0) FROM observations
 	// rowCounts caches the /api/perf table row counts (cachedRowCounts).
 	rowCountsMu sync.Mutex
 	rowCounts   *SqliteRowCounts
@@ -153,17 +175,18 @@ type channelMessagesCacheEntry struct {
 // What remains is deliberate. mode=ro is the read-only invariant from
 // #1283/#1289 and works because mattn's C wrapper ORs SQLITE_OPEN_URI into the
 // open flags — see TestOpenDBRefusesMissingDatabase, which fails if that ever
-// stops holding. _cache_size pins SQLite's C-allocated page cache at 2 MiB per
-// connection; it sits outside GOMEMLIMIT, so it is bounded here rather than
-// left to the driver's default (see memlimit.go).
+// stops holding. _cache_size pins SQLite's C-allocated page cache at 16 MiB per
+// connection, 64 MiB for the pool; it sits outside GOMEMLIMIT, so it is bounded
+// here rather than left to the driver's default (see memlimit.go). All four
+// connections stay open when idle: closing one throws its page cache away.
 func OpenDB(path string) (*DB, error) {
-	dsn := fmt.Sprintf("file:%s?mode=ro&_cache_size=-2000", path)
-	conn, err := sql.Open("sqlite3", dsn)
+	dsn := fmt.Sprintf("file:%s?mode=ro&_cache_size=-16384", path)
+	conn, err := sql.Open(sqliteRODriver, dsn)
 	if err != nil {
 		return nil, err
 	}
 	conn.SetMaxOpenConns(4)
-	conn.SetMaxIdleConns(2)
+	conn.SetMaxIdleConns(4)
 	if err := conn.Ping(); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("ping failed: %w", err)
@@ -248,8 +271,6 @@ func (db *DB) prepareStatements() error {
 	db.stmtCountObsLastDay = prepare("SELECT COUNT(*) FROM observations WHERE timestamp > ?")
 	db.stmtNodeLookup = prepare("SELECT public_key FROM nodes WHERE public_key = ? OR name = ? LIMIT 1")
 	db.stmtTxByHash = prepare("SELECT id FROM transmissions WHERE hash = ?")
-	db.stmtCountNodesByRole = prepare("SELECT COUNT(*) FROM nodes WHERE role = ? AND last_seen > ?")
-	db.stmtCountNodesByRoleAll = prepare("SELECT COUNT(*) FROM nodes WHERE role = ?")
 	db.stmtMaxTxID = prepare("SELECT COALESCE(MAX(id), 0) FROM transmissions")
 	db.stmtMaxObsID = prepare("SELECT COALESCE(MAX(id), 0) FROM observations")
 	return err
@@ -262,7 +283,6 @@ func (db *DB) Close() error {
 		db.stmtCountNodesActive, db.stmtCountNodesAll, db.stmtCountObservers,
 		db.stmtCountObsLastHour, db.stmtCountObsLastDay,
 		db.stmtNodeLookup, db.stmtTxByHash,
-		db.stmtCountNodesByRole, db.stmtCountNodesByRoleAll,
 		db.stmtMaxTxID, db.stmtMaxObsID,
 	}
 	for _, s := range closers {
@@ -664,24 +684,31 @@ func (db *DB) cachedRowCounts() *SqliteRowCounts {
 // GetRoleCounts returns count per role (7-day active, matching Node.js /api/stats).
 func (db *DB) GetRoleCounts() map[string]int {
 	sevenDaysAgo := time.Now().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
-	counts := map[string]int{}
-	for _, role := range []string{"repeater", "room", "companion", "sensor"} {
+	return db.roleCounts(" AND last_seen > ?", sevenDaysAgo)
+}
+
+// roleCounts counts the nodes per role in one pass, 0 for a role without any.
+func (db *DB) roleCounts(filter string, args ...interface{}) map[string]int {
+	counts := map[string]int{"repeaters": 0, "rooms": 0, "companions": 0, "sensors": 0}
+	rows, err := db.conn.Query(`SELECT role, COUNT(*) FROM nodes
+		WHERE role IN ('repeater', 'room', 'companion', 'sensor')`+filter+` GROUP BY role`, args...)
+	if err != nil {
+		return counts
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var role string
 		var c int
-		db.stmtQueryRow(db.stmtCountNodesByRole, "SELECT COUNT(*) FROM nodes WHERE role = ? AND last_seen > ?", role, sevenDaysAgo).Scan(&c)
-		counts[role+"s"] = c
+		if rows.Scan(&role, &c) == nil {
+			counts[role+"s"] = c
+		}
 	}
 	return counts
 }
 
 // GetAllRoleCounts returns count per role (all nodes, no time filter — matching Node.js /api/nodes).
 func (db *DB) GetAllRoleCounts() map[string]int {
-	counts := map[string]int{}
-	for _, role := range []string{"repeater", "room", "companion", "sensor"} {
-		var c int
-		db.stmtQueryRow(db.stmtCountNodesByRoleAll, "SELECT COUNT(*) FROM nodes WHERE role = ?", role).Scan(&c)
-		counts[role+"s"] = c
-	}
-	return counts
+	return db.roleCounts("")
 }
 
 // PacketQuery holds filter params for packet listing.
@@ -1106,17 +1133,17 @@ func (db *DB) GetObservationsForHash(hash string) []map[string]interface{} {
 // the memory saving and paying one query on the packet-detail path, which is a
 // single packet a human is looking at, is the trade this makes.
 //
-// Two indexed lookups, one query, regardless of how many observations the
-// transmission has: transmissions.hash via idx_transmissions_hash (the prepared
-// stmtTxByHash), then observations.transmission_id via
+// Two indexed lookups, regardless of how many observations the
+// transmission has: transmissions.hash via its unique index, then observations.transmission_id via
 // idx_observations_transmission_id.
 func (db *DB) ObservationRawHexForHash(hash string) map[int]string {
 	if db == nil || db.conn == nil || !db.hasObsRawHex || hash == "" {
 		return nil
 	}
 	var txID int
-	if err := db.stmtQueryRow(db.stmtTxByHash, "SELECT id FROM transmissions WHERE hash = ?",
-		strings.ToLower(hash)).Scan(&txID); err != nil {
+	var packetRawHex sql.NullString
+	if err := db.conn.QueryRow("SELECT id, raw_hex FROM transmissions WHERE hash = ?",
+		strings.ToLower(hash)).Scan(&txID, &packetRawHex); err != nil {
 		return nil
 	}
 	rows, err := db.conn.Query(
@@ -1134,8 +1161,13 @@ func (db *DB) ObservationRawHexForHash(hash string) map[int]string {
 		if err := rows.Scan(&id, &hx); err != nil {
 			continue
 		}
-		// Location privacy: a located advert's frame is not served.
-		if v := redactObservationFrame(locFuzz, hx.String); v != "" {
+		// Location privacy: a located advert's frame is not served. The test
+		// reads the payload, which db.compactStorage leaves to the transmission.
+		frame := hx.String
+		if db.compactStorage {
+			frame = packetpath.ReconstructRawHex(frame, packetRawHex.String)
+		}
+		if v := redactObservationFrame(locFuzz, frame); v != "" {
 			out[id] = v
 		}
 	}
@@ -1512,6 +1544,46 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 	return result
 }
 
+// observerOptionalCols says which of the observers columns that a migration
+// added later this database has.
+type observerOptionalCols struct {
+	canRelay, canRelaySeen, role bool
+}
+
+// optionalObserverCols probes the observers table until it has all of them and
+// then remembers the answer: columns are only ever added, by the ingestor,
+// possibly after this server started.
+func (db *DB) optionalObserverCols() observerOptionalCols {
+	if db.observerColsComplete.Load() {
+		return observerOptionalCols{true, true, true}
+	}
+	cols, err := schemaColumns(context.Background(), db.conn, "observers")
+	if err != nil {
+		return observerOptionalCols{}
+	}
+	c := observerOptionalCols{cols["can_relay"], cols["can_relay_seen"], cols["role"]}
+	if c == (observerOptionalCols{true, true, true}) {
+		db.observerColsComplete.Store(true)
+	}
+	return c
+}
+
+// selectClauses returns the expressions that read can_relay, can_relay_seen
+// and role, or their defaults where the column is missing.
+func (c observerOptionalCols) selectClauses() string {
+	canRelay, canRelaySeen, role := "1", "0", "NULL"
+	if c.canRelay {
+		canRelay = "COALESCE(can_relay, 1)"
+	}
+	if c.canRelaySeen {
+		canRelaySeen = "COALESCE(can_relay_seen, 0)"
+	}
+	if c.role {
+		role = "role"
+	}
+	return canRelay + ", " + canRelaySeen + ", " + role
+}
+
 // GetObservers returns active observers (not soft-deleted) sorted by last_seen DESC.
 func (db *DB) GetObservers() ([]Observer, error) {
 	// Issue #1290: can_relay is read via COALESCE(can_relay, 1). The
@@ -1520,22 +1592,10 @@ func (db *DB) GetObservers() ([]Observer, error) {
 	// PR #1624 MAJOR-2: can_relay_seen is the tri-state sentinel — 1
 	// means the ingestor explicitly wrote a value, 0 means "unknown"
 	// and the server returns CanRelay=nil so the UI shows no badge.
-	canRelayClause := "COALESCE(can_relay, 1)"
-	canRelaySeenClause := "0"
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay"); !hasCol {
-		canRelayClause = "1"
-	}
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); hasCol {
-		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
-	}
-	roleClause := "NULL"
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "role"); hasCol {
-		roleClause = "role"
-	}
 	rows, err := db.conn.Query(`SELECT id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
-		` + canRelayClause + `, ` + canRelaySeenClause + `, ` + roleClause + `
+		` + db.optionalObserverCols().selectClauses() + `
 		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
 	if err != nil {
 		return nil, err
@@ -1589,7 +1649,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 func (db *DB) GetNonRelayObserverPubkeys() ([]string, error) {
 	// Graceful no-op when can_relay column is absent (legacy DB / older
 	// test fixture). Avoids noisy schema-degradation log spam.
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay"); !hasCol {
+	if !db.optionalObserverCols().canRelay {
 		return nil, nil
 	}
 	rows, err := db.conn.Query(`SELECT LOWER(id) FROM observers
@@ -1615,7 +1675,7 @@ func (db *DB) GetNonRelayObserverPubkeys() ([]string, error) {
 // this to render tri-state — observers NOT in this set are "unknown"
 // and the UI shows no badge.
 func (db *DB) GetCanRelaySeenObserverPubkeys() ([]string, error) {
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); !hasCol {
+	if !db.optionalObserverCols().canRelaySeen {
 		return nil, nil
 	}
 	rows, err := db.conn.Query(`SELECT LOWER(id) FROM observers
@@ -1642,22 +1702,10 @@ func (db *DB) GetObserverByID(id string) (*Observer, error) {
 	var clockSkewCount sql.NullInt64
 	var noiseFloor sql.NullFloat64
 	var canRelay, canRelaySeen int
-	canRelayClause := "COALESCE(can_relay, 1)"
-	canRelaySeenClause := "0"
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay"); !hasCol {
-		canRelayClause = "1"
-	}
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "can_relay_seen"); hasCol {
-		canRelaySeenClause = "COALESCE(can_relay_seen, 0)"
-	}
-	roleClause := "NULL"
-	if hasCol, _ := dbschema.TableHasColumn(db.conn, "observers", "role"); hasCol {
-		roleClause = "role"
-	}
 	err := db.conn.QueryRow(`SELECT id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, NULLIF(noise_floor, 0), last_packet_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
-		`+canRelayClause+`, `+canRelaySeenClause+`, `+roleClause+`
+		`+db.optionalObserverCols().selectClauses()+`
 		FROM observers WHERE id = ?`, id).
 		Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
@@ -2221,7 +2269,108 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	if msgs, total, ok := db.getMsgCache(cacheKey); ok {
 		return msgs, total, nil
 	}
+	v, err, _ := db.msgSF.Do(cacheKey, func() (interface{}, error) {
+		if msgs, total, ok := db.getMsgCache(cacheKey); ok { // filled since the check above
+			return channelMessagesCacheEntry{msgs: msgs, total: total}, nil
+		}
+		msgs, total, err := db.queryChannelMessages(channelHash, limit, offset, regionParam)
+		if err != nil {
+			return nil, err
+		}
+		db.setMsgCache(cacheKey, msgs, total)
+		return channelMessagesCacheEntry{msgs: msgs, total: total}, nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	e := v.(channelMessagesCacheEntry)
+	return e.msgs, e.total, nil
+}
 
+// newestChannelTxIDs returns the transmissions of one page of a channel,
+// latest observation first and the higher id first on a tie. filter is an
+// extra SQL condition on t with its arguments.
+//
+// The latest observation is a MAX over the observations of a transmission, so
+// ordering by it in SQL computes it for every message in the channel.
+// transmissions.last_seen, which the ingestor raises for every observation, is
+// never below it: walking the channel by last_seen (ChannelLastSeenIndex) can
+// stop once last_seen is below the last entry of a full page. It is not equal
+// to it: a repeated report raises last_seen but keeps the time of its first
+// observation. A row the ingestor has not backfilled yet has last_seen 0; a
+// channel with one is ordered in SQL.
+func (db *DB) newestChannelTxIDs(channelHash, filter string, filterArgs []interface{}, limit, offset int) ([]int, error) {
+	const from = ` FROM transmissions t WHERE t.channel_hash = ? AND t.payload_type = 5`
+	const latest = `COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0)`
+	args := append([]interface{}{channelHash}, filterArgs...)
+
+	bounded := false
+	if db.hasLastSeen {
+		var n int
+		err := db.conn.QueryRow(`SELECT 1`+from+` AND t.last_seen = 0 LIMIT 1`, channelHash).Scan(&n)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		bounded = err == sql.ErrNoRows
+	}
+	if !bounded {
+		rows, err := db.conn.Query(`SELECT t.id`+from+filter+`
+			ORDER BY `+latest+` DESC, t.id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		ids := make([]int, 0, limit)
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		return ids, rows.Err()
+	}
+
+	rows, err := db.conn.Query(`SELECT t.id, t.last_seen, `+latest+from+filter+`
+		ORDER BY t.last_seen DESC, t.id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type entry struct {
+		id     int
+		latest int64
+	}
+	want := offset + limit
+	var newest []entry // the first `want` so far, in order
+	for rows.Next() {
+		var e entry
+		var lastSeen int64
+		if err := rows.Scan(&e.id, &lastSeen, &e.latest); err != nil {
+			return nil, err
+		}
+		if len(newest) == want && lastSeen < newest[want-1].latest {
+			break
+		}
+		// Rows come nearly in order, so this inserts at or close to the end.
+		i := len(newest)
+		for i > 0 && (newest[i-1].latest < e.latest || newest[i-1].latest == e.latest && newest[i-1].id < e.id) {
+			i--
+		}
+		newest = slices.Insert(newest, i, e)
+		newest = newest[:min(len(newest), want)]
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	ids := make([]int, 0, limit)
+	for _, e := range newest[min(offset, len(newest)):] {
+		ids = append(ids, e.id)
+	}
+	return ids, nil
+}
+
+func (db *DB) queryChannelMessages(channelHash string, limit, offset int, regionParam string) ([]map[string]interface{}, int, error) {
 	regionCodes := normalizeRegionCodes(regionParam)
 	regionArgs := make([]interface{}, 0, len(regionCodes))
 	regionPlaceholders := ""
@@ -2269,55 +2418,26 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	//    a heartbeat tx whose FirstSeen is 24h old but whose latest
 	//    observation is fresh gets pushed off page 1.
 	//
-	//    PR #1368 perf fix: use a correlated subquery for MAX(timestamp) per
-	//    transmission. With the composite index idx_observations_tx_ts
-	//    (transmission_id, timestamp) sqlite resolves MAX as an index-only
-	//    rightmost-leaf lookup — total O(N_tx · log N_obs). The previously-
-	//    used grouped derived table (`GROUP BY transmission_id` over the
-	//    whole observations table) scanned all observation rows (O(N_obs))
-	//    and blew the 1.5s perf budget on 1500 tx × 50 obs under -race.
-	//    LEFT JOIN + GROUP BY t.id was even slower because GROUP BY forced
-	//    a temp B-tree on the full transmissions×observations join.
+	//    PR #1368 perf fix: the latest observation is a correlated subquery for
+	//    MAX(timestamp) per transmission. With the composite index
+	//    idx_observations_tx_ts (transmission_id, timestamp) sqlite resolves MAX
+	//    as an index-only rightmost-leaf lookup. The previously-used grouped
+	//    derived table (`GROUP BY transmission_id` over the whole observations
+	//    table) scanned all observation rows (O(N_obs)) and blew the 1.5s perf
+	//    budget on 1500 tx × 50 obs under -race. LEFT JOIN + GROUP BY t.id was
+	//    even slower because GROUP BY forced a temp B-tree on the full
+	//    transmissions×observations join.
 	//
 	//    The returned page is in newest-LatestSeen-FIRST (DESC) order.
 	//    The Go side re-orders the emitted rows ASC below (fix #3) so the
 	//    contract matches the in-memory path's tail-of-msgOrder convention.
-	pageSQL := `SELECT t.id,
-		COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-		FROM transmissions t
-		WHERE t.channel_hash = ? AND t.payload_type = 5
-		ORDER BY latest_obs_epoch DESC, t.id DESC
-		LIMIT ? OFFSET ?`
-	if len(regionCodes) > 0 {
-		pageSQL = `SELECT t.id,
-			COALESCE((SELECT MAX(timestamp) FROM observations WHERE transmission_id = t.id), 0) AS latest_obs_epoch
-			FROM transmissions t
-			WHERE t.channel_hash = ? AND t.payload_type = 5` + regionFilter + `
-			ORDER BY latest_obs_epoch DESC, t.id DESC
-			LIMIT ? OFFSET ?`
-	}
-	pageArgs := []interface{}{channelHash}
-	pageArgs = append(pageArgs, regionArgs...)
-	pageArgs = append(pageArgs, limit, offset)
-
-	idRows, err := db.conn.Query(pageSQL, pageArgs...)
+	pageIDs, err := db.newestChannelTxIDs(channelHash, regionFilter, regionArgs, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
-	pageIDs := make([]int, 0, limit)
-	for idRows.Next() {
-		var id int
-		var le sql.NullInt64
-		if err := idRows.Scan(&id, &le); err == nil {
-			pageIDs = append(pageIDs, id)
-		}
-	}
-	idRows.Close()
 
 	if len(pageIDs) == 0 {
-		empty := []map[string]interface{}{}
-		db.setMsgCache(cacheKey, empty, total)
-		return empty, total, nil
+		return []map[string]interface{}{}, total, nil
 	}
 
 	// 3) Fetch observations for just this page of transmissions. hops, snr
@@ -2521,8 +2641,6 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 	for _, e := range rowsOut {
 		messages = append(messages, e.data)
 	}
-
-	db.setMsgCache(cacheKey, messages, total)
 
 	return messages, total, nil
 }
@@ -3318,17 +3436,25 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 
 	resp := &ScopeStatsResponse{Window: window}
 
-	// Summary counts
+	// Summary counts, over both route classes in one scan.
+	//
+	// #1838: non-transport routes (FLOOD=1, DIRECT=2) never carry
+	// transport_code_1 per MeshCore protocol, so they are inherently unscoped.
+	// Fold their count into Summary.Unscoped so the analytics denominator
+	// reflects total-observed-transmissions rather than only transport-eligible.
+	// #2364: keep the per-route split and report Total so the summary adds up.
 	row := db.conn.QueryRow(`
 		SELECT
-			COUNT(*) AS transport_total,
-			COUNT(scope_name) AS scoped,
-			COALESCE(SUM(CASE WHEN scope_name IS NULL THEN 1 ELSE 0 END), 0) AS unscoped,
-			COALESCE(SUM(CASE WHEN scope_name = '' THEN 1 ELSE 0 END), 0) AS unknown_scope,
-			COALESCE(SUM(CASE WHEN route_type = 0 THEN 1 ELSE 0 END), 0) AS transport_flood,
-			COALESCE(SUM(CASE WHEN route_type = 0 AND scope_name IS NOT NULL THEN 1 ELSE 0 END), 0) AS scoped_flood
+			COUNT(CASE WHEN `+routeTypeTransportSQL+` THEN 1 END) AS transport_total,
+			COUNT(CASE WHEN `+routeTypeTransportSQL+` THEN scope_name END) AS scoped,
+			COUNT(CASE WHEN `+routeTypeTransportSQL+` AND scope_name IS NULL THEN 1 END) AS unscoped,
+			COUNT(CASE WHEN `+routeTypeTransportSQL+` AND scope_name = '' THEN 1 END) AS unknown_scope,
+			COUNT(CASE WHEN route_type = 0 THEN 1 END) AS transport_flood,
+			COUNT(CASE WHEN route_type = 0 THEN scope_name END) AS scoped_flood,
+			COUNT(CASE WHEN route_type = 1 THEN 1 END) AS unscoped_flood,
+			COUNT(CASE WHEN route_type = 2 THEN 1 END) AS unscoped_direct
 		FROM transmissions
-		WHERE `+routeTypeTransportSQL+` AND first_seen >= ?
+		WHERE first_seen >= ?
 	`, since)
 	var transportFlood int
 	if err := row.Scan(
@@ -3338,24 +3464,10 @@ func (db *DB) GetScopeStats(window string) (*ScopeStatsResponse, error) {
 		&resp.Summary.UnknownScope,
 		&transportFlood,
 		&resp.Summary.ScopedFlood,
+		&resp.Summary.UnscopedFlood,
+		&resp.Summary.UnscopedDirect,
 	); err != nil {
 		return nil, fmt.Errorf("scope summary query: %w", err)
-	}
-
-	// #1838: non-transport routes (FLOOD=1, DIRECT=2) never carry
-	// transport_code_1 per MeshCore protocol, so they are inherently unscoped.
-	// Fold their count into Summary.Unscoped so the analytics denominator
-	// reflects total-observed-transmissions rather than only transport-eligible.
-	// #2364: keep the per-route split and report Total so the summary adds up.
-	// Same single scan as before; the CASE split costs nothing extra.
-	if err := db.conn.QueryRow(`
-		SELECT
-			COALESCE(SUM(CASE WHEN route_type = 1 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN route_type = 2 THEN 1 ELSE 0 END), 0)
-		FROM transmissions
-		WHERE `+routeTypeNonTransportSQL+` AND first_seen >= ?
-	`, since).Scan(&resp.Summary.UnscopedFlood, &resp.Summary.UnscopedDirect); err != nil {
-		return nil, fmt.Errorf("scope non-transport count query: %w", err)
 	}
 	resp.Summary.Unscoped = resp.Summary.UnscopedTransport + resp.Summary.UnscopedFlood + resp.Summary.UnscopedDirect
 	resp.Summary.Total = resp.Summary.Scoped + resp.Summary.Unscoped

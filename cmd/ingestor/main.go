@@ -88,6 +88,9 @@ func main() {
 		log.Fatalf("db: %v", err)
 	}
 	store.pathTrust = cfg.GetPathTrust()
+	if store.compactStorage = cfg.DB.Compact(); store.compactStorage {
+		log.Printf("[db] compactStorage: observations are stored without payload bytes and resolved_path")
+	}
 	defer store.Close()
 	log.Printf("SQLite opened: %s", cfg.DBPath)
 
@@ -584,11 +587,11 @@ func main() {
 		log.Printf("[regions] auto-derived region keys enabled: refreshing every %v, cap %d", interval, cfg.AutoRegionKeysMaxDerived())
 	}
 
-	// Hourly WAL checkpoint to prevent unbounded WAL growth.
-	// TRUNCATE resets the WAL file to zero bytes when all frames are flushed;
-	// if the server's read connection holds frames, remaining pages stay in the
-	// WAL until the next tick. Staggered 30s after startup to avoid competing
-	// with the initial burst of ingest writes.
+	// Hourly WAL checkpoint, on top of SQLite's automatic ones, to prevent
+	// unbounded WAL growth. It never waits for a reader (see Checkpoint): if
+	// the server's read connection holds frames, the remaining pages stay in
+	// the WAL until the next tick. Staggered 30s after startup to avoid
+	// competing with the initial burst of ingest writes.
 	walCheckpointTicker := time.NewTicker(1 * time.Hour)
 	go func() {
 		time.Sleep(30 * time.Second)

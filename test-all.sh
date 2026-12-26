@@ -24,6 +24,7 @@ node tests/unit/test-anl1-tooltip-render.js
 node tests/unit/test-anonymous-mode.js
 node tests/unit/test-api-base.js
 node tests/unit/test-api-bench.js
+node tests/unit/test-compact-db.js
 node tests/unit/test-area-filter.js
 node tests/unit/test-beta-ui.js
 node tests/unit/test-channel-color-picker.js
@@ -211,6 +212,7 @@ node tests/unit/test-mqtt-status-panel.js
 node tests/unit/test-my-repeaters-dashboard.js
 node tests/unit/test-naive-banner-tone.js
 node tests/unit/test-nav-stats-throttle.js
+node tests/unit/test-idle-tab-and-caches.js
 node tests/unit/test-node-hop-analytics.js
 node tests/unit/test-node-reach-coverage-debounce.js
 node tests/unit/test-node-reach-coverage.js
