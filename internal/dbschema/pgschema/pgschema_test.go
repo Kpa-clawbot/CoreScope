@@ -550,3 +550,127 @@ func TestUpgradeFromVersion5RestoresReturnedNodeHistory(t *testing.T) {
 		t.Errorf("_migrations node_restore_archived_history_v1: %v", err)
 	}
 }
+
+// TestUpgradeFromVersion7AddsIDToFromPubkeyIndex: a version 7 database's
+// idx_transmissions_from_pubkey, on from_pubkey alone, becomes (from_pubkey,
+// id) under the same name and keeps its rows. Version 8 exists so that one
+// node's newest packets are an index range in id order, as on SQLite, where
+// the index ends in the rowid; the plan itself is pinned where the query
+// lives (cmd/server TestRecentTransmissionsForNodePlanPG).
+func TestUpgradeFromVersion7AddsIDToFromPubkeyIndex(t *testing.T) {
+	db := dbxtest.OpenPostgres(t)
+	ctx := context.Background()
+	migs, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ctx, db, nil, migs[:7]); err != nil {
+		t.Fatalf("apply 1-7: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, from_pubkey) VALUES
+		('aa', 'h1', 'x', 'pk1'), ('aa', 'h2', 'x', NULL), ('aa', 'h3', 'x', 'pk1'), ('aa', 'h4', 'x', 'pk2')`); err != nil {
+		t.Fatal(err)
+	}
+	type indexShape struct {
+		def             string
+		oid             int64
+		unique, partial bool
+	}
+	shape := func() indexShape {
+		t.Helper()
+		var s indexShape
+		if err := db.QueryRow(`SELECT pg_get_indexdef(i.indexrelid), i.indexrelid::bigint, i.indisunique, i.indpred IS NOT NULL
+			FROM pg_index i WHERE i.indexrelid = ?::text::regclass`, "idx_transmissions_from_pubkey").Scan(&s.def, &s.oid, &s.unique, &s.partial); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	old := shape()
+	if !strings.HasSuffix(old.def, "USING btree (from_pubkey)") {
+		t.Fatalf("version 7 index is %q; the test no longer starts from the single-column index", old.def)
+	}
+
+	var rec logRecorder
+	if err := Apply(ctx, db, rec.logf); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if n, m := rec.count("applied migration"), rec.count("0008_transmissions_from_pubkey_id.sql"); n != LatestVersion-7 || m != 1 {
+		t.Errorf("upgrade from v7 logged %d applications (%d of 0008), want 0008 and every later one: %v", n, m, rec.lines)
+	}
+	if err := AssertReady(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	got := shape()
+	if !strings.HasSuffix(got.def, "USING btree (from_pubkey, id)") || got.unique || got.partial || got.oid == old.oid {
+		t.Errorf("idx_transmissions_from_pubkey after upgrade: unique=%v partial=%v rebuilt=%v def=%s", got.unique, got.partial, got.oid != old.oid, got.def)
+	}
+	if relationExists(t, db, "idx_transmissions_from_pubkey_v8") {
+		t.Error("the temporary index name is left behind")
+	}
+
+	// The rows are still there and still found by pubkey, newest first.
+	rows, err := db.Query(`SELECT hash FROM transmissions WHERE from_pubkey = ? ORDER BY id DESC`, "pk1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var hashes []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		hashes = append(hashes, h)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(hashes, ",") != "h3,h1" {
+		t.Errorf("pk1 transmissions after upgrade = %v, want [h3 h1]", hashes)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM transmissions`).Scan(&n); err != nil || n != 4 {
+		t.Fatalf("transmissions after upgrade = %d, %v; want 4", n, err)
+	}
+}
+
+// TestUpgradeFromVersion7WithHandMadeIndex: an operator who applied the fix
+// by hand, building (from_pubkey, id) under another name and dropping the
+// single-column index, still upgrades. 0008 builds its own index and leaves
+// the hand-made one for the operator to drop.
+func TestUpgradeFromVersion7WithHandMadeIndex(t *testing.T) {
+	db := dbxtest.OpenPostgres(t)
+	ctx := context.Background()
+	migs, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ctx, db, nil, migs[:7]); err != nil {
+		t.Fatalf("apply 1-7: %v", err)
+	}
+	for _, q := range []string{
+		`CREATE INDEX tx_from_pubkey_id_by_hand ON transmissions(from_pubkey, id)`,
+		`DROP INDEX idx_transmissions_from_pubkey`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := Apply(ctx, db, nil); err != nil {
+		t.Fatalf("Apply after a hand-made index replaced the old one: %v", err)
+	}
+	if err := AssertReady(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var def string
+	if err := db.QueryRow(`SELECT pg_get_indexdef(?::text::regclass)`, "idx_transmissions_from_pubkey").Scan(&def); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(def, "USING btree (from_pubkey, id)") {
+		t.Errorf("idx_transmissions_from_pubkey after upgrade = %s", def)
+	}
+	if !relationExists(t, db, "tx_from_pubkey_id_by_hand") {
+		t.Error("the hand-made index was dropped; 0008 should leave it to the operator")
+	}
+}

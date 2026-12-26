@@ -16,6 +16,7 @@ a PostgreSQL install. For SQLite maintenance (WAL, auto-vacuum) see the
 - [Set up without Compose](#set-up-without-compose) (includes the Docker image and Kubernetes)
 - [Moving an existing SQLite install](#moving-an-existing-sqlite-install)
 - [Switching back to SQLite](#switching-back-to-sqlite) (includes leaving a multi-replica Kubernetes deployment)
+- [Upgrading](#upgrading)
 - [Backups and restore](#backups-and-restore)
 - [What is SQLite-only](#what-is-sqlite-only)
 - [Monitoring](#monitoring)
@@ -651,16 +652,16 @@ the current schema and is used by CI.
 **Disk.** Plan the PostgreSQL volume for about 1.5× the size of `meshcore.db`, plus 1 GB for
 the write-ahead log. The SQLite file stays where it is, so during the move both exist at once.
 
-The 1.5× is the measured 1.2× below with headroom for the space updates and deletes leave
+The 1.5× is the measured 1.25× below with headroom for the space updates and deletes leave
 behind until autovacuum reclaims it. Measured by copying one SQLite file with
 `corescope-migrate copy` into PostgreSQL 17 and comparing table plus index sizes (`dbstat`
 on SQLite, `pg_total_relation_size` on PostgreSQL):
 
 | Table | Rows | SQLite | PostgreSQL | Ratio |
 |-------|------|--------|------------|-------|
-| `transmissions` | 99,800 | 69.0 MB (691 B/row) | 74.2 MB (743 B/row) | 1.08 |
-| `observations` | 99,800 | 50.5 MB (506 B/row) | 60.5 MB (607 B/row) | 1.20 |
-| Whole database | | 119.7 MB file | 144.2 MB | 1.20 |
+| `transmissions` | 99,800 | 69.0 MB (692 B/row) | 78.0 MB (782 B/row) | 1.13 |
+| `observations` | 99,800 | 49.8 MB (499 B/row) | 60.5 MB (607 B/row) | 1.22 |
+| Whole database | | 119.1 MB file | 148.3 MB | 1.25 |
 
 What these numbers are and are not:
 
@@ -1007,6 +1008,31 @@ the servers before you copy, so it is a clean snapshot) until you are sure.
 
 Drop the schema (`DROP SCHEMA corescope_users CASCADE`, as a superuser) and the accounts role only
 when you no longer need them.
+
+## Upgrading
+
+Start the ingestor before the server. It applies the schema migrations the new version brings,
+each in one transaction, before it accepts packets. A new server started before the schema is
+current waits for it, up to 30 minutes, logging every 30 seconds; it does not answer meanwhile.
+An already running older server keeps answering. Migrations are forward-only: an older ingestor
+refuses a database a newer one has migrated, so take a [backup](#backups-and-restore) first if
+you may need to go back.
+
+**Schema version 8** rebuilds `idx_transmissions_from_pubkey` as `(from_pubkey, id)`. The node
+page reads a node's newest packets through this index, and without `id` in it PostgreSQL read
+every packet the node had ever sent. On the first ingestor start after the upgrade:
+
+- The rebuild took 3.6 seconds for 1.2 million rows in `transmissions` and 21 seconds for 9.25
+  million (PostgreSQL 17, 2 CPUs, fast local disk, default `maintenance_work_mem`); slower disks
+  take longer. Ingest starts when it is done.
+- In the Docker image the server restarts with the ingestor and answers once the rebuild is
+  done. A server that is already running keeps answering during the rebuild. The last step
+  needs `transmissions` to itself for a moment. It waits for whatever is reading the table (a
+  server query ends within `db.statementTimeoutSec`; a running `pg_dump` holds it until the
+  dump is done), and queries that arrive meanwhile wait behind it.
+- The index is larger: 79 MB instead of 27 MB at 2.1 million transmissions, about 25 bytes
+  more per transmission.
+- An index you created by hand on `transmissions(from_pubkey, id)` is now a duplicate. Drop it.
 
 ## Backups and restore
 

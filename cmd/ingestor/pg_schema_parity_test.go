@@ -20,6 +20,7 @@ import (
 // primary keys, foreign keys, UNIQUE constraints, named indexes (columns,
 // uniqueness, partial-ness) and packets_v columns. A schema change on the
 // SQLite side that is not mirrored in a new pgschema migration fails here.
+// The deliberate differences are typeClassException and indexColsException.
 //
 // Out of scope: the opt-in observation_hops* tables (SQLite-only for now),
 // Postgres's own schema_version bookkeeping table, and the Postgres-only
@@ -52,16 +53,24 @@ func TestPgSchemaParity(t *testing.T) {
 }
 
 // TestPgSchemaParityExceptions: the type-class exception list is exactly
-// observations.score (int on SQLite, real on Postgres) and nothing else.
-// Adding an entry is a schema decision; make it here, on purpose.
+// observations.score (int on SQLite, real on Postgres), the index-column one
+// is exactly idx_transmissions_from_pubkey (id added on Postgres), and
+// nothing else. Adding an entry is a schema decision; make it here, on purpose.
 func TestPgSchemaParityExceptions(t *testing.T) {
-	want := map[string][2]string{"observations.score": {"int", "real"}}
-	if len(typeClassException) != len(want) {
-		t.Fatalf("typeClassException has %d entries, want exactly %v: %v", len(typeClassException), want, typeClassException)
-	}
-	for k, v := range want {
-		if typeClassException[k] != v {
-			t.Fatalf("typeClassException[%q] = %v, want %v", k, typeClassException[k], v)
+	for _, c := range []struct {
+		name      string
+		got, want map[string][2]string
+	}{
+		{"typeClassException", typeClassException, map[string][2]string{"observations.score": {"int", "real"}}},
+		{"indexColsException", indexColsException, map[string][2]string{"idx_transmissions_from_pubkey": {"from_pubkey", "from_pubkey,id"}}},
+	} {
+		if len(c.got) != len(c.want) {
+			t.Fatalf("%s has %d entries, want exactly %v: %v", c.name, len(c.got), c.want, c.got)
+		}
+		for k, v := range c.want {
+			if c.got[k] != v {
+				t.Fatalf("%s[%q] = %v, want %v", c.name, k, c.got[k], v)
+			}
 		}
 	}
 }
@@ -444,6 +453,17 @@ var typeClassException = map[string][2]string{
 	"observations.score": {"int", "real"},
 }
 
+// indexColsException lists the indexes whose key columns deliberately differ,
+// keyed by index name and pinned to the exact (SQLite, Postgres) pair.
+// TestPgSchemaParityExceptions keeps it at exactly this one entry.
+var indexColsException = map[string][2]string{
+	// A SQLite index entry ends in the rowid, here transmissions.id, so this
+	// index returns one node's rows in id order as it is. A Postgres index
+	// has to name id for that (pgschema migration 0008): the same key, spelled
+	// out.
+	"idx_transmissions_from_pubkey": {"from_pubkey", "from_pubkey,id"},
+}
+
 // diffSchemas lists every difference between the SQLite and Postgres
 // descriptions, one self-explanatory line each.
 func diffSchemas(lite, post *schemaDesc) []string {
@@ -511,7 +531,7 @@ func diffSchemas(lite, post *schemaDesc) []string {
 		if li.partial != pi.partial {
 			add("index %s: partial SQLite %v, Postgres %v", name, li.partial, pi.partial)
 		}
-		if li.cols != pi.cols {
+		if li.cols != pi.cols && indexColsException[name] != [2]string{li.cols, pi.cols} {
 			add("index %s: columns SQLite (%s), Postgres (%s)", name, li.cols, pi.cols)
 		}
 	}

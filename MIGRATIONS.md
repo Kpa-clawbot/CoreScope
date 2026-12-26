@@ -32,7 +32,10 @@ Enforced by tests that fail when any of the three is missing:
   type class, nullability, defaults, primary keys, foreign keys, UNIQUE
   constraints, named indexes and `packets_v` columns, plus `COLLATE "C"` on
   every Postgres text column. The only type exception is
-  `observations.score`, pinned by `TestPgSchemaParityExceptions`; adding
+  `observations.score`, and the only index whose key differs is
+  `idx_transmissions_from_pubkey`: `(from_pubkey, id)` on Postgres (migration
+  0008), because a SQLite index already ends in the rowid and a Postgres index
+  does not. Both are pinned by `TestPgSchemaParityExceptions`; adding
   another is a schema decision made there, on purpose. Needs
   `CORESCOPE_TEST_PG_DSN` (skips without it — run it locally with it set,
   AGENTS.md → PostgreSQL tests).

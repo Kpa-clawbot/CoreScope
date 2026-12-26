@@ -35,6 +35,41 @@ const pgIdleInTxTimeout = 60 * time.Second
 // server fails startup instead of hanging it.
 const pgOpenTimeout = 30 * time.Second
 
+// schemaWait bounds how long the server waits at startup for the ingestor to
+// create or upgrade the schema, and schemaPoll is how often it looks. The
+// Docker image starts both processes together, and a migration that rebuilds
+// an index on a large table runs for minutes; exiting instead would use up
+// the supervisor's restart attempts before the ingestor is done. Variables
+// so tests can shorten them.
+var (
+	schemaWait = 30 * time.Minute
+	schemaPoll = 2 * time.Second
+)
+
+// waitForSchema returns nil once the schema is current. While it is behind
+// (pgschema.ErrSchemaBehind) it polls and logs every 30 seconds, until wait
+// has passed; any other error returns at once.
+func waitForSchema(conn *sql.DB, wait, poll time.Duration) error {
+	deadline := time.Now().Add(wait)
+	var logged time.Time
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), pgOpenTimeout)
+		err := pgschema.AssertReady(ctx, conn)
+		cancel()
+		if err == nil || !errors.Is(err, pgschema.ErrSchemaBehind) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w (waited %s)", err, wait)
+		}
+		if time.Since(logged) >= 30*time.Second {
+			log.Printf("[db] %v; waiting up to %s for it", err, wait)
+			logged = time.Now()
+		}
+		time.Sleep(poll)
+	}
+}
+
 // pgParam is one forced run-time parameter and its value.
 type pgParam struct{ name, value string }
 
@@ -133,7 +168,7 @@ func OpenPostgresDBWithStatementTimeout(dsn string, statementTimeoutSec int) (*D
 	if err := verifyPostgresNoWritePrivilege(ctx, conn); err != nil {
 		return fail("%w", err)
 	}
-	if err := pgschema.AssertReady(ctx, conn); err != nil {
+	if err := waitForSchema(conn, schemaWait, schemaPoll); err != nil {
 		return fail("%w", err)
 	}
 

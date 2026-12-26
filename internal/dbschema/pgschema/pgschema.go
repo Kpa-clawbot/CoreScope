@@ -25,7 +25,7 @@ import (
 )
 
 // LatestVersion is the highest migration version shipped.
-const LatestVersion = 7
+const LatestVersion = 8
 
 // DataRepairMigrations are the SQLite _migrations names that change stored
 // rows rather than the schema, and that a Postgres migration also records as
@@ -70,8 +70,13 @@ func Apply(ctx context.Context, db *sql.DB, logf func(string, ...any)) error {
 	return apply(ctx, db, logf, migs)
 }
 
+// ErrSchemaBehind is wrapped by AssertReady's error when the database's
+// schema is older than LatestVersion: the ingestor has not created or
+// upgraded it yet, which it may still be doing.
+var ErrSchemaBehind = errors.New("start the ingestor first so it can create or upgrade the schema")
+
 // AssertReady returns nil when schema_version reaches LatestVersion, else an
-// error telling the operator to start the ingestor first.
+// error telling the operator to start the ingestor first (ErrSchemaBehind).
 func AssertReady(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -83,7 +88,7 @@ func AssertReady(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if v < LatestVersion {
-		return fmt.Errorf("pgschema: database schema is at version %d, need %d: start the ingestor first so it can create or upgrade the schema", v, LatestVersion)
+		return fmt.Errorf("pgschema: database schema is at version %d, need %d: %w", v, LatestVersion, ErrSchemaBehind)
 	}
 	return nil
 }

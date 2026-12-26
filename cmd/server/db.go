@@ -1481,6 +1481,23 @@ func (db *DB) GetNodeByPubkey(pubkey string) (map[string]interface{}, error) {
 	return nil, nil
 }
 
+// recentTransmissionsForNodeSQL is GetRecentTransmissionsForNode's query; its
+// arguments are the pubkey and the row limit.
+//
+// #1345: order by ingest id, not first_seen (=rxTime). Buffered observer
+// uploads with old rxTime would otherwise displace fresh activity from
+// the "recent transmissions for node" list.
+//
+// The plan must be one range of idx_transmissions_from_pubkey that stops after
+// the limit. SQLite's index ends in the rowid; Postgres's names id as its
+// second column (pgschema migration 0008, pinned by
+// TestRecentTransmissionsForNodePlanPG).
+func (db *DB) recentTransmissionsForNodeSQL() string {
+	selectCols, observerJoin := db.transmissionBaseSQL()
+	return fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE t.from_pubkey = ? ORDER BY t.id DESC LIMIT ?",
+		selectCols, observerJoin)
+}
+
 // GetRecentTransmissionsForNode returns recent transmissions originated by a
 // node, identified by exact pubkey match on the indexed from_pubkey column
 // (#1143). The legacy `name` substring fallback was removed: it produced
@@ -1492,16 +1509,7 @@ func (db *DB) GetRecentTransmissionsForNode(pubkey string, limit int) ([]map[str
 		limit = 20
 	}
 
-	selectCols, observerJoin := db.transmissionBaseSQL()
-
-	// #1345: order by ingest id, not first_seen (=rxTime). Buffered observer
-	// uploads with old rxTime would otherwise displace fresh activity from
-	// the "recent transmissions for node" list.
-	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s WHERE t.from_pubkey = ? ORDER BY t.id DESC LIMIT ?",
-		selectCols, observerJoin)
-	args := []interface{}{pubkey, limit}
-
-	rows, err := db.conn.Query(querySQL, args...)
+	rows, err := db.conn.Query(db.recentTransmissionsForNodeSQL(), pubkey, limit)
 	if err != nil {
 		return nil, err
 	}
