@@ -66,7 +66,7 @@ func newPathsBatchStore(t *testing.T) (*PacketStore, map[int][]rpObs) {
 
 func TestLoadCanonicalResolvedPathsMatchesBestResolvedPath(t *testing.T) {
 	s, snapshots := newPathsBatchStore(t)
-	got := s.loadCanonicalResolvedPaths(snapshots)
+	got := s.loadCanonicalResolvedPaths(snapshots, false)
 	for txID, snap := range snapshots {
 		want := s.bestResolvedPath(txID, snap)
 		if !reflect.DeepEqual(got[txID], want) {
@@ -143,7 +143,9 @@ func TestPacketDetailBatchesObservationPaths(t *testing.T) {
 	}
 	checkDetail := func(name string, m map[string]any) {
 		t.Helper()
-		checkReads(name, 2, 2)
+		// The packet's canonical path takes two batches (the longest report,
+		// then the fallback) and the reports two more.
+		checkReads(name, 0, 4)
 		checkPath(m, "aa11aa11", "bb22bb22") // shorter sibling is canonical
 		obs, _ := m["observations"].([]map[string]any)
 		if len(obs) != len(tx.Observations) {
@@ -202,7 +204,7 @@ func TestLoadCanonicalResolvedPathsBatchesQueries(t *testing.T) {
 			single++
 		}
 	}
-	got := s.loadCanonicalResolvedPaths(snapshots)
+	got := s.loadCanonicalResolvedPaths(snapshots, false)
 	if batched != 3 || single != 0 {
 		t.Errorf("want 3 batched and 0 single queries for %d transmissions, got %d and %d", n, batched, single)
 	}
@@ -251,10 +253,90 @@ func TestLoadCanonicalResolvedPathsUsesLRU(t *testing.T) {
 	s.lruMu.Lock()
 	s.lruPut(11, []*string{&cached}) // longest observation of tx 7
 	s.lruMu.Unlock()
-	got := s.loadCanonicalResolvedPaths(map[int][]rpObs{7: snapshots[7]})
+	got := s.loadCanonicalResolvedPaths(map[int][]rpObs{7: snapshots[7]}, false)
 	want := s.bestResolvedPath(7, snapshots[7])
 	if !reflect.DeepEqual(got[7], want) || len(want) != 1 || *want[0] != cached {
 		t.Fatalf("batched %v, bestResolvedPath %v, want the LRU entry", derefAll(got[7]), derefAll(want))
+	}
+}
+
+// /paths reads without remembering: the LRU belongs to the packet pages, and
+// one /paths request can read more paths than it holds. Neither the batch of
+// longest observations nor the fallback may write to it.
+func TestLoadCanonicalResolvedPathsLeavesLRUAlone(t *testing.T) {
+	s, snapshots := newPathsBatchStore(t)
+	s.apiResolvedPathLRU = make(map[int][]*string)
+	cached := "cached00cached00"
+	s.lruMu.Lock()
+	s.lruPut(999, []*string{&cached}) // some packet page's entry
+	s.lruMu.Unlock()
+	lru := func() map[int][]string {
+		s.lruMu.RLock()
+		defer s.lruMu.RUnlock()
+		out := make(map[int][]string, len(s.apiResolvedPathLRU))
+		for id, rp := range s.apiResolvedPathLRU {
+			out[id] = derefAll(rp)
+		}
+		return out
+	}
+	before := lru()
+
+	got := s.loadCanonicalResolvedPaths(snapshots, false)
+	// tx 1 takes the fallback, tx 2, 5, 6 and 7 the batch of longest observations.
+	if len(got) != 5 || got[1] == nil {
+		t.Fatalf("%d canonical paths, want 5 with the fallback of tx 1", len(got))
+	}
+	if after := lru(); !reflect.DeepEqual(after, before) || len(s.lruOrder) != 1 {
+		t.Errorf("the LRU changed without remember: %v, was %v", after, before)
+	}
+
+	// The packet lists remember what they read: the stored longest
+	// observations (3, 6, 7, 8, 11) and the fallback's pick (2).
+	s.loadCanonicalResolvedPaths(snapshots, true)
+	after := lru()
+	for _, id := range []int{2, 3, 6, 7, 8, 11, 999} {
+		if _, ok := after[id]; !ok {
+			t.Errorf("observation %d is not in the LRU after a remembering read: %v", id, after)
+		}
+	}
+	if len(after) != 7 {
+		t.Errorf("%d LRU entries after a remembering read, want 7: %v", len(after), after)
+	}
+}
+
+// The same through the endpoint: a /paths request whose candidate takes the
+// fallback (its longest observation has no stored path) leaves the LRU as the
+// packet pages left it.
+func TestHandleNodePaths_LeavesResolvedPathLRUAlone(t *testing.T) {
+	sc := setupCollisionScenario(t, false)
+	mustExec(t, sc.db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen) VALUES (44, 'F00D', 'hash_lru', ?)`, sc.recent)
+	mustExec(t, sc.db, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp)
+		VALUES (44, NULL, '["c0","aa"]', ?)`, sc.recentEpoch)
+	mustExec(t, sc.db, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp, resolved_path)
+		VALUES (44, NULL, '["c0"]', ?, ?)`, sc.recentEpoch-10, `["`+sc.nodeAPK+`"]`)
+	sc.reloadStore(t)
+	s := sc.srv.store
+
+	cached := "cached00cached00"
+	s.lruMu.Lock()
+	s.lruPut(999, []*string{&cached})
+	s.lruMu.Unlock()
+	batches := 0
+	s.cacheLoadHook = func(kind string) {
+		if kind == "resolvedPathBatch" {
+			batches++
+		}
+	}
+	if got := sc.query(t, sc.nodeAPK).TotalTransmissions; got != 1 {
+		t.Fatalf("A is named by the fallback path: want 1 transmission, got %d", got)
+	}
+	if batches != 2 {
+		t.Fatalf("%d batch reads, want 2: the longest observation, then the fallback", batches)
+	}
+	s.lruMu.RLock()
+	defer s.lruMu.RUnlock()
+	if rp := s.apiResolvedPathLRU[999]; len(s.apiResolvedPathLRU) != 1 || len(s.lruOrder) != 1 || len(rp) != 1 || *rp[0] != cached {
+		t.Errorf("/paths changed the LRU: %d entries, order %v", len(s.apiResolvedPathLRU), s.lruOrder)
 	}
 }
 
@@ -295,7 +377,7 @@ func TestLoadCanonicalResolvedPathsBatchesFallback(t *testing.T) {
 			single++
 		}
 	}
-	got := s.loadCanonicalResolvedPaths(snapshots)
+	got := s.loadCanonicalResolvedPaths(snapshots, false)
 	if single != 0 {
 		t.Errorf("want no per-transmission queries for %d fallback transmissions, got %d", n, single)
 	}

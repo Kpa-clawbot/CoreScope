@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,8 +60,12 @@ func TestPushRelayPauseSkipsPushAndPreservesEmailAndLinks(t *testing.T) {
 	if err := a.setRelayDeliveryPaused(true); err != nil {
 		t.Fatal(err)
 	}
-	restarted := &authService{st: f.st, set: a.set}
-	restarted.restoreRelayLifecycle()
+	// The pause is in the shared state: a restarted server (or another
+	// replica) reads it from the store.
+	restarted := newAuthService(a.set, f.st, a.mail)
+	if _, err := restarted.reloadRelayState(); err != nil {
+		t.Fatal(err)
+	}
 	if !a.relayDeliveryPaused() || !restarted.relayDeliveryPaused() {
 		t.Fatal("pause did not persist")
 	}
@@ -85,12 +88,15 @@ func TestPushRelayPauseSkipsPushAndPreservesEmailAndLinks(t *testing.T) {
 	if jobs, err := f.st.DuePushJobs(analyzer, f.clk.Now(), 10); err != nil || len(jobs) != 1 || jobs[0].Operation != "revoke" {
 		t.Fatalf("pause did not drop alerts and preserve revocations: %v, %v", jobs, err)
 	}
+	// DuePushJobs claimed the revoke for its lease: let the lease end.
+	f.clk.Advance(testJobLease)
 
 	if err := a.setRelayDeliveryPaused(false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(a.relayLifecyclePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("resume left a pause marker: %v", err)
+	// Formerly: no pause marker file left. Now: the stored phase is active.
+	if st, err := f.st.RelayState(); err != nil || st.Phase != users.RelayActive || st.Enrollment != nil {
+		t.Fatalf("resume left a pause in the shared state: %+v, %v", st, err)
 	}
 	f.tick()
 	if err := relayDest(f.n).dispatch(context.Background()); err != nil {
@@ -129,12 +135,11 @@ func TestPushRelayDisconnectRetriesWithoutRestoringDelivery(t *testing.T) {
 	a := f.srv.auth
 	pat := f.watcher(t, "pat@example.org", "Pat", evPkA)
 	linkLifecycleFixture(t, f, analyzer, "device", "sub_active", pat.me.ID)
+	// Enrolled clients use the test relay's TLS transport.
+	a.relayEnrollment.transport = relay.http.Transport
 	if err := a.activateRelayEnrollment(relay.origin, nil, analyzer, sender); err != nil {
 		t.Fatal(err)
 	}
-	active := a.relaySettings()
-	active.relay = relay
-	a.enrolledRelay.Store(&active)
 
 	if err := a.disconnectRelayEnrollment(context.Background()); !errors.Is(err, errRelayRevoke) {
 		t.Fatalf("temporary relay failure returned %v", err)
@@ -156,11 +161,13 @@ func TestPushRelayDisconnectRetriesWithoutRestoringDelivery(t *testing.T) {
 		t.Fatalf("revoked analyzer advertised its capability: %+v", capability)
 	}
 
-	restarted := &authService{st: f.st, set: a.set}
-	if id, err := restarted.restoreRelayEnrollment(); err != nil || id != analyzer {
-		t.Fatalf("could not restore pending disconnect enrollment: %q, %v", id, err)
+	restarted := newAuthService(a.set, f.st, a.mail)
+	if _, err := restarted.reloadRelayState(); err != nil {
+		t.Fatal(err)
 	}
-	restarted.restoreRelayLifecycle()
+	if id := restarted.relaySettings().relayAnalyzerID; id != analyzer {
+		t.Fatalf("could not restore pending disconnect enrollment: %q", id)
+	}
 	if !restarted.relayRevoked() {
 		t.Fatal("confirmed revocation did not survive restart")
 	}
@@ -174,10 +181,15 @@ func TestPushRelayDisconnectRetriesWithoutRestoringDelivery(t *testing.T) {
 	if restarted.relaySettings().relay != nil || restarted.relayDisconnectPending() {
 		t.Fatal("successful disconnect left an active enrollment")
 	}
-	if _, err := os.Stat(a.relayEnrollmentPath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("disconnect left a credential file: %v", err)
+	// Formerly: no credential file left. Now: no enrollment in the store.
+	if st, err := f.st.RelayState(); err != nil || st.Enrollment != nil || st.Phase != users.RelayActive {
+		t.Fatalf("disconnect left a credential: %+v, %v", st, err)
 	}
 	if counts, err := f.st.PrunePushState(""); err != nil || counts != (users.PushPruneCounts{}) {
 		t.Fatalf("disconnect left stale push state: %v, %v", counts, err)
 	}
 }
+
+// testJobLease: a job DuePushJobs or DuePushoverJobs handed out is due
+// again only after it.
+const testJobLease = users.JobLease

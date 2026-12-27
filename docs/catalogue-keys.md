@@ -108,6 +108,11 @@ SELECT default_scope, COUNT(*) FROM nodes
  GROUP BY default_scope;
 ```
 
+The statements above are for SQLite (`sqlite3 meshcore.db`). On PostgreSQL
+(see [postgresql.md](postgresql.md)) run them with `psql` as the writer role;
+they are the same except `datetime(first_seen, 'unixepoch')`, which is
+`to_timestamp(first_seen)` there.
+
 To allow a rejected name again later, delete its row (`DELETE FROM
 catalog_keys WHERE kind = 'region' AND name = '#wrong'`). The next run then
 decides it from scratch.

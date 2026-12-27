@@ -78,12 +78,78 @@ is_true() {
   esac
 }
 
+# Whether production uses the bundled PostgreSQL of docker-compose.postgres.yml:
+# CORESCOPE_WRITER_PASSWORD is set (in the environment or .env), which that
+# file requires and nothing else here reads. Not DB_DRIVER, a DB_DSN* or the
+# data directory's .corescope-postgres marker: an install on an external
+# PostgreSQL has those too, through its own override, and must not be given
+# the bundled database.
+uses_bundled_postgres() {
+  [ -n "${CORESCOPE_WRITER_PASSWORD:-}" ]
+}
+
+# With it, docker-compose.postgres.yml is an override for the production
+# file. Without it `up` recreates prod on SQLite, on the old meshcore.db.
+# Naming files with -f turns off Compose's own docker-compose.override.yml
+# lookup, so that file is named too, last, where Compose would have read it.
 dc_prod() {
+  local base=docker-compose.yml
   if is_true "${DISABLE_MOSQUITTO:-false}"; then
-    $DC -f docker-compose.no-mosquitto.yml "$@"
+    base=docker-compose.no-mosquitto.yml
+  fi
+  if uses_bundled_postgres; then
+    if [ "$base" = docker-compose.yml ] && [ -f docker-compose.override.yml ]; then
+      $DC -f "$base" -f docker-compose.postgres.yml -f docker-compose.override.yml "$@"
+    else
+      $DC -f "$base" -f docker-compose.postgres.yml "$@"
+    fi
+  elif [ "$base" != docker-compose.yml ]; then
+    $DC -f "$base" "$@"
   else
     $DC "$@"
   fi
+}
+
+# dc_prod_services <compose command...>: the command, on the services that
+# make up production. On the bundled PostgreSQL the ingestor is its own
+# container in prod's network namespace: it has to be started, stopped and
+# recreated together with prod.
+dc_prod_services() {
+  if uses_bundled_postgres; then
+    dc_prod "$@" prod ingestor
+  else
+    dc_prod "$@" prod
+  fi
+}
+
+# An install on an external PostgreSQL: the entrypoint wrote the data
+# directory's marker on a PostgreSQL start, and the bundled database is not in
+# use. This script cannot reach that database. CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES
+# is the way back to SQLite with the marker still there (docker/entrypoint-go.sh):
+# that install is SQLite again.
+uses_external_postgres() {
+  ! uses_bundled_postgres && [ -f "$PROD_DATA/.corescope-postgres" ] &&
+    ! is_true "${CORESCOPE_ALLOW_SQLITE_AFTER_POSTGRES:-false}"
+}
+
+warn_external_postgres_backup() {
+  warn "The database is an external PostgreSQL and is NOT in this backup."
+  warn "Back it up with pg_dump: docs/postgresql.md#backups-and-restore"
+}
+
+# dump_bundled_postgres <dir>: pg_dump of the bundled database, in custom
+# format, to <dir>/corescope.dump. The accounts schema is in that database, so
+# the dump holds it too. Written under another name and renamed when pg_dump
+# has succeeded: a file named corescope.dump is always a complete dump.
+dump_bundled_postgres() {
+  local dump="$1/corescope.dump"
+  if ! dc_prod exec -T postgres pg_dump -Fc -U postgres -d "${CORESCOPE_DB:-corescope}" > "$dump.partial" \
+      || [ ! -s "$dump.partial" ]; then
+    rm -f "$dump.partial"
+    err "pg_dump of the bundled PostgreSQL failed (is the postgres container running?). No database backup was taken."
+    return 1
+  fi
+  mv "$dump.partial" "$dump"
 }
 
 dc_staging() {
@@ -826,7 +892,7 @@ cmd_setup() {
     log "Container already running."
   else
     mkdir -p "$PROD_DATA"
-    dc_prod up -d prod
+    dc_prod_services up -d
     log "Container started."
   fi
   mark_done "container"
@@ -1056,7 +1122,7 @@ cmd_start() {
 
     info "Starting production container (corescope-prod) on ports ${PROD_HTTP_PORT:-80}/${PROD_HTTPS_PORT:-443}..."
     info "Starting staging container (${STAGING_CONTAINER}) on port ${STAGING_GO_HTTP_PORT:-82}..."
-    dc_prod up -d prod
+    dc_prod_services up -d
     dc_staging up -d staging-go
     if is_true "${DISABLE_MOSQUITTO:-false}"; then
       log "Production started on ports ${PROD_HTTP_PORT:-80}/${PROD_HTTPS_PORT:-443} (MQTT disabled)"
@@ -1067,7 +1133,7 @@ cmd_start() {
     fi
   else
     info "Starting production container (corescope-prod) on ports ${PROD_HTTP_PORT:-80}/${PROD_HTTPS_PORT:-443}..."
-    dc_prod up -d prod
+    dc_prod_services up -d
     log "Production started. Staging NOT running (use --with-staging to start both)."
   fi
 }
@@ -1078,7 +1144,7 @@ cmd_stop() {
   case "$TARGET" in
     prod)
       info "Stopping production container (corescope-prod)..."
-      dc_prod stop prod
+      dc_prod_services stop
       log "Production stopped."
       ;;
     staging)
@@ -1089,7 +1155,7 @@ cmd_stop() {
       ;;
     all)
       info "Stopping all containers..."
-      dc_prod stop prod
+      dc_prod_services stop
       dc_staging rm -sf staging-go 2>/dev/null || true
       docker rm -f "$STAGING_CONTAINER" meshcore-staging-go corescope-staging meshcore-staging 2>/dev/null || true
       log "All containers stopped."
@@ -1106,7 +1172,7 @@ cmd_restart() {
   case "$TARGET" in
     prod)
       info "Restarting production container (corescope-prod)..."
-      dc_prod up -d --force-recreate prod
+      dc_prod_services up -d --force-recreate
       log "Production restarted."
       ;;
     staging)
@@ -1134,7 +1200,7 @@ cmd_restart() {
       ;;
     all)
       info "Restarting all containers..."
-      dc_prod up -d --force-recreate prod
+      dc_prod_services up -d --force-recreate
       dc_staging rm -sf staging-go 2>/dev/null || true
       docker rm -f "$STAGING_CONTAINER" 2>/dev/null || true
       dc_staging up -d staging-go
@@ -1276,18 +1342,28 @@ cmd_promote() {
   info "Backing up production database..."
   local BACKUP_DIR="./backups/pre-promotion-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$BACKUP_DIR"
-  if [ -f "$PROD_DATA/meshcore.db" ]; then
-    cp "$PROD_DATA/meshcore.db" "$BACKUP_DIR/"
-  elif container_running "corescope-prod"; then
-    docker cp corescope-prod:/app/data/meshcore.db "$BACKUP_DIR/"
+  if uses_bundled_postgres; then
+    if ! dump_bundled_postgres "$BACKUP_DIR"; then
+      err "Promotion aborted: production was not touched."
+      exit 1
+    fi
+    log "Backup saved to ${BACKUP_DIR}/corescope.dump"
+  elif uses_external_postgres; then
+    warn_external_postgres_backup
   else
-    warn "Could not backup production database."
+    if [ -f "$PROD_DATA/meshcore.db" ]; then
+      cp "$PROD_DATA/meshcore.db" "$BACKUP_DIR/"
+    elif container_running "corescope-prod"; then
+      docker cp corescope-prod:/app/data/meshcore.db "$BACKUP_DIR/"
+    else
+      warn "Could not backup production database."
+    fi
+    log "Backup saved to ${BACKUP_DIR}/"
   fi
-  log "Backup saved to ${BACKUP_DIR}/"
 
   # Restart prod with latest image
   info "Restarting production with latest image..."
-  dc_prod up -d --force-recreate prod
+  dc_prod_services up -d --force-recreate
 
   # Wait for health
   info "Waiting for production health check..."
@@ -1301,7 +1377,11 @@ cmd_promote() {
     if [ "$i" -eq 30 ]; then
       err "Production failed health check after 30s"
       warn "Check logs: ./manage.sh logs prod"
-      warn "Rollback: cp ${BACKUP_DIR}/meshcore.db ${PROD_DATA}/ && ./manage.sh restart prod"
+      if uses_bundled_postgres || uses_external_postgres; then
+        warn "Rollback: restore the database by hand, docs/postgresql.md#restore"
+      else
+        warn "Rollback: cp ${BACKUP_DIR}/meshcore.db ${PROD_DATA}/ && ./manage.sh restart prod"
+      fi
       exit 1
     fi
     sleep 1
@@ -1310,7 +1390,11 @@ cmd_promote() {
   log "Promotion complete ✓"
   echo ""
   echo "  Production is now running the same image as staging."
-  echo "  Backup: ${BACKUP_DIR}/"
+  if uses_external_postgres; then
+    echo "  Backup: none (external PostgreSQL, see above)"
+  else
+    echo "  Backup: ${BACKUP_DIR}/"
+  fi
   echo ""
 }
 
@@ -1358,7 +1442,7 @@ cmd_update() {
   dc_prod build prod
 
   info "Restarting with new image..."
-  dc_prod up -d --force-recreate prod
+  dc_prod_services up -d --force-recreate
 
   log "Updated and restarted. Data preserved."
   # Show current version
@@ -1377,9 +1461,18 @@ cmd_backup() {
   info "Backing up to ${BACKUP_DIR}/"
 
   # Database
+  # On PostgreSQL the data directory's meshcore.db is the stale SQLite file
+  # from before the switch: never copy it as the backup.
+  local db_included=true
   # Always use bind mount path (from .env or default)
   DB_PATH="$PROD_DATA/meshcore.db"
-  if [ -f "$DB_PATH" ]; then
+  if uses_bundled_postgres; then
+    dump_bundled_postgres "$BACKUP_DIR" || exit 1
+    log "Database (pg_dump, $(du -h "$BACKUP_DIR/corescope.dump" | cut -f1))"
+  elif uses_external_postgres; then
+    warn_external_postgres_backup
+    db_included=false
+  elif [ -f "$DB_PATH" ]; then
     cp "$DB_PATH" "$BACKUP_DIR/meshcore.db"
     log "Database ($(du -h "$BACKUP_DIR/meshcore.db" | cut -f1))"
   elif container_running "corescope-prod"; then
@@ -1419,7 +1512,11 @@ cmd_backup() {
   TOTAL=$(du -sh "$BACKUP_DIR" | cut -f1)
   FILES=$(ls "$BACKUP_DIR" | wc -l)
   echo ""
-  log "Backup complete: ${FILES} files, ${TOTAL} total → ${BACKUP_DIR}/"
+  if [ "$db_included" = true ]; then
+    log "Backup complete: ${FILES} files, ${TOTAL} total → ${BACKUP_DIR}/"
+  else
+    warn "Backup WITHOUT the database: ${FILES} files, ${TOTAL} total → ${BACKUP_DIR}/"
+  fi
 }
 
 # ─── Restore ──────────────────────────────────────────────────────────────
@@ -1438,6 +1535,21 @@ cmd_restore() {
         fi
       done
     fi
+    exit 1
+  fi
+
+  # A PostgreSQL database is not restored from here: copying a meshcore.db
+  # into the data directory would leave the running database as it is. Refuse
+  # whole, before the pre-restore backup and before anything is stopped.
+  if uses_bundled_postgres || uses_external_postgres; then
+    err "This install runs on PostgreSQL: ./manage.sh restore only restores a SQLite install."
+    echo "   Restoring a PostgreSQL database is manual. Follow docs/postgresql.md,"
+    echo "   \"Backups and restore\" → Restore."
+    if [ -f "${1%/}/corescope.dump" ]; then
+      echo "   The dump to restore: ${1%/}/corescope.dump"
+    fi
+    echo "   Nothing was stopped or changed. config.json, Caddyfile and theme.json"
+    echo "   were not restored either: copy them back by hand if you need them."
     exit 1
   fi
 
@@ -1479,7 +1591,7 @@ cmd_restore() {
   info "Backing up current state..."
   cmd_backup "./backups/corescope-pre-restore-$(date +%Y%m%d-%H%M%S)"
 
-  dc_prod stop prod 2>/dev/null || true
+  dc_prod_services stop 2>/dev/null || true
 
   # Restore database
   mkdir -p "$PROD_DATA"
@@ -1507,7 +1619,7 @@ cmd_restore() {
     log "theme.json restored"
   fi
 
-  dc_prod up -d prod
+  dc_prod_services up -d
   log "Restored and restarted."
 }
 
@@ -1577,7 +1689,8 @@ cmd_help() {
   echo "    update [version]   Update to version (no arg=latest tag, 'latest'=master tip, or e.g. v3.1.0)"
   echo "    promote            Promote staging → production (backup + restart)"
   echo "    backup [dir]       Full backup: database + config + theme"
-  echo "    restore <d>        Restore from backup dir or .db file"
+  echo "                       (bundled PostgreSQL: a pg_dump; external PostgreSQL: not the database)"
+  echo "    restore <d>        Restore from backup dir or .db file (SQLite only; refuses on PostgreSQL)"
   echo "    mqtt-test          Check if MQTT data is flowing"
   echo ""
   echo "Prod uses docker-compose.yml; staging uses ${STAGING_COMPOSE_FILE}."

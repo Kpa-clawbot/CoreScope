@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -60,60 +59,32 @@ func (s *Server) registerPushoverRoutes(r *mux.Router) {
 	}
 }
 
-// pushoverSubscriptions holds the one-time tokens of "Connect Pushover"
-// round trips: the token in the return URL ties the key Pushover hands
-// back to the user who started, so a crafted link can't plant another
-// key in someone's account. In memory: a restart only means trying again.
-type pushoverSubscriptions struct {
-	mu      sync.Mutex
-	pending map[string]pushoverSubscription
-}
-
-type pushoverSubscription struct {
-	userID  int64
-	expires time.Time
-}
-
+// The one-time tokens of "Connect Pushover" round trips tie the key
+// Pushover hands back to the user who started, so a crafted link can't
+// plant another key in someone's account. The accounts store keeps their
+// SHA-256 (users.StartPushoverSubscription), so the browser may come back
+// to any replica, and a token works once.
 const pushoverSubscriptionLifetime = 15 * time.Minute
 
-func (p *pushoverSubscriptions) start(userID int64, now time.Time) (string, error) {
+// startPushoverSubscription records a new token for userID, replacing the
+// user's earlier ones, and returns it.
+func (a *authService) startPushoverSubscription(userID int64, now time.Time) (string, error) {
 	var b [24]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(b[:])
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.pending == nil {
-		p.pending = map[string]pushoverSubscription{}
+	if err := a.st.StartPushoverSubscription(userID, users.HashToken(token), now.Add(pushoverSubscriptionLifetime), now); err != nil {
+		return "", err
 	}
-	for t, sub := range p.pending {
-		if !sub.expires.After(now) || sub.userID == userID {
-			delete(p.pending, t) // one round trip per user at a time
-		}
-	}
-	p.pending[token] = pushoverSubscription{userID: userID, expires: now.Add(pushoverSubscriptionLifetime)}
 	return token, nil
-}
-
-// finish consumes token; it reports whether token was started by userID
-// and is still valid.
-func (p *pushoverSubscriptions) finish(token string, userID int64, now time.Time) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	sub, ok := p.pending[token]
-	if !ok {
-		return false
-	}
-	delete(p.pending, token)
-	return sub.userID == userID && sub.expires.After(now)
 }
 
 // handlePushoverSubscribe starts "Connect Pushover": it answers the
 // pushover.net subscription URL to send the browser to.
 func (s *Server) handlePushoverSubscribe(w http.ResponseWriter, r *http.Request, u *users.User, _ *users.Session) {
 	a := s.auth
-	token, err := a.pushoverSubs.start(u.ID, a.notify.now())
+	token, err := a.startPushoverSubscription(u.ID, a.notify.now())
 	if err != nil {
 		notifyInternal(w, "start Pushover subscription", u.ID, err)
 		return
@@ -165,7 +136,13 @@ func (s *Server) handlePushoverSubscribed(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if !a.pushoverSubs.finish(token, u.ID, a.notify.now()) {
+	valid, err := a.st.FinishPushoverSubscription(users.HashToken(token), u.ID, a.notify.now())
+	if err != nil {
+		log.Printf("[notify] finish Pushover subscription for user #%d: %v", u.ID, err)
+		s.pushoverAccountRedirect(w, r, "failed")
+		return
+	}
+	if !valid {
 		s.pushoverAccountRedirect(w, r, "expired")
 		return
 	}
@@ -184,7 +161,7 @@ func (s *Server) handlePushoverSubscribed(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pushoverClientTimeout)
-	err := a.set.notify.pushover.client.Validate(ctx, key)
+	err = a.set.notify.pushover.client.Validate(ctx, key)
 	cancel()
 	if err != nil {
 		log.Printf("[notify] Pushover subscription for user #%d not saved: %v", u.ID, err)

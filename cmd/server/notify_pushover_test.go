@@ -218,7 +218,8 @@ func TestPushoverRetryDropAndRejectedKey(t *testing.T) {
 		t.Fatalf("a 500 was not retried: %+v", jobs)
 	}
 	fake.setMode("")
-	f.clk.Advance(6 * time.Second)
+	// DuePushoverJobs above claimed the job for its lease: let it end too.
+	f.clk.Advance(6*time.Second + testJobLease)
 	if err := d.dispatch(ctx); err != nil || len(fake.sent()) != 1 {
 		t.Fatalf("retry not sent: %v, %d", err, len(fake.sent()))
 	}
@@ -237,7 +238,7 @@ func TestPushoverRetryDropAndRejectedKey(t *testing.T) {
 		t.Fatal("a non-JSON 400 turned the key off")
 	}
 	fake.setMode("")
-	f.clk.Advance(6 * time.Second)
+	f.clk.Advance(6*time.Second + testJobLease)
 	if err := d.dispatch(ctx); err != nil || len(fake.sent()) != 2 {
 		t.Fatalf("retry after a non-JSON 400 not sent: %v, %d", err, len(fake.sent()))
 	}

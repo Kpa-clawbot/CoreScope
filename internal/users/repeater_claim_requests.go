@@ -43,6 +43,18 @@ type ClaimRequest struct {
 	DeclinedAt  *time.Time
 }
 
+// lockRepeater serializes, on Postgres, the transactions that decide who
+// holds a repeater, for the rest of tx: under READ COMMITTED two first-claim
+// inserts could otherwise both see no claimer and both land. SQLite's single
+// writer already does this. A no-op there.
+func (s *Store) lockRepeater(tx *sql.Tx, pk string) error {
+	if !s.pg {
+		return nil
+	}
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?::text, 0))`, "repeater_claim:"+pk)
+	return err
+}
+
 // ClaimOrRequestRepeater claims a repeater for the user. Without approval
 // the claim is added at once, as ClaimRepeater always did. With approval it
 // is added at once only while the repeater has no active claimer, decided in
@@ -59,6 +71,9 @@ func (s *Store) ClaimOrRequestRepeater(userID int64, pubkey string, approval boo
 		return ClaimOutcome{}, err
 	}
 	defer tx.Rollback()
+	if err := s.lockRepeater(tx, pk); err != nil {
+		return ClaimOutcome{}, err
+	}
 	var one int
 	err = tx.QueryRow(`SELECT 1 FROM repeater_claims WHERE pubkey = ? AND user_id = ?`, pk, userID).Scan(&one)
 	if err == nil {
@@ -159,12 +174,16 @@ func (s *Store) ApproveClaimRequest(pubkey string, requesterID int64, overruleDe
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.lockRepeater(tx, pk); err != nil {
+		return err
+	}
 	if err := expectOne(tx.Exec(`DELETE FROM repeater_claim_requests
 		WHERE pubkey = ? AND user_id = ? AND (declined_at IS NULL OR ?)
 		AND user_id IN (SELECT id FROM users WHERE status = 'active')`, pk, requesterID, overruleDecline)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO repeater_claims (pubkey, user_id, claimed_at) VALUES (?, ?, ?)`,
+	if _, err := tx.Exec(`INSERT INTO repeater_claims (pubkey, user_id, claimed_at) VALUES (?, ?, ?)
+		ON CONFLICT (pubkey, user_id) DO NOTHING`,
 		pk, requesterID, unix(s.now())); err != nil {
 		return err
 	}

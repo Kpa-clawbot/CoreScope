@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+// SQLite only, like the content-hash migration it tests: Postgres databases
+// start with content_hash_payload_bits_v1 recorded as done.
 func TestContentHashMergeKeepsOppositeDirection(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.UpsertObserver("receiver", "", "", nil); err != nil {
@@ -37,7 +39,10 @@ func TestContentHashMergeKeepsOppositeDirection(t *testing.T) {
 }
 
 func TestAdvertBackfillPreservesTheOverwrittenDirection(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testAdvertBackfillPreservesTheOverwrittenDirection)
+}
+
+func testAdvertBackfillPreservesTheOverwrittenDirection(t *testing.T, s *Store) {
 	if err := s.UpsertObserver("receiver", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +68,10 @@ func TestAdvertBackfillPreservesTheOverwrittenDirection(t *testing.T) {
 }
 
 func TestKnownObserverDirectionsKeepTheirOwnEvidence(t *testing.T) {
-	s := newTestStore(t)
+	onBothStores(t, testKnownObserverDirectionsKeepTheirOwnEvidence)
+}
+
+func testKnownObserverDirectionsKeepTheirOwnEvidence(t *testing.T, s *Store) {
 	if err := s.UpsertObserver("receiver", "Receiver", "", nil); err != nil {
 		t.Fatal(err)
 	}

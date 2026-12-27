@@ -60,7 +60,7 @@ func TestMigrateV14DatabaseToV15(t *testing.T) {
 // The admin summary reads the delivery log from the covering index, and the
 // periodic prune finds old rows by its leading sent_at.
 func TestPushSentQueriesUseTheIndex(t *testing.T) {
-	st, clk := newTestStore(t)
+	st, clk := newSQLiteTestStore(t)
 	plan := func(query string, args ...any) string {
 		t.Helper()
 		rows, err := st.db.Query(`EXPLAIN QUERY PLAN `+query, args...)
