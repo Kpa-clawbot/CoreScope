@@ -35,6 +35,24 @@ const pgIdleInTxTimeout = 60 * time.Second
 // server fails startup instead of hanging it.
 const pgOpenTimeout = 30 * time.Second
 
+// pgMaxConns is the size of the main pool, and of its idle list. database/sql
+// closes a connection that is returned while the idle list is full, so an
+// idle list smaller than the pool makes a busy server close sessions and
+// open new ones all the time: with four idle slots, 8 parallel clients made
+// it open 91 sessions in 15 s and it answered a fifth fewer requests. A new
+// session costs a backend process and the SCRAM exchange, and starts with an
+// empty statement cache. The pool still replaces each connection after
+// pgConnMaxLifetime, which is at most 16 new sessions an hour.
+const pgMaxConns = 8
+
+// pgConnMaxLifetime is how long the main pool uses one connection before it
+// opens another in its place. A session keeps what it found when it
+// connected: the address the DSN's host name resolved to, and the settings
+// of its role. Replacing each one now and then follows a host name that was
+// pointed elsewhere and settings changed with ALTER ROLE, without a restart.
+// A variable so tests can shorten it.
+var pgConnMaxLifetime = 30 * time.Minute
+
 // schemaWait bounds how long the server waits at startup for the ingestor to
 // create or upgrade the schema, and schemaPoll is how often it looks. The
 // Docker image starts both processes together, and a migration that rebuilds
@@ -143,8 +161,9 @@ func OpenPostgresDBWithStatementTimeout(dsn string, statementTimeoutSec int) (*D
 	if err != nil {
 		return nil, scrub(err)
 	}
-	conn.SetMaxOpenConns(8)
-	conn.SetMaxIdleConns(4)
+	conn.SetMaxOpenConns(pgMaxConns)
+	conn.SetMaxIdleConns(pgMaxConns)
+	conn.SetConnMaxLifetime(pgConnMaxLifetime)
 
 	fail := func(format string, err error) (*DB, error) {
 		conn.Close()

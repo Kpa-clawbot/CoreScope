@@ -536,6 +536,83 @@ func TestOpenPostgresDBStatementTimeout(t *testing.T) {
 	}
 }
 
+// The main pool keeps every connection it opens (#2396 review). With four
+// idle slots for eight connections, database/sql closed a connection
+// whenever one came back while four were idle, so a busy server opened
+// Postgres sessions all the time: 91 in 15 s under 8 parallel clients. A
+// connection is replaced only when it is older than pgConnMaxLifetime.
+func TestOpenPostgresDBKeepsItsConnections(t *testing.T) {
+	seed := pgSchemaSeed(t)
+	_, _, dsn := pgTestRole(t, seed, pgReadOnlyGrants...)
+	d, err := OpenPostgresDB(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	size := d.conn.Stats().MaxOpenConnections
+	if size != pgMaxConns {
+		t.Fatalf("the pool opens up to %d connections, want %d", size, pgMaxConns)
+	}
+	ctx := context.Background()
+	// burst holds every connection of the pool at once, as parallel requests
+	// do, and returns the sessions behind them.
+	burst := func(d *DB) []int {
+		t.Helper()
+		held := make([]*sql.Conn, size)
+		pids := make([]int, size)
+		for i := range held {
+			c, err := d.conn.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pids[i]); err != nil {
+				t.Fatal(err)
+			}
+			held[i] = c
+		}
+		for _, c := range held {
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		slices.Sort(pids)
+		return pids
+	}
+	first := burst(d)
+	for n := 2; n <= 3; n++ {
+		if got := burst(d); !slices.Equal(got, first) {
+			t.Fatalf("burst %d ran on sessions %v, the first on %v; want the same", n, got, first)
+		}
+		if st := d.conn.Stats(); st.MaxIdleClosed != 0 || st.MaxLifetimeClosed != 0 || st.Idle != size || st.OpenConnections != size {
+			t.Fatalf("after burst %d: %d connections closed for want of an idle slot, %d for their age, %d idle, %d open; want 0, 0, %d, %d",
+				n, st.MaxIdleClosed, st.MaxLifetimeClosed, st.Idle, st.OpenConnections, size, size)
+		}
+	}
+
+	// A pool whose connections have outlived pgConnMaxLifetime replaces them
+	// the next time they are wanted.
+	lifetime := pgConnMaxLifetime
+	pgConnMaxLifetime = 500 * time.Millisecond
+	t.Cleanup(func() { pgConnMaxLifetime = lifetime })
+	young, err := OpenPostgresDB(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { young.Close() })
+	old := burst(young)
+	time.Sleep(pgConnMaxLifetime + 100*time.Millisecond)
+	for _, pid := range burst(young) {
+		if slices.Contains(old, pid) {
+			t.Errorf("session %d outlived pgConnMaxLifetime", pid)
+		}
+	}
+	if st := young.conn.Stats(); st.MaxLifetimeClosed < int64(size) || st.MaxIdleClosed != 0 {
+		t.Errorf("%d connections closed for their age and %d for want of an idle slot, want at least %d and 0",
+			st.MaxLifetimeClosed, st.MaxIdleClosed, size)
+	}
+}
+
 // Overrides that never pass through the DSN — a role-level setting and
 // PGOPTIONS in the environment — cannot defeat the forced parameters: startup
 // parameters take precedence over both, and the open verifies the effective

@@ -697,6 +697,15 @@ store, bounded by `packetStore.maxMemoryMB` (default 1024) exactly as on SQLite,
 does not make the server smaller. `corescope-migrate copy` streams in batches (`-batch`,
 default 5000 rows) and peaked at 26 MB for the 200,000 rows above.
 
+**Connections.** Each server opens up to 8 read connections and keeps them open while idle
+(each is replaced after 30 minutes), so a busy server does not pay for a new session on every
+burst. Add at most 2 for control requests, and the account store's own when accounts are in
+PostgreSQL. The ingestor holds one. Budget about 10 per server replica against PostgreSQL's
+`max_connections` (default 100). `scripts/postgres-roles.sh` limits the reader role, which
+every server logs in as, to 64 connections: six replicas. Installs set up with an older copy
+of the script have 32 (three replicas); run the current script again to raise it, or raise it
+yourself with `ALTER ROLE <reader> CONNECTION LIMIT <n>` for more replicas.
+
 ## Switching back to SQLite
 
 Copy PostgreSQL into a new SQLite file the same way, then set the driver back.

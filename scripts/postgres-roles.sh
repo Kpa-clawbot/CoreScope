@@ -13,7 +13,8 @@
 #           and SELECT on its tables, now and — through default privileges on
 #           the writer's future tables — after every migration. Nothing else:
 #           one role membership (corescope_control_client, below), no
-#           TEMPORARY, at most 32 connections, and statement_timeout 120s /
+#           TEMPORARY, at most 64 connections (a server holds up to 10: six
+#           replicas), and statement_timeout 120s /
 #           idle_in_transaction_session_timeout 60s. The server refuses to
 #           start if its role may write any table beyond what that group holds.
 #   corescope_control_client
@@ -313,7 +314,7 @@ SELECT format('COMMENT ON ROLE %I IS %L', :'ctl', :'ctl_mark') \gexec
 SELECT format('COMMENT ON ROLE %I IS %L', :'users_reader', :'users_reader_mark') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L',
               :'writer', :'writer_pw') \gexec
-SELECT format('ALTER ROLE %I WITH LOGIN NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 32 PASSWORD %L',
+SELECT format('ALTER ROLE %I WITH LOGIN NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 64 PASSWORD %L',
               :'reader', :'reader_pw') \gexec
 -- The server sets read-only itself; the role defaults cover any other client.
 SELECT format('ALTER ROLE %I SET default_transaction_read_only = on', :'reader') \gexec
