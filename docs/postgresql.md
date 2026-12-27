@@ -464,6 +464,8 @@ spec:
             # - name: DB_DSN_ACCOUNTS
             #   valueFrom: {secretKeyRef: {name: corescope-postgres, key: accounts-dsn}}
           ports: [{name: http, containerPort: 3000}]
+          # Ready once the store is loaded. A PostgreSQL outage does not fail this probe:
+          # /api/healthz keeps its 200 and reports the database in "db" (see Monitoring).
           readinessProbe: {httpGet: {path: /api/healthz, port: http}}
           volumeMounts:
             - {name: config, mountPath: /app/config, readOnly: true}
@@ -1156,6 +1158,37 @@ has `"engine": "sqlite"` or `"engine": "postgres"`. On PostgreSQL:
 - `walSizeMB` and `freelistMB` are 0.
 
 The result is cached for 30 seconds.
+
+`GET /api/healthz` says whether the server can reach PostgreSQL, in its `db` field:
+
+| `db` | Meaning |
+|------|---------|
+| `ok` | PostgreSQL answered the server's last probe. |
+| `busy` | Every connection of the server's pool stayed in use for the whole probe, so PostgreSQL was not asked. Requests that need it are waiting for a connection too: it is slow, or it has stopped answering the queries that hold the connections. |
+| `unreachable` | The probe could not connect, lost its connection, or got no answer within 2 seconds. Reported until PostgreSQL answers a probe again. |
+
+The endpoint **answers 200 in all three states**. The server holds its packets in memory and
+keeps serving them while PostgreSQL is down, so failing the check would only get a server that
+is still useful restarted or taken out of rotation. A container health check or a Kubernetes
+probe on `/api/healthz` therefore does not notice a PostgreSQL outage: alert on the field, for
+example with `curl -fs https://<host>/api/healthz | jq -e '.db == "ok"'`. Alert on any value
+but `ok`, not only on `unreachable`: when PostgreSQL stops answering while every connection is
+in use, `db` reads `busy` for as long as that lasts. `dbLastOkUnix` is when PostgreSQL last
+answered.
+
+That check fails too while a server is still loading its store after a start, which takes
+minutes on a large database: the endpoint then answers 503 with no `db` field. Give the alert
+a start-up grace period.
+
+The server probes PostgreSQL itself every 5 seconds and a request only reads the last result,
+so `db` costs the database the same however often the endpoint is polled. It is normally
+under 7 seconds old; when a probe hangs, its last result is served for up to 12 seconds
+before `db` reads `unreachable`. Once a probe has failed, the endpoint answers at once and
+leaves out `ingest_liveness`, which is a row of the database. Each server replica reports its
+own connections: ask every pod, not the Service. Why a probe failed is in that server's log,
+at most one line a minute (`[db] health: unreachable: ...`, then
+`[db] health: ok again after ...`), never in the response. The optional account store
+(`userManagement.dsn`) is not probed.
 
 Table bloat, autovacuum, replication and connection limits are PostgreSQL's to report; monitor
 them with the tools you already use for PostgreSQL.

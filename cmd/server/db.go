@@ -125,6 +125,10 @@ type DB struct {
 	rowCountsMu sync.Mutex
 	rowCounts   *SqliteRowCounts
 	rowCountsAt time.Time
+
+	// health is the result of the last reachability probe, for /api/healthz
+	// (db_health.go).
+	health dbHealth
 }
 
 // channelsCacheTTL is shared by the GetChannels and GetEncryptedChannels

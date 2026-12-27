@@ -227,6 +227,12 @@ func main() {
 		return err
 	}
 	defer dbClose()
+	// Database state for /api/healthz (db_health.go): probed once here and
+	// then every few seconds, so a request reads the last result instead of
+	// asking the database.
+	dbHealthCtx, stopDBHealth := context.WithCancel(context.Background())
+	database.runHealthProbe(dbHealthCtx)
+	defer stopDBHealth()
 	// Location privacy: node positions are fuzzed as they are read, from
 	// the first query on (node_coords.go).
 	database.setLocationFuzzer(cfg.LocationFuzzer())

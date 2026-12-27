@@ -37,10 +37,18 @@ func TestOpenAPIReadinessDocumentation(t *testing.T) {
 	schema := asMap(t, schemas["ReadinessResponse"], "readiness schema")
 	properties := asMap(t, schema["properties"], "readiness properties")
 	required, _ := schema["required"].([]interface{})
-	for name, kind := range map[string]string{"ready": "boolean", "loadedTx": "integer", "loadedObs": "integer", "from_pubkey_backfill": "object", "ingest_liveness": "object"} {
+	for name, kind := range map[string]string{"ready": "boolean", "loadedTx": "integer", "loadedObs": "integer", "from_pubkey_backfill": "object", "ingest_liveness": "object", "db": "string", "dbLastOkUnix": "integer"} {
 		property := asMap(t, properties[name], name)
 		if property["type"] != kind || slices.Contains(required, interface{}(name)) == (name == "ingest_liveness") {
 			t.Errorf("wrong type or optionality for %s: %v", name, property)
+		}
+	}
+	if states := asMap(t, properties["db"], "db")["enum"]; !reflect.DeepEqual(states, []interface{}{dbStateOK, dbStateBusy, dbStateUnreachable}) {
+		t.Errorf("db must document exactly the states the server sends: %v", states)
+	}
+	for _, word := range []string{"db", "unreachable", "200"} {
+		if !strings.Contains(description, word) {
+			t.Errorf("readiness documentation must say that the database state is reported with status 200 (missing %q)", word)
 		}
 	}
 	backfill := asMap(t, properties["from_pubkey_backfill"], "backfill")
@@ -92,6 +100,10 @@ func TestReadinessDocumentedResponses(t *testing.T) {
 			}
 			if w.Code != http.StatusOK || body["ready"] != true || body["loadedTx"] != float64(1) || body["loadedObs"] != float64(2) {
 				t.Fatalf("unexpected loaded-store response: status=%d body=%s", w.Code, w.Body.String())
+			}
+			// This server has no database handle, so no probe has run.
+			if body["db"] != dbStateUnreachable || body["dbLastOkUnix"] != float64(0) {
+				t.Errorf("unexpected database fields: %s", w.Body.String())
 			}
 			backfill := asMap(t, body["from_pubkey_backfill"], "backfill")
 			if !reflect.DeepEqual(backfill, map[string]interface{}{"total": float64(0), "processed": float64(0), "done": true}) {

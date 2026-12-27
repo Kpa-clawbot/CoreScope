@@ -14,6 +14,7 @@
 - [User management (optional)](#user-management-optional)
 - [GET /api/stats](#get-apistats)
 - [GET /api/health](#get-apihealth)
+- [GET /api/healthz](#get-apihealthz)
 - [GET /api/perf](#get-apiperf)
 - [POST /api/perf/reset](#post-apiperfreset)
 - [GET /api/perf/sqlite](#get-apiperfsqlite)
@@ -258,6 +259,62 @@ Server health and telemetry. Used by monitoring.
   }
 }
 ```
+
+---
+
+## GET /api/healthz
+
+Readiness, and the state of the database. Public, no parameters. Meant for load
+balancers, container health checks and monitors.
+
+### Response `503`
+
+While the server is still loading its store. This body has no `db` field:
+
+```jsonc
+{ "ready": false, "reason": "loading" }
+```
+
+### Response `200`
+
+```jsonc
+{
+  "ready":        true,
+  "db":           string,          // "ok" | "busy" | "unreachable", see below
+  "dbLastOkUnix": number,          // unix seconds the database last answered a probe; 0 = not since the server started
+  "loadedTx":     number,          // transmissions in the in-memory store
+  "loadedObs":    number,          // observations in the in-memory store
+  "from_pubkey_backfill": { "total": 0, "processed": 0, "done": true },   // fixed compatibility values
+  "ingest_liveness": {             // optional: per MQTT source, from the ingestor's statistics
+    "<source>": { "lastReceiptUnix": number, "lastMessageUnix": number }
+  }
+}
+```
+
+`db` is the state of the measurement database, SQLite or PostgreSQL:
+
+| `db` | Meaning |
+|------|---------|
+| `ok` | The database answered the server's last probe. |
+| `busy` | Every connection of the server's pool stayed in use for the whole probe, so the database was not asked. Requests that need it are waiting for a connection too: it is slow, or it has stopped answering the queries that hold the connections. |
+| `unreachable` | The probe could not connect, lost its connection, or got no answer within 2 seconds. Reported until the database answers a probe again. |
+
+**The status stays 200 when `db` is not `ok`.** The server holds its packets in memory and
+keeps serving them while the database is down, so a failing health check would only get a
+server that is still useful restarted or taken out of rotation. Monitor the field, and alert
+on any value but `ok`: a database that stops answering while every connection is in use reads
+`busy`, not `unreachable`, for as long as that lasts.
+
+The server probes the database itself every 5 seconds and a request only reads the last
+result, so `db` costs the database the same however often this endpoint is polled. It is
+normally under 7 seconds old; when a probe hangs, its last result is served for up to 12
+seconds before `db` reads `unreachable`. Why a probe failed is in the server log
+(`[db] health: ...`), never in the response. On PostgreSQL `ingest_liveness` is a row of the
+database and is omitted while `db` is not `ok`, so the endpoint then answers without asking
+the database at all.
+
+On SQLite the probe reads through connections the server already holds, and those keep their
+file open: a database file that is moved or deleted under a running server still reads `ok`.
 
 ---
 

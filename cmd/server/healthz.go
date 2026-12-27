@@ -10,6 +10,38 @@ import (
 // Set to 1 once store.Load, pickBestObservation, and neighbor graph build are done.
 var readiness atomic.Int32
 
+// healthzLoadingResponse is the 503 body of /api/healthz. It is unchanged
+// since before the database fields, and carries neither of them.
+type healthzLoadingResponse struct {
+	Ready  bool   `json:"ready"`
+	Reason string `json:"reason"`
+}
+
+// healthzResponse is the 200 body of /api/healthz. Its fields, and those of
+// healthzBackfill, are declared in key order: the order the map this struct
+// replaced was encoded in.
+type healthzResponse struct {
+	// DB is the database state from the background probe (db_health.go):
+	// dbStateOK, dbStateBusy or dbStateUnreachable. The status stays 200
+	// whatever it says: the server still answers from memory.
+	DB string `json:"db"`
+	// DBLastOKUnix is when the database last answered a probe, in unix
+	// seconds; 0 means not since the server started.
+	DBLastOKUnix   int64                             `json:"dbLastOkUnix"`
+	Backfill       healthzBackfill                   `json:"from_pubkey_backfill"`
+	IngestLiveness map[string]SourceLivenessSnapshot `json:"ingest_liveness,omitempty"`
+	LoadedObs      int                               `json:"loadedObs"`
+	LoadedTx       int                               `json:"loadedTx"`
+	Ready          bool                              `json:"ready"`
+}
+
+// healthzBackfill is from_pubkey_backfill in healthzResponse.
+type healthzBackfill struct {
+	Done      bool  `json:"done"`
+	Processed int64 `json:"processed"`
+	Total     int64 `json:"total"`
+}
+
 // handleHealthz returns 200 when the server is ready to serve queries,
 // or 503 while background initialization is still running.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -17,10 +49,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 	if readiness.Load() == 0 {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"ready":  false,
-			"reason": "loading",
-		})
+		json.NewEncoder(w).Encode(healthzLoadingResponse{Reason: "loading"})
 		return
 	}
 
@@ -50,16 +79,17 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	// /api/healthz never observes a torn state (e.g. done=true with
 	// processed<total).
 	bfTotal, bfProcessed, bfDone := fromPubkeyBackfillSnapshot()
+	dbState, dbLastOK := s.db.healthState()
 	w.WriteHeader(http.StatusOK)
-	resp := map[string]interface{}{
-		"ready":     true,
-		"loadedTx":  loadedTx,
-		"loadedObs": loadedObs,
-		"from_pubkey_backfill": map[string]interface{}{
-			"total":     bfTotal,
-			"processed": bfProcessed,
-			"done":      bfDone,
-		},
+	resp := healthzResponse{
+		DB:        dbState,
+		Backfill:  healthzBackfill{Done: bfDone, Processed: bfProcessed, Total: bfTotal},
+		LoadedObs: loadedObs,
+		LoadedTx:  loadedTx,
+		Ready:     true,
+	}
+	if !dbLastOK.IsZero() {
+		resp.DBLastOKUnix = dbLastOK.Unix()
 	}
 	// PR #1609 M1: surface per-MQTT-source receipt vs write-path
 	// liveness so operators can distinguish "broker alive, write
@@ -67,8 +97,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	// from "everything stalled" (both stale). Additive — older
 	// ingestor builds simply produce no entry and the field is
 	// omitted. Schema-compatible with prior /healthz consumers.
-	if liveness := readIngestorSourceLivenessFrom(s.db); len(liveness) > 0 {
-		resp["ingest_liveness"] = liveness
+	//
+	// On Postgres the map is a row of the database itself. While the probe
+	// says the database cannot be asked, this request does not ask it
+	// either: the read would only wait for its own timeout and find nothing.
+	if !s.db.isPostgres() || dbState == dbStateOK {
+		resp.IngestLiveness = readIngestorSourceLivenessFrom(s.db)
 	}
 	json.NewEncoder(w).Encode(resp)
 }
