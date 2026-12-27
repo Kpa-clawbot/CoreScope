@@ -203,10 +203,10 @@ test('window-direction-counts', async h => {
   const counts = h.page.locator('#obsDirectionCounts');
   const total = h.page.locator('.obs-info-grid .stat-card').filter({ hasText: 'Total Packets' });
   const range = h.page.locator('#obsDaysSelect');
-  for (const [days, label, rx, tx, unknown] of [
-    [7, '7 Days', 22, 1, 2],
-    [1, '24 Hours', 0, 1, 0],
-    [30, 'All data (up to 14 days)', 41, 5, 3],
+  for (const [days, label, rx, tx, unknown, expectedRatio] of [
+    [7, '7 Days', 22, 1, 2, '4.5%'],
+    [1, '24 Hours', 0, 1, 0, '— (no RX reports)'],
+    [30, 'All data (up to 14 days)', 41, 5, 3, '12.2%'],
   ]) {
     if (days !== 7) await range.selectOption(String(days));
     await h.release('A', days, 200, {
@@ -214,6 +214,9 @@ test('window-direction-counts', async h => {
     });
     assert.strictEqual(await range.inputValue(), String(days));
     assert.strictEqual(await range.locator('option:checked').textContent(), label);
+    const ratio = h.page.locator('#obsAnalytics').getByText(/^TX \/ RX report ratio /);
+    assert.ok(await ratio.isVisible(), 'show the retained TX / RX report ratio for ' + label);
+    assert.strictEqual(await ratio.innerText(), 'TX / RX report ratio ' + expectedRatio);
     assert.strictEqual(await counts.count(), 1, 'show the full window direction counts');
     assert.strictEqual(await counts.innerText(),
       `Retained reports in the selected window · Received (RX) ${rx} · Transmitted (TX) ${tx} · Unknown ${unknown}`);
@@ -476,6 +479,8 @@ test('recent-packet-direction', async h => {
     { ...packet, direction: 'rx', snr: 0, rssi: -97 },
   ] });
   const rows = h.page.locator('#obsRecentPackets tbody tr');
+  assert.doesNotMatch(await h.page.locator('#obsAnalytics').innerText(), /TX \/ RX/,
+    'older responses without direction counts cannot establish the window ratio from recent packets');
   const tx = rows.nth(0).locator('td'), rx = rows.nth(1).locator('td');
   assert.match(await tx.nth(1).innerText(), /\bTX\b/);
   assert.match(await rx.nth(1).innerText(), /\bRX\b/);
