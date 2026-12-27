@@ -2222,7 +2222,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	//
 	// A tx without a persisted resolved_path is resolved as live ingest does
 	// (resolveCertainHops).
-	canonicalRP := s.store.loadCanonicalResolvedPaths(rpSnapshots)
+	canonicalRP := s.store.loadCanonicalResolvedPaths(rpSnapshots, false)
 
 	// Collision check for candidates found through the resolved-pubkey hash
 	// index (hasReverse). A candidate with a canonical path needs none: the

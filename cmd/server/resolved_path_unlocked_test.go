@@ -41,7 +41,7 @@ func expectNoStoreLockDuringResolvedPathSQL(t *testing.T, s *PacketStore, caseNa
 	t.Helper()
 	queries = new(int)
 	s.cacheLoadHook = func(kind string) {
-		if kind != "resolvedPath" {
+		if kind != "resolvedPath" && kind != "resolvedPathBatch" {
 			return
 		}
 		*queries++

@@ -19,7 +19,7 @@ func TestSlowResolvedPathSQLDoesNotStallReaders(t *testing.T) {
 
 	inSQL := make(chan struct{}, 8)
 	s.cacheLoadHook = func(kind string) {
-		if kind == "resolvedPath" {
+		if kind == "resolvedPath" || kind == "resolvedPathBatch" {
 			inSQL <- struct{}{}
 			time.Sleep(slowSQL)
 		}

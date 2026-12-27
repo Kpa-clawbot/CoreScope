@@ -416,6 +416,9 @@ type PacketStore struct {
 	// cacheLoadHook, when set, runs right before one of those caches queries
 	// SQL. Tests only.
 	cacheLoadHook func(kind string)
+	// resolvedPathReadLogged is when a resolved_path batch read that failed
+	// twice was last logged, in Unix nanoseconds (readResolvedPathBatch).
+	resolvedPathReadLogged atomic.Int64
 	// Per-store dedupe set for one-shot schema-degradation warnings. Field
 	// (not package-level) so each test gets a fresh state — see #1199 item 5.
 	schemaDegradationLogged sync.Map
@@ -2784,7 +2787,7 @@ func (s *PacketStore) GetTransmissionByID(id int) (m map[string]interface{}) {
 		}
 		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
-	s.applyPacketDetailPaths(jobs)
+	s.applyResolvedPaths(jobs)
 	return m
 }
 
@@ -2800,7 +2803,7 @@ func (s *PacketStore) GetPacketByHash(hash string) (m map[string]interface{}) {
 		}
 		m, jobs = txToMapRPJobs(nil, tx, true)
 	}()
-	s.applyPacketDetailPaths(jobs)
+	s.applyResolvedPaths(jobs)
 	return m
 }
 
@@ -2842,7 +2845,7 @@ func (s *PacketStore) GetObservationsForHash(hash string) (result []map[string]i
 			jobs = append(jobs, job)
 		}
 	}()
-	s.applyPacketDetailPaths(jobs)
+	s.applyResolvedPaths(jobs)
 	return result
 }
 

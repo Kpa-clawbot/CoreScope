@@ -26,7 +26,15 @@ type dualDB struct {
 func newDualTestDB(t *testing.T) *dualDB {
 	t.Helper()
 	pgDB, pgRW := newPostgresTestDB(t)
+	sq, rw := newSQLiteEndStateDB(t)
+	return &dualDB{sqlite: sq, pg: pgDB, sqliteRW: rw, pgRW: pgRW}
+}
 
+// newSQLiteEndStateDB is the SQLite half of newDualTestDB: a file database
+// with the end-state schema, opened through the real OpenDB (mode=ro), and a
+// writable handle on it for seeding.
+func newSQLiteEndStateDB(t testing.TB) (srv *DB, seed *sql.DB) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "dual.db")
 	rw, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_foreign_keys=on")
 	if err != nil {
@@ -42,7 +50,22 @@ func newDualTestDB(t *testing.T) *dualDB {
 		t.Fatalf("OpenDB: %v", err)
 	}
 	t.Cleanup(func() { sq.conn.Close() })
-	return &dualDB{sqlite: sq, pg: pgDB, sqliteRW: rw, pgRW: pgRW}
+	return sq, rw
+}
+
+// eachBackend runs f on SQLite and, when $CORESCOPE_TEST_PG_DSN is set, on
+// Postgres: db is the server's handle, seed a writable one on the same
+// database.
+func eachBackend(t *testing.T, f func(t *testing.T, db *DB, seed *sql.DB)) {
+	t.Helper()
+	t.Run("sqlite", func(t *testing.T) {
+		db, seed := newSQLiteEndStateDB(t)
+		f(t, db, seed)
+	})
+	t.Run("postgres", func(t *testing.T) {
+		db, seed := newPostgresTestDB(t)
+		f(t, db, seed)
+	})
 }
 
 // exec runs one seeding statement on both backends.
