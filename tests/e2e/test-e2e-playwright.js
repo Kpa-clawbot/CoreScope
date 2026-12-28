@@ -636,6 +636,91 @@ async function run() {
     }
   });
 
+  await test('Nodes cannot export the last area while the next one loads or fails (#2785)', async () => {
+    const view = await browser.newPage();
+    try {
+      await view.route('**/api/config/areas', route => route.fulfill({ json: [
+        { key: 'north', label: 'North' }, { key: 'south', label: 'South' },
+      ] }));
+      await view.addInitScript(() => localStorage.setItem('meshcore-area-filter', 'north'));
+      let failSouth;
+      const south = new Promise(resolve => { failSouth = resolve; });
+      await view.route(url => url.pathname === '/api/nodes' && url.searchParams.has('offset'), async route => {
+        const area = new URL(route.request().url()).searchParams.get('area');
+        if (area === 'south') {
+          await south;
+          return route.fulfill({ status: 500, json: { error: 'unavailable' } });
+        }
+        return route.fulfill({ json: { has_more: false, counts: { repeaters: 1 }, nodes: [
+          { name: 'north relay', public_key: 'a'.repeat(64), role: 'repeater', lat: 45, lon: -75 },
+        ] } });
+      });
+      await view.goto(BASE + '/#/nodes');
+      const button = view.locator('#nodesExportBtn');
+      const rows = view.locator('#nodesBody tr[data-key]');
+      await rows.first().waitFor();
+      assert(await button.isEnabled(), 'North has one exportable contact');
+      await view.locator('#nodesAreaFilter .region-dropdown-trigger').click();
+      await view.locator('#nodesAreaFilter [data-area="south"]').click();
+      const pending = await button.isDisabled() && await rows.count() === 0;
+      failSouth();
+      await view.locator('#nodesBody [role="alert"]').waitFor();
+      assert(pending, 'North contacts stayed available while South was loading');
+      assert(await button.isDisabled() && await rows.count() === 0, 'Failed South load left North exportable');
+      await view.locator('#nodesAreaFilter .region-dropdown-trigger').click();
+      await view.locator('#nodesAreaFilter [data-area="north"]').click();
+      await rows.first().waitFor();
+      assert(await button.isEnabled(), 'A successful load should re-enable export');
+    } finally {
+      await view.close();
+    }
+  });
+
+  await test('Nodes finishes a slow page before refreshing for adverts (#2785)', async () => {
+    const view = await browser.newPage();
+    try {
+      await view.goto(BASE + '/#/home');
+      await view.locator('#app h1').waitFor();
+      const load = await view.evaluateHandle(() => {
+        const get = window.api;
+        const subscribe = window.debouncedOnWS;
+        const state = { offsets: [] };
+        window.debouncedOnWS = (fn, ms) => {
+          state.advert = () => fn([{ type: 'packet', data: { packet: { payload_type: 4 } } }]);
+          return subscribe(fn, ms);
+        };
+        window.api = (path, options) => {
+          const url = new URL(path, location.origin);
+          if (url.pathname !== '/nodes' || !url.searchParams.has('offset')) return get(path, options);
+          const offset = Number(url.searchParams.get('offset'));
+          state.offsets.push(offset);
+          if (state.offsets.length === 1) return Promise.resolve({ nodes: [], has_more: true });
+          return new Promise(resolve => {
+            state.finish = name => resolve({ nodes: [
+              { name, public_key: 'a'.repeat(64), role: 'repeater' },
+            ], has_more: false });
+          });
+        };
+        return state;
+      });
+      await view.goto(BASE + '/#/nodes');
+      await view.waitForFunction(state => state.finish && state.advert, load);
+      const offsets = await load.evaluate(state => {
+        state.advert();
+        state.advert();
+        return state.offsets.slice();
+      });
+      assert(offsets.join() === '0,500', 'Adverts restarted a pending load: ' + offsets);
+      await load.evaluate(state => state.finish('first relay'));
+      await view.locator('#nodesBody').getByText('first relay', { exact: true }).waitFor();
+      assert(await load.evaluate(state => state.offsets.join()) === '0,500,0', 'Expected one follow-up load');
+      await load.evaluate(state => state.finish('updated relay'));
+      await view.locator('#nodesBody').getByText('updated relay', { exact: true }).waitFor();
+    } finally {
+      await view.close();
+    }
+  });
+
   for (const status of [200, 500]) {
     await test(`Nodes ignores a late All Regions page (${status}) in the table and export (#2785)`, async () => {
       const view = await browser.newPage();
