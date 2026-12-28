@@ -312,12 +312,15 @@
       analyticsContent.addEventListener('keydown', handler);
     }
 
-    // Re-render when distance unit or theme changes
-    _themeRefreshHandler = function () {
+    // Re-render when distance unit, timestamps or theme change
+    _themeRefreshHandler = function (e) {
       // An in-flight render reads the current theme when its data arrives.
       if (_pendingRender || (_currentTab === 'distance' && _distanceRetryTimer)) return;
-      // Neighbor Rank uses CSS and shows no distances. Keep its search input and focus.
-      if (_currentTab === 'neighbor-rank') return;
+      // Only the snapshot needs reformatting. Keep the search input, focus and pending request.
+      if (_currentTab === 'neighbor-rank') {
+        if (e && e.detail && e.detail.timestampsChanged) NeighborRank.refreshSnapshot(document.getElementById('nrSnap'));
+        return;
+      }
       // #1925: never full-rebuild the neighbor-graph tab on theme-refresh.
       // Every page load fires one theme-refresh ~300ms after
       // /api/config/theme resolves (app.js dispatches 'theme-changed', then

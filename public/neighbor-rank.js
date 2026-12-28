@@ -93,6 +93,12 @@
     return isFinite(d.getTime()) ? d.toLocaleString() : '—';
   }
 
+  function refreshSnapshot(snap) {
+    if (!snap) return;
+    var iso = snap.dataset.snapshotAt;
+    snap.textContent = iso ? 'Snapshot: ' + fmtTime(iso) + ' · ' : '';
+  }
+
   function errorMessage(err) {
     var st = err && err.status;
     if (st === 400) return 'The search was not valid. Change it and try again.';
@@ -195,7 +201,9 @@
         $('nrPagerText').textContent = pagerText(state.page, entries.length, total);
         prev.disabled = state.page <= 1;
         next.disabled = state.page * PAGE_SIZE >= total;
-        $('nrSnap').textContent = d && d.snapshot_at ? 'Snapshot: ' + fmtTime(d.snapshot_at) + ' · ' : '';
+        var snap = $('nrSnap');
+        snap.dataset.snapshotAt = (d && d.snapshot_at) || '';
+        refreshSnapshot(snap);
         $('nrRanked').textContent = ((d && d.ranked) || 0) + ' ranked nodes';
         var f = rows.querySelector('.nr-focus');
         if (f && f.scrollIntoView) f.scrollIntoView({ block: 'center' });
@@ -238,5 +246,5 @@
     load();
   }
 
-  window.NeighborRank = { render: render, buildQuery: buildQuery, parseHashState: parseHashState, hashUpdates: hashUpdates, rowHtml: rowHtml, pagerText: pagerText, clampQuery: clampQuery, PAGE_SIZE: PAGE_SIZE };
+  window.NeighborRank = { render: render, refreshSnapshot: refreshSnapshot, buildQuery: buildQuery, parseHashState: parseHashState, hashUpdates: hashUpdates, rowHtml: rowHtml, pagerText: pagerText, clampQuery: clampQuery, PAGE_SIZE: PAGE_SIZE };
 })();

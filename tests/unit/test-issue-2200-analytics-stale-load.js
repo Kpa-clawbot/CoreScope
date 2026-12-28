@@ -14,6 +14,7 @@ const { EventEmitter } = require('events');
 const { loadApiBase } = require('./api-base-sandbox');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'public/analytics.js'), 'utf8');
+const RANK_SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'public/neighbor-rank.js'), 'utf8');
 let passed = 0, failed = 0;
 function assert(cond, msg) {
   if (cond) { passed++; console.log('  ✓ ' + msg); }
@@ -45,7 +46,7 @@ function load(hash, timers = {}) {
   const calls = [];
   const events = new EventEmitter();
   const nav = { gen: 0 };
-  const t = { region: '', area: '', rankRenders: 0 };
+  const t = { region: '', area: '', zone: 'local' };
   const ctx = {
     console, Math, JSON, Date, Number, String, Array, Object, Set, Map, RegExp, URLSearchParams, Promise,
     setTimeout, clearTimeout, ...timers, requestAnimationFrame: () => 0,
@@ -58,7 +59,7 @@ function load(hash, timers = {}) {
     viewGeneration: () => nav.gen,
     api: (url) => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
     fetchAllNodes: () => ctx.api('/nodes'),
-    NeighborRank: { render() { t.rankRenders++; } },
+    formatAbsoluteTimestamp: iso => t.zone + ' ' + iso,
     RegionFilter: { init() {}, onChange: (fn) => fn, offChange() {}, regionQueryString: () => t.region },
     AreaFilter: { init() {}, onChange: (fn) => fn, offChange() {}, areaQueryString: () => t.area },
   };
@@ -76,6 +77,7 @@ function load(hash, timers = {}) {
   vm.createContext(ctx);
   ctx.fetch = ctx.api; // Hold CSApi.fetch responses alongside api() calls.
   loadApiBase(ctx);
+  vm.runInContext(RANK_SRC, ctx);
   vm.runInContext(SRC, ctx);
   const content = () => els.analyticsContent.innerHTML;
   // The six requests of bulk load k (0-based).
@@ -266,11 +268,25 @@ function load(hash, timers = {}) {
   }
   {
     const t = load('#/analytics?tab=neighbor-rank');
+    const content = t.els.analyticsContent = el();
+    content.querySelector = selector => {
+      const id = selector.slice(1);
+      return t.els[id] || (t.els[id] = el());
+    };
+    t.els.nrRows = Object.assign(el(), { isConnected: true });
     await t.page.init(el());
-    await flush(); // NeighborRank.render returns before its own search finishes.
+    const iso = '2026-12-22T16:29:25Z';
+    t.calls[0].resolve({ entries: [], snapshot_at: iso });
+    await flush();
+    const snap = t.els.nrSnap;
+    assert(snap.textContent.includes('local ' + iso), 'Neighbor Rank formats the original snapshot');
+    t.zone = 'UTC';
     t.events.emit('theme-refresh');
-    assert(t.rankRenders === 1,
-      'a theme or unit change leaves Neighbor Rank search controls intact (got ' + t.rankRenders + ' renders)');
+    assert(snap.textContent.includes('local ' + iso) && t.calls.length === 1,
+      'a theme or unit change leaves Neighbor Rank search controls intact');
+    t.events.emit('theme-refresh', { detail: { timestampsChanged: true } });
+    assert(snap.textContent.includes('UTC ' + iso), 'a timestamp change reformats the snapshot in place');
+    assert(t.calls.length === 1, 'reformatting does not restart the search or load Overview');
   }
   {
     const retries = [];
