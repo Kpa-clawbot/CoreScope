@@ -462,3 +462,36 @@ func BenchmarkAnalyticsRollupFoldAndMerge(b *testing.B) {
 		_ = dst.response()
 	}
 }
+
+func TestRollupHopPrefixStaysInWindow(t *testing.T) {
+	const key = "aa11223344556677889900aabbccddeeff0011223344556677889900aabbccdd"
+	pm := buildPrefixMap([]nodeInfo{{PublicKey: key, Role: "repeater"}})
+	pm.trust = &PathTrustConfig{MinHashBytesForMapping: 1}
+	r := newAnalyticsRollup()
+	start := time.Now().UTC().Truncate(time.Hour)
+	add := func(id int, at time.Time, raw, path string) {
+		rt, pt := RouteFlood, 4
+		iso := at.Format(time.RFC3339)
+		tx := &StoreTx{
+			ID: id, Hash: fmt.Sprint(id), RawHex: raw, FirstSeen: iso, LatestSeen: iso,
+			RouteType: &rt, PayloadType: &pt, Direction: "rx", ObserverID: "obs", PathJSON: path,
+			Observations: []*StoreObs{{ID: id, TransmissionID: id, ObserverID: "obs", Direction: "rx", PathJSON: path, Timestamp: iso}},
+		}
+		r.foldBatch([]*StoreTx{tx}, pm, false)
+	}
+	add(1, start.Add(-time.Hour), "1141AA1101020304", `["aa11"]`)
+	add(2, start, "1101AA01020304", `["aa"]`)
+	check := func(window TimeWindow, want string) {
+		t.Helper()
+		longest := map[string]string{}
+		r.mergeTopology(window, map[int]int{}, map[string]int{}, map[string]int{}, longest,
+			map[string]string{}, map[string]map[string]*topoReachTally{})
+		if got := longest[key]; got != want {
+			t.Errorf("longest hop = %q, want %q", got, want)
+		}
+	}
+	check(TimeWindow{}, "aa11")
+	check(TimeWindow{Since: start.Format(time.RFC3339)}, "aa")
+	r.PruneOlderThan(start)
+	check(TimeWindow{}, "aa")
+}
