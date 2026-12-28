@@ -128,6 +128,24 @@ async function gotoHash(page, hash) {
     assert(away.length === 0, `viewport change on Tools reached Live managers: ${away}`);
   });
 
+  await step('#2767 a single corner click moves the feed once after a narrow viewport', async () => {
+    const panel = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    try {
+      await panel.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+      const feed = panel.locator('#liveFeed');
+      await panel.waitForSelector('#liveFeed[data-position="bl"]');
+      await panel.setViewportSize({ width: 640, height: 800 });
+      await panel.waitForFunction(() => !window._liveDragMgr.enabled);
+      await panel.setViewportSize({ width: 1200, height: 800 });
+      await panel.waitForFunction(() => window._liveDragMgr.enabled);
+      await feed.locator('.panel-corner-btn').click();
+      const corner = await feed.getAttribute('data-position');
+      assert(corner === 'tl', 'one click should move the feed from bl to tl, got ' + corner);
+    } finally {
+      await panel.close();
+    }
+  });
+
   await browser.close();
   console.log(`\n=== Results: passed ${passed} failed ${failed} ===`);
   process.exit(failed > 0 ? 1 : 0);
