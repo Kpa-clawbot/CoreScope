@@ -105,6 +105,37 @@ function renderVersionCard(health) {
 
 (function () {
   let interval = null;
+  let previousSample = null;
+
+  function writeSourceRates({ sampleAt, sources }) {
+    if (!window._perfWriteSourcesHistory) window._perfWriteSourcesHistory = [];
+    const history = window._perfWriteSourcesHistory;
+    const current = { sampleAt, sources };
+    const at = Date.parse(sampleAt);
+    let lastAt = history.length ? Date.parse(history[history.length - 1].sampleAt) : -Infinity;
+
+    // Ignore an isolated late response. Two increasing samples behind the
+    // current history let us resume after the ingestor clock moves back.
+    if (at < lastAt && previousSample && at > Date.parse(previousSample.sampleAt)) {
+      history.length = 0;
+      history.push(previousSample);
+      lastAt = Date.parse(previousSample.sampleAt);
+    }
+    if (Number.isFinite(at)) previousSample = current;
+
+    const rates = detectPerfAnomalies(history, current);
+    if (!Number.isFinite(at) || at <= lastAt) return rates;
+
+    // Keep six minutes at the writer's one-second cadence, inclusive.
+    // A stopped writer can serve the same snapshot indefinitely.
+    history.push(current);
+    const seconds = 6 * 60;
+    const cutoff = at - seconds * 1000;
+    let first = Math.max(0, history.length - (seconds + 1));
+    while (Date.parse(history[first].sampleAt) < cutoff) first++;
+    if (first) history.splice(0, first);
+    return rates;
+  }
 
   async function render(app) {
     app.innerHTML = '<div id="perfWrapper" style="padding:16px 24px;"><h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Performance Dashboard</h2><div id="perfContent">Loading...</div></div>';
@@ -217,19 +248,7 @@ function renderVersionCard(health) {
         if (keys.length === 0) {
           html += '<p style="color:var(--text-muted)">No ingestor stats yet (waiting for /tmp/corescope-ingestor-stats.json)</p>';
         } else {
-          // Anomaly detection (#1120 acceptance): flag any component whose
-          // per-second write rate exceeds 10× its 5-minute rolling baseline.
-          // History is stashed on window so the detector has multi-sample
-          // context across the 5s refresh tick.
-          if (!window._perfWriteSourcesHistory) window._perfWriteSourcesHistory = [];
-          const history = window._perfWriteSourcesHistory;
-          const current = { sampleAt: writeSources.sampleAt || new Date().toISOString(), sources: { ...src } };
-          const anom = detectPerfAnomalies(history, current, { windowMs: 5 * 60 * 1000, factor: 10 });
-          // Append current and prune anything older than 6 minutes (keeps a
-          // little headroom past the 5-min window, bounded memory).
-          history.push(current);
-          const cutoff = Date.parse(current.sampleAt) - (6 * 60 * 1000);
-          while (history.length > 1 && Date.parse(history[0].sampleAt) < cutoff) history.shift();
+          const anom = writeSourceRates(writeSources);
 
           html += '<div style="overflow-x:auto"><table class="perf-table"><thead><tr><th scope="col">Source</th><th scope="col">Total</th><th scope="col">Rate/s</th><th scope="col">Baseline/s</th><th scope="col">Anomaly</th></tr></thead><tbody>';
           for (const k of keys) {
