@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -499,7 +500,7 @@ func (b *keyBackfiller) batchOnce(ctx context.Context, kind string, p keyBackfil
 			args = append(args, h)
 		}
 		rows, err = db.QueryContext(ctx, `
-			SELECT id, COALESCE(raw_hex,''), channel_hash FROM transmissions
+			SELECT id, COALESCE(raw_hex,''), channel_hash, COALESCE(decoded_json,'') FROM transmissions
 			WHERE id > ? AND id <= ? AND payload_type = 5
 			  AND channel_hash IN (`+strings.TrimSuffix(strings.Repeat("?,", len(p.channelHash)), ",")+`)
 			ORDER BY id`, args...)
@@ -518,13 +519,19 @@ func (b *keyBackfiller) batchOnce(ctx context.Context, kind string, p keyBackfil
 			id       int64
 			raw, old string
 		)
-		if err := rows.Scan(&id, &raw, &old); err != nil {
+		var stored string
+		if kind == keyBackfillKindChannel {
+			err = rows.Scan(&id, &raw, &old, &stored)
+		} else {
+			err = rows.Scan(&id, &raw, &old)
+		}
+		if err != nil {
 			rows.Close()
 			return cursor, 0, err
 		}
 		// Undecodable rows are simply not rewritten; the window moves past
 		// them, so they are never re-selected within this run.
-		if r, ok := b.decide(kind, p, id, raw, old); ok {
+		if r, ok := b.decide(kind, p, id, raw, old, stored); ok {
 			rewrites = append(rewrites, r)
 		}
 	}
@@ -550,7 +557,7 @@ func (b *keyBackfiller) commitEmpty(ctx context.Context, kind, runFP string, hi 
 }
 
 // decide is the ingest-time decision, re-run with the keys in force now.
-func (b *keyBackfiller) decide(kind string, p keyBackfillPlan, id int64, raw, oldChannel string) (keyRewrite, bool) {
+func (b *keyBackfiller) decide(kind string, p keyBackfillPlan, id int64, raw, oldChannel, stored string) (keyRewrite, bool) {
 	if raw == "" {
 		return keyRewrite{}, false
 	}
@@ -559,6 +566,14 @@ func (b *keyBackfiller) decide(kind string, p keyBackfillPlan, id int64, raw, ol
 		decoded, err := DecodePacket(raw, p.channels, false)
 		if err != nil || decoded.Payload.Type != "CHAN" || decoded.Payload.Channel == "" {
 			return keyRewrite{}, false
+		}
+		// Re-decoding one frame cannot reconstruct the arrival order of
+		// related copies. Keep the original link when a key becomes known.
+		if strings.Contains(stored, `"damaged"`) {
+			var prev Payload
+			if json.Unmarshal([]byte(stored), &prev) == nil && prev.Damaged == damagedTail && decoded.Payload.Damaged == "" {
+				decoded.Payload.Damaged, decoded.Payload.DamagedOf = prev.Damaged, prev.DamagedOf
+			}
 		}
 		return keyRewrite{
 			id:          id,

@@ -1165,6 +1165,11 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			region = source.Region
 		}
 
+		// Hash the same bytes we decoded. Spaced hex otherwise falls back
+		// to a raw prefix, hiding tail changes or flagging an exact repeat.
+		if len(rawHex) != len(decoded.Raw) {
+			rawHex = decoded.Raw
+		}
 		mqttMsg := &MQTTPacketMessage{Raw: rawHex}
 		var naiveSkewSec int64
 		mqttMsg.Timestamp, naiveSkewSec = resolveRxTime(msg, tag)
@@ -1269,6 +1274,12 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		}
 
 		pktData := BuildPacketData(mqttMsg, decoded, observerID, region, regionSet)
+		// Reuse the content hash and serialize again only for a tail variant.
+		if first := store.tails.original(decoded, pktData.Hash, time.Now()); first != "" {
+			decoded.Payload.Damaged, decoded.Payload.DamagedOf = damagedTail, first
+			pktData.Damaged = damagedTail
+			pktData.DecodedJSON = PayloadJSON(&decoded.Payload)
+		}
 		pktData.Foreign = foreign
 		if observerID != "" {
 			// Register an accepted packet's receiver before InsertTransmission resolves

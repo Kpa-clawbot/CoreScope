@@ -209,6 +209,19 @@ function renderVersionCard(health) {
         }
       }
 
+      // Missing counters mean the ingestor did not report damage statistics.
+      if (writeSources && writeSources.damagedLength != null && writeSources.damagedTail != null) {
+        const length = Number(writeSources.damagedLength);
+        const tail = Number(writeSources.damagedTail);
+        if (Number.isFinite(length) && Number.isFinite(tail)) {
+          html += `<div class="perf-card">
+            <div class="perf-num">${(length + tail).toLocaleString()}</div>
+            <div class="perf-label">Damaged packets (since ingestor start)</div>
+            <div>${length.toLocaleString()} length · ${tail.toLocaleString()} tail</div>
+          </div>`;
+        }
+      }
+
       // Write Sources (#1120) — per-component counters from ingestor
       if (writeSources && writeSources.sources) {
         const src = writeSources.sources;

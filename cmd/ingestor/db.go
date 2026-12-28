@@ -29,6 +29,8 @@ type DBStats struct {
 	ObserverUpserts        atomic.Int64
 	WriteErrors            atomic.Int64
 	SignatureDrops         atomic.Int64
+	DamagedLength          atomic.Int64
+	DamagedTail            atomic.Int64
 	// ClientUnlinkedDropped counts meshcore/client/<pubkey>/... messages
 	// dropped by the linked-only filter (clientRxCoverage.requireLinkedCompanion).
 	ClientUnlinkedDropped atomic.Int64
@@ -128,6 +130,7 @@ type Store struct {
 	// path-length byte was corrupted (#2569). Created on first use under
 	// writerMu; safe for concurrent use itself.
 	shiftedCopies *packetpath.ShiftedCopies
+	tails         tailIndex
 }
 
 // relayTouchDebounce is the minimum interval between two last_seen writes
@@ -1250,6 +1253,12 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		}
 		txID, _ = result.LastInsertId()
 		s.Stats.TransmissionsInserted.Add(1)
+		switch data.Damaged {
+		case damagedLength:
+			s.Stats.DamagedLength.Add(1)
+		case damagedTail:
+			s.Stats.DamagedTail.Add(1)
+		}
 	}
 
 	if !isNew {
@@ -2242,7 +2251,8 @@ func (s *Store) LogStats() {
 // a flipped path-length byte turns payload bytes into "hops" (seen live:
 // 0x36 instead of 0x06 on an advert touched 19 unique-prefix repeaters).
 func pathHopsTransmitted(data *PacketData) bool {
-	if data.DecodeError != "" {
+	// An impossible length undermines the hop boundary. Tail variants leave it intact.
+	if data.DecodeError != "" || data.Damaged == damagedLength {
 		return false
 	}
 	return packetpath.PathHopsTransmitted(data.RouteType, byte(data.PayloadType))
@@ -2521,6 +2531,7 @@ type PacketData struct {
 	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
 	RxRadioID         string // multi-radio observer: which of its radios heard it (#1869), "" otherwise
 	DecodeError       string // the decoder's Error: a corrupted frame, whose path is no evidence either
+	Damaged           string // decoded_json damage kind, empty for unflagged transmissions
 }
 
 // nilIfEmpty returns nil for empty strings (for nullable DB columns).
@@ -2815,6 +2826,7 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID,
 		RxRadioID:      msg.RxRadioID,
 		DecodedJSON:    PayloadJSON(&decoded.Payload),
 		DecodeError:    decoded.Payload.Error,
+		Damaged:        decoded.Payload.Damaged,
 	}
 
 	// Region priority: payload field > topic-derived parameter (#788)

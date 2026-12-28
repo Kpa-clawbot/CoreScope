@@ -76,6 +76,8 @@
   let showGhostHops = localStorage.getItem('live-ghost-hops') !== 'false';
   let realisticPropagation = localStorage.getItem('live-realistic-propagation') === 'true';
   let showOnlyFavorites = localStorage.getItem('live-favorites-only') === 'true';
+  // Opt in per URL so opening a fresh Live view restores the default.
+  let showDamaged = false;
   let multibyteOnly = localStorage.getItem('live-multibyte-only') === 'true';
   let matrixMode = localStorage.getItem('live-matrix-mode') === 'true';
   let matrixRain = localStorage.getItem('live-matrix-rain') === 'true';
@@ -706,7 +708,7 @@
   function pruneClickablePaths(now) {
     const cutoff = now - CLICKABLE_PATH_TTL_MS;
     for (let i = clickablePaths.length - 1; i >= 0; i--) {
-      if (clickablePaths[i].addedAt < cutoff) {
+      if (clickablePaths[i].addedAt < cutoff || (!showDamaged && clickablePaths[i].damaged)) {
         try { clickablePaths[i].poly.remove(); } catch (_) {}
         clickablePaths.splice(i, 1);
       }
@@ -717,10 +719,10 @@
     }
   }
 
-  function registerClickablePath(latLngs, typeName, color, hopNames, tsMs, hash) {
+  function registerClickablePath(latLngs, typeName, color, hopNames, tsMs, hash, damaged) {
     if (!clickablePathsLayer) return;
     const poly = L.polyline(latLngs, { weight: 12, opacity: 0, interactive: true }).addTo(clickablePathsLayer);
-    const entry = { addedAt: Date.now(), poly };
+    const entry = { addedAt: Date.now(), poly, damaged };
     clickablePaths.push(entry);
     pruneClickablePaths(Date.now());
     let dismissTimer = null;
@@ -1184,7 +1186,8 @@
    * not in this template at all -- Leaflet creates it after the map exists.
    */
   function wireLiveControls() {
-    // One table instead of eight near-identical blocks, so the lookup is
+    showDamaged = typeof getHashParams === 'function' && getHashParams().get('damaged') === '1';
+    // One table instead of near-identical blocks, so the lookup is
     // guarded in exactly one place and the restore/persist halves of each
     // toggle sit next to each other instead of hundreds of lines apart.
     const TOGGLES = [
@@ -1220,6 +1223,18 @@
           showOnlyFavorites = v;
           localStorage.setItem('live-favorites-only', showOnlyFavorites);
           applyFavoritesFilter();
+        } },
+      { id: 'liveDamagedToggle',
+        restore: () => showDamaged,
+        onChange: (v) => {
+          showDamaged = v;
+          const hash = window.URLState.updateHashParams({ damaged: v ? '1' : null });
+          history.replaceState(history.state, '', hash);
+          if (!v) pruneClickablePaths(Date.now());
+          // Only the visible badges change. Keep the rows and dedup state.
+          document.querySelectorAll('#liveFeed .badge-damaged').forEach(badge => {
+            badge.textContent = window.packetDamageLabel(!v);
+          });
         } },
       { id: 'liveMultibyteToggle',
         restore: () => multibyteOnly,
@@ -1339,6 +1354,8 @@
             <span id="audioDesc" class="sr-only">Sonify packets — turn raw bytes into generative music</span>
             <label><input type="checkbox" id="liveFavoritesToggle" aria-describedby="favDesc"> ⭐ Favorites</label>
             <span id="favDesc" class="sr-only">Show only favorited and claimed nodes</span>
+            <label><input type="checkbox" id="liveDamagedToggle" aria-describedby="damagedDesc"> Damaged</label>
+            <span id="damagedDesc" class="sr-only">Draw suspected damaged packets on the map. The feed always lists them.</span>
             <label><input type="checkbox" id="liveMultibyteToggle" aria-describedby="multibyteDesc"> Multibyte only</label>
             <span id="multibyteDesc" class="sr-only">Show only multibyte (≥2-byte path-hash) packets; hide unreliable single-byte traffic</span>
             <label id="liveGeoFilterLabel" style="display:none"><input type="checkbox" id="liveGeoFilterToggle"> Mesh live area</label>
@@ -3013,7 +3030,7 @@
       item.innerHTML = `
         <span class="feed-icon" style="color:${color}">${icon}</span>
         <span class="feed-type" style="color:${color}">${typeName}</span>
-        ${dotHtml1}${transportBadge(pkt.route_type)}${hopStr}${obsBadge}${iataBadge}
+        ${dotHtml1}${transportBadge(pkt.route_type)}${window.packetDamageBadge(payload, !showDamaged)}${hopStr}${obsBadge}${iataBadge}
         <span class="feed-text">${escapeHtml(preview)}</span>
         <span class="feed-time" data-ts="${group.latestTs || Date.now()}">${formatLiveTimestampHtml(group.latestTs || Date.now())}</span>
       `;
@@ -3495,6 +3512,11 @@
       }
     }
 
+    // All observations share the transmission's decoded payload. Keep its
+    // feed row but skip rain, hop resolution and map animation unless opted in.
+    const damaged = !!window.packetDamageNote(payload);
+    if (damaged && !showDamaged) return;
+
     // --- Rain drops: one per observation ---
     var baseHops = (decoded.path?.hops || []).length || 1;
     packets.forEach(function(rp, i) {
@@ -3545,7 +3567,7 @@
 
     // --- Animate all unique paths simultaneously ---
     // First path gets audio sync hook, rest are visual-only
-    var pktMeta = { hash: first.hash, ts: first._ts || Date.now() };
+    var pktMeta = { hash: first.hash, ts: first._ts || Date.now(), damaged };
     var firstPathDone = false;
     for (var ai = 0; ai < allPaths.length; ai++) {
       var onHop = null;
@@ -3699,17 +3721,19 @@
     let hopIndex = isNew ? finishedLead(drawn, hopPositions, isNew) : 0;
 
     function nextHop() {
-      if (hopIndex >= hopPositions.length) {
+      // Stop at the current segment if the user just hid damaged routes.
+      const hidden = pktMeta?.damaged && !showDamaged;
+      if (hidden || hopIndex >= hopPositions.length) {
         activeAnims = Math.max(0, activeAnims - 1);
         const countEl = document.getElementById('liveAnimCount');
         if (countEl) countEl.textContent = activeAnims;
-        if (pktMeta && hopPositions.length >= 2) {
+        if (!hidden && pktMeta && hopPositions.length >= 2) {
           const latLngs = [], hopNames = [];
           for (const hp of hopPositions) {
             latLngs.push(hp.pos);
             hopNames.push(hp.name || (hp.key ? hp.key.slice(0, 8) : '?'));
           }
-          registerClickablePath(latLngs, typeName, color, hopNames, pktMeta.ts, pktMeta.hash);
+          registerClickablePath(latLngs, typeName, color, hopNames, pktMeta.ts, pktMeta.hash, pktMeta.damaged);
         }
         return;
       }
@@ -4490,7 +4514,7 @@
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
       <span class="feed-type" style="color:${color}">${typeName}</span>
-      ${dotHtml}${transportBadge(pkt.route_type)}${hopStr}${obsBadge}${iataBadge}${anomalyIcon}
+      ${dotHtml}${transportBadge(pkt.route_type)}${window.packetDamageBadge(payload, !showDamaged)}${hopStr}${obsBadge}${iataBadge}${anomalyIcon}
       <span class="feed-text">${escapeHtml(preview)}</span>
       <span class="feed-time" data-ts="${pkt._ts || Date.now()}">${formatLiveTimestampHtml(pkt._ts || Date.now())}</span>
     `;
@@ -4633,6 +4657,8 @@
         // feed flicker and forced a layout each time. Only a row already
         // trimmed out of the feed comes back, at the top, as a new arrival.
         if (!entry.element.isConnected) {
+          const damageBadge = entry.element.querySelector('.badge-damaged');
+          if (damageBadge) damageBadge.textContent = window.packetDamageLabel(!showDamaged);
           entry.element.classList.add('live-feed-enter');
           feed.prepend(entry.element);
           requestAnimationFrame(() => requestAnimationFrame(() => entry.element.classList.remove('live-feed-enter')));
@@ -4678,7 +4704,7 @@
     item.innerHTML = `
       <span class="feed-icon" style="color:${color}">${icon}</span>
       <span class="feed-type" style="color:${color}">${typeName}</span>
-      ${dotHtml3}${transportBadge(pkt.route_type)}${hopStr}${obsBadge}${iataBadge}
+      ${dotHtml3}${transportBadge(pkt.route_type)}${window.packetDamageBadge(payload, !showDamaged)}${hopStr}${obsBadge}${iataBadge}
       <span class="feed-text">${escapeHtml(preview)}</span>
       <span class="feed-time" data-ts="${pkt._ts || Date.now()}">${formatLiveTimestampHtml(pkt._ts || Date.now())}</span>
     `;
@@ -4733,10 +4759,12 @@
         ${observer ? `<span><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${escapeHtml(observer)}</span>` : ''}
       </div>
       ${pkt.hash ? `<a class="fdc-link" href="#/packets/${pkt.hash.toLowerCase()}">View in packets →</a>` : ''}
-      <button class="fdc-replay">↻ Replay</button>
+      ${!showDamaged && window.packetDamageNote(payload)
+        ? '<div class="damaged-banner">Enable Damaged in Live controls to replay this packet.</div>'
+        : '<button class="fdc-replay">↻ Replay</button>'}
     `;
     card.querySelector('.fdc-close').addEventListener('click', (e) => { e.stopPropagation(); card.remove(); });
-    card.querySelector('.fdc-replay').addEventListener('click', (e) => {
+    card.querySelector('.fdc-replay')?.addEventListener('click', (e) => {
       e.stopPropagation();
       const dedupEntry = pkt.hash && feedDedup.get(pkt.hash);
       const replayPkts = (dedupEntry && dedupEntry.packets.length > 1) ? dedupEntry.packets : [pkt];

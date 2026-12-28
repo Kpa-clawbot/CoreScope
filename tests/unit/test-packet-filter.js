@@ -128,6 +128,18 @@ test('observations == 3', () => { assert(PF.compile('observations == 3').filter(
 test('size > 3', () => { assert(PF.compile('size > 3').filter(pkt)); });
 
 // --- Payload dot notation ---
+test('damaged matches flagged packets in grouped and flat results', () => {
+  const length = { decoded_json: '{"damaged":"length"}' };
+  const tail = { decoded_json: { damaged: 'tail', damagedOf: '0011223344556677' } };
+  const any = PF.compile('damaged').filter;
+  assert(any(length) && any(tail));
+  assert(!any(pkt) && !any({}) && !any({ decoded_json: '{' }));
+  assert(PF.compile('damaged == "length"').filter(length));
+  assert(!PF.compile('damaged == "length"').filter(tail));
+  assert(PF.compile('damaged == "tail"').filter(tail));
+  assert(PF.FIELDS.some(f => f.name === 'damaged'));
+});
+
 test('payload.name contains "Gilroy"', () => { assert(PF.compile('payload.name contains "Gilroy"').filter(pkt)); });
 test('payload.name contains "Oakland" is false', () => { assert(!PF.compile('payload.name contains "Oakland"').filter(pkt)); });
 test('payload.name starts_with "ESP1"', () => { assert(PF.compile('payload.name starts_with "ESP1"').filter(pkt)); });

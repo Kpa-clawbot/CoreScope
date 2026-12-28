@@ -85,19 +85,20 @@ func (tx *StoreTx) signatureFailed() bool {
 	return ok && !v
 }
 
-// decodeFailed reports a frame the decoder rejected: every Error it sets
-// is structural ("too short"). Such a frame is corrupted, and its path is no
+// decodeFailed reports a structural error or an impossible payload length.
+// A tail change leaves the path intact. A broken boundary is no
 // evidence either: a flipped path-length byte turns payload bytes into hops.
 // Seen live: an advert whose path byte read 0x36 (54 one-byte hops) instead
 // of 0x06 read its sender's key and signature as hops, the payload left was
 // "too short for advert", and every repeater whose unique 1-byte prefix
 // matched one of those bytes was certainly "heard" (19 nodes at once).
 func (tx *StoreTx) decodeFailed() bool {
-	if !strings.Contains(tx.DecodedJSON, `"error"`) && !strings.Contains(tx.DecodedJSON, `\u`) {
+	if !strings.Contains(tx.DecodedJSON, `"error"`) && !strings.Contains(tx.DecodedJSON, `"damaged"`) && !strings.Contains(tx.DecodedJSON, `\u`) {
 		return false
 	}
-	e, _ := tx.ParsedDecoded()["error"].(string)
-	return e != ""
+	d := tx.ParsedDecoded()
+	e, _ := d["error"].(string)
+	return e != "" || d["damaged"] == "length"
 }
 
 // noEvidence reports a frame that proves nothing about who transmitted it:

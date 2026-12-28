@@ -3123,6 +3123,15 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .badge-hash-1 { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); }
 .badge-hash-2 { background: var(--palette-green-700, #15803d); color: var(--palette-gray-50, #f9fafb); }
 .badge-success { background: var(--palette-green-700, #15803d); color: var(--palette-gray-50, #f9fafb); }
+.badge-damaged, .damaged-banner {
+  background: var(--status-amber-light);
+  color: var(--status-amber-text);
+  border: 1px solid var(--status-amber);
+}
+.badge-damaged { font-size: 10px; padding: 1px 4px; text-transform: none; }
+.damaged-banner { padding: 8px 12px; border-radius: var(--radius-sm); margin-bottom: 8px; }
+.damaged-banner a { color: inherit; text-decoration: underline; }
+.live-feed-item:has(.badge-damaged) { flex-wrap: wrap; }
 .badge-danger { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); }
 .malformed-banner { background: var(--palette-red-700, #b91c1c); color: var(--palette-gray-50, #f9fafb); padding: 8px 12px; border-radius: 4px; margin-bottom: 8px; font-weight: 600; }
 .badge-hash-3 { background: var(--palette-blue-700, #1d4ed8); color: var(--palette-gray-50, #f9fafb); }

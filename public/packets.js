@@ -1394,7 +1394,10 @@
               }
               // Don't update path — header always shows first observer's path
               // Update decoded_json to latest
-              if (p.decoded_json) existing.decoded_json = p.decoded_json;
+              if (p.decoded_json && p.decoded_json !== existing.decoded_json) {
+                existing.decoded_json = p.decoded_json;
+                delete existing._parsedDecoded;
+              }
               // Update expanded children if this group is expanded
               if (expandedHashes.has(h) && existing._children) {
                 existing._children.unshift(clearParsedCache({...p, _isObservation: true}));
@@ -2451,7 +2454,7 @@
           <td class="mono col-hash" data-filter-field="hash" data-filter-value="${escapeHtml(p.hash || '')}">${truncate(p.hash || '—', 8)}</td>
           <td class="col-size" data-filter-field="size" data-filter-value="${groupSize || ''}">${groupSize ? groupSize + 'B' : '—'}</td>
           <td class="col-hashsize mono"${_grpHashSizeTitle}>${groupHashBytes}</td>
-          <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(groupTypeName || '')}">${p.payload_type != null ? `<span class="badge badge-${groupTypeClass}">${groupTypeName}</span>${transportBadge(p.route_type)}` : '—'}</td>
+          <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(groupTypeName || '')}">${p.payload_type != null ? `<span class="badge badge-${groupTypeClass}">${groupTypeName}</span>${transportBadge(p.route_type)}` : '—'}${window.packetDamageBadge(_grpDecoded)}</td>
           <td class="col-scope" data-filter-field="scope" data-filter-value="${escapeHtml(p.scope_name || '')}">${scopeCellHtml(p.scope_name)}</td>
           <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(headerObserverId) || '')}">${isSingle ? obsCellName(headerObserverId, 16) + obsIataBadge(p) : obsCellName(headerObserverId, 10) + groupedObserverIataBadgesHtml(p)}</td>
           <td class="col-path"><span class="path-hops">${groupPathStr}</span></td>
@@ -2485,7 +2488,7 @@
               <td class="mono col-hash" data-filter-field="hash" data-filter-value="${escapeHtml(c.hash || '')}">${truncate(c.hash || '', 8)}</td>
               <td class="col-size" data-filter-field="size" data-filter-value="${size || ''}">${size}B</td>
               <td class="col-hashsize mono"${_cHashSizeTitle}>${childHashBytes}</td>
-              <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(c.route_type)}</td>
+              <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(c.route_type)}${window.packetDamageBadge(_grpDecoded)}</td>
               <td class="col-scope" data-filter-field="scope" data-filter-value="${escapeHtml(c.scope_name || '')}">${scopeCellHtml(c.scope_name)}</td>
               <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(c.observer_id) || '')}">${obsCellName(c.observer_id, 16)}${obsIataBadge(c)}</td>
               <td class="col-path"><span class="path-hops">${childPathStr}</span></td>
@@ -2521,7 +2524,7 @@
         <td class="mono col-hash" data-filter-field="hash" data-filter-value="${escapeHtml(p.hash || '')}">${truncate(p.hash || String(p.id), 8)}</td>
         <td class="col-size" data-filter-field="size" data-filter-value="${size || ''}">${size}B</td>
         <td class="col-hashsize mono"${_flatHashSizeTitle}>${hashBytes}</td>
-        <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(p.route_type)}</td>
+        <td class="col-type" data-filter-field="type" data-filter-value="${escapeHtml(typeName || '')}"><span class="badge badge-${typeClass}">${typeName}</span>${transportBadge(p.route_type)}${window.packetDamageBadge(decoded)}</td>
         <td class="col-scope" data-filter-field="scope" data-filter-value="${escapeHtml(p.scope_name || '')}">${scopeCellHtml(p.scope_name)}</td>
         <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(p.observer_id) || '')}">${obsCellName(p.observer_id, 16)}${obsIataBadge(p)}</td>
         <td class="col-path"><span class="path-hops">${pathStr}</span></td>
@@ -3229,6 +3232,15 @@
     return !!(decoded && decoded.error && decoded.type !== 'GRP_DATA');
   }
 
+  function damageBanner(decoded) {
+    const note = window.packetDamageNote(decoded);
+    if (!note) return '';
+    const hash = decoded.damagedOf;
+    const earlier = decoded.damaged === 'tail' && typeof hash === 'string' && /^[0-9a-f]{16}$/i.test(hash)
+      ? ` <a href="#/packets/${hash}">Earlier packet ${hash.slice(0, 8)}</a>` : '';
+    return `<div class="damaged-banner"><strong>Suspected damage in transit.</strong> ${note}${earlier}</div>`;
+  }
+
   function malformedBanner(decoded) {
     if (!isMalformedPayload(decoded)) return '';
     return `<div class="malformed-banner"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Malformed payload: ${escapeHtml(decoded.error)}. The decoder could not parse it, so the fields below are incomplete.</div>`;
@@ -3679,6 +3691,7 @@
     }
 
     const anomaly = decoded.anomaly || packetAnomaly(pkt.payload_type, shownRouteType, decoded);
+    const damage = damageBanner(decoded);
     const anomalyBanner = (anomaly
       ? `<div class="anomaly-banner" style="background:var(--warning, #f0ad4e); color:#000; padding:8px 12px; border-radius:4px; margin-bottom:8px; font-weight:600;"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Anomaly: ${escapeHtml(anomaly)}</div>`
       : '') + malformedBanner(decoded);
@@ -3727,7 +3740,7 @@
       : '';
 
     panel.innerHTML = `
-      ${anomalyBanner}
+      ${damage}${anomalyBanner}
       <div class="detail-title">
         <span class="badge badge-${payloadTypeColor(pkt.payload_type)}">${typeName}</span>
         ${semanticSummary ? `<span class="detail-summary">${semanticSummary}</span>` : ''}
@@ -3756,7 +3769,7 @@
         <button class="copy-link-btn" data-packet-hash="${pkt.hash || ''}" data-packet-id="${pkt.id}" title="Copy link to this packet"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-link"/></svg> Copy Link</button>
         ${pathHops.length ? `<button class="detail-map-link" id="viewRouteBtn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> View route on map</button>` : ''}
         ${pkt.hash ? `<a href="#/traces/${pkt.hash}" class="detail-map-link" style="text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Trace</a>` : ''}
-        <button class="replay-live-btn" title="Replay this packet on the live map"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> Replay</button>
+        <button class="replay-live-btn" title="Replay this packet on the live map"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> ${damage ? 'Replay with damaged packets enabled' : 'Replay'}</button>
       </div>
 
       ${rawBytesHtml(effectivePkt, pkt, decoded, ranges, pathHops, pathEntries, shownRouteType)}
@@ -3836,9 +3849,10 @@
         if (observations.length > 1) {
           for (const o of observations) {
             const oPath = getParsedPath(o);
-            const oDec = getParsedDecoded(o);
+            const oDec = o.decoded_json ? getParsedDecoded(o) : decoded;
             replayPackets.push({
               id: o.id, hash: pkt.hash, raw: o.raw_hex || pkt.raw_hex,
+              raw_hex: o.raw_hex || pkt.raw_hex, route_type: o.route_type ?? pkt.route_type,
               _ts: new Date(o.timestamp).getTime(),
               decoded: { header: { payloadTypeName: typeName }, payload: oDec, path: { hops: oPath } },
               snr: o.snr, rssi: o.rssi, observer: obsName(o.observer_id),
@@ -3851,6 +3865,7 @@
         } else {
           replayPackets.push({
             id: pkt.id, hash: pkt.hash, raw: pkt.raw_hex,
+            raw_hex: pkt.raw_hex, route_type: pkt.route_type,
             _ts: new Date(pkt.timestamp).getTime(),
             decoded: { header: { payloadTypeName: typeName }, payload: decoded, path: { hops: pathHops } },
             snr: pkt.snr, rssi: pkt.rssi, observer: obsName(pkt.observer_id),
@@ -3858,7 +3873,7 @@
           });
         }
         sessionStorage.setItem('replay-packet', JSON.stringify(replayPackets));
-        window.location.hash = '#/live';
+        window.location.hash = damage ? '#/live?damaged=1' : '#/live';
       });
     }
 

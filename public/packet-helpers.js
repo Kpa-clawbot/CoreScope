@@ -60,6 +60,28 @@ window.getParsedDecoded = function getParsedDecoded(p) {
   return p._parsedDecoded;
 };
 
+// Both Live and Packets get the ingestor's flag on the decoded payload.
+window.packetDamageNote = function packetDamageNote(payload) {
+  if (payload && payload.damaged === 'length') {
+    return 'Unexpected payload length or type. The path may contain payload bytes.';
+  }
+  if (payload && payload.damaged === 'tail') {
+    return 'Only the last payload bytes differ from an earlier packet. Either copy may be damaged.';
+  }
+  return '';
+};
+
+window.packetDamageLabel = function packetDamageLabel(offMap) {
+  return offMap ? 'damaged · off map' : 'damaged';
+};
+
+window.packetDamageBadge = function packetDamageBadge(payload, offMap) {
+  var note = window.packetDamageNote(payload);
+  if (!note) return '';
+  return ' <span class="badge badge-damaged" title="' + note + '">' +
+    window.packetDamageLabel(offMap) + '</span>';
+};
+
 // Firmware PAYLOAD_TYPE_TRACE; same value as PayloadLabels.enums.TRACE.enumId.
 // Not read from PayloadLabels: unit tests load this file without it.
 var TRACE_PAYLOAD_TYPE = 9;
