@@ -382,6 +382,13 @@
       if (!lc || !lc.transport) return null;
       return ch.slice(field === 'code1' ? 2 : 6, field === 'code1' ? 6 : 10).toUpperCase();
     }
+    // The ingestor only writes this key on damaged packets. Skip the JSON
+    // parse for intact rows when filtering a full capture.
+    if (field === 'damaged') {
+      if (typeof packet.decoded_json === 'string' && !packet.decoded_json.includes('"damaged"') &&
+          !packet.decoded_json.includes('\\u')) return null;
+      field = 'payload.damaged';
+    }
     // Decoded payload fields (dot notation)
     if (field.startsWith('payload.')) {
       try {
@@ -528,6 +535,7 @@
     { name: 'snr',           desc: 'Signal-to-noise ratio (dB)' },
     { name: 'rssi',          desc: 'Received signal strength (dBm)' },
     { name: 'hops',          desc: 'Number of hops in the path' },
+    { name: 'damaged',       desc: 'Suspected damage in transit. Use damaged for both kinds, or compare with "length" or "tail".' },
     { name: 'scope',         desc: 'Transport region scope (e.g. #be). Empty for non-transport routes and unmatched regions.' },
     { name: 'observer',      desc: 'Observer station name' },
     { name: 'observer_id',   desc: 'Observer pubkey/id' },

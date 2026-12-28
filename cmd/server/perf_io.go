@@ -291,6 +291,8 @@ type IngestorStats struct {
 	ObserverUpserts    int64            `json:"observer_upserts"`
 	WriteErrors        int64            `json:"write_errors"`
 	SignatureDrops     int64            `json:"sig_drops"`
+	DamagedLength      *int64           `json:"damagedLength,omitempty"`
+	DamagedTail        *int64           `json:"damagedTail,omitempty"`
 	WALCommits         int64            `json:"walCommits"`
 	GroupCommitFlushes int64            `json:"groupCommitFlushes"`
 	BackfillUpdates    map[string]int64 `json:"backfillUpdates"`
@@ -482,6 +484,11 @@ func (s *Server) handlePerfWriteSources(w http.ResponseWriter, r *http.Request) 
 	}
 	out["sources"] = sources
 	out["sampleAt"] = st.SampledAt
+	// Distinct transmissions since ingestor startup, absent on older hosts.
+	if st.DamagedLength != nil && st.DamagedTail != nil {
+		out["damagedLength"] = *st.DamagedLength
+		out["damagedTail"] = *st.DamagedTail
+	}
 	// Surface per-component SQLite writer-lock latency histograms
 	// (#1340) under .writer_perf so operators can see when a
 	// component (e.g. neighbor_builder) is starving the writer.

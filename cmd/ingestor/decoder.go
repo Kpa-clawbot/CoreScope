@@ -104,6 +104,8 @@ type AdvertFlags struct {
 // Payload is a generic decoded payload. Fields are populated depending on type.
 type Payload struct {
 	Type          string `json:"type"`
+	Damaged       string `json:"damaged,omitempty"`
+	DamagedOf     string `json:"damagedOf,omitempty"`
 	DestHash      string `json:"destHash,omitempty"`
 	SrcHash       string `json:"srcHash,omitempty"`
 	MAC           string `json:"mac,omitempty"`
@@ -1008,6 +1010,9 @@ func DecodePacket(hexString string, channelKeys map[string]string, validateSigna
 		return nil, fmt.Errorf("packet payload (%d bytes) exceeds firmware MAX_PACKET_PAYLOAD=%d (MeshCore.h:19)", len(payloadBuf), maxPacketPayload)
 	}
 	payload := decodePayload(header.PayloadType, payloadBuf, channelKeys, validateSignatures)
+	if invalidPayloadLength(header.PayloadType, len(payloadBuf)) {
+		payload.Damaged = damagedLength
+	}
 
 	// TRACE packets store hop IDs in the payload (buf[9:]) rather than the header
 	// path field. Firmware always sends TRACE as DIRECT (route_type 2 or 3);

@@ -1479,6 +1479,115 @@ async function run() {
 
   // --- Group: Live page ---
 
+  await test('#2808 damaged packets stay in the feed but map routes require opt-in', async () => {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    p.setDefaultTimeout(12000);
+    try {
+      let socket;
+      await p.routeWebSocket('**/ws', ws => { socket = ws; });
+      await p.addInitScript(() => {
+        localStorage.setItem('live-controls-expanded', 'true');
+        localStorage.setItem('live-realistic-propagation', 'false');
+      });
+      await p.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+      const ready = () => p.waitForFunction(() => window._liveNodeData && window.HopResolver?.ready() &&
+        Object.keys(window._liveNodeData()).length > 20 && document.querySelector('#liveDamagedToggle'));
+      await ready();
+      // Reuse actual fixture repeaters so a missing route cannot pass
+      // simply because the resolver had no coordinates.
+      const full = await p.evaluate(() => Object.values(window._liveNodeData())
+          .filter(n => n.role === 'repeater' && n.lat && n.lon && n.public_key &&
+            window.HopResolver.certainNode(n.public_key.slice(0, 6)))
+          .slice(0, 3).map(n => n.public_key.toLowerCase()));
+      assert(full.length === 3, 'Need three mapped repeaters');
+      const hops = full.map(k => k.slice(0, 6));
+      const send = (hash, damaged) => {
+        const data = {
+          hash, observer: 'test', timestamp: new Date().toISOString(), route_type: 1,
+          raw_hex: '0983' + hops.join('') + '11'.repeat(damaged === 'length' ? 19 : 20), path_json: JSON.stringify(hops), resolved_path: JSON.stringify(full),
+          decoded: { header: { payloadTypeName: 'TXT_MSG' }, payload: { type: 'TXT_MSG', damaged }, path: { hops } }
+        };
+        socket.send(JSON.stringify({ type: 'packet', data }));
+      };
+      const segments = () => p.evaluate(() => window._liveTestSeams.getAnimStats().segmentsStarted);
+      const before = await segments();
+      send('2808000000000001', 'length');
+      send('2808000000000002', 'tail');
+      await p.locator('#liveFeed .badge-damaged').filter({ hasText: 'off map' }).nth(1).waitFor();
+      assert(await segments() === before, 'damaged route animated by default');
+      const toggle = p.locator('#liveDamagedToggle');
+      await toggle.check();
+      await p.waitForURL(/[&?]damaged=1/);
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await ready();
+      assert(await toggle.isChecked(), 'damage preference lost on reload');
+      const start = await segments();
+      send('2808000000000003', 'tail');
+      await p.waitForFunction(n => window._liveTestSeams.getAnimStats().segmentsStarted > n, start);
+      await toggle.uncheck();
+      await p.waitForURL(url => !url.hash.includes('damaged=1'));
+      send('2808000000000004', 'length');
+      await p.locator('#liveFeed [data-hash="2808000000000004"] .badge-damaged').filter({ hasText: 'off map' }).waitFor();
+      if (process.env.DAMAGE_SCREENSHOTS) await p.locator('#liveFeed').screenshot({ path: 'damage-live.png' });
+    } finally { await p.close(); }
+  });
+
+  await test('#2808 filter and inspect a damaged copy and its first-seen match', async () => {
+    const p = await browser.newPage();
+    p.setDefaultTimeout(12000);
+    const first = '2808000000000011', copy = '2808000000000012';
+    const rows = [first, copy].map((hash, i) => ({
+      id: i + 1, hash, payload_type: 2, route_type: 1, path_json: '[]', count: 1,
+      raw_hex: '0900' + '11'.repeat(19) + (i ? '22' : '11'), timestamp: new Date().toISOString(),
+      decoded_json: JSON.stringify(i ? { type: 'TXT_MSG', damaged: 'tail', damagedOf: first } : { type: 'TXT_MSG' }).replace('"damaged"', '"damag\\u0065d"')
+    }));
+    try {
+      await p.route('**/api/packets**', async route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === '/api/packets') return route.fulfill({ json: { packets: rows, total: 2 } });
+        const packet = rows.find(row => path === '/api/packets/' + row.hash);
+        if (packet) return route.fulfill({ json: { packet, observations: [packet] } });
+        return route.continue();
+      });
+      await p.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+      const flagged = p.locator('tr[data-hash="' + copy + '"] .col-type .badge-damaged');
+      await flagged.waitFor();
+      const clean = p.locator('tr[data-hash="' + first + '"]');
+      await clean.waitFor();
+      await p.locator('#packetFilterInput').fill('damaged == "tail"');
+      await clean.waitFor({ state: 'hidden' });
+      await p.locator('#packetFilterInput').press('Escape'); // dismiss the autocomplete list
+      await flagged.click();
+      const match = p.locator('.damaged-banner a[href="#/packets/' + first + '"]');
+      await match.waitFor();
+      if (process.env.DAMAGE_SCREENSHOTS) await p.locator('.damaged-banner').screenshot({ path: 'damage-banner.png' });
+      await match.click();
+      await p.waitForURL(url => url.hash.startsWith('#/packets/' + first));
+      await p.locator('#pktRight .copy-link-btn[data-packet-hash="' + first + '"]').waitFor();
+      await p.route('**/api/perf/write-sources*', route => route.fulfill({
+        json: { sources: {}, damagedLength: 3, damagedTail: 4 }
+      }));
+      await p.goto(BASE + '/#/perf', { waitUntil: 'domcontentloaded' });
+      const perf = p.locator('#perfContent');
+      await perf.getByText('Damaged packets (since ingestor start)').waitFor();
+      assert((await perf.textContent()).includes('3 length') && (await perf.textContent()).includes('4 tail'),
+        'missing per-kind damage counts');
+      await p.goto(BASE + '/#/packets/' + copy, { waitUntil: 'domcontentloaded' });
+      await match.waitFor();
+      const replay = await p.locator('#pktRight .replay-live-btn').evaluate(button => {
+        // Inspect what the Live page will receive before its hashchange handler runs.
+        button.click();
+        const packets = JSON.parse(sessionStorage.getItem('replay-packet'));
+        const target = location.hash;
+        return { target, packets };
+      });
+      assert(replay.target.includes('damaged=1'), 'manual replay needs an explicit opt-in');
+      assert(replay.packets[0].raw_hex === rows[1].raw_hex && replay.packets[0].route_type === 1,
+        'manual replay lost the raw header used by the multibyte filter');
+      await p.waitForURL(/#\/live\?damaged=1/);
+    } finally { await p.close(); }
+  });
+
   // Test (issue #1046): Activating the Live nav link MUST NOT cause the
   // "🔴 Live" label to wrap onto two lines, which makes the whole top
   // nav bar grow taller and "hop". The label has to stay on one line in
