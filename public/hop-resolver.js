@@ -439,7 +439,11 @@ window.HopResolver = (function() {
       }
       return s.size ? s : null;
     });
-    sol = solvePath(C, steps, start, end, confidenceBans);
+    // The current solution already includes bans. Only an additional
+    // exclusion can change the forward and backward costs for confidence.
+    if (confidenceBans.some((s, i) => s && (!bans[i] || s.size > bans[i].size))) {
+      sol = solvePath(C, steps, start, end, confidenceBans);
+    }
     const mu = unlistedMarginals(C, steps, start, end, sol.F, sol.B);
     const T = PATH_MODEL.temperature;
     return entries.map((entry, i) => {
