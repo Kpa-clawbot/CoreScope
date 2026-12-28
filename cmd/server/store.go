@@ -5589,6 +5589,8 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		ch.MessageCount++
 		if snap.firstSeen >= ch.LastActivity {
 			ch.LastActivity = snap.firstSeen
+			// The preview belongs to a single message, even when it has no sender or text.
+			ch.LastMessage, ch.LastSender = nil, nil
 			if decoded.Text != "" {
 				idx := strings.Index(decoded.Text, ": ")
 				if idx > 0 {

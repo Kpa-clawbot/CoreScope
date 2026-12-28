@@ -81,3 +81,28 @@ func TestChannelStoreEncryptedAppendsAreRequestLocal(t *testing.T) {
 		t.Fatalf("requests overwrote encrypted rows: %v, %v, %v", first[3], second[3], third[3])
 	}
 }
+
+func TestChannelPreviewUsesOnlyLatestMessage(t *testing.T) {
+	const older = `{"type":"CHAN","channel":"sample","text":"First: old","sender":"First"}`
+	for _, tc := range []struct {
+		name, latest    string
+		message, sender any
+	}{
+		{"sender omitted", `{"type":"CHAN","channel":"sample","text":"new"}`, "new", nil},
+		{"empty text", `{"type":"CHAN","channel":"sample","text":""}`, nil, nil},
+		{"named sender", `{"type":"CHAN","channel":"sample","text":"Next: new","sender":"Next"}`, "new", "Next"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := &StoreTx{FirstSeen: "2026-01-01T00:00:00Z", DecodedJSON: older}
+			last := &StoreTx{FirstSeen: "2026-01-01T00:01:00Z", DecodedJSON: tc.latest}
+			for _, rows := range [][]*StoreTx{{first, last}, {last, first}} {
+				s := &PacketStore{byPayloadType: map[int][]*StoreTx{5: rows}}
+				got := s.GetChannels("")
+				if len(got) != 1 || got[0]["lastActivity"] != last.FirstSeen || got[0]["messageCount"] != 2 ||
+					got[0]["lastMessage"] != tc.message || got[0]["lastSender"] != tc.sender {
+					t.Errorf("preview must come from the latest message alone, got %v", got)
+				}
+			}
+		})
+	}
+}
