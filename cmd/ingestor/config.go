@@ -444,7 +444,8 @@ func (c *Config) GetPathTrust() PathTrustConfig {
 	return PathTrustConfig{MinHashBytesForMapping: packetpath.DefaultMinHashBytesForMapping}
 }
 
-// IsObserverBlacklisted returns true if the given observer ID is in the observerBlacklist.
+// IsObserverBlacklisted checks both the original topic ID and the ID stored
+// by the ingestor. Client authorization still uses the original topic key.
 func (c *Config) IsObserverBlacklisted(id string) bool {
 	if c == nil || len(c.ObserverBlacklist) == 0 {
 		return false
@@ -459,7 +460,11 @@ func (c *Config) IsObserverBlacklisted(id string) bool {
 		}
 		c.obsBlacklistSetCached = m
 	})
-	return c.obsBlacklistSetCached[strings.ToLower(strings.TrimSpace(id))]
+	if c.obsBlacklistSetCached[strings.ToLower(strings.TrimSpace(id))] {
+		return true
+	}
+	stored := clampObserverField(id, maxObserverIDLen)
+	return stored != id && c.obsBlacklistSetCached[strings.ToLower(strings.TrimSpace(stored))]
 }
 
 // IsObserverIATAAllowed returns true if the given IATA code is permitted.
