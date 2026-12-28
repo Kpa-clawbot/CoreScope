@@ -46,8 +46,10 @@ func viewshedBBox(site geoPoint, rangeKm float64) geoBBox {
 	return plannerExpandBBox(geoBBox{S: site.Lat, W: site.Lon, N: site.Lat, E: site.Lon}, rangeKm)
 }
 
-// viewshedCellKm: 200 m, coarser above 30 km so a grid stays near 300×300.
-func viewshedCellKm(rangeKm float64) float64 { return math.Max(0.2, rangeKm/150) }
+// viewshedCellKm: 200 m up to 30 km, scaling to 400 m at 60 km (near 300×300),
+// and capped at 500 m for opt-in ranges above 75 km so wide alpine viewsheds
+// stay sharp instead of turning into >1 km blocks.
+func viewshedCellKm(rangeKm float64) float64 { return math.Min(0.5, math.Max(0.2, rangeKm/150)) }
 
 // userReachP is the handheld reach curve P = 1/(1+exp((ln d − ln d50)/s)).
 func userReachP(dKm float64, r PlannerUserReach) float64 {
