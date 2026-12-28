@@ -36,7 +36,7 @@ The report is in the summary of the run. The raw samples and the server logs are
 3. Runs 5 rounds. A round starts 1 server, waits until the packet store is loaded and the process is idle, and then requests 25 URLs one at a time: once cold, then 30 times warm. The version that goes first alternates per round.
 4. Writes `report.md`, `results.json` and the server logs to `test-results/api-bench`.
 
-Only 1 server runs at a time. An error, an empty answer or a store that holds fewer packets than the dataset is a failure, never a fast result.
+Only 1 server runs at a time. Once the background load completes, the benchmark checks both packet and observation counts against the generated dataset. A missing observation count or a mismatch in either direction fails the run before timing requests. Errors and empty answers also fail the run.
 
 ## Verdicts
 
