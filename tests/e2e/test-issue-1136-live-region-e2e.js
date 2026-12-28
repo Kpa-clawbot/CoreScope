@@ -126,6 +126,34 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(found, 'expected .live-feed-item[data-hash=' + targetHash + '] to render with SJC selected (#1136: filter wiped feed)');
   });
 
+  await step('a region switch, rebuild and clear keep the correct buffered groups', async () => {
+    const views = await page.evaluate(() => {
+      const entry = (ts, hash, observer_id) => ({ ts, pkt: { hash, observer_id } });
+      window._liveSetObserverIataMap({ one: 'AAA', two: 'BBB' });
+      window._liveVCR().buffer = [
+        entry(1, 'first', 'one'), entry(2, 'second', 'two'),
+        entry(3, 'both', 'one'), entry(4, 'both', 'two'),
+      ];
+      const rows = () => Array.from(document.querySelectorAll('#liveFeed .live-feed-item'), el => el.dataset.hash).join(',');
+      window.RegionFilter.setSelected([]);
+      window._liveRebuildFeedList();
+      const all = rows();
+      window.RegionFilter.setSelected(['AAA']);
+      const first = rows();
+      window._liveRebuildFeedList();
+      const rebuilt = rows();
+      window.RegionFilter.setSelected(['BBB']);
+      const second = rows();
+      window.RegionFilter.setSelected([]);
+      return [all, first, rebuilt, second, rows()];
+    });
+    assert(views[0] === 'both,second,first', 'initial feed missing a group');
+    assert(views[1] === 'both,first', 'region change left excluded rows visible');
+    assert(views[2] === 'both,first', 'rebuild restored an excluded group');
+    assert(views[3] === 'both,second', 'switch did not restore the other region');
+    assert(views[4] === views[0], 'clearing the selection did not restore all groups');
+  });
+
   await page.evaluate(() => { try { window.RegionFilter.setSelected([]); } catch(e) {} });
   await browser.close();
 

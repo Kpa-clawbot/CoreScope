@@ -177,6 +177,34 @@ test('#1898: observer_iata is carried so the badge needs no roster lookup', () =
   assert.strictEqual(live.observer_iata, 'BRU');
 });
 
+test('rebuilding the feed filters whole groups before applying the row limit', () => {
+  const app = makeSandbox();
+  app.window.RegionFilter = app.RegionFilter;
+  app.RegionFilter.getSelected = () => ['AAA'];
+  app.transportBadge = () => '';
+  app.escapeHtml = String;
+  load(app, 'public/payload-labels.js');
+  load(app, 'public/roles.js');
+  load(app, 'public/live.js');
+  const hashes = [];
+  const content = {
+    querySelectorAll: () => [], querySelector: () => ({}),
+    appendChild: item => hashes.push(item.hash),
+  };
+  app.document.getElementById = id => id === 'liveFeed' ? { querySelector: () => content } : null;
+  app.document.createElement = () => ({
+    style: {}, addEventListener() {},
+    setAttribute(name, value) { if (name === 'data-hash') this.hash = value; },
+  });
+  app._liveSetObserverIataMap({ near: 'AAA', far: 'BBB' });
+  const entry = (ts, hash, observer_id) => ({ ts, pkt: { hash, observer_id } });
+  const buffer = [entry(1, 'local', 'near'), entry(2, 'mixed', 'near'), entry(3, 'mixed', 'far')];
+  for (let i = 0; i < 50; i++) buffer.push(entry(i + 4, 'remote-' + i, 'far'));
+  app._liveVCR().buffer = buffer;
+  app._liveRebuildFeedList();
+  assert.deepStrictEqual(hashes, ['mixed', 'local']);
+});
+
 console.log(`\n${'═'.repeat(40)}`);
 console.log(`  live region filter tests: ${passed} passed, ${failed} failed`);
 
