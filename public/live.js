@@ -99,16 +99,17 @@
    */
   function packetMatchesRegion(packets, obsMap, selected) {
     if (!selected || !selected.length) return true;
-    if (!packets || !packets.length) return false;
-    const sel = selected.map(function(s) { return String(s).toUpperCase(); });
-    for (var i = 0; i < packets.length; i++) {
-      var oid = packets[i] && packets[i].observer_id;
-      if (oid == null) continue;
-      var iata = obsMap && obsMap[oid];
-      if (!iata) continue;
-      if (sel.indexOf(String(iata).toUpperCase()) !== -1) return true;
-    }
-    return false;
+    return regionMatcher(obsMap, selected)(packets);
+  }
+
+  // A rebuild checks many groups against the same selection.
+  function regionMatcher(obsMap, selected) {
+    const codes = new Set(selected.map(code => String(code).toUpperCase()));
+    return packets => !!packets && packets.some(pkt => {
+      const id = pkt && pkt.observer_id;
+      const iata = id != null && obsMap && obsMap[id];
+      return !!iata && codes.has(String(iata).toUpperCase());
+    });
   }
   function setObserverIataMap(m) { observerIataMap = m || {}; }
 
@@ -1728,13 +1729,16 @@
       // Bug #1136: previously parsed as array → map empty → region filter
       // dropped every packet.
       CSApi.fetch('/api/observers').then(function(r) { return r.json(); }).then(function(data) {
+        if (gen !== pageGen) return;
         setObserverIataMap(buildObserverIataMap(data));
+        if (VCR.buffer.length && RegionFilter.getSelected?.()?.length) rebuildFeedList();
       }).catch(function() { /* leave map empty; filter will hide all when active */ });
       RegionFilter.init(rfEl, { dropdown: true });
       regionFilterChangeHandler = RegionFilter.onChange(function() {
         // #1108 — when the region selection changes, reload visible map
         // nodes so non-region nodes disappear (or reappear) immediately.
-        // The packet feed already filters live via packetMatchesRegion.
+        // Reapply the selection to buffered packets as well as future arrivals.
+        rebuildFeedList();
         try { loadNodes(); } catch (e) { /* loadNodes not yet defined during init order edge cases */ }
       });
       // #1108 — "Show all nodes (faded)" sub-toggle, sibling to the region
@@ -2971,9 +2975,12 @@
     const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs);
 
     const isFavorite = favoriteMatcher();
+    const regions = window.RegionFilter?.getSelected?.();
+    const inRegion = regions?.length ? regionMatcher(observerIataMap, regions) : null;
     let rows = 0;
     for (const group of sorted) {
       if (rows === FEED_MAX_ITEMS) break;
+      if (inRegion && !inRegion(group.packets)) continue;
       if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
       if (showOnlyFavorites && !group.packets.some(isFavorite)) continue;
       if (!group.packets.some(p => packetInvolvesFilterNode(p, nodeFilterKeys))) continue;
