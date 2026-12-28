@@ -883,7 +883,14 @@
         _listArea = area;
         _allNodes = null;
         _fleetSkew = null;
+        // The previous selection must not be downloadable under the new
+        // area's name, even if the replacement request fails.
+        nodes = [];
         counts = {};
+        updateExportBtn();
+        renderCounts();
+        const tbody = document.getElementById('nodesBody');
+        if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">Loading nodes…</td></tr>';
       }
       loadNodes();
     }
@@ -893,6 +900,7 @@
     filterCleanup = () => {
       disposed = true;
       _listGeneration++;
+      _pendingList = null;
       RegionFilter.offChange(reloadForFilters);
       AreaFilter.offChange(reloadForFilters);
       if (regionPicker && RegionFilter.destroy) RegionFilter.destroy(regionPicker);
@@ -926,8 +934,9 @@
       if (!advertMsgs.length) return;
 
       if (!_allNodes) {
-        invalidateApiCache('/nodes');
-        loadNodes(true);
+        // Repeated adverts must not restart a slow pagination loop.
+        if (_pendingList) _pendingList.refresh = true;
+        else refreshNodeList();
         return;
       }
 
@@ -950,12 +959,8 @@
         }
       }
 
-      if (needReload) {
-        _allNodes = null;
-        _fleetSkew = null;
-        invalidateApiCache('/nodes');
-      }
-      loadNodes(true);
+      if (needReload) refreshNodeList();
+      else loadNodes(true);
     }, 5000);
   }
 
@@ -1501,6 +1506,7 @@
   let _allNodes = null; // cached full node list
   let _listRegion = '', _listArea = '';
   let _listGeneration = 0;
+  let _pendingList = null;
   let _fleetSkew = null; // cached clock skew map: pubkey → {severity, recentMedianSkewSec, medianSkewSec, ...}
   let _rfParams = null; // #1268 /api/rf-params body: {enabled, presets, nodes: pubkey → {freq, sf, bw, cr, last_advert}}
 
@@ -1674,8 +1680,17 @@
     return ' <span class="dup-name-badge" title="' + escapeHtml(title) + '">(' + keys.length + ')</span>';
   }
 
+  function refreshNodeList() {
+    _allNodes = null;
+    _fleetSkew = null;
+    invalidateApiCache('/nodes');
+    loadNodes(true);
+  }
+
   async function loadNodes(refreshOnly) {
     const generation = ++_listGeneration;
+    const pending = { refresh: false };
+    _pendingList = pending;
     try {
       // Fetch all nodes via pagination loop — server clamps /api/nodes ?limit
       // to 500 (PR #1540 / v3.8.3 DoS guard), so a single fetch silently
@@ -1794,6 +1809,8 @@
       if (generation === _listGeneration) {
         const nodesContainer = document.getElementById('nodesLeft') || document.getElementById('nodesBody');
         if (nodesContainer) nodesContainer.setAttribute('data-loaded', 'true');
+        _pendingList = null;
+        if (pending.refresh) refreshNodeList();
       }
     }
   }

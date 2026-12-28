@@ -1791,8 +1791,18 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.deepStrictEqual(env.getInvalidated(), [], 'no cache invalidation for non-ADVERT');
   });
 
-  test('debounce collapses multiple ADVERTs within 5s into one refresh', () => {
+  // These cases exercise a refresh of an already rendered list. A batch
+  // during initial pagination is queued until the current load completes.
+  async function loadedNodesWsSandbox() {
     const env = makeNodesWsSandbox();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(env.domElements.nodesBody.innerHTML, /TestNode/, 'initial list rendered');
+    env.resetCounters();
+    return env;
+  }
+
+  test('debounce collapses multiple ADVERTs within 5s into one refresh', async () => {
+    const env = await loadedNodesWsSandbox();
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
@@ -1804,9 +1814,8 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.strictEqual(nodeInvalidations.length, 1, 'cache invalidated exactly once');
   });
 
-  test('WS ADVERT resets _allNodes cache before refresh', () => {
-    const env = makeNodesWsSandbox();
-    // After init, _allNodes may be populated (pending async). Send ADVERT to reset it.
+  test('WS ADVERT resets _allNodes cache before refresh', async () => {
+    const env = await loadedNodesWsSandbox();
     env.sendWS({ type: 'packet', data: { decoded: { header: { payloadTypeName: 'ADVERT' } } } });
     env.fireTimers();
     // If _allNodes was reset to null, loadNodes will call api() to re-fetch
@@ -1871,8 +1880,8 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.ok(env.getInvalidated().includes('/nodes'), 'cache must be invalidated for unknown node');
   });
 
-  test('scroll position and selection preserved during WS-triggered refresh', () => {
-    const env = makeNodesWsSandbox();
+  test('scroll position and selection preserved during WS-triggered refresh', async () => {
+    const env = await loadedNodesWsSandbox();
     // Simulate scrolled panel state — WS handler should not touch scroll or rebuild panel
     const nodesLeftEl = env.ctx.document.getElementById('nodesLeft');
     nodesLeftEl.scrollTop = 500;
@@ -1881,12 +1890,11 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 } } });
     env.fireTimers();
 
-    // WS handler calls _allNodes=null + invalidateApiCache + loadNodes(true) synchronously.
-    // loadNodes(true) is async but the handler itself doesn't touch scroll or panel structure.
-    // refreshOnly=true causes renderRows (tbody only), not renderLeft (full panel rebuild).
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(env.domElements.nodesBody.innerHTML, /RefreshedNode/, 'refreshed rows rendered');
     assert.strictEqual(nodesLeftEl.scrollTop, 500, 'scrollTop preserved — WS handler does not reset scroll');
     assert.strictEqual(nodesLeftEl.innerHTML, 'PANEL_WITH_TABS_AND_TABLE',
-      'panel innerHTML preserved — WS handler does not rebuild panel synchronously');
+      'panel innerHTML preserved after the refresh completes');
     // Verify the refresh was triggered (API called) but no extra state was cleared
     assert.ok(env.getApiCalls() > 0, 'API called for data refresh');
     assert.ok(env.getInvalidated().includes('/nodes'), 'cache invalidated for fresh data');
