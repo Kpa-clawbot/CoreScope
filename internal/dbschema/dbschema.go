@@ -357,10 +357,13 @@ func indexExists(rw *sql.DB, name string) (bool, error) {
 // on every insert. A table without the constraint keeps the named index: the
 // ingestor looks up every packet by hash.
 func ensureHashIndex(rw *sql.DB) error {
+	// The index we may drop cannot cover itself. Count expression columns
+	// too: their names are NULL, so group_concat would silently omit them.
 	var unique int
 	if err := rw.QueryRow(`SELECT COUNT(*) FROM pragma_index_list('transmissions') l
 		WHERE l."unique" = 1 AND l.partial = 0
-		  AND (SELECT group_concat(i.name) FROM pragma_index_info(l.name) i) = 'hash'`).Scan(&unique); err != nil {
+		  AND l.name <> 'idx_transmissions_hash' COLLATE NOCASE
+		  AND (SELECT count(*) = 1 AND min(i.name) = 'hash' FROM pragma_index_info(l.name) i)`).Scan(&unique); err != nil {
 		return fmt.Errorf("inspect transmissions.hash indexes: %w", err)
 	}
 	stmt := `CREATE INDEX IF NOT EXISTS idx_transmissions_hash ON transmissions(hash)`
