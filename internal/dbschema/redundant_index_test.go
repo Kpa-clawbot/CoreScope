@@ -66,6 +66,7 @@ func TestHashIndexKeptWithoutUniqueConstraint(t *testing.T) {
 		`CREATE TABLE transmissions (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, payload_type INTEGER)`,
 		`CREATE UNIQUE INDEX partial_hash ON transmissions(hash) WHERE payload_type = 5`,
 		`CREATE UNIQUE INDEX wide ON transmissions(hash, payload_type)`,
+		`CREATE UNIQUE INDEX expression_first ON transmissions(lower(hash), hash)`,
 	} {
 		if _, err := db.Exec(ddl); err != nil {
 			t.Fatal(err)
@@ -85,5 +86,30 @@ func TestHashIndexKeptWithoutUniqueConstraint(t *testing.T) {
 	}
 	if hasIndex(t, db, "idx_transmissions_hash") {
 		t.Error("idx_transmissions_hash kept next to a unique index on hash")
+	}
+}
+
+func TestHashIndexKeepsNamedUniqueness(t *testing.T) {
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE transmissions (hash TEXT NOT NULL)`,
+		`CREATE UNIQUE INDEX idx_transmissions_hash ON transmissions(hash)`,
+		`INSERT INTO transmissions VALUES ('same')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := ensureHashIndex(db); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO transmissions VALUES ('same')`); err == nil {
+			t.Fatal("lost the unique hash constraint")
+		}
 	}
 }
