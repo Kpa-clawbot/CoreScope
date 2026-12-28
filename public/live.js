@@ -171,6 +171,7 @@
     buffer: [],          // { ts: Date.now(), pkt } — all packets seen
     playhead: -1,        // index in buffer (-1 = live tail)
     missedCount: 0,      // packets arrived while paused
+    pausedLength: 0,     // live buffer boundary when playback was paused
     speed: 1,            // replay speed: 1, 2, 4, 8
     replayTimer: null,
     timelineScope: 3600000, // 1h default ms
@@ -511,6 +512,7 @@
   }
 
   function vcrSetMode(mode) {
+    if (mode === 'PAUSED' && VCR.mode !== 'PAUSED') VCR.pausedLength = VCR.buffer.length;
     VCR.mode = mode;
     if (mode !== 'LIVE' && !VCR.frozenNow) VCR.frozenNow = Date.now();
     if (mode === 'LIVE') VCR.frozenNow = null;
@@ -1027,6 +1029,7 @@
     if (!VCR.pastPage && VCR.buffer.length > 2000) {
       const trimCount = 500;
       VCR.buffer.splice(0, trimCount);
+      if (VCR.mode === 'PAUSED') VCR.pausedLength = Math.max(0, VCR.pausedLength - trimCount);
       if (VCR.playhead >= 0) {
         VCR.playhead = Math.max(0, VCR.playhead - trimCount);
       }
@@ -2956,7 +2959,18 @@
 
     // Aggregate VCR buffer by hash, then create one feed item per unique hash
     const byHash = new Map();
-    for (const entry of VCR.buffer) {
+    // Arrival order matters here. Even a packet with an old timestamp can
+    // have arrived after pause. A replay page has its own cutoff below.
+    const end = !VCR.pastPage && VCR.mode === 'PAUSED' ? VCR.pausedLength : VCR.buffer.length;
+    // The propagation timer will render these observations itself. Older
+    // observations with the same hash may already belong in the feed.
+    const pending = new Set();
+    for (const batch of propagationBuffer.values()) {
+      for (const pkt of batch.packets) pending.add(pkt);
+    }
+    for (let i = 0; i < end; i++) {
+      const entry = VCR.buffer[i];
+      if (pending.has(entry.pkt)) continue;
       // A replay has its whole page in the buffer, also what is still to come.
       if (VCR.pastPage && entry.ts > VCR.replayTs) continue;
       const pkt = entry.pkt;
