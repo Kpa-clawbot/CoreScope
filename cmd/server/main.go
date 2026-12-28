@@ -585,9 +585,12 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 	}
 
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	shutdownDone := make(chan struct{})
 	go func() {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		defer close(shutdownDone)
 		sig := <-sigCh
 		log.Printf("[server] received %v, shutting down...", sig)
 
@@ -640,6 +643,9 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatalf("[server] %v", err)
 	}
+	// ListenAndServe returns as soon as Shutdown closes the listener.
+	// Keep main and its deferred cleanup behind the drain and teardown.
+	<-shutdownDone
 }
 
 // spaHandler serves static files, falling back to index.html for SPA routes.
