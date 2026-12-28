@@ -10,6 +10,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import dataset
 import run
@@ -205,6 +206,45 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class StoreReadiness(unittest.TestCase):
+    def wait(self, *snapshots):
+        # Exercise both requests and the real wait loop without starting a server.
+        responses = []
+        for store in snapshots:
+            responses.extend([(200, b"{}", 0, None),
+                              (200, json.dumps({"packetStore": store}).encode(), 0, None)])
+        with patch.object(run.Client, "get", side_effect=responses) as get, \
+                patch.object(run.time, "sleep"):
+            elapsed = run.wait_ready(SimpleNamespace(poll=lambda: None), 0, SMALL, run.time.monotonic())
+            self.assertEqual(get.call_count, len(responses))
+            return elapsed
+
+    def test_checks_counts_only_after_background_fill(self):
+        loading = dict(inMemory=400, totalObservations=800, backgroundLoadComplete=False)
+        loaded = dict(inMemory=400, totalObservations=1600, backgroundLoadComplete=True)
+        self.assertGreaterEqual(self.wait(loading, loaded), 0)
+
+    def test_matching_packets_do_not_hide_wrong_observation_count(self):
+        for n in (0, 1599, 1601):
+            with self.subTest(observations=n), self.assertRaisesRegex(RuntimeError, "%d of 1600 observations" % n):
+                self.wait(dict(inMemory=400, totalObservations=n))
+
+    def test_missing_observation_count_cannot_qualify_a_run(self):
+        with self.assertRaisesRegex(RuntimeError, "totalObservations"):
+            self.wait(dict(inMemory=400))
+
+    def test_observation_count_must_be_an_integer(self):
+        for value in (None, True, "1600", 1600.0, 1599.5):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, "totalObservations"):
+                self.wait(dict(inMemory=400, totalObservations=value))
+
+    def test_packet_and_load_failure_checks_still_apply(self):
+        with self.assertRaisesRegex(RuntimeError, "399 of 400 packets"):
+            self.wait(dict(inMemory=399, totalObservations=1600))
+        with self.assertRaisesRegex(RuntimeError, "failed to load"):
+            self.wait(dict(inMemory=400, totalObservations=1600, backgroundLoadFailed=True))
 
 
 class Measure(unittest.TestCase):
