@@ -368,7 +368,13 @@ function deferred() {
     win.timeAgo = () => 'now';
     win.onWS = () => {}; win.offWS = () => {}; win.connectWS = () => {};
     win.debouncedOnWS = (fn) => fn;
-    // app.js's createThrottledRefresher: map.js only needs the handle; teardown cancels it.
+    // This window loads Live without app.js. Use the test clock and keep
+    // the same stop handle so a forgotten teardown leaves a pending timer.
+    win.setVisibleInterval = (fn, ms) => {
+      const timer = win.setInterval(fn, ms);
+      return () => win.clearInterval(timer);
+    };
+    // app.js's createThrottledRefresher: Live only needs the handle; teardown cancels it.
     win.createThrottledRefresher = () => ({ request() {}, onVisible() {}, cancel() {} });
     win.api = () => Promise.resolve({});
     win.invalidateApiCache = () => {};
