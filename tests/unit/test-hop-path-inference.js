@@ -214,6 +214,22 @@ console.log('\nTest 10b: a TRACE route may come back through a node (#2520)');
   assert(gapFlood.filter(e => pk(e) === a.public_key).length === 1, 'without allowRevisit it does not');
 }
 
+console.log('\nTest 10c: confidence reuses a solve when no candidates are excluded');
+{
+  // Count actual solves, independent of machine speed. Keep the probe out
+  // of the copy used for the timing measurement below.
+  const probe = { solves: 0 };
+  vm.runInNewContext(code.replace(/function solvePath\([^)]*\)\s*\{/, '$& window.solves++;'), { window: probe, console: sandbox.console });
+  const resolver = probe.HopResolver;
+  resolver.init(['aa01', 'aa02', 'bb01', 'bb02'].map((hex, i) =>
+    rpt(hex.padEnd(64, '0'), hex, at(i), -100)));
+  resolver.inferPath(['AA', 'BB']);
+  assert(probe.solves === 1, 'disjoint prefixes need one solve, got ' + probe.solves);
+  probe.solves = 0;
+  resolver.inferPath(['AA', 'BB', 'AA'], { allowRevisit: true });
+  assert(probe.solves === 1, 'TRACE permits revisits and needs one solve, got ' + probe.solves);
+}
+
 console.log('\nTest 11: performance — 64 hops × 16 candidates');
 {
   // A vm sandbox routes every global lookup (Math, Infinity) through an
