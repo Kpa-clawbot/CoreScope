@@ -74,7 +74,7 @@ var plannerTestSizes = []struct{ area, margin, leg float64 }{
 }
 
 func TestPlannerTileCapsDefaults(t *testing.T) {
-	got := plannerTileCaps(defaultPlannerMaxAreaKm, defaultPlannerNodeMarginKm, defaultPlannerMaxLegKm)
+	got := plannerTileCaps(defaultPlannerMaxAreaKm, defaultPlannerNodeMarginKm, defaultPlannerMaxLegKm, 0)
 	// 100 km box + 30 km margin = 160 km; 100 km leg + 2×30 km pad = 160 km:
 	// 3 × 4 tiles at the north edge of the SRTM band; a viewshed at the
 	// largest range (60 km) spans 120 km: 3 × 4 too.
@@ -85,7 +85,7 @@ func TestPlannerTileCapsDefaults(t *testing.T) {
 		t.Fatalf("max %d", got.max())
 	}
 	// Short legs keep the old floor of 6.
-	if c := plannerTileCaps(defaultPlannerMaxAreaKm, defaultPlannerNodeMarginKm, 10); c.Relay != 6 || c.Profile != 6 {
+	if c := plannerTileCaps(defaultPlannerMaxAreaKm, defaultPlannerNodeMarginKm, 10, 0); c.Relay != 6 || c.Profile != 6 {
 		t.Fatalf("10 km legs: %+v, want relay/profile 6", c)
 	}
 	if n := terrainViewTiles(nil, &PlannerConfig{Enabled: true}); n != got.max() {
@@ -206,7 +206,7 @@ func plannerTestCoverageBoxes(t *testing.T, maxAreaKm float64, sStride int, fn f
 // tested size, and the cap is reached: it is the worst case, not a guess.
 func TestPlannerCoverageTileCapHoldsEverywhere(t *testing.T) {
 	for i, sz := range plannerTestSizes {
-		caps := plannerTileCaps(sz.area, sz.margin, sz.leg)
+		caps := plannerTileCaps(sz.area, sz.margin, sz.leg, 0)
 		stride := 1
 		if i > 0 {
 			stride = 3
@@ -229,7 +229,7 @@ func TestPlannerCoverageTileCapHoldsEverywhere(t *testing.T) {
 // with both ends in the band, fits its cap, at every tested size.
 func TestPlannerRelayProfileTileCapsHoldEverywhere(t *testing.T) {
 	for i, sz := range plannerTestSizes {
-		caps := plannerTileCaps(sz.area, sz.margin, sz.leg)
+		caps := plannerTileCaps(sz.area, sz.margin, sz.leg, 0)
 		pad := plannerProfilePad(sz.leg)
 		step := 0.25
 		if i > 0 {
@@ -574,19 +574,41 @@ func TestPlannerTileCapsViewshed(t *testing.T) {
 	worst := func(rangeKm float64) int {
 		return plannerWorstCaseTiles(2*rangeKm, band+rangeKm/plannerKmPerDeg)
 	}
-	if got, want := plannerTileCaps(100, 30, 100).Viewshed, worst(60); got != want {
+	if got, want := plannerTileCaps(100, 30, 100, 0).Viewshed, worst(60); got != want {
 		t.Fatalf("maxLeg 100: viewshed cap %d, want %d (60 km range)", got, want)
 	}
-	if got, want := plannerTileCaps(100, 30, 10).Viewshed, worst(10); got != want {
+	if got, want := plannerTileCaps(100, 30, 10, 0).Viewshed, worst(10); got != want {
 		t.Fatalf("maxLeg 10: viewshed cap %d, want %d", got, want)
 	}
-	if small, big := plannerTileCaps(100, 30, 10).Viewshed, plannerTileCaps(100, 30, 60).Viewshed; small >= big {
+	if small, big := plannerTileCaps(100, 30, 10, 0).Viewshed, plannerTileCaps(100, 30, 60, 0).Viewshed; small >= big {
 		t.Fatalf("cap does not grow with maxLegKm: %d at 10 km, %d at 60 km", small, big)
+	}
+	// Explicit wider rangesKm opt-in scales the viewshed cap cleanly, while
+	// maxLegKm: 200 alone preserves the 12-tile viewshed cap.
+	if got := (&PlannerConfig{MaxLegKm: 200}).tileLimits().Viewshed; got != 12 {
+		t.Fatalf("maxLegKm 200 without rangesKm opt-in: viewshed cap %d, want 12", got)
+	}
+	for _, tc := range []struct {
+		maxRange float64
+		want     int
+	}{
+		{60, 12},
+		{100, 15},
+		{150, 28},
+		{200, 45},
+	} {
+		cfg, warns := (&PlannerConfig{MaxLegKm: 200, RangesKm: []float64{10, 30, tc.maxRange}}).resolved()
+		if len(warns) != 0 {
+			t.Fatalf("range %g: unexpected warnings %q", tc.maxRange, warns)
+		}
+		if got := cfg.tileLimits().Viewshed; got != tc.want {
+			t.Fatalf("opt-in range %g: viewshed cap %d, want %d", tc.maxRange, got, tc.want)
+		}
 	}
 	// Every viewshed view at the largest range, with the site in the band,
 	// fits the cap.
 	for _, sz := range plannerTestSizes {
-		caps := plannerTileCaps(sz.area, sz.margin, sz.leg)
+		caps := plannerTileCaps(sz.area, sz.margin, sz.leg, 0)
 		r := PlannerConfig{MaxLegKm: sz.leg}.rangesKm()
 		rangeKm := r[len(r)-1]
 		for lat := plannerCoverageMinLat; lat <= plannerCoverageMaxLat; lat += 0.5 {

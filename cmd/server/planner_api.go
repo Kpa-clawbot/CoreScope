@@ -1143,20 +1143,23 @@ func (l plannerTileLimits) max() int { return max(l.Profile, l.Relay, l.Coverage
 //   - Profile: one leg's view (its pad is far below the relay corridor's)
 //     fits the relay's; longer chains may not.
 //   - Viewshed: the site ± its range, the site in the band. The cap uses
-//     the largest range a request can ask for, the largest of
-//     plannerRangesKm within maxLegKm (60 km at most), not maxLegKm itself:
-//     2·maxLegKm would raise max(), and so every view's memory and the
-//     download budgets, for views no request can make.
+//     maxRangeKm (the largest validated range from rangesKm, 60 km by default),
+//     not maxLegKm itself: 2·maxLegKm would raise max(), and so every view's
+//     memory and the download budgets, for views no request can make unless
+//     the operator explicitly opted into wider rangesKm.
 //
 // Profile and relay never go below plannerMinLegTiles.
-func plannerTileCaps(maxAreaKm, nodeMarginKm, maxLegKm float64) plannerTileLimits {
+func plannerTileCaps(maxAreaKm, nodeMarginKm, maxLegKm, maxRangeKm float64) plannerTileLimits {
 	band := math.Max(plannerCoverageMaxLat, -plannerCoverageMinLat)
 	cov := plannerWorstCaseTiles(maxAreaKm+2*nodeMarginKm,
 		band+nodeMarginKm/plannerKmPerDeg+1.0/plannerGridPerDeg)
 	pad := plannerRelayPad(maxLegKm)
 	leg := max(plannerWorstCaseTiles(maxLegKm+2*pad, band+pad/plannerKmPerDeg), plannerMinLegTiles)
-	ranges := PlannerConfig{MaxLegKm: maxLegKm}.rangesKm()
-	rv := ranges[len(ranges)-1]
+	rv := maxRangeKm
+	if rv <= 0 {
+		ranges := PlannerConfig{MaxLegKm: maxLegKm}.rangesKm()
+		rv = ranges[len(ranges)-1]
+	}
 	vs := plannerWorstCaseTiles(2*rv, band+rv/plannerKmPerDeg)
 	return plannerTileLimits{Profile: leg, Relay: leg, Coverage: cov, Viewshed: vs}
 }

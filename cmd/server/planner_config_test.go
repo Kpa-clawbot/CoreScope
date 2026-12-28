@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -89,9 +90,7 @@ func TestPlannerConfigRangesFollowMaxLeg(t *testing.T) {
 		}
 		// Resolving again is stable and quiet.
 		r2, warns := r.resolved()
-		same := *r2.UserReach == *r.UserReach // pointers differ, values must not
-		r2.UserReach, r.UserReach = nil, nil
-		if r2 != r || !same || len(warns) != 0 {
+		if !reflect.DeepEqual(r2, r) || len(warns) != 0 {
 			t.Errorf("%+v: re-resolved %+v, warnings %q", c.cfg, r2, warns)
 		}
 	}
@@ -258,5 +257,55 @@ func TestPlannerClientConfigUserReach(t *testing.T) {
 	}
 	if cc := (&PlannerConfig{Enabled: true}).clientConfig(nil); cc.UserReach != (PlannerUserReach{D50Km: 2.7, Slope: 0.30}) {
 		t.Fatalf("default client config %+v", cc.UserReach)
+	}
+}
+
+func TestPlannerConfigCustomRangesKm(t *testing.T) {
+	const ip = "198.51.100.2"
+	const vs150 = "/api/planner/viewshed?site=30.1,-97.1&range=150"
+
+	// maxLegKm: 200 alone still refuses 150 km viewshed and keeps the 12-tile viewshed cap.
+	hNoOptIn := newPlannerHarnessWith(t, PlannerConfig{Enabled: true, MaxLegKm: 200})
+	hNoOptIn.p.fastWait = plannerFastWait
+	if hNoOptIn.p.tiles.Viewshed != 12 {
+		t.Fatalf("maxLegKm 200 without rangesKm: viewshed cap %d, want 12", hNoOptIn.p.tiles.Viewshed)
+	}
+	if w := hNoOptIn.get(vs150, ip); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "range must be one of 10,15,20,30,40,50,60") {
+		t.Fatalf("viewshed 150 without opt-in: %d %s", w.Code, w.Body.String())
+	}
+
+	// Explicit rangesKm opt-in allows 150 km and scales the viewshed tile cap to 28.
+	optCfg := PlannerConfig{Enabled: true, MaxLegKm: 200, DefaultRangeKm: 100, RangesKm: []float64{150, 30, 100, 30, 60, 10}}
+	r, warns := optCfg.resolved()
+	if len(warns) != 0 {
+		t.Fatalf("valid custom rangesKm warnings: %q", warns)
+	}
+	if want := []float64{10, 30, 60, 100, 150}; !slices.Equal(r.rangesKm(), want) {
+		t.Fatalf("resolved rangesKm %v, want %v", r.rangesKm(), want)
+	}
+	if r.DefaultRangeKm != 100 {
+		t.Fatalf("defaultRangeKm %v, want 100", r.DefaultRangeKm)
+	}
+	if r.tileLimits().Viewshed != 28 {
+		t.Fatalf("opt-in 150 km viewshed cap %d, want 28", r.tileLimits().Viewshed)
+	}
+	cc := optCfg.clientConfig(nil)
+	if want := []float64{10, 30, 60, 100, 150}; !slices.Equal(cc.RangesKm, want) || cc.DefaultRangeKm != 100 {
+		t.Fatalf("clientConfig %+v", cc)
+	}
+
+	hOptIn := newPlannerHarnessWith(t, optCfg)
+	hOptIn.p.fastWait = plannerFastWait
+	if hOptIn.p.tiles.Viewshed != 28 {
+		t.Fatalf("harness viewshed cap %d, want 28", hOptIn.p.tiles.Viewshed)
+	}
+	if w := hOptIn.get(vs150, ip); w.Code != http.StatusOK {
+		t.Fatalf("viewshed 150 with opt-in: %d %s", w.Code, w.Body.String())
+	}
+
+	// Invalid entries are dropped with warnings; all-invalid falls back to defaults.
+	rBad, warns := (&PlannerConfig{MaxLegKm: 120, RangesKm: []float64{5, 150, math.NaN()}}).resolved()
+	if !slices.Equal(rBad.rangesKm(), plannerRangesKm) || len(warns) < 2 {
+		t.Fatalf("all-invalid rangesKm: %v, warns %q", rBad.rangesKm(), warns)
 	}
 }
