@@ -337,6 +337,7 @@
     if (_resizeCleanup) _resizeCleanup();
     let resizeTimer = null;
     const orientationTimers = [];
+    const banner = document.getElementById('warmup-banner');
     function onResize() {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
@@ -368,7 +369,8 @@
           probe.remove();
           return px;
         })();
-        const h = Math.max(0, window.innerHeight - reserve);
+        const bannerHeight = banner ? banner.getBoundingClientRect().height : 0;
+        const h = Math.max(0, window.innerHeight - reserve - bannerHeight);
         if (page) page.style.height = h + 'px';
         if (appEl) appEl.style.height = h + 'px';
         if (map) {
@@ -384,10 +386,14 @@
       });
     }
     onResize();
+    // #2769: the warning above Live can appear, wrap or clear without a window resize.
+    const bannerObserver = banner && typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null;
+    if (bannerObserver) bannerObserver.observe(banner);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onOrientationChange);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
     _resizeCleanup = function() {
+      if (bannerObserver) bannerObserver.disconnect();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onOrientationChange);
       if (window.visualViewport) window.visualViewport.removeEventListener('resize', onResize);
