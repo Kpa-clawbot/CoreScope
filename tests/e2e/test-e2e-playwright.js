@@ -1985,6 +1985,10 @@ async function run() {
     const view = await browser.newPage();
     try {
       let sample = { sampleAt: '2026-01-01T00:00:10Z', sources: { tx_inserted: 150 } };
+      // Drive refreshes only through the button, independent of the 5 s timer.
+      const now = Date.now();
+      await view.clock.install({ time: new Date(now - 60000) });
+      await view.clock.pauseAt(new Date(now));
       await view.route('**/api/perf/write-sources', route => route.fulfill({ json: sample }));
       await view.goto(BASE + '/#/perf', { waitUntil: 'domcontentloaded' });
       const row = view.locator('#perfContent tr').filter({ hasText: 'tx_inserted' });

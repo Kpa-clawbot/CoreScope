@@ -260,6 +260,7 @@ await test('Write history only advances on a fresh ingestor timestamp', async ()
     assert.ok(sb.getHtml().includes('Write Sources'), 'refresh did not render');
   }
 
+  await poll('invalid', 999);
   await poll(0, 100);
   await poll(10000, 150);
   for (let i = 0; i < 20; i++) await poll(10000, 150);
@@ -280,6 +281,12 @@ await test('Write history only advances on a fresh ingestor timestamp', async ()
   assert.strictEqual(history().length, 361, 'subsecond data must also stay bounded');
   await poll(800000, 600);
   assert.strictEqual(history().length, 1, 'a long gap must evict the old baseline');
+  // A clock correction must not suppress rates until the old time returns.
+  await poll(10000, 650);
+  await poll(10000, 650);
+  await poll(20000, 680);
+  assert.ok(sb.getHtml().includes('<td>3.00</td>'), 'recover when the writer clock advances again');
+  assert.strictEqual(history().length, 2, 'discard the obsolete timeline after a clock correction');
 });
 
 await test('Backfill anomaly: rate >10× its stable rolling baseline shows a warning', async () => {
