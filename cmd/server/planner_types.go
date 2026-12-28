@@ -45,6 +45,10 @@ type PlannerConfig struct {
 	NodeMarginKm float64 `json:"nodeMarginKm"`
 	// MaxLegKm: profile/relay A→B leg, 10-200. Ranges above it are not offered.
 	MaxLegKm float64 `json:"maxLegKm"`
+	// RangesKm: optional explicit list of offered viewshed/relay/coverage ranges
+	// in km (10-maxLegKm, at most 12 values). When omitted, plannerRangesKm
+	// (up to 60 km) filtered by maxLegKm is used.
+	RangesKm []float64 `json:"rangesKm,omitempty"`
 	// UserReach: the Users layer of the Coverage tab. Non-nil after resolved().
 	UserReach *PlannerUserReach `json:"userReach,omitempty"`
 }
@@ -77,6 +81,7 @@ const (
 	plannerUserSlopeMin, plannerUserSlopeMax = 0.05, 2.0
 
 	plannerMaxPoints    = 16   // profile: points per request
+	plannerMaxRanges    = 12   // max explicit rangesKm entries (bounds cache key space)
 	plannerMaxSites     = 10   // coverage: max suggested sites
 	plannerMaxNodes     = 300  // coverage: max repeaters/rooms considered
 	plannerMaxCands     = 500  // coverage: max candidate sites

@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
+	"slices"
 )
 
 func (c *PlannerConfig) enabled() bool { return c != nil && c.Enabled }
@@ -23,13 +25,6 @@ func (c *PlannerConfig) resolved() (PlannerConfig, []string) {
 	}
 	var warns []string
 	out.Enabled = c.Enabled
-	if c.DefaultRangeKm != 0 {
-		if plannerRangeAllowed(c.DefaultRangeKm) {
-			out.DefaultRangeKm = c.DefaultRangeKm
-		} else {
-			warns = append(warns, "planner.defaultRangeKm must be one of 10,15,20,30,40,50,60; using the default")
-		}
-	}
 	if c.NewAntennaM != 0 {
 		if c.NewAntennaM > 0 && c.NewAntennaM <= 100 {
 			out.NewAntennaM = c.NewAntennaM
@@ -48,6 +43,20 @@ func (c *PlannerConfig) resolved() (PlannerConfig, []string) {
 	out.NodeMarginKm = plannerSizeKm("nodeMarginKm", c.NodeMarginKm, defaultPlannerNodeMarginKm,
 		plannerMarginKmMin, plannerMarginKmMax, &warns)
 	out.MaxLegKm = plannerSizeKm("maxLegKm", c.MaxLegKm, defaultPlannerMaxLegKm, plannerLegKmMin, plannerLegKmMax, &warns)
+	if len(c.RangesKm) > 0 {
+		out.RangesKm = plannerResolveRangesKm(c.RangesKm, out.MaxLegKm, &warns)
+	}
+	if c.DefaultRangeKm != 0 {
+		if plannerRangeIn(c.DefaultRangeKm, out.rangesKm()) {
+			out.DefaultRangeKm = c.DefaultRangeKm
+		} else if len(out.RangesKm) == 0 && plannerRangeAllowed(c.DefaultRangeKm) {
+			// Over maxLegKm in the default list; clamped below with its specific warning.
+			out.DefaultRangeKm = c.DefaultRangeKm
+		} else {
+			warns = append(warns, fmt.Sprintf("planner.defaultRangeKm must be one of %s; using the default",
+				plannerFormatRanges(out.rangesKm())))
+		}
+	}
 	if u := c.UserReach; u != nil {
 		out.UserReach.D50Km = plannerSizeKm("userReach.d50Km", u.D50Km, defaultPlannerUserD50Km,
 			plannerUserD50KmMin, plannerUserD50KmMax, &warns)
@@ -60,6 +69,16 @@ func (c *PlannerConfig) resolved() (PlannerConfig, []string) {
 		warns = append(warns, fmt.Sprintf("planner.defaultRangeKm %g is over planner.maxLegKm %g; using %g",
 			out.DefaultRangeKm, out.MaxLegKm, r[len(r)-1]))
 		out.DefaultRangeKm = r[len(r)-1]
+	}
+	// When custom rangesKm omits the default (30 km), pick the closest allowed one ≤ default, else the smallest.
+	if r := out.rangesKm(); !plannerRangeIn(out.DefaultRangeKm, r) {
+		pick := r[0]
+		for _, v := range r {
+			if v <= out.DefaultRangeKm {
+				pick = v
+			}
+		}
+		out.DefaultRangeKm = pick
 	}
 	return out, warns
 }
@@ -77,11 +96,74 @@ func plannerSizeKm(name string, v, def, lo, hi float64, warns *[]string) float64
 	return def
 }
 
-// rangesKm is the range values resolved c accepts and offers: those of
-// plannerRangesKm up to MaxLegKm, since a relay leg is never longer than the
-// A→B leg. The smallest range equals the smallest MaxLegKm, so it is never
-// empty.
+// plannerResolveRangesKm validates an operator-supplied rangesKm list: finite
+// values within [plannerLegKmMin, maxLegKm], sorted, deduplicated, and capped
+// at plannerMaxRanges. Invalid entries are dropped with a warning; if none
+// remain, nil is returned so the default plannerRangesKm applies.
+func plannerResolveRangesKm(raw []float64, maxLegKm float64, warns *[]string) []float64 {
+	var valid []float64
+	dropped := false
+	for _, v := range raw {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < plannerLegKmMin || v > maxLegKm {
+			dropped = true
+			continue
+		}
+		valid = append(valid, v)
+	}
+	if dropped {
+		*warns = append(*warns, fmt.Sprintf("planner.rangesKm values must be within %g-%g; invalid entries ignored",
+			plannerLegKmMin, maxLegKm))
+	}
+	if len(valid) == 0 {
+		*warns = append(*warns, "planner.rangesKm has no valid entries; using the default")
+		return nil
+	}
+	slices.Sort(valid)
+	valid = slices.Compact(valid)
+	if len(valid) > plannerMaxRanges {
+		*warns = append(*warns, fmt.Sprintf("planner.rangesKm has more than %d entries; keeping the first %d",
+			plannerMaxRanges, plannerMaxRanges))
+		valid = valid[:plannerMaxRanges]
+	}
+	return valid[:len(valid):len(valid)]
+}
+
+func plannerRangeIn(km float64, allowed []float64) bool {
+	for _, r := range allowed {
+		if r == km {
+			return true
+		}
+	}
+	return false
+}
+
+func plannerFormatRanges(rs []float64) string {
+	var b []byte
+	for i, r := range rs {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = fmt.Appendf(b, "%g", r)
+	}
+	return string(b)
+}
+
+// rangesKm is the range values resolved c accepts and offers: the explicit
+// c.RangesKm (when set) or plannerRangesKm, filtered to <= MaxLegKm, since a
+// relay leg is never longer than the A→B leg. The smallest default range
+// equals the smallest MaxLegKm, so it is never empty.
 func (c PlannerConfig) rangesKm() []float64 {
+	if len(c.RangesKm) > 0 {
+		var out []float64
+		for _, v := range c.RangesKm {
+			if v <= c.MaxLegKm {
+				out = append(out, v)
+			}
+		}
+		if len(out) > 0 {
+			return out[:len(out):len(out)]
+		}
+	}
 	n := 0
 	for n < len(plannerRangesKm) && plannerRangesKm[n] <= c.MaxLegKm {
 		n++
@@ -98,8 +180,10 @@ func (c PlannerConfig) tileLimits() plannerTileLimits {
 		}
 		return v
 	}
+	maxLeg := or(c.MaxLegKm, defaultPlannerMaxLegKm)
+	ranges := PlannerConfig{MaxLegKm: maxLeg, RangesKm: c.RangesKm}.rangesKm()
 	return plannerTileCaps(or(c.MaxAreaKm, defaultPlannerMaxAreaKm), or(c.NodeMarginKm, defaultPlannerNodeMarginKm),
-		or(c.MaxLegKm, defaultPlannerMaxLegKm))
+		maxLeg, ranges[len(ranges)-1])
 }
 
 func plannerRangeAllowed(km float64) bool {
