@@ -196,6 +196,12 @@ def wait_ready(proc, port, facts, t0):
                     if store["inMemory"] != facts["packets"]:
                         raise RuntimeError("store holds %s of %d packets; raise --store-mb"
                                            % (store["inMemory"], facts["packets"]))
+                    observations = store.get("totalObservations")
+                    if type(observations) is not int:
+                        raise RuntimeError("/api/perf did not report an integer packetStore.totalObservations")
+                    if observations != facts["observations"]:
+                        raise RuntimeError("store holds %d of %d observations"
+                                           % (observations, facts["observations"]))
                     return took
         except (OSError, http.client.HTTPException):
             pass
