@@ -45,3 +45,36 @@ func TestExtractObserverMetaCapsStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanObserverIDAllocs(t *testing.T) {
+	id := strings.Repeat("ab", 32)
+	var got string
+	allocs := testing.AllocsPerRun(1000, func() {
+		got = clampObserverField(id, maxObserverIDLen)
+	})
+	if got != id || allocs != 0 {
+		t.Fatalf("clean ID changed=%t, allocations per call=%v, want unchanged and zero", got != id, allocs)
+	}
+}
+
+func TestObserverFieldSanitization(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"a\tb\nc", "a\tb\nc"},
+		{"\x00é\r\x1f山\x7f", "é山"},
+		{"ok\xff\xfe", "ok\ufffd\ufffd"},
+		{"\ufffd\x00\xff", "\ufffd\ufffd"},
+	} {
+		if got := clampObserverField(tc.in, maxObserverTextLen); got != tc.want {
+			t.Errorf("clampObserverField(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func BenchmarkClampObserverID(b *testing.B) {
+	id := strings.Repeat("ab", 32)
+	b.ReportAllocs()
+	for b.Loop() {
+		clampObserverField(id, maxObserverIDLen)
+	}
+}
