@@ -67,8 +67,8 @@ async function test(name, run) {
       return { ctx, page, host, current };
     }
 
-    await test('#2790 each node URL button confirms only its latest copy for two seconds', async () => {
-      const { ctx, page, host, current } = await open(surfaces[0]);
+    async function checkCopyFeedback(surface) {
+      const { ctx, page, host, current } = await open(surface);
       try {
         const now = Date.now();
         await page.clock.install({ time: new Date(now - 60000) });
@@ -89,10 +89,13 @@ async function test(name, run) {
           [full, short, 'Copy URL', encodeURIComponent(current.public_key)],
           [short, full, 'Copy short URL', current.public_key.slice(0, 8)],
         ]) {
+          const icon = button.locator('svg use');
+          const originalIcon = await icon.getAttribute('href');
           const first = await click(button);
           assert.equal(await first.evaluate(copy => copy.url), prefix + key);
           await succeed(first);
           assert.equal(await label(button), 'Copied!');
+          assert.match(await icon.getAttribute('href'), /#ph-check-circle$/);
           await page.clock.runFor(1200);
           const repeat = await click(button);
           await succeed(await click(other));
@@ -104,6 +107,7 @@ async function test(name, run) {
           assert.notEqual(await label(other), 'Copied!');
           await page.clock.runFor(1);
           assert.equal(await label(button), original);
+          assert.equal(await icon.getAttribute('href'), originalIcon, original + ' restores its own icon');
 
           const slow = await click(button);
           await succeed(await click(button));
@@ -120,7 +124,12 @@ async function test(name, run) {
           assert.equal(await label(button), original, 'an older success cannot mask a failed attempt');
         }
       } finally { await ctx.close(); }
-    });
+    }
+
+    for (const surface of surfaces.filter(s => s.full)) {
+      await test('#2790 ' + surface.name + ' each URL button confirms only its latest copy for two seconds',
+        () => checkCopyFeedback(surface));
+    }
 
     for (const [issue, surface, delayed] of [
       ['#2707', surfaces[0], 'detail'],
