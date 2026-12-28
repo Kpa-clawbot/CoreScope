@@ -99,16 +99,17 @@
    */
   function packetMatchesRegion(packets, obsMap, selected) {
     if (!selected || !selected.length) return true;
-    if (!packets || !packets.length) return false;
-    const sel = selected.map(function(s) { return String(s).toUpperCase(); });
-    for (var i = 0; i < packets.length; i++) {
-      var oid = packets[i] && packets[i].observer_id;
-      if (oid == null) continue;
-      var iata = obsMap && obsMap[oid];
-      if (!iata) continue;
-      if (sel.indexOf(String(iata).toUpperCase()) !== -1) return true;
-    }
-    return false;
+    return regionMatcher(obsMap, selected)(packets);
+  }
+
+  // A rebuild checks many groups against the same selection.
+  function regionMatcher(obsMap, selected) {
+    const codes = new Set(selected.map(code => String(code).toUpperCase()));
+    return packets => !!packets && packets.some(pkt => {
+      const id = pkt && pkt.observer_id;
+      const iata = id != null && obsMap && obsMap[id];
+      return !!iata && codes.has(String(iata).toUpperCase());
+    });
   }
   function setObserverIataMap(m) { observerIataMap = m || {}; }
 
@@ -170,6 +171,7 @@
     buffer: [],          // { ts: Date.now(), pkt } — all packets seen
     playhead: -1,        // index in buffer (-1 = live tail)
     missedCount: 0,      // packets arrived while paused
+    pausedLength: 0,     // live buffer boundary when playback was paused
     speed: 1,            // replay speed: 1, 2, 4, 8
     replayTimer: null,
     timelineScope: 3600000, // 1h default ms
@@ -510,6 +512,7 @@
   }
 
   function vcrSetMode(mode) {
+    if (mode === 'PAUSED' && VCR.mode !== 'PAUSED') VCR.pausedLength = VCR.buffer.length;
     VCR.mode = mode;
     if (mode !== 'LIVE' && !VCR.frozenNow) VCR.frozenNow = Date.now();
     if (mode === 'LIVE') VCR.frozenNow = null;
@@ -1026,6 +1029,7 @@
     if (!VCR.pastPage && VCR.buffer.length > 2000) {
       const trimCount = 500;
       VCR.buffer.splice(0, trimCount);
+      if (VCR.mode === 'PAUSED') VCR.pausedLength = Math.max(0, VCR.pausedLength - trimCount);
       if (VCR.playhead >= 0) {
         VCR.playhead = Math.max(0, VCR.playhead - trimCount);
       }
@@ -1728,13 +1732,16 @@
       // Bug #1136: previously parsed as array → map empty → region filter
       // dropped every packet.
       CSApi.fetch('/api/observers').then(function(r) { return r.json(); }).then(function(data) {
+        if (gen !== pageGen) return;
         setObserverIataMap(buildObserverIataMap(data));
+        if (VCR.buffer.length && RegionFilter.getSelected?.()?.length) rebuildFeedList();
       }).catch(function() { /* leave map empty; filter will hide all when active */ });
       RegionFilter.init(rfEl, { dropdown: true });
       regionFilterChangeHandler = RegionFilter.onChange(function() {
         // #1108 — when the region selection changes, reload visible map
         // nodes so non-region nodes disappear (or reappear) immediately.
-        // The packet feed already filters live via packetMatchesRegion.
+        // Reapply the selection to buffered packets as well as future arrivals.
+        rebuildFeedList();
         try { loadNodes(); } catch (e) { /* loadNodes not yet defined during init order edge cases */ }
       });
       // #1108 — "Show all nodes (faded)" sub-toggle, sibling to the region
@@ -2952,7 +2959,18 @@
 
     // Aggregate VCR buffer by hash, then create one feed item per unique hash
     const byHash = new Map();
-    for (const entry of VCR.buffer) {
+    // Arrival order matters here. Even a packet with an old timestamp can
+    // have arrived after pause. A replay page has its own cutoff below.
+    const end = !VCR.pastPage && VCR.mode === 'PAUSED' ? VCR.pausedLength : VCR.buffer.length;
+    // The propagation timer will render these observations itself. Older
+    // observations with the same hash may already belong in the feed.
+    const pending = new Set();
+    for (const batch of propagationBuffer.values()) {
+      for (const pkt of batch.packets) pending.add(pkt);
+    }
+    for (let i = 0; i < end; i++) {
+      const entry = VCR.buffer[i];
+      if (pending.has(entry.pkt)) continue;
       // A replay has its whole page in the buffer, also what is still to come.
       if (VCR.pastPage && entry.ts > VCR.replayTs) continue;
       const pkt = entry.pkt;
@@ -2971,9 +2989,12 @@
     const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs);
 
     const isFavorite = favoriteMatcher();
+    const regions = window.RegionFilter?.getSelected?.();
+    const inRegion = regions?.length ? regionMatcher(observerIataMap, regions) : null;
     let rows = 0;
     for (const group of sorted) {
       if (rows === FEED_MAX_ITEMS) break;
+      if (inRegion && !inRegion(group.packets)) continue;
       if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
       if (showOnlyFavorites && !group.packets.some(isFavorite)) continue;
       if (!group.packets.some(p => packetInvolvesFilterNode(p, nodeFilterKeys))) continue;
