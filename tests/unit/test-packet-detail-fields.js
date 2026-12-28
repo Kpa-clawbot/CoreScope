@@ -397,6 +397,23 @@ const metaRoute = html => meta(html, 'Route Type');
     assert.strictEqual(f(3600000), '1.0 h');
     assert.strictEqual(f(43200000), '12.0 h');
   });
+  await atest('a damaged transmission explains the flag and links only valid tail matches', async () => {
+    async function detail(damaged, damagedOf) {
+      const d = JSON.parse(JSON.stringify(MIXED));
+      d.packet.decoded_json = JSON.stringify({ type: 'GRP_TXT', damaged, damagedOf });
+      const panel = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {} };
+      await ctx._packetsTestAPI.renderDetail(panel, d, 12);
+      return panel.innerHTML;
+    }
+    const hash = '0123456789abcdef';
+    const link = 'href="#/packets/' + hash + '"';
+    const tail = await detail('tail', hash);
+    assert.ok(tail.includes('damaged-banner') && tail.includes(link));
+    const length = await detail('length', hash);
+    assert.ok(length.includes('damaged-banner') && !length.includes(link));
+    assert.ok(!(await detail('tail', '"><img src=x>')).includes('<img src=x>'));
+    assert.ok(!(await detail()).includes('damaged-banner'));
+  });
   await atest('detail of a malformed payload shows the malformed banner', async () => {
     const panel = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {} };
     const d = { packet: { hash: 'mf', raw_hex: '1d00cb48d7', route_type: 1, payload_type: 7,

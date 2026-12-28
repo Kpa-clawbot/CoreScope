@@ -19,7 +19,7 @@ function test(name, fn) {
 
 // renderPerf loads public/perf.js in a vm sandbox, answers /api/perf with
 // perfData and /api/perf/sqlite with sqliteData, and returns the HTML.
-async function renderPerf(perfData, sqliteData) {
+async function renderPerf(perfData, sqliteData, writeSources) {
   let html = '';
   const pages = {};
   const ctx = {
@@ -44,6 +44,7 @@ async function renderPerf(perfData, sqliteData) {
     fetch: (url) => {
       let body = null;
       if (url === '/api/perf') body = perfData;
+      if (url === '/api/perf/write-sources') body = writeSources || null;
       if (url === '/api/perf/sqlite') body = sqliteData || null;
       return Promise.resolve({ json: () => Promise.resolve(body) });
     },
@@ -89,6 +90,15 @@ test('P50 and P95 columns say they cover the last 100 requests', async () => {
   assert.ok(html.includes('<th scope="col">P50 (last 100)</th>'), 'P50 header must name its window');
   assert.ok(html.includes('<th scope="col">P95 (last 100)</th>'), 'P95 header must name its window');
   assert.ok(html.includes('Count, Avg, Max and Total: since the last reset'), 'the other columns must name their window');
+});
+
+test('damaged packet totals are split by kind and scoped to the ingestor uptime', async () => {
+  const render = fields => renderPerf(basePerf(), null, { sources: {}, ...fields });
+  const html = await render({ damagedLength: 3, damagedTail: 4 });
+  assert.ok(html.includes('Damaged packets (since ingestor start)'));
+  assert.ok(html.includes('>7</div>') && html.includes('3 length') && html.includes('4 tail'));
+  assert.ok((await render({ damagedLength: 0, damagedTail: 0 })).includes('0 length'));
+  assert.ok(!(await render({})).includes('Damaged packets'), 'older ingestors have no counters');
 });
 
 test('Live Inserts says it counts since the server started', async () => {

@@ -938,6 +938,21 @@ console.log('\n=== packets.js: buildGroupRowHtml ===');
   const ctx = loadPacketsSandbox();
   const api = ctx._packetsTestAPI;
 
+  test('grouped and flat type cells flag damage separately from decoder errors', () => {
+    const pkt = {
+      id: 1, hash: 'abc', count: 1, latest: '2024-01-01T00:00:00Z',
+      timestamp: '2024-01-01T00:00:00Z', raw_hex: '0900', payload_type: 2,
+      route_type: 1, path_json: '[]', observation_count: 1, observer_count: 1,
+    };
+    for (const render of [api.buildGroupRowHtml, api.buildFlatRowHtml]) {
+      for (const damaged of ['tail', 'length']) {
+        const row = render({ ...pkt, decoded_json: JSON.stringify({ damaged }) });
+        assert(/<td class="col-type"[^\n]*badge-damaged/.test(row), damaged);
+      }
+      assert(!render({ ...pkt, decoded_json: '{"error":"too short"}' }).includes('badge-damaged'));
+    }
+  });
+
   test('buildGroupRowHtml renders single-count group', () => {
     const p = {
       hash: 'abc', count: 1, latest: '2024-01-01T00:00:00Z',

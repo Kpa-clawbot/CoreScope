@@ -921,6 +921,29 @@ console.log('\n=== live.js: replay pages ===');
   });
 }
 
+test('damaged packets stay in the feed and VCR without resolving paths by default', () => {
+  const ctx = makeLiveSandbox({ withAppJs: true });
+  const rows = [];
+  const feed = { prepend: item => rows.push(item), querySelectorAll: () => rows };
+  ctx.document.getElementById = id => id === 'liveFeed' ? { querySelector: () => feed } : null;
+  let resolutions = 0;
+  ctx.window.HopResolver = ctx.HopResolver = { resolvePath() { resolutions++; return []; } };
+  for (const damaged of ['length', 'tail', undefined]) {
+    const pkt = ctx.window._liveDbPacketToLive({
+      hash: damaged || 'clean', route_type: 1, path_json: '["aa","bb"]',
+      decoded_json: JSON.stringify({ type: 'TXT_MSG', damaged }),
+    });
+    ctx.window._liveBufferPacket(pkt);
+    if (damaged) {
+      assert.strictEqual(resolutions, 0);
+      assert.ok(rows[rows.length - 1].innerHTML.includes('damaged · off map'));
+    }
+  }
+  assert.ok(resolutions > 0, 'a clean packet still reaches path resolution');
+  assert.ok(!rows[2].innerHTML.includes('badge-damaged'));
+  assert.strictEqual(ctx.window._liveVCR().buffer.length, 3);
+});
+
 // ===== bufferPacket and VCR buffer management =====
 console.log('\n=== live.js: bufferPacket / VCR buffer ===');
 {
