@@ -636,6 +636,62 @@ async function run() {
     }
   });
 
+  for (const status of [200, 500]) {
+    await test(`Nodes ignores a late All Regions page (${status}) in the table and export (#2785)`, async () => {
+      const view = await browser.newPage();
+      try {
+        await view.route('**/api/config/regions', route => route.fulfill({ json: { QBB: 'QBB', SFO: 'SFO' } }));
+        await view.goto(BASE + '/#/home');
+        await view.locator('#app h1').waitFor();
+        const pages = await view.evaluateHandle(() => {
+          const get = window.api;
+          const state = { calls: [] };
+          const contact = (name, digit) => ({
+            name, public_key: digit.repeat(64), role: 'repeater', lat: 45, lon: -75,
+            last_heard: new Date().toISOString(),
+          });
+          window.api = (path, options) => {
+            const url = new URL(path, location.origin);
+            if (url.pathname !== '/nodes' || !url.searchParams.has('offset')) return get(path, options);
+            const region = url.searchParams.get('region') || '';
+            const offset = url.searchParams.get('offset');
+            state.calls.push(region + ':' + offset);
+            if (region === 'QBB') return Promise.resolve({ nodes: [contact('qbb relay', 'b')], has_more: false });
+            if (offset === '0') return Promise.resolve({ nodes: [contact('all relay', 'a')], has_more: true });
+            if (offset === '500') {
+              return new Promise((resolve, reject) => {
+                state.release = code => {
+                  if (code === 500) reject(Object.assign(new Error('API 500: ' + path), { status: code }));
+                  else resolve({ nodes: [contact('late relay', 'c')], has_more: true });
+                };
+              });
+            }
+            return Promise.resolve({ nodes: [], has_more: false });
+          };
+          return state;
+        });
+        await view.goto(BASE + '/#/nodes');
+        await view.waitForFunction(state => !!state.release, pages);
+        await view.evaluate(() => window.RegionFilter.setSelected(['QBB']));
+        await view.locator('#nodesBody').getByText('qbb relay', { exact: true }).waitFor();
+        await pages.evaluate((state, code) => state.release(code), status);
+
+        const calls = await pages.evaluate(state => state.calls);
+        assert(calls.join(',') === ':0,:500,QBB:0', 'Unexpected pagination: ' + calls.join(','));
+        const keys = await view.locator('#nodesBody tr[data-key]').evaluateAll(rows => rows.map(r => r.dataset.key));
+        assert(keys.length === 1 && keys[0] === 'b'.repeat(64), 'Wrong region in table: ' + keys);
+        const [download] = await Promise.all([
+          view.waitForEvent('download', { timeout: 5000 }),
+          view.locator('#nodesExportBtn').click(),
+        ]);
+        const { contacts } = JSON.parse(require('fs').readFileSync(await download.path(), 'utf8'));
+        assert(contacts.length === 1 && contacts[0].public_key === keys[0], 'Export must contain only the QBB contact');
+      } finally {
+        await view.close();
+      }
+    });
+  }
+
   // Test 2: Nodes page loads with data
   await test('Nodes page loads with data', async () => {
     await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
