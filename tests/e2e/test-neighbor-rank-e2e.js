@@ -13,8 +13,7 @@ async function getJson(page, url) {
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
-  // Analytics renders the tab again on the first theme-refresh after a load;
-  // typing before it would go into the input that render replaces.
+  // Let the initial theme refresh settle before interacting with the tab.
   await page.addInitScript(() => {
     window.addEventListener('theme-refresh', () => { window.__themeReady = true; }, { once: true });
   });
@@ -117,8 +116,12 @@ async function getJson(page, url) {
   //    Neither may rewrite the other tab's URL, fetch after leaving, or
   //    throw when its answer lands. A fresh page, so only errors from here count.
   await page.close();
-  const p7 = await browser.newPage();
+  // Toronto differs from UTC year-round, even on a UTC runner.
+  const p7 = await browser.newPage({ timezoneId: 'America/Toronto' });
   await p7.addInitScript(() => {
+    localStorage.setItem('meshcore-timestamp-timezone', 'local');
+    localStorage.setItem('meshcore-timestamp-format', 'iso');
+    localStorage.setItem('meshcore-timestamp-custom-format', '');
     window.addEventListener('theme-refresh', () => { window.__themeReady = true; }, { once: true });
   });
   const errors = [];
@@ -126,9 +129,32 @@ async function getJson(page, url) {
   const rankRequests = [];
   p7.on('request', r => { if (r.url().includes('/api/nodes/neighbor-rank')) rankRequests.push(Date.now()); });
 
+  const rankResponse = p7.waitForResponse(r => new URL(r.url()).pathname === '/api/nodes/neighbor-rank');
   await p7.goto(BASE + '/#/analytics?tab=neighbor-rank');
   await p7.waitForFunction(() => window.__themeReady === true, null, { timeout: 15000 });
   await p7.waitForSelector('#nrRows tr', { timeout: 20000 });
+  // The timestamp preference must update the visible snapshot without a new search.
+  const { snapshot_at } = await (await rankResponse).json();
+  const utc = new Date(snapshot_at).toISOString().slice(0, 19).replace('T', ' ');
+  const beforeChange = rankRequests.length;
+  const changed = await p7.evaluate(() => {
+    const search = document.getElementById('nrSearch');
+    const snap = document.getElementById('nrSnap');
+    search.focus();
+    search.value = 'draft'; // No input event, so the debounce cannot start a request.
+    const local = snap.textContent;
+    localStorage.setItem('meshcore-timestamp-timezone', 'utc');
+    window.dispatchEvent(new CustomEvent('timestamp-mode-changed'));
+    return {
+      local, current: snap.textContent, visible: snap.isConnected,
+      keptSearch: document.activeElement === search && search.value === 'draft',
+    };
+  });
+  check(changed.visible && changed.local !== changed.current && changed.current === 'Snapshot: ' + utc + ' · ',
+    'snapshot did not switch from local to UTC in place: ' + JSON.stringify(changed));
+  check(changed.keptSearch, 'timezone change lost search focus or text');
+  check(rankRequests.length === beforeChange, 'timezone change fetched Neighbor Rank again');
+
   await p7.fill('#nrSearch', term);
   const left = Date.now();
   await p7.click('.tab-btn[data-tab="overview"]');
