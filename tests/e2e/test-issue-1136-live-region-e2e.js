@@ -44,6 +44,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
+  await page.clock.install();
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
 
   console.log('\n=== #1136 live region filter E2E against ' + BASE + ' ===');
@@ -152,6 +153,33 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(views[2] === 'both,first', 'rebuild restored an excluded group');
     assert(views[3] === 'both,second', 'switch did not restore the other region');
     assert(views[4] === views[0], 'clearing the selection did not restore all groups');
+  });
+
+  await step('a region change does not count an observation twice during propagation', async () => {
+    const delay = await page.evaluate(() => {
+      const toggle = document.getElementById('liveRealisticToggle');
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('change'));
+      window._liveSetObserverIataMap({ one: 'AAA' });
+      window._liveBufferPacket({ hash: 'pending', observer_id: 'one', timestamp: new Date().toISOString() });
+      window.RegionFilter.setSelected(['AAA']);
+      return window.PROPAGATION_BUFFER_MS;
+    });
+    await page.clock.fastForward(delay + 100);
+    const row = page.locator('#liveFeed .live-feed-item[data-hash="pending"]');
+    assert(await row.count() === 1, 'missing or repeated propagation row');
+    assert(await row.locator('.badge-obs').count() === 0, 'one observation was counted twice');
+  });
+
+  await step('a paused region rebuild hides late arrivals even if their timestamps are old', async () => {
+    const found = await page.evaluate(() => {
+      window._liveVcrPause();
+      window._liveBufferPacket({ hash: 'missed', observer_id: 'one', timestamp: new Date(Date.now() - 500).toISOString() });
+      window.RegionFilter.setSelected([]);
+      return ['pending', 'missed'].map(hash =>
+        !!document.querySelector('#liveFeed .live-feed-item[data-hash="' + hash + '"]'));
+    });
+    assert(found[0] && !found[1], 'rebuilding a paused feed revealed a missed packet');
   });
 
   await page.evaluate(() => { try { window.RegionFilter.setSelected([]); } catch(e) {} });
