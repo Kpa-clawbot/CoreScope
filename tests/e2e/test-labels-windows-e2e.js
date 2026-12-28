@@ -84,6 +84,39 @@ async function run() {
     }
   });
 
+  await test('Scopes keeps its selected window through theme and timer refreshes (#1778)', async () => {
+    const view = await browser.newPage();
+    try {
+      await view.clock.install();
+      await view.goto(BASE + '/#/home');
+      await view.waitForFunction(() => window.SITE_CONFIG && _themeRefreshTimer === null);
+      const calls = await view.evaluateHandle(() => {
+        const get = window.api;
+        const windows = [];
+        window.api = (path, options) => {
+          if (!path.startsWith('/scope-stats?')) return get(path, options);
+          const win = new URL(path, location.origin).searchParams.get('window');
+          windows.push(win);
+          return Promise.resolve({ summary: { scoped: win === '1h' ? 1 : 24, unscoped: 0, unknownScope: 0 } });
+        };
+        return windows;
+      });
+      await view.goto(BASE + '/#/analytics?tab=scopes');
+      const scoped = view.locator('#scopes-cards .stat-value').nth(1);
+      await scoped.waitFor();
+      assert.strictEqual(await scoped.textContent(), '24');
+      await view.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await view.locator('#analyticsContent [data-win="1h"]').click();
+      assert.strictEqual(await scoped.textContent(), '1');
+      await view.clock.fastForward(60000);
+      assert.strictEqual(await view.locator('#analyticsContent [data-win].active').getAttribute('data-win'), '1h');
+      assert.strictEqual(await scoped.textContent(), '1', 'timer showed a different window from the active button');
+      assert.deepStrictEqual(await calls.jsonValue(), ['24h', '1h', '1h']);
+    } finally {
+      await view.close();
+    }
+  });
+
   await test('Analytics offers no window beyond the retention', async () => {
     await open('/#/analytics');
     await page.waitForFunction(() => document.querySelector('#analyticsTimeWindow option')?.textContent === 'All data (up to 14 days)', null, { timeout: 20000 });
