@@ -185,6 +185,7 @@ test('rebuilding the feed filters whole groups before applying the row limit', (
   app.escapeHtml = String;
   load(app, 'public/payload-labels.js');
   load(app, 'public/roles.js');
+  load(app, 'public/packet-helpers.js');
   load(app, 'public/live.js');
   const hashes = [];
   const content = {
