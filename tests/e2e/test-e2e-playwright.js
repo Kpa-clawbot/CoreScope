@@ -1981,6 +1981,30 @@ async function run() {
 
 
 
+  await test('Perf rates resume from the last fresh ingestor sample after a late response', async () => {
+    const view = await browser.newPage();
+    try {
+      let sample = { sampleAt: '2026-01-01T00:00:10Z', sources: { tx_inserted: 150 } };
+      await view.route('**/api/perf/write-sources', route => route.fulfill({ json: sample }));
+      await view.goto(BASE + '/#/perf', { waitUntil: 'domcontentloaded' });
+      const row = view.locator('#perfContent tr').filter({ hasText: 'tx_inserted' });
+      await row.waitFor();
+      async function poll(sampleAt, total) {
+        sample = { sampleAt, sources: { tx_inserted: total } };
+        const previous = await view.waitForSelector('#perfRefresh');
+        await previous.click();
+        await previous.waitForElementState('hidden');
+      }
+      await poll(sample.sampleAt, 150);
+      await poll('2026-01-01T00:00:05Z', 118);
+      await poll('2026-01-01T00:00:20Z', 200);
+      const rate = await row.locator('td').nth(2).innerText();
+      assert(rate === '5.00', 'Expected 50 writes over 10 seconds, got ' + rate);
+    } finally {
+      await view.close();
+    }
+  });
+
   // Test: Go perf page shows Go Runtime section (goroutines, GC)
   // NOTE: This test requires GO_BASE_URL pointing to Go staging (port 82)
   if (GO_BASE) {

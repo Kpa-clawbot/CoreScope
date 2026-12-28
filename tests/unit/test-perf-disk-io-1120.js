@@ -238,6 +238,50 @@ await test('Cache hit infinitesimally below 90% DOES fire ⚠️', async () => {
   assert.ok(/90\.0%\s*<svg\b[^>]*><use\b[^>]*#ph-warning"/.test(html), 'expected warning icon next to 90.0% cache hit value (just under threshold)');
 });
 
+await test('Write history only advances on a fresh ingestor timestamp', async () => {
+  const sb = loadPerf();
+  const start = Date.parse('2026-01-01T00:00:00Z');
+  const getElement = sb.ctx.document.getElementById;
+  let refresh;
+  sb.ctx.document.getElementById = id => id === 'perfRefresh'
+    ? { addEventListener(event, fn) { if (event === 'click') refresh = fn; } }
+    : getElement(id);
+  async function poll(ms, count) {
+    const sampleAt = typeof ms === 'number' ? new Date(start + ms).toISOString() : ms;
+    const sample = { sampleAt, sources: { tx_inserted: count } };
+    stubFetch(sb, { ...basePerf, goRuntime }, goHealth, ioData, sqliteData, sample);
+    if (refresh) {
+      await refresh();
+    } else {
+      sb.pages.perf.init({ set innerHTML(v) {} });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(refresh, 'missing refresh handler');
+    }
+    assert.ok(sb.getHtml().includes('Write Sources'), 'refresh did not render');
+  }
+
+  await poll(0, 100);
+  await poll(10000, 150);
+  for (let i = 0; i < 20; i++) await poll(10000, 150);
+  const history = () => sb.ctx.window._perfWriteSourcesHistory;
+  assert.strictEqual(history().length, 2, 'polling a stopped writer must not grow history');
+  await poll(5000, 118);
+  await poll('invalid', 999);
+  await poll('', 999);
+  assert.strictEqual(history().length, 2, 'late and undated polls must not enter the baseline');
+  await poll(20000, 200);
+  assert.ok(sb.getHtml().includes('<td>5.00</td>'), 'resume from the last fresh counters');
+
+  // Keep six minutes at the writer's one-second cadence, including both ends.
+  for (let i = 1; i <= 360; i++) await poll(20000 + i * 1000, 200 + i);
+  assert.strictEqual(history().length, 361);
+  await poll(380001, 561);
+  await poll(380002, 562);
+  assert.strictEqual(history().length, 361, 'subsecond data must also stay bounded');
+  await poll(800000, 600);
+  assert.strictEqual(history().length, 1, 'a long gap must evict the old baseline');
+});
+
 await test('Backfill anomaly: rate >10× its stable rolling baseline shows a warning', async () => {
   // The current detector compares a source with its own rolling baseline.
   // Prime a 60-second baseline at 1/s, then jump to 1000/s for the next tick.
