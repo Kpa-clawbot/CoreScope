@@ -19,6 +19,59 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
+// #2764: release each directory in the order chosen by the test.
+async function withPendingDirectory(browser, run) {
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(8000);
+  try {
+    await tab.route('**/api/config/regions', route => route.fulfill({ json: { AAA: 'North', BBB: 'South' } }));
+    await tab.goto(BASE + '/#/tools');
+    await tab.waitForSelector('.tools-landing');
+    await tab.evaluate(() => {
+      const read = window.api;
+      const north = { hash: 'ab', name: '#north', messageCount: 3 };
+      const south = { hash: 'cd', name: '#south', messageCount: 1 };
+      window.directoryRequests = [];
+      window.showEncrypted = () => {
+        localStorage.setItem('channels-show-encrypted', 'true');
+        window.dispatchEvent(new CustomEvent('mc-channels-show-encrypted-changed'));
+      };
+      window.api = (path, options) => {
+        const url = new URL(path, location.origin);
+        if (url.pathname === '/observers') return Promise.resolve({ observers: [] });
+        if (url.pathname === '/packets' && window.heldPackets) {
+          return new Promise(resolve => window.heldPackets.push(resolve));
+        }
+        const region = url.searchParams.get('region');
+        if (url.pathname.endsWith('/messages')) {
+          const message = region === 'AAA'
+            ? { packetId: 2, text: 'North message' }
+            : { packetId: 1, text: 'All Regions message' };
+          return Promise.resolve({ messages: [message], total: 1 });
+        }
+        if (url.pathname !== '/channels') return read(path, options);
+        window.directoryRequests.push(region);
+        return new Promise((resolve, reject) => {
+          const release = fail => {
+            if (fail) reject(new Error('Directory failed'));
+            else resolve({ channels: region === 'AAA' ? [north] : [north, south] });
+            // Drain the load and its deep-link continuation before checking the DOM.
+            return new Promise(requestAnimationFrame);
+          };
+          if (url.searchParams.has('includeEncrypted')) window.releaseEncrypted = release;
+          else if (region === 'AAA') window.releaseNorth = release;
+          else window.releaseAll = release;
+        });
+      };
+      location.hash = '#/channels/cd';
+    });
+    await tab.waitForFunction(() => typeof window.releaseAll === 'function');
+    await run(tab);
+  } finally {
+    await tab.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -142,6 +195,107 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(stillThere, 'color dot for data-channel should remain rendered');
     }
   });
+
+  for (const outcome of ['success', 'failure']) {
+    await step(`#2764: late All Regions ${outcome} preserves the selected North channel`, () =>
+      withPendingDirectory(browser, async tab => {
+        await tab.click('#chRegionFilter [data-region="AAA"]');
+        await tab.evaluate(() => window.releaseNorth());
+        await tab.click('#chList .ch-item[data-hash="ab"]');
+        await tab.waitForSelector('#chList [data-hash="ab"][aria-selected="true"]');
+        await tab.evaluate(fail => window.releaseAll(fail), outcome === 'failure');
+        const rows = await tab.$$eval('#chList .ch-item', items => items.map(item => item.dataset.hash));
+        assert(rows.join() === 'ab', 'expected only North, got ' + JSON.stringify(rows));
+        assert(new URL(tab.url()).hash === '#/channels/ab', 'old deep link replaced the selected channel');
+        assert((await tab.textContent('#chHeader')).includes('#north'), 'North conversation must stay open');
+      }));
+  }
+
+  await step('#2764: leaving Channels retires the pending deep link and encrypted toggle', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.goto(BASE + '/#/tools');
+      await tab.waitForSelector('.tools-landing');
+      await tab.evaluate(() => window.releaseAll(false));
+      assert(new URL(tab.url()).hash === '#/tools', 'pending channel link rewrote the Tools URL');
+      const requests = await tab.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('mc-channels-show-encrypted-changed'));
+        return window.directoryRequests.length;
+      });
+      assert(requests === 1, 'encrypted toggle reloaded a departed Channels page');
+    }));
+
+  await step('#2764: a current directory failure keeps My Channels and opens the requested channel', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => {
+        window.ChannelDecrypt.storeKey('#saved', '00'.repeat(16));
+        return window.releaseAll(true);
+      });
+      assert(await tab.locator('.ch-section-mychannels [data-hash="user:#saved"]').isVisible(),
+        'the saved channel should remain available during a directory outage');
+      assert((await tab.textContent('#chHeader')).includes('Channel cd'), 'current deep link did not open');
+    }));
+
+  await step('#2764: encrypted toggle preserves a pending channel bookmark', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(async () => {
+        window.showEncrypted();
+        await window.releaseEncrypted();
+        await window.releaseAll(true);
+      });
+      assert((await tab.textContent('#chHeader')).includes('#south'), 'the bookmarked channel did not open');
+      assert((await tab.textContent('#chMessages')).includes('All Regions message'), 'bookmark messages missing');
+    }));
+
+  await step('#2764: encrypted toggle preserves a pending region message refresh', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => window.releaseAll());
+      await tab.click('#chList .ch-item[data-hash="ab"]');
+      assert((await tab.textContent('#chMessages')).includes('All Regions message'), 'initial messages missing');
+      await tab.click('#chRegionFilter [data-region="AAA"]');
+      await tab.evaluate(async () => {
+        window.showEncrypted();
+        await window.releaseNorth();
+        await window.releaseEncrypted();
+      });
+      const messages = await tab.textContent('#chMessages');
+      assert(messages.includes('North message') && !messages.includes('All Regions message'),
+        'the conversation should show only North messages, got ' + messages);
+    }));
+
+  await step('#2764: a failed region switch before the first directory still shows My Channels', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => window.ChannelDecrypt.storeKey('#saved', '00'.repeat(16)));
+      await tab.click('#chRegionFilter [data-region="AAA"]');
+      await tab.evaluate(async () => {
+        await window.releaseNorth(true);
+        await window.releaseAll();
+      });
+      assert(await tab.locator('.ch-section-mychannels [data-hash="user:#saved"]').isVisible(),
+        'the saved channel should replace the loading indicator');
+      assert(await tab.locator('#chList [data-hash="cd"]').count() === 0, 'stale All Regions rows reappeared');
+      assert((await tab.textContent('#chHeader')).includes('Select a channel'), 'the old bookmark opened after switching');
+    }));
+
+  await step('#2764: a saved channel finishes loading after returning to All Regions', () =>
+    withPendingDirectory(browser, async tab => {
+      await tab.evaluate(() => {
+        window.heldPackets = [];
+        window.ChannelDecrypt.storeKey('#saved', '00'.repeat(16));
+        return window.releaseAll();
+      });
+      await tab.click('#chList [data-hash="user:#saved"]');
+      await tab.waitForFunction(() => window.heldPackets.length && document.querySelector('#chMessages .ch-loading'));
+      await tab.click('#chRegionFilter [data-region="AAA"]');
+      await tab.evaluate(() => window.releaseNorth());
+      await tab.click('#chRegionFilter [data-region="__all__"]');
+      await tab.evaluate(async () => {
+        await window.releaseAll();
+        window.heldPackets.forEach(resolve => resolve({ packets: [] }));
+        await new Promise(requestAnimationFrame);
+      });
+      const messages = await tab.textContent('#chMessages');
+      assert(messages.includes('No encrypted messages found for this channel'), 'saved channel did not finish: ' + messages);
+    }));
 
   await step('empty-state branch renders when channels array cleared', async () => {
     // Drive renderChannelList's empty branch via the test hook.
