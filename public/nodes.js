@@ -1072,6 +1072,31 @@
     };
   }
 
+  function bindNodeCopyButton(id, url) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    const original = btn.innerHTML;
+    let latestAttempt = 0;
+    let resetTimer = null;
+    function reset() {
+      resetTimer = null;
+      if (btn.isConnected) btn.innerHTML = original;
+    }
+    btn.addEventListener('click', () => {
+      // Supersede the previous copy even if this attempt never succeeds.
+      const attempt = ++latestAttempt;
+      if (resetTimer !== null) {
+        clearTimeout(resetTimer);
+        reset();
+      }
+      window.copyToClipboard(url, () => {
+        if (attempt !== latestAttempt || !btn.isConnected) return;
+        btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
+        resetTimer = setTimeout(reset, 2000);
+      });
+    });
+  }
+
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
     if (!body) return;
@@ -1260,26 +1285,10 @@
         } catch {}
       }
 
-      // Copy URL
-      const nodeUrl = location.origin + '/#/nodes/' + encodeURIComponent(n.public_key);
-      document.getElementById('copyUrlBtn')?.addEventListener('click', () => {
-        const btn = document.getElementById('copyUrlBtn');
-        window.copyToClipboard(nodeUrl, () => {
-          btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
-          setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL', 2000);
-        });
-      });
-
+      bindNodeCopyButton('copyUrlBtn', location.origin + '/#/nodes/' + encodeURIComponent(n.public_key));
       // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
       // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = nodeShortUrl(n.public_key);
-      document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
-        const btn = document.getElementById('copyShortUrlBtn');
-        window.copyToClipboard(shortUrl, () => {
-          btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
-          setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
-        });
-      });
+      bindNodeCopyButton('copyShortUrlBtn', nodeShortUrl(n.public_key));
 
       // Deep-link scroll: ?section=node-packets or ?section=node-packets
       const hashParams = location.hash.split('?')[1] || '';
