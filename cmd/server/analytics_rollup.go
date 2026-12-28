@@ -218,10 +218,17 @@ func (b *rollupRFBucket) mergeInto(r *rfStats) {
 	r.addTime(b.lastTS)
 }
 
+// The longest prefix belongs to the same ten minutes as the count. Keep
+// its interned ID so each node needs just one extra uint32 in the bucket.
+type rollupTopoNode struct {
+	count uint32
+	hop   uint32
+}
+
 // rollupTopoBucket holds compact integer-keyed topology counts for one 10-min bucket.
 type rollupTopoBucket struct {
 	hopCounts     map[int]uint32
-	nodeCount     map[uint32]uint32
+	nodes         map[uint32]rollupTopoNode
 	pairCount     map[uint64]uint32
 	perObserverPK map[uint64]compactReach
 }
@@ -229,7 +236,7 @@ type rollupTopoBucket struct {
 func newRollupTopoBucket() *rollupTopoBucket {
 	return &rollupTopoBucket{
 		hopCounts:     make(map[int]uint32),
-		nodeCount:     make(map[uint32]uint32),
+		nodes:         make(map[uint32]rollupTopoNode),
 		pairCount:     make(map[uint64]uint32),
 		perObserverPK: make(map[uint64]compactReach),
 	}
@@ -311,10 +318,9 @@ type AnalyticsRollup struct {
 	buckets map[int64]*rollupBucket
 
 	// Intern tables shared across buckets (protected by mu).
-	pkID         map[string]uint32
-	pkStr        []string
-	pkLongestHop []string
-	pkName       []string
+	pkID   map[string]uint32
+	pkStr  []string
+	pkName []string
 
 	obsID   map[string]uint32
 	obsStr  []string
@@ -366,7 +372,6 @@ func (r *AnalyticsRollup) internPKLocked(pkLower string) uint32 {
 	id := uint32(len(r.pkStr))
 	r.pkID[pkLower] = id
 	r.pkStr = append(r.pkStr, pkLower)
-	r.pkLongestHop = append(r.pkLongestHop, "")
 	r.pkName = append(r.pkName, "")
 	return id
 }
@@ -525,10 +530,12 @@ func (r *AnalyticsRollup) foldBatch(txs []*StoreTx, pm *prefixMap, fromEviction 
 					pkLower := strings.ToLower(node.PublicKey)
 					id := r.internPKLocked(pkLower)
 					pkSlice[i] = id
-					if len(hops[i]) > len(r.pkLongestHop[id]) {
-						r.pkLongestHop[id] = hops[i]
+					tally := b.topo.nodes[id]
+					if tally.count == 0 || len(hops[i]) > len(r.hopStr[tally.hop]) {
+						tally.hop = r.internHopLocked(hops[i])
 					}
-					b.topo.nodeCount[id]++
+					tally.count++
+					b.topo.nodes[id] = tally
 					// Mirror computeAnalyticsTopology's ownTX distance rule:
 					// a TX report ends with the observer itself.
 					dist := n - i
@@ -719,13 +726,6 @@ func (r *AnalyticsRollup) mergeTopology(
 	if len(r.buckets) == 0 {
 		return
 	}
-	ensureHop := func(pkIdx uint32) string {
-		pk := r.pkStr[pkIdx]
-		if h := r.pkLongestHop[pkIdx]; len(h) > len(longestHop[pk]) {
-			longestHop[pk] = h
-		}
-		return pk
-	}
 	for bSec, b := range r.buckets {
 		if !rollupBucketMatches(bSec, sinceUnix, untilUnix, hasSince, hasUntil) {
 			continue
@@ -734,13 +734,16 @@ func (r *AnalyticsRollup) mergeTopology(
 		for h, c := range tb.hopCounts {
 			hopCounts[h] += int(c)
 		}
-		for pkIdx, c := range tb.nodeCount {
-			pk := ensureHop(pkIdx)
-			nodeCount[pk] += int(c)
+		for pkIdx, tally := range tb.nodes {
+			pk := r.pkStr[pkIdx]
+			nodeCount[pk] += int(tally.count)
+			if h := r.hopStr[tally.hop]; len(h) > len(longestHop[pk]) {
+				longestHop[pk] = h
+			}
 		}
 		for pairKey, c := range tb.pairCount {
-			a := ensureHop(uint32(pairKey >> 32))
-			p := ensureHop(uint32(pairKey))
+			a := r.pkStr[uint32(pairKey>>32)]
+			p := r.pkStr[uint32(pairKey)]
 			if a > p {
 				a, p = p, a
 			}
@@ -755,7 +758,7 @@ func (r *AnalyticsRollup) mergeTopology(
 					observerMap[obsID] = r.obsName[obsIdx]
 				}
 			}
-			pk := ensureHop(pkIdx)
+			pk := r.pkStr[pkIdx]
 			reach := perObserverPK[obsID]
 			if reach == nil {
 				reach = make(map[string]*topoReachTally)
