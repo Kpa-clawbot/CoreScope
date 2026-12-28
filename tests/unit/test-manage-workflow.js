@@ -46,6 +46,35 @@ grep(){ command grep -U "$@"; }`;
   });
 }
 
+// Stop setup at the final confirmation, before building or starting anything.
+for (const [choice, host] of [['1scope.example.org', 'scope.example.org'], ['2', ':18080'], ['x', ':18080']]) {
+  test('fresh Caddy compression and existing config preservation: ' + choice, (dir, run) => {
+    const file = path.join(dir, 'caddy-config/Caddyfile');
+    fs.mkdirSync(path.join(dir, 'data'));
+    fs.writeFileSync(path.join(dir, 'data/config.json'), '{}');
+    fs.writeFileSync(path.join(dir, '.env'), 'PROD_HTTP_PORT=18080\nPROD_HTTPS_PORT=18443\nDISABLE_MOSQUITTO=true\n');
+    const before = `
+git(){ :; }
+docker(){ case "$*" in 'compose version'|info) : ;; --version) echo 'Docker version 25' ;; *) return 1 ;; esac; }
+curl(){ echo fixture; }
+`;
+    const setup = `
+confirm(){ [[ "$1" == 'Keep current ports from .env?' ]]; }
+resolve_domain_ipv4(){ echo fixture; }
+cmd_setup <<< ${quote(choice)}`;
+    ok(run(before, setup));
+    const generated = fs.readFileSync(file, 'utf8');
+    assert.equal(generated.split(' {')[0], host);
+    assert.match(generated, /^\s*encode zstd gzip\s*$/m);
+    assert.match(generated, /reverse_proxy localhost:3000/);
+    fs.writeFileSync(file, ':18080 {\n    respond "custom"\n}\n');
+    ok(run(before, setup));
+    assert.equal(fs.readFileSync(file, 'utf8'), ':18080 {\n    respond "custom"\n}\n');
+    ok(run(before, 'prepare_staging_config'));
+    assert.match(fs.readFileSync(path.join(dir, 'staging/Caddyfile'), 'utf8'), /^\s*encode zstd gzip\s*$/m);
+  });
+}
+
 for (const target of ['', 'latest', 'v2.0.0']) {
   test('update metadata follows checkout: ' + (target || 'latest release'), (dir, run) => {
     const result = run(`
