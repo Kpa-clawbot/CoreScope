@@ -267,12 +267,16 @@
     }
   }
 
-  function initPanelPositions() {
+  function restorePanelCorners() {
     var positions = getPanelPositions();
     for (var id in positions) {
       applyPanelPosition(id, positions[id]);
     }
-    // Wire up click handlers on corner buttons
+  }
+
+  function initPanelPositions() {
+    restorePanelCorners();
+    // Bind once per mount. Crossing the drag breakpoint reuses these buttons.
     var btns = document.querySelectorAll('.panel-corner-btn[data-panel]');
     for (var i = 0; i < btns.length; i++) {
       btns[i].addEventListener('click', function(e) {
@@ -2257,7 +2261,7 @@
           document.querySelectorAll('.live-overlay[data-dragged="true"]').forEach(function (p) {
             DragManager.clearPanel(p, p.id, { clearStorage: false });
           });
-          initPanelPositions();
+          restorePanelCorners();
           dragMgr.disable();
         } else {
           dragMgr.enable();
