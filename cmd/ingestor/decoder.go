@@ -1211,9 +1211,20 @@ func ValidateAdvert(p *Payload) (bool, string) {
 
 // sanitizeName strips non-printable characters (< 0x20 except tab/newline) and DEL.
 func sanitizeName(s string) string {
+	// Observer IDs are usually printable ASCII. Copy only if a byte needs
+	// the rune filter below, which also repairs malformed UTF-8.
+	i := 0
+	for i < len(s) && s[i] >= 0x20 && s[i] < 0x7f {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, c := range s {
+	b.WriteString(s[:i])
+	for _, c := range s[i:] {
 		if c == '\t' || c == '\n' || (c >= 0x20 && c != 0x7f) {
 			b.WriteRune(c)
 		}
