@@ -5200,6 +5200,9 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
   }
 
   async function renderScopesTab(el) {
+    // The buttons and timer share one window selection. Keep them together
+    // on refresh: Scopes uses CSS colors and its own time window.
+    if (_scopesRefreshTimer && el.querySelector('#scopes-cards')) return;
     var winKey = 'scopes_window';
     var selectedWindow = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(winKey)) || '24h';
 
