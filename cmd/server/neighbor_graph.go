@@ -163,6 +163,10 @@ type NeighborGraph struct {
 	// checks during upsertEdge. Populated by the builder; empty for graphs
 	// constructed via NewNeighborGraph directly (geo filter inert).
 	nodeGeo map[string]nodeGeoInfo
+
+	// geoFar holds the pairs upsertEdge rejected (guarded by mu), so a pair
+	// reported by thousands of observations is measured and logged once.
+	geoFar map[edgeKey]struct{}
 }
 
 // nodeGeoInfo is the minimal geo slice cached on the graph for upsertEdge.
@@ -260,6 +264,21 @@ func cachedToLower(cache map[string]string, s string) string {
 	return v
 }
 
+// firstLastHop returns the first and last hop of a path_json array and the
+// number of hops, without building the array.
+func firstLastHop(pathJSON string) (first, last string, n int) {
+	for pos := 0; ; n++ {
+		hop, next, ok := nextPathHop(pathJSON, pos)
+		if !ok {
+			return first, last, n
+		}
+		if n == 0 {
+			first = hop
+		}
+		last, pos = hop, next
+	}
+}
+
 // BuildFromStoreWithOptions constructs the neighbor graph with explicit options.
 func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborGraph {
 	g := NewNeighborGraph()
@@ -332,14 +351,15 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			if obs.isOwnTransmission() {
 				continue
 			}
-			path := parsePathJSON(obs.PathJSON)
+			first, last, hops := firstLastHop(obs.PathJSON)
+			seenAt, _ := obs.ParsedTime()
 			observerPK := cachedToLower(lowerCache, obs.ObserverID)
 
-			if len(path) == 0 {
+			if hops == 0 {
 				// Zero-hop
 				if emptyHeardOrigin && fromLower != "" {
 					if fromLower != observerPK { // self-edge guard
-						g.upsertEdge(fromLower, observerPK, "", observerPK, obs.SNR, parseTimestamp(obs.Timestamp))
+						g.upsertEdge(fromLower, observerPK, "", observerPK, obs.SNR, seenAt)
 					}
 				}
 				continue
@@ -349,7 +369,7 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			}
 			// The observer is not the last hop it heard.
 			notFirst := ""
-			if len(path) == 1 {
+			if hops == 1 {
 				notFirst = observerPK
 			}
 
@@ -357,19 +377,19 @@ func BuildFromStoreWithOptions(store *PacketStore, opts BuildOptions) *NeighborG
 			// No SNR: the observer measured its reception of path[last], not
 			// the originator's link to path[0].
 			if fromLower != "" {
-				firstHop := cachedToLower(lowerCache, path[0])
+				firstHop := cachedToLower(lowerCache, first)
 				if fromLower != firstHop { // self-edge guard (shouldn't happen but spec says check)
-					if packetpath.MeetsPathTrust(len(path[0])/2, trust) {
-						g.upsertEdgeWithCandidates(fromLower, firstHop, notFirst, pm, observerPK, nil, parseTimestamp(obs.Timestamp), lowerCache)
+					if packetpath.MeetsPathTrust(len(first)/2, trust) {
+						g.upsertEdgeWithCandidates(fromLower, firstHop, notFirst, pm, observerPK, nil, seenAt, lowerCache)
 					}
 				}
 			}
 
 			// Edge 2: observer ↔ path[last] — ALL packet types
-			lastHop := cachedToLower(lowerCache, path[len(path)-1])
+			lastHop := cachedToLower(lowerCache, last)
 			if observerPK != lastHop { // self-edge guard
-				if packetpath.MeetsPathTrust(len(path[len(path)-1])/2, trust) {
-					g.upsertEdgeWithCandidates(observerPK, lastHop, "", pm, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
+				if packetpath.MeetsPathTrust(len(last)/2, trust) {
+					g.upsertEdgeWithCandidates(observerPK, lastHop, "", pm, observerPK, obs.SNR, seenAt, lowerCache)
 				}
 			}
 		}
@@ -425,13 +445,6 @@ func jsonUnmarshalFast(data string, v interface{}) error {
 
 // upsertEdge adds/updates an edge between two fully-known pubkeys.
 func (g *NeighborGraph) upsertEdge(pubkeyA, pubkeyB, prefix, observer string, snr *float64, ts time.Time) {
-	// Geo-sanity guard (issue #1228): if both endpoints have known GPS and
-	// the haversine distance exceeds the configured threshold, drop the
-	// edge. When either lacks GPS we have no signal and accept.
-	if g.shouldRejectGeoFar(pubkeyA, pubkeyB) {
-		atomic.AddUint64(&g.RejectedEdgesGeoFar, 1)
-		return
-	}
 	key := makeEdgeKey(pubkeyA, pubkeyB)
 
 	g.mu.Lock()
@@ -439,6 +452,21 @@ func (g *NeighborGraph) upsertEdge(pubkeyA, pubkeyB, prefix, observer string, sn
 
 	e, exists := g.edges[key]
 	if !exists {
+		// Geo-sanity guard (issue #1228): if both endpoints have known GPS and
+		// the haversine distance exceeds the configured threshold, drop the
+		// edge. When either lacks GPS we have no signal and accept.
+		_, far := g.geoFar[key]
+		if !far && g.shouldRejectGeoFar(pubkeyA, pubkeyB) {
+			if g.geoFar == nil {
+				g.geoFar = make(map[edgeKey]struct{})
+			}
+			g.geoFar[key] = struct{}{}
+			far = true
+		}
+		if far {
+			atomic.AddUint64(&g.RejectedEdgesGeoFar, 1)
+			return
+		}
 		e = &NeighborEdge{
 			NodeA:        key.A,
 			NodeB:        key.B,

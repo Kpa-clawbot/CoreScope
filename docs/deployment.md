@@ -1213,7 +1213,7 @@ The in-memory packet store grows with retained packets. Configure retention limi
 }
 ```
 
-`packetStore.maxMemoryMB` sets a budget for stored packets, the decoded-packet cache and per-packet index entries. The startup loader estimates how many transmissions fit. A transmission heard by many observers can take more memory than that estimate allows. During live ingestion the store evicts oldest-first when it exceeds its budget. Leaving the value unset means no store budget. Compare `packetStore.trackedMB` with `maxMB` on `/api/perf`. See [Cold-start memory](#cold-start-memory) for measured process and cgroup peaks.
+`packetStore.maxMemoryMB` sets a budget for stored packets, the decoded-packet cache and per-packet index entries. The startup loader estimates how many transmissions fit. A transmission heard by many observers can take more memory than that estimate allows. During live ingestion the store evicts oldest-first when it exceeds its budget. With `maxMemoryMB: 0` there is no store budget. Leaving the value out, with neither `runtime.maxMemoryMB` nor `GOMEMLIMIT` set, gives the store half of the container's memory limit, or of the machine's memory without one. Compare `packetStore.trackedMB` with `maxMB` on `/api/perf`. See [Cold-start memory](#cold-start-memory) for measured process and cgroup peaks.
 
 ### Database locked errors
 

@@ -104,6 +104,7 @@ type Server struct {
 	scopeStatsMu       sync.Mutex
 	scopeStatsCache    map[string]*ScopeStatsResponse
 	scopeStatsCachedAt map[string]time.Time
+	scopeStatsSF       singleflight.Group
 
 	// #1975: cached /api/scope-audit response, per window, recomputed at most
 	// once every 30s. Mirrors the scopeStats cache directly above it.
@@ -2280,7 +2281,14 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			// Without one, resolve the hops as live ingest does: those that
 			// certainly mean one node. The packet then also goes through the
 			// target when another observation's path was indexed for it (#1352).
+			//
+			// With db.compactStorage none is stored, and the canonical path is
+			// the one the packets page resolves.
 			rp, ok := canonicalRP[tx.ID]
+			if !ok && s.store.storesCompact() {
+				rp = resolveBestPath(rpSnapshots[tx.ID], tx, pm)
+				ok = rp != nil
+			}
 			if !ok {
 				rp = resolveCertainHops(hops, tx, pm)
 				containsTarget = confirmedByFullKey[tx.ID]
@@ -3121,11 +3129,15 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	if s.store.db != nil { // the node list comes from the database
 		_, pm = s.store.getCachedNodesAndPM()
 	}
+	// If the requested window reaches older than the memory-capped RAM store,
+	// read this observer's historical rows outside s.store.mu and deduplicate
+	// against live observation IDs below.
+	histObs, histTx := s.store.queryHistoricalObserverObs(id, since)
 	func() {
 		s.store.mu.RLock()
 		defer s.store.mu.RUnlock()
 		obsList := s.store.byObserver[id]
-		obsSnapshot = make([]*StoreObs, 0, len(obsList))
+		obsSnapshot = make([]*StoreObs, 0, len(obsList)+len(histObs))
 		// #1830: also resolve each referenced transmission's *StoreTx under
 		// this same RLock. s.store.byTxID is guarded by s.store.mu (writes
 		// from ingest/eviction); reading it after RUnlock — as the loop below
@@ -3135,8 +3147,15 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		// #2237: the values are copies (txAnalyticsFields), since the
 		// content-hash migration and the rewrite feed change tx.Hash and
 		// tx.DecodedJSON under the lock while the helpers below run without it.
-		txByID = make(map[int]*StoreTx, len(obsList))
+		txByID = make(map[int]*StoreTx, len(obsList)+len(histTx))
+		var seenObsID map[int]struct{}
+		if len(histObs) > 0 {
+			seenObsID = make(map[int]struct{}, len(obsList))
+		}
 		for _, obs := range obsList {
+			if seenObsID != nil {
+				seenObsID[obs.ID] = struct{}{}
+			}
 			// Skip cached expired or invalid (tsUnparsed) rows before copying
 			// their transmissions. Zero and tsReparse still need ParsedTime
 			// outside the lock. A later report can share the same TX (#2617).
@@ -3146,6 +3165,19 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 			obsSnapshot = append(obsSnapshot, obs)
 			if _, ok := txByID[obs.TransmissionID]; !ok {
 				txByID[obs.TransmissionID] = txAnalyticsFields(s.store.byTxID[obs.TransmissionID])
+			}
+		}
+		for _, obs := range histObs {
+			if _, dup := seenObsID[obs.ID]; dup {
+				continue
+			}
+			obsSnapshot = append(obsSnapshot, obs)
+			if _, ok := txByID[obs.TransmissionID]; !ok {
+				if liveTx := s.store.byTxID[obs.TransmissionID]; liveTx != nil {
+					txByID[obs.TransmissionID] = txAnalyticsFields(liveTx)
+				} else if htx := histTx[obs.TransmissionID]; htx != nil {
+					txByID[obs.TransmissionID] = htx
+				}
 			}
 		}
 	}()
@@ -3167,14 +3199,12 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
-
 	resp := ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
 		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
-		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
+		RecentPackets:   buildRecentPackets(s.store, newestObs(filtered, 20), 20, txByID),
 
 		ReportsByDirection: directions,
 	}
@@ -3389,9 +3419,14 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				typeName := "UNKNOWN"
+				// Not ParsedDecoded: it would keep the parsed payload of every
+				// packet in memory for this one field.
 				if tx.DecodedJSON != "" {
-					if d := tx.ParsedDecoded(); d != nil {
-						if t, ok := d["type"].(string); ok && t != "" {
+					var d struct {
+						Type interface{} `json:"type"`
+					}
+					if json.Unmarshal([]byte(tx.DecodedJSON), &d) == nil {
+						if t, ok := d.Type.(string); ok && t != "" {
 							typeName = t
 						}
 					}
@@ -3968,21 +4003,26 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	}
 	s.scopeStatsMu.Unlock()
 
-	resp, err := s.db.GetScopeStats(window)
+	// Clients polling an expired window together share one query.
+	resp, err, _ := s.scopeStatsSF.Do(window, func() (interface{}, error) {
+		resp, err := s.db.GetScopeStats(window)
+		if err != nil {
+			return nil, err
+		}
+		s.scopeStatsMu.Lock()
+		defer s.scopeStatsMu.Unlock()
+		if s.scopeStatsCache == nil {
+			s.scopeStatsCache = make(map[string]*ScopeStatsResponse)
+			s.scopeStatsCachedAt = make(map[string]time.Time)
+		}
+		s.scopeStatsCache[window] = resp
+		s.scopeStatsCachedAt[window] = time.Now()
+		return resp, nil
+	})
 	if err != nil {
 		writeInternalError(w, r, err)
 		return
 	}
-
-	s.scopeStatsMu.Lock()
-	if s.scopeStatsCache == nil {
-		s.scopeStatsCache = make(map[string]*ScopeStatsResponse)
-		s.scopeStatsCachedAt = make(map[string]time.Time)
-	}
-	s.scopeStatsCache[window] = resp
-	s.scopeStatsCachedAt[window] = time.Now()
-	s.scopeStatsMu.Unlock()
-
 	writeJSON(w, resp)
 }
 

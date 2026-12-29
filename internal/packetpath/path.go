@@ -101,6 +101,89 @@ func PathByte(rawHex string) (routeType int, pathByte byte, ok bool) {
 	return routeType, pathByte, ok
 }
 
+// MaxHeaderPrefixLen is the longest HeaderPrefixLen: header, transport codes,
+// path byte and 64 path bytes, in hex.
+const MaxHeaderPrefixLen = 2 * (1 + 4 + 1 + 64)
+
+// HeaderPrefixLen returns how many hex characters of a frame come before its
+// payload: header, transport codes, path byte and path. The path byte frames
+// every payload type alike, TRACE included (firmware Packet::readFrom). It is 0
+// when rawHex is shorter than that, is not hex in the header or path byte, or
+// has a path the firmware rejects (Packet::isValidPathLen).
+func HeaderPrefixLen(rawHex string) int {
+	routeType, pathByte, ok := PathByte(rawHex)
+	if !ok {
+		return 0
+	}
+	size := int(pathByte>>6) + 1
+	pathBytes := int(pathByte&0x3F) * size
+	if size > 3 || pathBytes > 64 {
+		return 0
+	}
+	n := 1 + 1 + pathBytes
+	if IsTransportRoute(routeType) {
+		n += 4
+	}
+	if n *= 2; n > len(rawHex) {
+		return 0
+	}
+	return n
+}
+
+// CompactFramePrefix marks an observations.raw_hex value that was intentionally
+// shortened to its header and path by db.compactStorage. An unmarked frame
+// whose length happens to equal its header (a genuinely truncated reception) is
+// never expanded by ReconstructRawHex.
+const CompactFramePrefix = "+"
+
+// HeaderPrefixHex returns the part of a frame that differs between the copies
+// of one packet: everything before the payload. The payload is the same in all
+// of them, since the packet's hash covers it. A frame that cannot be split is
+// returned whole.
+func HeaderPrefixHex(rawHex string) string {
+	if n := HeaderPrefixLen(rawHex); n > 0 {
+		return rawHex[:n]
+	}
+	return rawHex
+}
+
+// CompactFrameHex returns the marked header+path form of rawHex when rawHex
+// carries a non-empty payload that packetRawHex restores byte-for-byte. Rows
+// that were not shortened (already marked, truncated header-only, malformed,
+// or whose payload differs from packetRawHex) are returned unchanged.
+func CompactFrameHex(rawHex, packetRawHex string) string {
+	if strings.HasPrefix(rawHex, CompactFramePrefix) {
+		return rawHex
+	}
+	n := HeaderPrefixLen(rawHex)
+	if n == 0 || n >= len(rawHex) {
+		return rawHex
+	}
+	m := HeaderPrefixLen(packetRawHex)
+	if m == 0 || m >= len(packetRawHex) || packetRawHex[m:] != rawHex[n:] {
+		return rawHex
+	}
+	return CompactFramePrefix + rawHex[:n]
+}
+
+// ReconstructRawHex returns the frame that was stored as stored, given another
+// frame of the same packet: a row marked with CompactFramePrefix gets the
+// payload of packetRawHex; anything else (full frames, genuinely truncated
+// frames, or uncompacted rows in a mixed database) is returned unchanged.
+func ReconstructRawHex(stored, packetRawHex string) string {
+	if !strings.HasPrefix(stored, CompactFramePrefix) {
+		return stored
+	}
+	prefix := stored[len(CompactFramePrefix):]
+	if n := HeaderPrefixLen(prefix); n == 0 || n != len(prefix) {
+		return stored
+	}
+	if m := HeaderPrefixLen(packetRawHex); m > 0 && m < len(packetRawHex) {
+		return prefix + packetRawHex[m:]
+	}
+	return prefix
+}
+
 // hexByteAt decodes the byte at byte index i of a hex string, without
 // allocating: PathByte runs per advert on the server's recompute paths.
 func hexByteAt(s string, i int) (byte, bool) {

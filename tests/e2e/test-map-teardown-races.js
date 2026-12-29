@@ -69,6 +69,7 @@ function installClock(win) {
   };
   Object.defineProperty(win, 'performance', { value: { now: () => clock.now }, configurable: true, writable: true });
   clock.pending = () => timers.size;
+  clock.intervals = () => Array.from(timers.values()).filter(t => t.every).length;
   clock.advance = (ms) => {
     const until = clock.now + ms;
     for (;;) {
@@ -367,7 +368,13 @@ function deferred() {
     win.timeAgo = () => 'now';
     win.onWS = () => {}; win.offWS = () => {}; win.connectWS = () => {};
     win.debouncedOnWS = (fn) => fn;
-    // app.js's createThrottledRefresher: map.js only needs the handle; teardown cancels it.
+    // This window loads Live without app.js. Use the test clock and keep
+    // the same stop handle so a forgotten teardown leaves a pending timer.
+    win.setVisibleInterval = (fn, ms) => {
+      const timer = win.setInterval(fn, ms);
+      return () => win.clearInterval(timer);
+    };
+    // app.js's createThrottledRefresher: Live only needs the handle; teardown cancels it.
     win.createThrottledRefresher = () => ({ request() {}, onVisible() {}, cancel() {} });
     win.api = () => Promise.resolve({});
     win.invalidateApiCache = () => {};
@@ -454,12 +461,15 @@ function deferred() {
   await test('live.js: visit/destroy x10 leaves one AreaFilter handler, none after the last destroy', async () => {
     const env = livePageWindow({ fetchAllNodes: () => Promise.resolve({ nodes: nodesAround(5) }) });
     const af = env.win.AreaFilter = countingAreaFilter();
+    const baseline = env.clock.intervals();
     for (let i = 0; i < 10; i++) {
-      await env.mount();
+      await assert.doesNotReject(env.mount(), 'Live must mount before teardown');
       await settle();
       assert.strictEqual(af.count(), 1, 'visit ' + (i + 1));
+      assert.ok(env.clock.intervals() > baseline, 'Live starts refresh timers');
       env.page().destroy();
       assert.strictEqual(af.count(), 0, 'after destroy ' + (i + 1));
+      assert.strictEqual(env.clock.intervals(), baseline, 'Live left a timer after visit ' + (i + 1));
     }
   });
 

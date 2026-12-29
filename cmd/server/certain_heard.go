@@ -178,10 +178,10 @@ func (s *PacketStore) noteCertainRelays(tx *StoreTx, obs *StoreObs, pm *prefixMa
 		return
 	}
 	// Use the transmission's first_seen, as certainHeard does, never a late
-	// duplicate's observation time/LatestSeen. Parse once per eligible frame
+	// duplicate's observation time/LatestSeen. Parse once per transmission
 	// so invalid dates cannot poison the maximum and offsets/fractions compare
 	// chronologically. Only adverts need decoding; ordinary payloads stay cold.
-	relayTime, _ := parseRelayTS(tx.FirstSeen)
+	relayTime, _ := tx.firstSeenTime()
 	var advertSender string
 	canProveForwarding := true
 	if tx.PayloadType != nil && *tx.PayloadType == payloadTypeAdvert {

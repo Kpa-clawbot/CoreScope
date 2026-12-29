@@ -45,14 +45,9 @@ type analyticsRecomputer struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 
-	// pauseWhenIdle: see AnalyticsConfig.PauseWhenIdle. A tick with no
-	// Load since the previous compute is skipped and the recomputer is
-	// marked paused; the next Load serves the existing snapshot and sends
-	// on kick, and the loop recomputes then.
-	pauseWhenIdle    bool
-	readSinceCompute atomic.Bool
-	paused           atomic.Bool
-	kick             chan struct{} // buffered(1): a paused recomputer was read
+	// AnalyticsConfig.PauseWhenIdle. Readers that take the snapshot some
+	// other way than Load (direct-heard publishes its own) call markRead.
+	*idleGate
 
 	// Stats (atomic).
 	computeRuns   atomic.Int64
@@ -81,7 +76,7 @@ func newAnalyticsRecomputer(name string, interval time.Duration, compute func() 
 		stop:         make(chan struct{}),
 		done:         make(chan struct{}),
 		recomputeReq: make(chan chan struct{}),
-		kick:         make(chan struct{}, 1),
+		idleGate:     newIdleGate(false),
 	}
 }
 
@@ -111,8 +106,7 @@ func (r *analyticsRecomputer) loop() {
 	for {
 		select {
 		case <-t.C:
-			if r.pauseWhenIdle && !r.readSinceCompute.Load() {
-				r.paused.Store(true)
+			if r.skipTick() {
 				continue
 			}
 			r.runOnce()
@@ -145,9 +139,7 @@ func (r *analyticsRecomputer) runOnce() {
 	// started on a partially loaded store must not end the warm-up,
 	// even if the load finishes while it runs.
 	ready := r.warmupReadyGateOpen_1659()
-	// Reads from here on count towards the next tick (pauseWhenIdle).
-	r.readSinceCompute.Store(false)
-	r.paused.Store(false)
+	r.computing()
 	t0 := time.Now()
 	result := r.compute()
 	r.lastComputeNs.Store(int64(time.Since(t0)))
@@ -214,23 +206,6 @@ func recomputeWhenLoaded(loaded, stop <-chan struct{}, rcs []*analyticsRecompute
 	}
 	log.Printf("[analytics-recompute] startup load done: recomputed %d snapshots in %s (%s)",
 		len(rcs), time.Since(t0).Round(time.Millisecond), strings.Join(parts, " "))
-}
-
-// markRead counts a read for pauseWhenIdle: the next tick recomputes, and a
-// paused recomputer is kicked to refresh now. Readers that take the
-// snapshot some other way (direct-heard publishes its own) call it
-// directly. Never blocks; a no-op when pauseWhenIdle is off.
-func (r *analyticsRecomputer) markRead() {
-	if !r.pauseWhenIdle {
-		return
-	}
-	r.readSinceCompute.Store(true)
-	if r.paused.Load() {
-		select {
-		case r.kick <- struct{}{}:
-		default: // a refresh is already queued
-		}
-	}
 }
 
 // Load returns the most recently computed snapshot, or nil if Start

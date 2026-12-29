@@ -35,13 +35,14 @@
   }
   // #1085 — auto-refresh timer for the Roles tab. Started when the Roles
   // tab is rendered, cleared on tab switch and destroy.
-  var _rolesRefreshTimer = null;
+  // The stop functions of setVisibleInterval, null while the tab is not open.
+  var _rolesRefresh = null;
   function _stopRolesRefresh() {
-    if (_rolesRefreshTimer) { clearInterval(_rolesRefreshTimer); _rolesRefreshTimer = null; }
+    if (_rolesRefresh) { _rolesRefresh(); _rolesRefresh = null; }
   }
-  var _scopesRefreshTimer = null;
+  var _scopesRefresh = null;
   function _stopScopesRefresh() {
-    if (_scopesRefreshTimer) { clearInterval(_scopesRefreshTimer); _scopesRefreshTimer = null; }
+    if (_scopesRefresh) { _scopesRefresh(); _scopesRefresh = null; }
   }
 
   // #1997 — the distance tab's lazy index answers 202 {status:"building"}
@@ -3700,6 +3701,11 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
       _ngState.panY = cy - (cy - _ngState.panY) * (newZoom / _ngState.zoom);
       _ngState.zoom = newZoom;
     }, { passive: false });
+
+    // Bound last, so each runs after the handler that changed the view.
+    ['mousedown', 'mousemove', 'mouseup', 'mouseleave', 'keydown', 'wheel'].forEach(function(type) {
+      canvas.addEventListener(type, drawNG, { passive: true });
+    });
   }
 
   function startGraphRenderer() {
@@ -3882,10 +3888,21 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
       }
 
       ctx.restore();
-      st.animId = requestAnimationFrame(tick);
+      // Once the layout has settled, the next frame waits for something to
+      // change (drawNG) instead of painting the same picture 60 times a second.
+      st.animId = st.cooling > 0.001 || st.dragging ? requestAnimationFrame(tick) : null;
+      if (!st.animId) _perfLastTime = 0;
     }
 
-    _ngState.animId = requestAnimationFrame(tick);
+    _ngState.draw = function() {
+      if (_ngState._runEpoch === myEpoch && !_ngState.animId) _ngState.animId = requestAnimationFrame(tick);
+    };
+    _ngState.draw();
+  }
+
+  // Paint the neighbor graph again after a change to its view.
+  function drawNG() {
+    if (_ngState && _ngState.draw) _ngState.draw();
   }
 
   // --- Prefix Tool ---
@@ -5348,7 +5365,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
 
     // Fix 6: auto-refresh every 60s
     _stopScopesRefresh();
-    _scopesRefreshTimer = setInterval(function() {
+    _scopesRefresh = setVisibleInterval(function() {
       if (_currentTab !== 'scopes') { _stopScopesRefresh(); return; }
       var cur = document.getElementById('analyticsContent');
       if (!cur) { _stopScopesRefresh(); return; }
@@ -5365,7 +5382,7 @@ function destroy() { _subpathGen++; removeSubpathMap(); _stopRolesRefresh(); _st
     await _renderRolesTabBody(el);
     // (Re)start the 60s auto-refresh.
     _stopRolesRefresh();
-    _rolesRefreshTimer = setInterval(function () {
+    _rolesRefresh = setVisibleInterval(function () {
       // Bail if the user navigated away from the Roles tab.
       if (_currentTab !== 'roles') { _stopRolesRefresh(); return; }
       var cur = document.getElementById('analyticsContent');

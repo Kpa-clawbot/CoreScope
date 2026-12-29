@@ -300,7 +300,7 @@ async function api(path, { ttl = 0, bust = false } = {}) {
         // res.ok is true for 202, so caching it would serve that placeholder
         // back to every retry for the whole TTL — the page would stay in its
         // building state for minutes after the index was ready.
-        if (ttl > 0 && res.status !== 202) _apiCache.set(path, { data, expires: Date.now() + ttl });
+        if (ttl > 0 && res.status !== 202) cacheApiResponse(path, data, ttl);
         return data;
       }
     } finally {
@@ -401,6 +401,22 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
   // honored exactly rather than overshooting by up to pageSize-1.
   const nodes = Array.from(seen.values()).slice(0, safetyCap);
   return { nodes, counts, total: nodes.length };
+}
+
+// Answers are kept until they expire, but the paths hold filters, windows and
+// node keys, so a tab left open for days would collect every one it ever asked
+// for. Past the limit the expired ones go, then the oldest.
+const API_CACHE_MAX = 200;
+function cacheApiResponse(path, data, ttl) {
+  const now = Date.now();
+  _apiCache.delete(path); // the Map keeps insertion order: this one is the newest
+  if (_apiCache.size >= API_CACHE_MAX) {
+    for (const [key, entry] of _apiCache) {
+      if (now >= entry.expires) _apiCache.delete(key);
+    }
+    while (_apiCache.size >= API_CACHE_MAX) _apiCache.delete(_apiCache.keys().next().value);
+  }
+  _apiCache.set(path, { data, expires: now + ttl });
 }
 
 function invalidateApiCache(prefix) {
@@ -1267,6 +1283,28 @@ function createVisibleThrottle(fn, opts) {
     return true;
   };
 }
+
+/* setInterval() for updates nobody sees in a hidden tab. While the tab is hidden
+ * fn is not called; if a call was due by then, it runs as soon as the tab is shown
+ * again. Returns stop(). */
+function setVisibleInterval(fn, ms) {
+  let due = false;
+  const timer = setInterval(function () {
+    due = document.hidden;
+    if (!due) fn();
+  }, ms);
+  function onVisibilityChange() {
+    if (document.hidden || !due) return;
+    due = false;
+    fn();
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  return function stop() {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  };
+}
+window.setVisibleInterval = setVisibleInterval;
 
 /* Debounced WS helper — batches rapid messages, calls fn with array of msgs */
 function debouncedOnWS(fn, ms) {

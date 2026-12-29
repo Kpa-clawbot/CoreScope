@@ -48,22 +48,16 @@ func (s *PacketStore) StartUsefulnessAxesRecomputer(interval time.Duration) func
 	done := make(chan struct{})
 	s.usefulnessAxesRecompMu.Unlock()
 
+	gate := s.idleGate()
+	s.usefulnessAxesGate.Store(gate)
+
 	// Initial synchronous prewarm.
 	s.recomputeUsefulnessAxes()
 
 	var stopOnce sync.Once
 	go func() {
 		defer close(done)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				s.recomputeUsefulnessAxes()
-			case <-stop:
-				return
-			}
-		}
+		gate.loop(interval, nil, stop, s.recomputeUsefulnessAxes)
 	}()
 
 	return func() {
@@ -120,6 +114,7 @@ func (s *PacketStore) UsefulnessAxesComputed() bool {
 // if the recomputer has not run yet or the pubkey is not in the graph.
 // Case-insensitive (the score map keys are lowercase).
 func (s *PacketStore) GetCoverageScore(pubkey string) float64 {
+	s.usefulnessAxesGate.Load().markRead()
 	if pubkey == "" {
 		return 0
 	}
@@ -133,6 +128,7 @@ func (s *PacketStore) GetCoverageScore(pubkey string) float64 {
 // GetCoverageScoreMap returns the current coverage snapshot (read-only by
 // convention — callers MUST NOT mutate). Nil-safe.
 func (s *PacketStore) GetCoverageScoreMap() map[string]float64 {
+	s.usefulnessAxesGate.Load().markRead()
 	snap := s.coverageScoreMap.Load()
 	if snap == nil {
 		return map[string]float64{}
@@ -143,6 +139,7 @@ func (s *PacketStore) GetCoverageScoreMap() map[string]float64 {
 // GetRedundancyScore returns the redundancy (criticality) score for a
 // pubkey in [0, 1], or 0 if unavailable. Case-insensitive.
 func (s *PacketStore) GetRedundancyScore(pubkey string) float64 {
+	s.usefulnessAxesGate.Load().markRead()
 	if pubkey == "" {
 		return 0
 	}
@@ -156,6 +153,7 @@ func (s *PacketStore) GetRedundancyScore(pubkey string) float64 {
 // GetRedundancyScoreMap returns the current redundancy snapshot (read-only
 // by convention — callers MUST NOT mutate). Nil-safe.
 func (s *PacketStore) GetRedundancyScoreMap() map[string]float64 {
+	s.usefulnessAxesGate.Load().markRead()
 	snap := s.redundancyScoreMap.Load()
 	if snap == nil {
 		return map[string]float64{}
