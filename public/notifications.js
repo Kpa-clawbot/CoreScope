@@ -57,7 +57,7 @@
                    : 'Get a mail when this node goes offline, comes back or reports a low battery.';
     var icon = watch ? (on ? 'ph-check' : 'ph-eye') : 'ph-envelope-simple';
     var label = watch ? (on ? 'Watching' : 'Watch') : (on ? 'Notifying' : 'Notify me');
-    var html = '<button type="button" class="' + (watch ? 'account-btn account-btn-secondary account-watch-btn' : 'btn-primary') +
+    var html = '<button type="button" class="' + (watch ? 'account-btn account-btn-secondary account-btn-sm account-watch-btn' : 'btn-primary') +
       ' node-notify-btn" data-notify-toggle aria-pressed="' + (on ? 'true' : 'false') + '"' +
       (state === 'full' ? ' disabled' : '') + ' title="' + escapeHtml(title) + '"' +
       (watch && opts.name ? ' aria-label="' + escapeHtml(label + ' ' + opts.name) + '"' : '') +
@@ -140,7 +140,7 @@
       return '<li data-pubkey="' + escapeHtml(w.pubkey) + '"><span><a href="#/nodes/' + encodeURIComponent(w.pubkey) + '">' +
         escapeHtml(w.name || w.pubkey.slice(0, 12)) + '</a>' + (w.known ? '' : ' <small>(no longer in the database)</small>') +
         (isOwned(w.pubkey) ? ' <a class="um-chip account-owned" href="#/account?tab=nodes" data-tab="nodes" title="You claimed this repeater">yours</a>' : '') + '</span>' +
-        '<button type="button" class="account-btn account-btn-secondary" data-unwatch="' + escapeHtml(w.pubkey) + '">Remove</button></li>';
+        '<button type="button" class="account-btn account-btn-danger account-btn-sm" data-unwatch="' + escapeHtml(w.pubkey) + '">Remove</button></li>';
     }).join('') + '</ul>';
   }
 
@@ -168,7 +168,7 @@
       '> Send alerts to Pushover</label>' +
       '<div class="account-actions">' +
       '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverTest"' + (po.enabled ? '' : ' disabled') + '>Send test</button>' +
-      '<button type="button" class="account-btn account-btn-secondary" id="notifyPushoverRemove">Remove key</button></div></section>';
+      '<button type="button" class="account-btn account-btn-danger" id="notifyPushoverRemove">Remove key</button></div></section>';
   }
 
   function sectionHtml(data, opts) {

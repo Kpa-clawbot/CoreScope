@@ -959,7 +959,7 @@ test('profile view: Log out button for everyone, Admin link for admins only', ()
 test('profile view: Download my data links to the export route, before Delete account', () => {
   const env = loadAccount('#/account', () => ({}));
   const html = env.t.profileHtml({ email: 'a', role: 'user', displayName: 'A' });
-  const link = '<a class="account-btn account-btn-secondary" id="accountExport" href="/api/account/export" download>Download my data</a>';
+  const link = '<a class="account-btn account-btn-primary" id="accountExport" href="/api/account/export" download>Download my data</a>';
   assert(html.indexOf(link) !== -1, html);
   assert(html.indexOf('<h3>My data</h3>') !== -1, 'no My data heading');
   assert(html.indexOf('id="accountExport"') < html.indexOf('id="delForm"'), 'export link after the delete form');

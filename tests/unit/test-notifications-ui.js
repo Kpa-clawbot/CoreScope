@@ -185,7 +185,7 @@ test('toggle: the account page draws Watch / Watching with the node name; the no
   const N = load().N;
   const data = STATE({ watches: [{ pubkey: PK, name: 'Roof', known: true }] });
   const off = N.toggleHtml('off', data, { watch: true, name: '<b>Roof</b>' });
-  assert(off.indexOf('class="account-btn account-btn-secondary account-watch-btn node-notify-btn"') !== -1, off);
+  assert(off.indexOf('class="account-btn account-btn-secondary account-btn-sm account-watch-btn node-notify-btn"') !== -1, off);
   assert(off.indexOf('aria-label="Watch &lt;b&gt;Roof&lt;/b&gt;"') !== -1 && off.indexOf('#ph-eye"') !== -1 && /> Watch<\/button>/.test(off), off);
   const on = N.toggleHtml('on', data, { watch: true, name: 'Roof' });
   assert(on.indexOf('aria-pressed="true"') !== -1 && on.indexOf('aria-label="Watching Roof"') !== -1 && /> Watching<\/button>/.test(on), on);

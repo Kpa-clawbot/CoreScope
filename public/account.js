@@ -39,7 +39,7 @@
       '<input id="' + id + '" type="' + type + '" autocomplete="' + autocomplete + '" required' + (extra || '') + '></label>';
   }
   function submitBtn(label, secondary) {
-    return '<button type="submit" class="account-btn ' + (secondary ? 'account-btn-secondary' : 'account-btn-primary') + '">' + escapeHtml(label) + '</button>';
+    return '<button type="submit" class="account-btn ' + (secondary === 'danger' ? 'account-btn-danger-solid' : secondary ? 'account-btn-secondary' : 'account-btn-primary') + '">' + escapeHtml(label) + '</button>';
   }
   function msgBox(id) { return '<p class="account-msg" id="' + (id || 'accountMsg') + '" role="status" aria-live="polite"></p>'; }
   function onSubmit(formId, fn, msgId) {
@@ -162,18 +162,18 @@
         (window.CSSettingsSync ? box('<h3>Settings sync</h3>', '<div id="syncSection"></div>') : '') +
         box('<h3>My data</h3>',
           '<p class="account-hint">One JSON file with everything this instance stores about your account: profile, devices, synced settings, proposals, notifications, and your account and mail history. Passwords and login tokens are not included.</p>' +
-          '<div class="account-actions"><a class="account-btn account-btn-secondary" id="accountExport" href="' + escapeHtml(CSApi.url('/api/account/export')) + '" download>Download my data</a></div>') +
+          '<div class="account-actions"><a class="account-btn account-btn-primary" id="accountExport" href="' + escapeHtml(CSApi.url('/api/account/export')) + '" download>Download my data</a></div>') +
         box('<h3>Delete account</h3>', '<form id="delForm" class="account-form" novalidate>' +
           '<p class="account-hint">This removes your account permanently. Server backups can still hold a copy for a few days until they rotate out.</p>' +
           field('delPw', 'Current password', 'password', 'current-password') +
-          submitBtn('Delete my account', true) + msgBox('delMsg') + '</form>', 'account-group-danger')
+          submitBtn('Delete my account', 'danger') + msgBox('delMsg') + '</form>', 'account-group-danger')
     };
     var tabs = visibleTabs();
     return '<div class="account-page"><div class="account-card account-card-tabs" id="accountCard"><h2>My account</h2>' +
       '<p class="account-hint">Signed in as ' + escapeHtml(u.email) + (u.role === 'admin' ? ' (admin)' : '') + '</p>' +
       '<div class="account-actions">' +
-      '<button type="button" id="accountPageLogout" class="account-btn account-btn-secondary">Log out</button>' +
-      (u.role === 'admin' ? '<a class="account-btn account-btn-secondary" href="#/admin">Admin</a>' : '') +
+      '<button type="button" id="accountPageLogout" class="account-btn account-btn-secondary account-btn-sm">Log out</button>' +
+      (u.role === 'admin' ? '<a class="account-btn account-btn-secondary account-btn-sm" href="#/admin">Admin</a>' : '') +
       '</div>' + msgBox('logoutMsg') +
       window.CSPageTabs.html(tabs, active, { base: '#/account', label: 'Account sections', id: 'accTabs', idPrefix: 'accTabLink' }) +
       tabs.map(function (t) { return tabPanel(t.id, active, panels[t.id]); }).join('') +
@@ -209,7 +209,7 @@
         '<br><small>' + (device ? escapeHtml(deviceScopesText(s)) : '') +
         'last seen ' + escapeHtml(fmtDate(s.lastSeenAt)) + '</small></span>' +
         (s.current ? '<span class="um-chip">this device</span>'
-                   : '<button type="button" class="account-btn account-btn-secondary" data-sess="' + escapeHtml(String(s.id)) + '">Log out</button>') + '</li>';
+                   : '<button type="button" class="account-btn account-btn-danger account-btn-sm" data-sess="' + escapeHtml(String(s.id)) + '">Log out</button>') + '</li>';
     });
     return html;
   }
@@ -296,7 +296,7 @@
         // Only a node in the node list can be watched (an unknown or inactive
         // one answers 404), the same rows that link to a node page.
         (withNotify && linked ? '<span class="account-rep-notify" data-notify-slot="' + escapeHtml(r.pubkey) + '" data-notify-name="' + escapeHtml(name) + '"></span>' : '') +
-        '<button type="button" class="account-btn account-btn-secondary" data-unclaim="' + escapeHtml(r.pubkey) +
+        '<button type="button" class="account-btn account-btn-danger account-btn-sm" data-unclaim="' + escapeHtml(r.pubkey) +
         '" aria-label="Unclaim ' + escapeHtml(name) + '">Unclaim</button></span></li>';
     });
     return html + pending;
