@@ -22,12 +22,13 @@ const legacyAdvertObservationSQL = `SELECT raw_hex FROM observations
 
 // Caller holds writerMu, including through the subsequent observation UPSERT.
 // The backfill commits evidence and obs_cursor together under that same lock.
-func (s *Store) preserveLegacyAdvertObservation(txID, observerIdx int64, path string, direction *string) error {
+// tx is the transaction that UPSERT runs in.
+func (s *Store) preserveLegacyAdvertObservation(tx *sql.Tx, txID, observerIdx int64, path string, direction *string) error {
 	if s.advertEvidenceComplete.Load() {
 		return nil
 	}
 	var raw sql.NullString
-	err := s.stmtGetLegacyAdvertObservation.QueryRow(txID, observerIdx, path, direction).Scan(&raw)
+	err := tx.Stmt(s.stmtGetLegacyAdvertObservation).QueryRow(txID, observerIdx, path, direction).Scan(&raw)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -35,7 +36,7 @@ func (s *Store) preserveLegacyAdvertObservation(txID, observerIdx int64, path st
 		return err
 	}
 	if bit := packetpath.AdvertRouteEvidence(raw.String); bit != 0 {
-		_, err = s.stmtInsertAdvertEvidence.Exec(txID, bit, txID, bit)
+		_, err = tx.Stmt(s.stmtInsertAdvertEvidence).Exec(txID, bit, txID, bit)
 	}
 	return err
 }

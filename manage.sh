@@ -713,6 +713,7 @@ cmd_setup() {
         fi
 
         echo "${DOMAIN} {
+    encode zstd gzip
     reverse_proxy localhost:3000
 }" > caddy-config/Caddyfile
         log "Caddyfile created for ${DOMAIN}"
@@ -748,6 +749,7 @@ cmd_setup() {
         ;;
       2)
         echo ":${selected_http} {
+    encode zstd gzip
     reverse_proxy localhost:3000
 }" > caddy-config/Caddyfile
         log "Caddyfile created (HTTP only on port ${selected_http})."
@@ -756,6 +758,7 @@ cmd_setup() {
       *)
         warn "Invalid choice. Defaulting to HTTP only."
         echo ":${selected_http} {
+    encode zstd gzip
     reverse_proxy localhost:3000
 }" > caddy-config/Caddyfile
         ;;
@@ -915,6 +918,7 @@ prepare_staging_config() {
   if [ ! -f "$staging_caddy" ]; then
     info "Creating staging Caddyfile (HTTP-only on port ${STAGING_GO_HTTP_PORT:-82})..."
     echo ":${STAGING_GO_HTTP_PORT:-82} {" > "$staging_caddy"
+    echo "    encode zstd gzip" >> "$staging_caddy"
     echo "    reverse_proxy localhost:3000" >> "$staging_caddy"
     echo "}" >> "$staging_caddy"
     log "Staging Caddyfile created at ${staging_caddy}"

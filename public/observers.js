@@ -264,7 +264,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     const timer = setInterval(refresh, 30000);
     const wsHandler = debouncedOnWS(function (msgs) {
       if (msgs.some(function (m) { return m.type === 'packet'; })) refresh();
-    });
+    }, 5000); // the answer is cached for longer, so more often only redraws the same rows
     loadObservers({ bust });
     return function () {
       active = false;

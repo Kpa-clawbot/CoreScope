@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -40,6 +41,18 @@ func nodeLastSeen(t *testing.T, s *Store, pubkey string) string {
 	return ls
 }
 
+// touchRelays runs touchRelayNodesLocked as InsertTransmission does: under
+// writerMu, inside a transaction.
+func touchRelays(t *testing.T, s *Store, pubkeys []string, rxTime string) {
+	t.Helper()
+	if err := s.WriterTx("test", func(tx *sql.Tx) error {
+		s.touchRelayNodesLocked(tx, pubkeys, rxTime)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestTouchRelayNodes_AdvancesLastSeen is the core regression: a node that
 // appears as a resolved relay hop must have its last_seen advanced, even
 // though it sent no ADVERT of its own.
@@ -50,7 +63,7 @@ func TestTouchRelayNodes_AdvancesLastSeen(t *testing.T) {
 	seedRelayNode(t, store, relay, "RelayOnly", "2026-07-01T00:00:00Z")
 
 	rxTime := "2026-07-10T12:00:00Z"
-	store.touchRelayNodesLocked([]string{relay}, rxTime)
+	touchRelays(t, store, []string{relay}, rxTime)
 
 	got := nodeLastSeen(t, store, relay)
 	if got != rxTime {
@@ -70,7 +83,7 @@ func TestTouchRelayNodes_NeverGoesBackwards(t *testing.T) {
 	const relay = "bb11223344556677889900aabbccddeeff00112233445566778899aabbccddee"
 	seedRelayNode(t, store, relay, "Backbone", "2026-07-10T12:00:00Z")
 
-	store.touchRelayNodesLocked([]string{relay}, "2026-07-09T00:00:00Z")
+	touchRelays(t, store, []string{relay}, "2026-07-09T00:00:00Z")
 
 	if got := nodeLastSeen(t, store, relay); got != "2026-07-10T12:00:00Z" {
 		t.Errorf("last_seen went backwards: got %q, want 2026-07-10T12:00:00Z", got)
@@ -87,9 +100,9 @@ func TestTouchRelayNodes_Debounces(t *testing.T) {
 	seedRelayNode(t, store, relay, "Chatty", "2026-07-01T00:00:00Z")
 
 	base := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store.touchRelayNodesLocked([]string{relay}, base.Format(time.RFC3339))
+	touchRelays(t, store, []string{relay}, base.Format(time.RFC3339))
 	// Second hit two minutes later — inside the debounce window, no write.
-	store.touchRelayNodesLocked([]string{relay}, base.Add(2*time.Minute).Format(time.RFC3339))
+	touchRelays(t, store, []string{relay}, base.Add(2*time.Minute).Format(time.RFC3339))
 
 	if n := store.Stats.RelayTouches.Load(); n != 1 {
 		t.Errorf("RelayTouches = %d, want 1 (second touch should be debounced)", n)
@@ -100,7 +113,7 @@ func TestTouchRelayNodes_Debounces(t *testing.T) {
 
 	// Past the debounce window the write goes through again.
 	later := base.Add(6 * time.Minute)
-	store.touchRelayNodesLocked([]string{relay}, later.Format(time.RFC3339))
+	touchRelays(t, store, []string{relay}, later.Format(time.RFC3339))
 	if n := store.Stats.RelayTouches.Load(); n != 2 {
 		t.Errorf("RelayTouches = %d, want 2 after debounce window elapsed", n)
 	}
@@ -115,10 +128,10 @@ func TestTouchRelayNodes_Debounces(t *testing.T) {
 func TestTouchRelayNodes_IgnoresEmptyAndUnknown(t *testing.T) {
 	store := newTestStore(t)
 
-	store.touchRelayNodesLocked(nil, "2026-07-10T12:00:00Z")
-	store.touchRelayNodesLocked([]string{}, "2026-07-10T12:00:00Z")
-	store.touchRelayNodesLocked([]string{""}, "2026-07-10T12:00:00Z")
-	store.touchRelayNodesLocked([]string{"ff99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbb"}, "2026-07-10T12:00:00Z")
+	touchRelays(t, store, nil, "2026-07-10T12:00:00Z")
+	touchRelays(t, store, []string{}, "2026-07-10T12:00:00Z")
+	touchRelays(t, store, []string{""}, "2026-07-10T12:00:00Z")
+	touchRelays(t, store, []string{"ff99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbb"}, "2026-07-10T12:00:00Z")
 
 	var count int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM nodes`).Scan(&count); err != nil {
@@ -140,7 +153,7 @@ func TestTouchRelayNodes_MalformedTimestamp(t *testing.T) {
 	const relay = "dd11223344556677889900aabbccddeeff00112233445566778899aabbccddee"
 	seedRelayNode(t, store, relay, "Fine", "2026-07-01T00:00:00Z")
 
-	store.touchRelayNodesLocked([]string{relay}, "not-a-timestamp")
+	touchRelays(t, store, []string{relay}, "not-a-timestamp")
 
 	if got := nodeLastSeen(t, store, relay); got != "2026-07-01T00:00:00Z" {
 		t.Errorf("last_seen = %q, want it unchanged on malformed rxTime", got)

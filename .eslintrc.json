@@ -294,6 +294,7 @@
     "routeLayer": "readonly",
     "routeTypeName": "readonly",
     "scopeCellHtml": "readonly",
+    "setVisibleInterval": "readonly",
     "setupPullToReconnect": "readonly",
     "syncBadgeColors": "readonly",
     "timeAgo": "readonly",

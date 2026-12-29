@@ -29,7 +29,7 @@ func TestWriterDSNPragmas(t *testing.T) {
 		{"auto_vacuum", "2", "INCREMENTAL; maintenance.go drives incremental_vacuum"},
 		{"foreign_keys", "1", "the schema relies on FK enforcement"},
 		{"busy_timeout", "5000", "writers serialise behind the reader"},
-		{"cache_size", "-2000", "C-allocated page cache, pinned: it sits outside GOMEMLIMIT"},
+		{"cache_size", "-32768", "C-allocated page cache, pinned: it sits outside GOMEMLIMIT"},
 	} {
 		var got string
 		if err := db.QueryRow("PRAGMA " + want.pragma).Scan(&got); err != nil {
