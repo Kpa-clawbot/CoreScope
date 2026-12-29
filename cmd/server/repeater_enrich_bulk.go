@@ -26,6 +26,7 @@ import (
 // the cache is nil (i.e. before the recomputer's synchronous prewarm
 // completes, which can occur in tests without a running recomputer).
 func (s *PacketStore) GetRepeaterRelayInfoMap(windowHours float64) map[string]RepeaterRelayInfo {
+	s.repeaterEnrichGate.Load().markRead()
 	s.repeaterEnrichMu.Lock()
 	cached := s.repeaterRelayCache
 	s.repeaterEnrichMu.Unlock()
@@ -187,6 +188,7 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 // GetRepeaterUsefulnessScore. See GetRepeaterRelayInfoMap for the
 // motivation (#1257) and the no-inline-rebuild rationale (#1272).
 func (s *PacketStore) GetRepeaterUsefulnessScoreMap() map[string]float64 {
+	s.repeaterEnrichGate.Load().markRead()
 	s.repeaterEnrichMu.Lock()
 	cached := s.repeaterUsefulCache
 	s.repeaterEnrichMu.Unlock()

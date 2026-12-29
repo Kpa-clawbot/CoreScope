@@ -70,29 +70,38 @@ func (s *PacketStore) txHasResolvedHash(txID int, h uint64) bool {
 	return false
 }
 
-// removeFromResolvedPubkeyIndex removes all index entries for a txID using the reverse map.
+// removeBatchFromResolvedPubkeyIndex removes all index entries of an eviction
+// batch in one pass over the affected buckets. Removing the transmissions one
+// by one scans a busy relay's bucket once per evicted packet.
 // Must be called under s.mu write lock.
-func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
+func (s *PacketStore) removeBatchFromResolvedPubkeyIndex(txIDs map[int]struct{}) {
 	if !s.useResolvedPathIndex {
 		return
 	}
-	hashes := s.resolvedPubkeyReverse[txID]
-	for _, h := range hashes {
-		list := s.resolvedPubkeyIndex[h]
-		// Remove ALL occurrences of txID (not just the first) to prevent orphans.
-		filtered := list[:0]
-		for _, id := range list {
-			if id != txID {
-				filtered = append(filtered, id)
-			}
+	affected := make(map[uint64]struct{})
+	for txID := range txIDs {
+		for _, h := range s.resolvedPubkeyReverse[txID] {
+			affected[h] = struct{}{}
 		}
-		if len(filtered) == 0 {
+		delete(s.resolvedPubkeyReverse, txID)
+	}
+	for h := range affected {
+		list := slices.DeleteFunc(s.resolvedPubkeyIndex[h], func(id int) bool {
+			_, evicted := txIDs[id]
+			return evicted
+		})
+		if len(list) == 0 {
 			delete(s.resolvedPubkeyIndex, h)
 		} else {
-			s.resolvedPubkeyIndex[h] = filtered
+			s.resolvedPubkeyIndex[h] = list
 		}
 	}
-	delete(s.resolvedPubkeyReverse, txID)
+}
+
+// removeFromResolvedPubkeyIndex removes all index entries for a txID using the reverse map.
+// Must be called under s.mu write lock.
+func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
+	s.removeBatchFromResolvedPubkeyIndex(map[int]struct{}{txID: {}})
 }
 
 // extractResolvedPubkeys extracts all non-nil, non-empty pubkeys from a resolved path.
@@ -545,14 +554,30 @@ func (s *PacketStore) applyPacketDetailPaths(jobs []rpJob) {
 }
 
 // applyResolvedPaths sets "resolved_path" on each job's map. Must be called
-// without s.mu held.
+// without s.mu held. A page of packets takes one query per
+// resolvedPathBatchSize transmissions instead of one or two per packet.
 func (s *PacketStore) applyResolvedPaths(jobs []rpJob) {
+	var canonical map[int][]*string
+	if len(jobs) > 1 && s.db != nil && s.db.conn != nil {
+		snapshots := make(map[int][]rpObs, len(jobs))
+		for _, j := range jobs {
+			if j.forTx {
+				snapshots[j.txID] = j.txObs
+			}
+		}
+		if len(snapshots) > 1 {
+			canonical = s.loadCanonicalResolvedPaths(snapshots)
+		}
+	}
 	for _, j := range jobs {
 		var rp []*string
-		if j.forTx {
-			rp = s.bestResolvedPath(j.txID, j.txObs)
-		} else {
+		switch {
+		case !j.forTx:
 			rp = s.fetchResolvedPathForObs(j.obsID)
+		case canonical != nil:
+			rp = canonical[j.txID]
+		default:
+			rp = s.bestResolvedPath(j.txID, j.txObs)
 		}
 		if rp != nil {
 			j.m["resolved_path"] = rp
