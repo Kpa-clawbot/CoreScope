@@ -27,8 +27,11 @@ class FrameTest(unittest.TestCase):
             self.assertEqual(compact_db.header_prefix_len(frame), len(prefix), frame)
 
     def test_only_what_can_be_restored(self):
-        self.assertEqual(compact_db.compact_frame("1502AABBDEADBEEF", PACKET), "1502AABB")
+        self.assertEqual(compact_db.compact_frame("1502AABBDEADBEEF", PACKET), "+1502AABB")
+        self.assertEqual(compact_db.compact_frame("+1502AABB", PACKET), "+1502AABB")
+        # Truncated header-only frames have no payload to drop and must stay unmarked.
         self.assertEqual(compact_db.compact_frame("1502AABB", PACKET), "1502AABB")
+        self.assertEqual(compact_db.compact_frame("1240", "1240ab"), "1240")
         for raw, packet in (("1502AABBDEADBE", PACKET), ("1502AABBDEADBEEF", ""), ("1502AABBDEADBEEF", None), (None, PACKET), ("", PACKET)):
             self.assertEqual(compact_db.compact_frame(raw, packet), raw)
 
@@ -46,7 +49,7 @@ class ConvertTest(unittest.TestCase):
             INSERT INTO _async_migrations VALUES ('advert_route_evidence_v1', 'done');
             INSERT INTO transmissions VALUES (1, '%s');
             INSERT INTO observations VALUES (1, 1, '["AA"]', '1501AADEADBEEF', '["aa11"]'), (2, 1, '["AA","BB"]', '1502AABBDEADBEEF', NULL),
-                (3, 1, '[]', NULL, NULL), (900, 1, '["CC"]', '1501CCFFFF', '["cc11"]');""" % PACKET)
+                (3, 1, '[]', NULL, NULL), (4, 1, '[]', '1500', NULL), (900, 1, '["CC"]', '1501CCFFFF', '["cc11"]');""" % PACKET)
         db.close()
 
     def tearDown(self):
@@ -66,7 +69,7 @@ class ConvertTest(unittest.TestCase):
             db.close()
 
     def test_converts_and_repeats(self):
-        want = [(1, "1501AA", None), (2, "1502AABB", None), (3, None, None), (900, "1501CCFFFF", None)]
+        want = [(1, "+1501AA", None), (2, "+1502AABB", None), (3, None, None), (4, "1500", None), (900, "1501CCFFFF", None)]
         self.assertIn("3 rows converted", self.run_tool("--batch", "2"))
         self.assertEqual(self.rows(), want)
         self.assertIn("0 rows converted", self.run_tool("--no-vacuum"))

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -19,7 +21,22 @@ import (
 // the same one written with db.compactStorage.
 func compactPair(t *testing.T) (full, compact *DB) {
 	t.Helper()
-	full, compact = meshDB(t, 200, 4, time.Hour), meshDB(t, 200, 4, time.Hour)
+	full = meshDB(t, 200, 4, time.Hour)
+	// Copy full's SQLite file so both DBs share identical timestamps instead of
+	// calling meshDB twice across a wall-clock second boundary.
+	rawBytes, err := os.ReadFile(full.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactPath := filepath.Join(t.TempDir(), "compact.db")
+	if err := os.WriteFile(compactPath, rawBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	compact, err = OpenDB(compactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { compact.Close() })
 	_, pm := NewPacketStore(full, &PacketStoreConfig{}).getCachedNodesAndPM()
 	for _, db := range []*DB{full, compact} {
 		rw, err := sql.Open("sqlite3", db.path)
@@ -60,7 +77,7 @@ func compactPair(t *testing.T) (full, compact *DB) {
 		for _, r := range all {
 			var raw, resolved interface{} = r.raw, nil
 			if db == compact {
-				raw = packetpath.HeaderPrefixHex(r.raw)
+				raw = packetpath.CompactFrameHex(r.raw, r.packet)
 				if packetpath.ReconstructRawHex(raw.(string), r.packet) != r.raw {
 					t.Fatalf("observation %d is not restored from %v and %s", r.id, raw, r.packet)
 				}

@@ -75,9 +75,11 @@ This is equivalent to `vacuumOnStartup: true` but can be done offline.
 Off by default. With `db.compactStorage: true` the ingestor stores two columns of
 each new observation in a shorter form:
 
-- `raw_hex` holds the frame's header and path only. The payload is the same in
-  every copy of a packet and stays in `transmissions.raw_hex`; the server puts the
-  two together. A frame that this could not restore exactly is stored whole.
+- `raw_hex` holds the frame's header and path prefixed with `+` (marking rows
+  that were shortened). The payload is the same in every copy of a packet and
+  stays in `transmissions.raw_hex`; the server puts the two together. Frames
+  that cannot be restored exactly, or genuinely truncated frames with no payload
+  bytes to drop, are stored whole without the `+` marker.
 - `resolved_path` stays empty. The server resolves the path when it shows the
   packet.
 

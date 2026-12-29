@@ -236,9 +236,11 @@ func TestHeaderPrefixAndReconstruct(t *testing.T) {
 		if got := HeaderPrefixLen(tc.frame); got != len(tc.prefix) {
 			t.Errorf("%s: HeaderPrefixLen = %d, want %d", tc.name, got, len(tc.prefix))
 		}
-		stored, want := HeaderPrefixHex(tc.frame), tc.prefix
+		stored, want := CompactFrameHex(tc.frame, tc.frame), tc.prefix
 		if want == "" {
 			want = tc.frame
+		} else {
+			want = CompactFramePrefix + want
 		}
 		if stored != want {
 			t.Errorf("%s: stored as %q, want %q", tc.name, stored, want)
@@ -255,7 +257,9 @@ func TestHeaderPrefixAndReconstruct(t *testing.T) {
 func TestReconstructRawHexFromAnotherCopy(t *testing.T) {
 	packet := "1501AADEADBEEF"
 	for stored, want := range map[string]string{
-		"1502AABB":         "1502AABBDEADBEEF", // heard over another path
+		"+1502AABB":        "1502AABBDEADBEEF", // compacted copy heard over another path
+		"1502AABB":         "1502AABB",         // unmarked truncated header-only frame stays truncated
+		"1240":             "1240",             // genuinely truncated advert is never expanded
 		"1502AABBDEADBEEF": "1502AABBDEADBEEF", // stored whole
 		"":                 "",
 		"15":               "15",
@@ -264,9 +268,15 @@ func TestReconstructRawHexFromAnotherCopy(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", stored, got, want)
 		}
 	}
+	// Truncated header-only frames are not shortened or marked by CompactFrameHex.
+	for _, untouched := range []string{"1240", "1502AABB", "+1502AABB", "1502AABBDEADBE"} {
+		if got := CompactFrameHex(untouched, packet); got != untouched {
+			t.Errorf("CompactFrameHex(%q): got %q, want unchanged", untouched, got)
+		}
+	}
 	// Without a usable frame of the packet the header and path are all there is.
 	for _, unusable := range []string{"", "1501AA", "15C1"} {
-		if got := ReconstructRawHex("1502AABB", unusable); got != "1502AABB" {
+		if got := ReconstructRawHex("+1502AABB", unusable); got != "1502AABB" {
 			t.Errorf("packet frame %q: got %q", unusable, got)
 		}
 	}

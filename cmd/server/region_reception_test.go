@@ -231,23 +231,20 @@ func TestNodeRegionPlacementUsesReceivedFrame(t *testing.T) {
 }
 
 func TestNodeRegionPlacementIncompleteFrames(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	db.hasObsRawHex = true
 	now := time.Now().UTC()
-	mustExec(t, db, `INSERT INTO observers (id, iata) VALUES ('receiver','AUS'), ('sender','SFO')`)
 	zero := NodeRegionPlacement{Basis: RegionBasisZeroHop, Regions: []string{"AUS"}}
 	fewest := func(hops int) NodeRegionPlacement {
 		return NodeRegionPlacement{Basis: RegionBasisFewestHops, Regions: []string{"AUS"}, Hops: intPtr(hops)}
 	}
 	scan := NodeRegionPlacement{Basis: RegionBasisObserverScan}
 	const direct, flood, flood2 = "1240ab", "1140ab", "1142aabbccddab"
-	cases := []struct {
+	type tc struct {
 		name, canonical string
 		raw, path       any
 		alsoTX          bool
 		want            NodeRegionPlacement
-	}{
+	}
+	baseCases := []tc{
 		{"legacy-single", direct, nil, `[]`, false, zero},
 		{"legacy-nonempty", direct, nil, `["aa","bb"]`, false, fewest(2)},
 		{"grouped-legacy-empty", direct, nil, `[]`, true, fewest(0)},
@@ -260,26 +257,45 @@ func TestNodeRegionPlacementIncompleteFrames(t *testing.T) {
 		{"received-contradictory-path", direct, direct, `["aa","bb"]`, false, fewest(2)},
 		{"malformed-path", flood, nil, "broken", true, scan},
 	}
-	for i, c := range cases {
-		mustExec(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type, decoded_json)
-			VALUES (?, ?, ?, ?, 4, json_object('pubKey', ?))`, i+1, c.canonical, c.name, now.Format(time.RFC3339), c.name)
-		if c.alsoTX {
-			mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, raw_hex, path_json, timestamp)
-				VALUES (?, 2, 'tx', ?, '[]', ?)`, i+1, c.canonical, now.Unix())
+	for _, compact := range []bool{false, true} {
+		name := "default"
+		if compact {
+			name = "compactStorage"
 		}
-		mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, raw_hex, path_json, timestamp)
-			VALUES (?, 1, 'rx', ?, ?, ?)`, i+1, c.raw, c.path, now.Unix())
-	}
-	s := NewPacketStore(db, nil)
-	if err := s.Load(); err != nil {
-		t.Fatal(err)
-	}
-	s.recomputeNodeHomeRegionSets()
-	got := s.GetNodeRegionPlacements()
-	for _, c := range cases {
-		if p := RegionPlacementFor(got, c.name); !reflect.DeepEqual(p, c.want) {
-			t.Errorf("%s: %s, want %s", c.name, placementString(p), placementString(c.want))
-		}
+		t.Run(name, func(t *testing.T) {
+			db := setupTestDB(t)
+			defer db.Close()
+			db.hasObsRawHex = true
+			db.compactStorage = compact
+			mustExec(t, db, `INSERT INTO observers (id, iata) VALUES ('receiver','AUS'), ('sender','SFO')`)
+			cases := append([]tc(nil), baseCases...)
+			if compact {
+				// Marked compact direct advert reconstructs to direct ("1240ab") -> zero_hop,
+				// while unmarked "received-truncated" ("1240") stays observer_scan.
+				cases = append(cases, tc{"received-compact-direct", direct, "+1240", nil, false, zero})
+			}
+			for i, c := range cases {
+				mustExec(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type, decoded_json)
+					VALUES (?, ?, ?, ?, 4, json_object('pubKey', ?))`, i+1, c.canonical, c.name, now.Format(time.RFC3339), c.name)
+				if c.alsoTX {
+					mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, raw_hex, path_json, timestamp)
+						VALUES (?, 2, 'tx', ?, '[]', ?)`, i+1, c.canonical, now.Unix())
+				}
+				mustExec(t, db, `INSERT INTO observations (transmission_id, observer_idx, direction, raw_hex, path_json, timestamp)
+					VALUES (?, 1, 'rx', ?, ?, ?)`, i+1, c.raw, c.path, now.Unix())
+			}
+			s := NewPacketStore(db, nil)
+			if err := s.Load(); err != nil {
+				t.Fatal(err)
+			}
+			s.recomputeNodeHomeRegionSets()
+			got := s.GetNodeRegionPlacements()
+			for _, c := range cases {
+				if p := RegionPlacementFor(got, c.name); !reflect.DeepEqual(p, c.want) {
+					t.Errorf("%s: %s, want %s", c.name, placementString(p), placementString(c.want))
+				}
+			}
+		})
 	}
 }
 

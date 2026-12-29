@@ -1458,20 +1458,22 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	return isNew, nil
 }
 
-// compactFrame returns the form of an observation's frame to store with
-// db.compactStorage: header and path only, if the transmission's own frame
-// supplies the rest exactly, else the whole frame.
+// compactFrame returns the marked form of an observation's frame to store with
+// db.compactStorage: marked header and path only when the frame has payload
+// bytes that the transmission's own frame restores exactly, else the whole
+// frame unmarked (preserving genuinely truncated frames).
 func compactFrame(tx *sql.Tx, txID int64, isNew bool, rawHex string) string {
-	prefix := packetpath.HeaderPrefixHex(rawHex)
-	if isNew || len(prefix) == len(rawHex) {
-		return prefix
+	if isNew {
+		return packetpath.CompactFrameHex(rawHex, rawHex)
 	}
-	var packetRawHex string
-	if err := tx.QueryRow(`SELECT raw_hex FROM transmissions WHERE id = ?`, txID).Scan(&packetRawHex); err != nil ||
-		packetpath.ReconstructRawHex(prefix, packetRawHex) != rawHex {
+	if n := packetpath.HeaderPrefixLen(rawHex); n == 0 || n >= len(rawHex) {
 		return rawHex
 	}
-	return prefix
+	var packetRawHex string
+	if err := tx.QueryRow(`SELECT raw_hex FROM transmissions WHERE id = ?`, txID).Scan(&packetRawHex); err != nil {
+		return rawHex
+	}
+	return packetpath.CompactFrameHex(rawHex, packetRawHex)
 }
 
 // UpsertNode inserts or updates a node.

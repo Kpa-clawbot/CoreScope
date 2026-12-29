@@ -78,8 +78,8 @@ func TestCompactStorageStoresHeaderAndPath(t *testing.T) {
 		t.Fatalf("the transmission must keep its whole frame, got %q", packet)
 	}
 	got := storedObservations(t, s)
-	if len(got) != 2 || got[0].raw.String != "1100" || got[1].raw.String != "1101AB" {
-		t.Fatalf("stored %+v, want header and path only", got)
+	if len(got) != 2 || got[0].raw.String != "+1100" || got[1].raw.String != "+1101AB" {
+		t.Fatalf("stored %+v, want marked header and path only", got)
 	}
 	for i, want := range []string{first, second} {
 		if got[i].resolved.Valid {
@@ -108,6 +108,7 @@ func TestCompactStorageKeepsWhatItCannotRestore(t *testing.T) {
 		"different payload":            {"1500DEADBEEF", "1501AADEADBEFF"},
 		"other letter case":            {"1500DEADBEEF", "1501aadeadbeef"},
 		"unparsable":                   {"1500DEADBEEF", "15C1AABBCCDDEE"},
+		"truncated header-only":        {"1240ab", "1240"},
 	} {
 		s := newTestStore(t)
 		s.compactStorage = true
@@ -117,7 +118,16 @@ func TestCompactStorageKeepsWhatItCannotRestore(t *testing.T) {
 			}
 		}
 		if got := storedObservations(t, s); len(got) != 2 || got[1].raw.String != frames[1] {
-			t.Errorf("%s: stored %+v, want the second frame whole", name, got)
+			t.Errorf("%s: stored %+v, want the second frame whole and unmarked", name, got)
 		}
+	}
+	// A truncated header-only first observation is also kept unmarked.
+	s := newTestStore(t)
+	s.compactStorage = true
+	if _, err := s.InsertTransmission(&PacketData{Hash: "trunc", Timestamp: "2026-07-10T12:00:00Z", RawHex: "1240", PathJSON: "[]", PayloadType: 4, RouteType: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedObservations(t, s); len(got) != 1 || got[0].raw.String != "1240" {
+		t.Errorf("truncated first observation: stored %+v, want unmarked 1240", got)
 	}
 }

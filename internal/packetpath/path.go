@@ -130,6 +130,12 @@ func HeaderPrefixLen(rawHex string) int {
 	return n
 }
 
+// CompactFramePrefix marks an observations.raw_hex value that was intentionally
+// shortened to its header and path by db.compactStorage. An unmarked frame
+// whose length happens to equal its header (a genuinely truncated reception) is
+// never expanded by ReconstructRawHex.
+const CompactFramePrefix = "+"
+
 // HeaderPrefixHex returns the part of a frame that differs between the copies
 // of one packet: everything before the payload. The payload is the same in all
 // of them, since the packet's hash covers it. A frame that cannot be split is
@@ -141,17 +147,41 @@ func HeaderPrefixHex(rawHex string) string {
 	return rawHex
 }
 
+// CompactFrameHex returns the marked header+path form of rawHex when rawHex
+// carries a non-empty payload that packetRawHex restores byte-for-byte. Rows
+// that were not shortened (already marked, truncated header-only, malformed,
+// or whose payload differs from packetRawHex) are returned unchanged.
+func CompactFrameHex(rawHex, packetRawHex string) string {
+	if strings.HasPrefix(rawHex, CompactFramePrefix) {
+		return rawHex
+	}
+	n := HeaderPrefixLen(rawHex)
+	if n == 0 || n >= len(rawHex) {
+		return rawHex
+	}
+	m := HeaderPrefixLen(packetRawHex)
+	if m == 0 || m >= len(packetRawHex) || packetRawHex[m:] != rawHex[n:] {
+		return rawHex
+	}
+	return CompactFramePrefix + rawHex[:n]
+}
+
 // ReconstructRawHex returns the frame that was stored as stored, given another
-// frame of the same packet: a stored HeaderPrefixHex gets the payload of
-// packetRawHex, anything else is already the whole frame.
+// frame of the same packet: a row marked with CompactFramePrefix gets the
+// payload of packetRawHex; anything else (full frames, genuinely truncated
+// frames, or uncompacted rows in a mixed database) is returned unchanged.
 func ReconstructRawHex(stored, packetRawHex string) string {
-	if n := HeaderPrefixLen(stored); n == 0 || n != len(stored) {
+	if !strings.HasPrefix(stored, CompactFramePrefix) {
 		return stored
 	}
-	if n := HeaderPrefixLen(packetRawHex); n > 0 && n < len(packetRawHex) {
-		return stored + packetRawHex[n:]
+	prefix := stored[len(CompactFramePrefix):]
+	if n := HeaderPrefixLen(prefix); n == 0 || n != len(prefix) {
+		return stored
 	}
-	return stored
+	if m := HeaderPrefixLen(packetRawHex); m > 0 && m < len(packetRawHex) {
+		return prefix + packetRawHex[m:]
+	}
+	return prefix
 }
 
 // hexByteAt decodes the byte at byte index i of a hex string, without

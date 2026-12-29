@@ -3499,10 +3499,11 @@ func (s *PacketStore) ingestNewObservations(sinceObsID, limit int, clientCount f
 	obsRHCol2 := ""
 	if s.db.hasObsRawHex {
 		if s.storesCompact() {
-			// The transmission's frame completes one stored without its payload
-			// (db.compactStorage). A longer frame has its own.
-			obsRHCol2 = fmt.Sprintf(`, o.raw_hex, CASE WHEN length(o.raw_hex) <= %d
-				THEN (SELECT raw_hex FROM transmissions WHERE id = o.transmission_id) END`, packetpath.MaxHeaderPrefixLen)
+			// The transmission's frame completes a row marked by
+			// db.compactStorage. Unmarked frames already carry their own bytes.
+			obsRHCol2 = fmt.Sprintf(`, o.raw_hex, CASE WHEN substr(o.raw_hex, 1, %d) = '%s'
+				THEN (SELECT raw_hex FROM transmissions WHERE id = o.transmission_id) END`,
+				len(packetpath.CompactFramePrefix), packetpath.CompactFramePrefix)
 		} else {
 			obsRHCol2 = `, o.raw_hex, NULL`
 		}

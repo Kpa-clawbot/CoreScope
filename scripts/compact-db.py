@@ -49,10 +49,17 @@ def header_prefix_len(raw):
     return n if n <= len(raw) else 0
 
 
+COMPACT_PREFIX = "+"
+
+
 def compact_frame(raw, packet_raw):
-    """The stored form of raw, or raw itself if packet_raw could not restore it."""
+    """The marked compact form of raw, or raw itself if it was not shortened."""
+    if not isinstance(raw, str) or raw.startswith(COMPACT_PREFIX):
+        return raw
     n, m = header_prefix_len(raw), header_prefix_len(packet_raw)
-    return raw[:n] if n and m and packet_raw[m:] == raw[n:] else raw
+    if n and n < len(raw) and m and m < len(packet_raw) and packet_raw[m:] == raw[n:]:
+        return COMPACT_PREFIX + raw[:n]
+    return raw
 
 
 def mib(n):
