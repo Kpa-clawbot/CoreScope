@@ -1659,6 +1659,7 @@ func (s *PacketStore) loadBackgroundChunks() {
 		totalChunks = 1
 	}
 
+	var capped bool
 	for {
 		s.mu.Lock()
 		oldest := s.oldestLoaded
@@ -1671,7 +1672,11 @@ func (s *PacketStore) loadBackgroundChunks() {
 		}
 		s.mu.Unlock()
 
-		if oldest == "" || full {
+		if full {
+			capped = true
+			break
+		}
+		if oldest == "" {
 			break
 		}
 		chunkEnd, err := time.Parse(time.RFC3339, oldest)
@@ -1738,6 +1743,7 @@ func (s *PacketStore) loadBackgroundChunks() {
 	// criterion.
 	s.mu.RLock()
 	loadedCount := int64(len(s.packets))
+	wasCapped := capped
 	s.mu.RUnlock()
 
 	var ratio float64
@@ -1749,22 +1755,24 @@ func (s *PacketStore) loadBackgroundChunks() {
 	}
 	s.bgErrMu.Lock()
 	s.loadCoverageRatio = ratio
-	if totalInDB > 0 && ratio < 0.90 {
+	if chunkErrors > 0 {
+		s.backgroundLoadFailed.Store(true)
+		s.backgroundLoadErr = fmt.Sprintf("%d chunk error(s) during background load", chunkErrors)
+	} else if totalInDB > 0 && ratio < 0.90 && !wasCapped {
 		s.backgroundLoadFailed.Store(true)
 		s.backgroundLoadErr = fmt.Sprintf("loaded %.1f%% of %d rows (%d in memory)",
 			ratio*100, totalInDB, loadedCount)
-	} else if chunkErrors > 0 {
-		s.backgroundLoadFailed.Store(true)
-		s.backgroundLoadErr = fmt.Sprintf("%d chunk error(s) during background load", chunkErrors)
 	} else {
 		s.backgroundLoadErr = ""
 	}
 	bgErr := s.backgroundLoadErr
 	s.bgErrMu.Unlock()
 
-	// Only flip done=true when the store truly reflects the DB. Operators
-	// (and the analytics warm-up gate, #1659) read this as "no more rows
-	// to load" — making it lie was the cascading failure.
+	// Only flip done=true when the store finished cleanly (full coverage or an
+	// intentional memory-cap stop matching hotStartupHours=0). Operators (and
+	// the analytics warm-up gate, #1659) read this as "no more rows to load";
+	// genuine short reads and chunk errors still fail. When capped, loadCapEdge
+	// stays non-empty so SQL fallback and coverage bounds stay accurate.
 	if !s.backgroundLoadFailed.Load() {
 		s.backgroundLoadDone.Store(true)
 		s.mu.Lock()
@@ -9077,8 +9085,8 @@ func (s *PacketStore) coverageStart(now time.Time) (time.Time, string) {
 		consider(now.Add(-time.Duration(s.retentionHours*float64(time.Hour))), coverageMemory)
 	}
 	for _, v := range []string{s.evictedThrough, s.loadCapEdge} {
-		if t, ok := parseStoreTime(v); ok {
-			consider(t, coverageMemory)
+		if t, ok := parseStoreTime(v); ok && !t.Before(start) {
+			start, reason = t, coverageMemory
 		}
 	}
 	return start, reason

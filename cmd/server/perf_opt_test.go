@@ -669,3 +669,151 @@ func BenchmarkEviction(b *testing.B) {
 		}
 	}
 }
+
+// TestBackgroundLoadMemoryCapMatchesHotZero verifies that stopping background
+// fill intentionally at maxMemoryMB gives the same completion status as
+// hotStartupHours=0 (complete=true, failed=false, measured coverage ratio, and
+// SQL fallback preserved), while a genuine short read without a memory cap
+// still fails.
+func TestBackgroundLoadMemoryCapMatchesHotZero(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	setupSmallFixture := func(t *testing.T) *DB {
+		t.Helper()
+		db := setupTestDB(t)
+		mustExec(t, db, `INSERT INTO observers (id, name, iata) VALUES ('OBS1', 'Obs 1', 'SYD')`)
+		times := []time.Time{
+			now.Add(-10 * time.Minute), // inside 1h hot window
+			now.Add(-48 * time.Hour),   // outside 1h hot window, inside 168h retention
+			now.Add(-96 * time.Hour),   // outside 1h hot window, inside 168h retention
+		}
+		for i, ts := range times {
+			iso := ts.Format(time.RFC3339)
+			mustExec(t, db, `INSERT INTO transmissions (id, hash, raw_hex, first_seen, payload_type, route_type)
+				VALUES (?, ?, '1100DEADBEEF', ?, 4, 1)`, i+1, fmt.Sprintf("h%d", i+1), iso)
+			mustExec(t, db, `INSERT INTO observations (id, transmission_id, observer_idx, direction, raw_hex, path_json, timestamp)
+				VALUES (?, ?, 1, 'rx', '1100DEADBEEF', '[]', ?)`, i+1, i+1, ts.Unix())
+		}
+		return db
+	}
+
+	// Exact synthetic repro: 168h retention, 1h hot window, 3 retained rows,
+	// 1 MiB cap reached after the 1h hot row is loaded.
+	t.Run("synthetic 1MiB cap in loadBackgroundChunks", func(t *testing.T) {
+		db := setupSmallFixture(t)
+		defer db.Close()
+		s := NewPacketStore(db, &PacketStoreConfig{
+			RetentionHours:  168,
+			HotStartupHours: 1,
+			MaxMemoryMB:     1,
+		})
+		s.bgLoaderEntryHook = func() {
+			s.mu.Lock()
+			s.trackedBytes = 1 * 1048576
+			s.mu.Unlock()
+		}
+		if err := s.RunStartupLoad(100); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.RLock()
+		capSet := s.loadCapEdge != ""
+		_, covReason := s.coverageStart(now)
+		s.mu.RUnlock()
+		if !capSet || !s.backgroundLoadDone.Load() || s.backgroundLoadFailed.Load() || covReason != coverageMemory {
+			t.Fatalf("got cap=%v complete=%v failed=%v reason=%v err=%q, want cap=true complete=true failed=false reason=memory",
+				capSet, s.backgroundLoadDone.Load(), s.backgroundLoadFailed.Load(), covReason, s.BackgroundLoadError())
+		}
+		if got := s.LoadCoverageRatio(); math.Abs(got-1.0/3.0) > 0.02 {
+			t.Errorf("ratio=%.3f, want ~0.333", got)
+		}
+		// SQL fallback must still find rows older than the cap edge.
+		older := s.QueryPackets(PacketQuery{
+			Until: now.Add(-24 * time.Hour).Format(time.RFC3339),
+			Limit: 10,
+		})
+		if older.Total != 2 {
+			t.Errorf("SQL fallback returned %d older rows, want 2", older.Total)
+		}
+	})
+
+	// Paired RunStartupLoad test with identical retention and memory settings,
+	// toggling only hotStartupHours (0 vs 1), using a natural memory-capped DB.
+	t.Run("paired hotStartupHours 0 vs 1 under real cap", func(t *testing.T) {
+		// 1200 tx x 10 obs over 120h exceeds 1 MiB (~10 tx in 1h hot window,
+		// rest older inside 168h retention).
+		db := meshDB(t, 1200, 10, 120*time.Hour)
+		defer db.Close()
+		type state struct {
+			cap           bool
+			complete      bool
+			failed        bool
+			fallback      bool
+			sqlOlderTotal int
+			ratio         float64
+		}
+		run := func(hotHours float64) state {
+			s := NewPacketStore(db, &PacketStoreConfig{
+				RetentionHours:  168,
+				HotStartupHours: hotHours,
+				MaxMemoryMB:     1,
+			})
+			if err := s.RunStartupLoad(200); err != nil {
+				t.Fatalf("hotStartupHours=%g: %v", hotHours, err)
+			}
+			s.mu.RLock()
+			capSet := s.loadCapEdge != ""
+			inMem := len(s.packets)
+			oldest := s.oldestLoaded
+			s.mu.RUnlock()
+			oldestT, err := time.Parse(time.RFC3339, oldest)
+			if err != nil {
+				t.Fatalf("hotStartupHours=%g: parse oldestLoaded %q: %v", hotHours, oldest, err)
+			}
+			older := s.QueryPackets(PacketQuery{
+				Until: oldestT.Add(-time.Second).Format(time.RFC3339),
+				Limit: 10,
+			})
+			return state{
+				cap:           capSet,
+				complete:      s.backgroundLoadDone.Load(),
+				failed:        s.backgroundLoadFailed.Load(),
+				fallback:      inMem < 1200 && older.Total > 0,
+				sqlOlderTotal: older.Total,
+				ratio:         s.LoadCoverageRatio(),
+			}
+		}
+		s0 := run(0)
+		s1 := run(1)
+		for name, st := range map[string]state{"hotStartupHours=0": s0, "hotStartupHours=1": s1} {
+			if !st.cap || !st.complete || st.failed || !st.fallback {
+				t.Errorf("%s: got %+v, want cap=true complete=true failed=false fallback=true", name, st)
+			}
+			if st.ratio <= 0 || st.ratio >= 0.90 {
+				t.Errorf("%s: expected partial coverage ratio in (0, 0.90), got %.3f", name, st.ratio)
+			}
+		}
+	})
+
+	// Control: a genuine short read (no memory cap, loop exits early without
+	// reaching retention floor) must still fail the coverage gate.
+	t.Run("genuine short read still fails", func(t *testing.T) {
+		db := setupSmallFixture(t)
+		defer db.Close()
+		s := NewPacketStore(db, &PacketStoreConfig{
+			RetentionHours:  168,
+			HotStartupHours: 1,
+			MaxMemoryMB:     0,
+		})
+		s.bgLoaderEntryHook = func() {
+			s.mu.Lock()
+			s.oldestLoaded = "not-a-timestamp"
+			s.mu.Unlock()
+		}
+		if err := s.RunStartupLoad(100); err != nil {
+			t.Fatal(err)
+		}
+		if !s.backgroundLoadFailed.Load() || s.backgroundLoadDone.Load() {
+			t.Errorf("expected short read to fail: complete=%v failed=%v err=%q",
+				s.backgroundLoadDone.Load(), s.backgroundLoadFailed.Load(), s.BackgroundLoadError())
+		}
+	})
+}
