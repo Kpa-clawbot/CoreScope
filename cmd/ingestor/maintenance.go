@@ -30,6 +30,10 @@ import (
 // commit count low (a 16k-transmission day is 64 transactions, not 16k).
 const pruneBatchTransmissions = 250
 
+// pruneBatchPause is the pause between two prune batches. A 16k-transmission
+// day is 64 batches, so it adds under a second to a job that runs once a day.
+const pruneBatchPause = 10 * time.Millisecond
+
 // pruneAgedTransmissionIDs selects the next batch of transmissions older than
 // the cutoff. Both statements of a batch embed it, so they resolve the same
 // set: nothing modifies `transmissions` between them inside the transaction.
@@ -84,7 +88,12 @@ func transmissionDeleteStatements(sel string) (radios, observations, transmissio
 // returned alongside it — those rows are gone, so reporting 0 would be
 // wrong.
 func (s *Store) PruneOldPackets(days int) (int64, error) {
-	return s.pruneOldPackets(days, runtime.Gosched)
+	return s.pruneOldPackets(days, func() {
+		// Gosched alone lets a waiting insert run, not catch up: on a small
+		// host back-to-back batches still saturate the disk.
+		runtime.Gosched()
+		time.Sleep(pruneBatchPause)
+	})
 }
 
 // The local scheduling action lets tests exercise ingestion at the committed
@@ -271,7 +280,7 @@ func (s *Store) PruneNeighborEdges(maxAgeDays int) (int64, error) {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().Add(-time.Duration(maxAgeDays) * 24 * time.Hour).Format(time.RFC3339)
-	res, err := s.db.Exec("DELETE FROM neighbor_edges WHERE last_seen < ?", cutoff)
+	res, err := s.instrumentedExec("prune_neighbor_edges", "DELETE FROM neighbor_edges WHERE last_seen < ?", cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("prune neighbor_edges: %w", err)
 	}

@@ -156,11 +156,14 @@ func (s *Store) StartNeighborEdgesBuilder(interval time.Duration, trust *packetp
 // multiple candidates are skipped (matches the conservative
 // resolution rule in cmd/server/extractEdgesFromObs).
 func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int, error) {
-	prefixIdx, err := buildPrefixIndex(s.db)
+	// Up to neighborBuilderMaxBatch observations are read here. On the writer
+	// connection, live MQTT inserts would wait for the whole scan.
+	rdb := s.readerDB()
+	prefixIdx, err := buildPrefixIndex(rdb)
 	if err != nil {
 		return 0, fmt.Errorf("build prefix index: %w", err)
 	}
-	positions, err := nodePositions(s.db)
+	positions, err := nodePositions(rdb)
 	if err != nil {
 		return 0, fmt.Errorf("node positions: %w", err)
 	}
@@ -170,7 +173,7 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 	// (stored as INTEGER unix epoch). On an empty edges table both the
 	// query and the parse return zero → full warm-up scan.
 	var watermarkRFC sql.NullString
-	if err := s.db.QueryRow(`SELECT MAX(last_seen) FROM neighbor_edges`).Scan(&watermarkRFC); err != nil {
+	if err := rdb.QueryRow(`SELECT MAX(last_seen) FROM neighbor_edges`).Scan(&watermarkRFC); err != nil {
 		return 0, fmt.Errorf("read watermark: %w", err)
 	}
 	var watermarkEpoch int64
@@ -180,7 +183,7 @@ func (s *Store) buildAndPersistNeighborEdges(trust *packetpath.TrustConfig) (int
 		}
 	}
 
-	rows, err := s.db.Query(`SELECT
+	rows, err := rdb.Query(`SELECT
 		t.route_type,
 		t.payload_type,
 		t.decoded_json,
