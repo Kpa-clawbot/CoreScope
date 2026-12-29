@@ -104,6 +104,7 @@ type Server struct {
 	scopeStatsMu       sync.Mutex
 	scopeStatsCache    map[string]*ScopeStatsResponse
 	scopeStatsCachedAt map[string]time.Time
+	scopeStatsSF       singleflight.Group
 
 	// #1975: cached /api/scope-audit response, per window, recomputed at most
 	// once every 30s. Mirrors the scopeStats cache directly above it.
@@ -2280,7 +2281,14 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			// Without one, resolve the hops as live ingest does: those that
 			// certainly mean one node. The packet then also goes through the
 			// target when another observation's path was indexed for it (#1352).
+			//
+			// With db.compactStorage none is stored, and the canonical path is
+			// the one the packets page resolves.
 			rp, ok := canonicalRP[tx.ID]
+			if !ok && s.store.storesCompact() {
+				rp = resolveBestPath(rpSnapshots[tx.ID], tx, pm)
+				ok = rp != nil
+			}
 			if !ok {
 				rp = resolveCertainHops(hops, tx, pm)
 				containsTarget = confirmedByFullKey[tx.ID]
@@ -3167,14 +3175,12 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
-
 	resp := ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered, txByID),
 		NodesTimeline:   buildNodesTimeline(filtered, days, txByID, pm),
 		SnrDistribution: buildSnrDistribution(filtered),
-		RecentPackets:   buildRecentPackets(s.store, filtered, 20, txByID),
+		RecentPackets:   buildRecentPackets(s.store, newestObs(filtered, 20), 20, txByID),
 
 		ReportsByDirection: directions,
 	}
@@ -3389,9 +3395,14 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				typeName := "UNKNOWN"
+				// Not ParsedDecoded: it would keep the parsed payload of every
+				// packet in memory for this one field.
 				if tx.DecodedJSON != "" {
-					if d := tx.ParsedDecoded(); d != nil {
-						if t, ok := d["type"].(string); ok && t != "" {
+					var d struct {
+						Type interface{} `json:"type"`
+					}
+					if json.Unmarshal([]byte(tx.DecodedJSON), &d) == nil {
+						if t, ok := d.Type.(string); ok && t != "" {
 							typeName = t
 						}
 					}
@@ -3968,21 +3979,26 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	}
 	s.scopeStatsMu.Unlock()
 
-	resp, err := s.db.GetScopeStats(window)
+	// Clients polling an expired window together share one query.
+	resp, err, _ := s.scopeStatsSF.Do(window, func() (interface{}, error) {
+		resp, err := s.db.GetScopeStats(window)
+		if err != nil {
+			return nil, err
+		}
+		s.scopeStatsMu.Lock()
+		defer s.scopeStatsMu.Unlock()
+		if s.scopeStatsCache == nil {
+			s.scopeStatsCache = make(map[string]*ScopeStatsResponse)
+			s.scopeStatsCachedAt = make(map[string]time.Time)
+		}
+		s.scopeStatsCache[window] = resp
+		s.scopeStatsCachedAt[window] = time.Now()
+		return resp, nil
+	})
 	if err != nil {
 		writeInternalError(w, r, err)
 		return
 	}
-
-	s.scopeStatsMu.Lock()
-	if s.scopeStatsCache == nil {
-		s.scopeStatsCache = make(map[string]*ScopeStatsResponse)
-		s.scopeStatsCachedAt = make(map[string]time.Time)
-	}
-	s.scopeStatsCache[window] = resp
-	s.scopeStatsCachedAt[window] = time.Now()
-	s.scopeStatsMu.Unlock()
-
 	writeJSON(w, resp)
 }
 

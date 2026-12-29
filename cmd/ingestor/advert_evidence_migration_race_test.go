@@ -157,10 +157,15 @@ func BenchmarkAdvertEvidenceLegacyPreservation(b *testing.B) {
 			s.advertEvidenceComplete.Store(state == "complete")
 			writerMu.Lock()
 			defer writerMu.Unlock()
+			tx, err := s.db.Begin()
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer tx.Rollback()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if err := s.preserveLegacyAdvertObservation(1, observerIdx, "[]", nil); err != nil {
+				if err := s.preserveLegacyAdvertObservation(tx, 1, observerIdx, "[]", nil); err != nil {
 					b.Fatal(err)
 				}
 			}

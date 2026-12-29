@@ -19,3 +19,13 @@ func TestGetIncrementalVacuumPages_Configured(t *testing.T) {
 		t.Fatalf("got %d, want 512", got)
 	}
 }
+
+func TestCompact(t *testing.T) {
+	var unset *DBConfig
+	if unset.Compact() || (&DBConfig{}).Compact() {
+		t.Error("compactStorage must be opt-in")
+	}
+	if !(&DBConfig{CompactStorage: true}).Compact() {
+		t.Error("compactStorage: true is ignored")
+	}
+}

@@ -322,7 +322,7 @@ func ensureObserversIdx(rw *sql.DB, logf Logger) (err error) {
 	if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS observers_new`); err != nil {
 		return fmt.Errorf("drop stale observers_new: %w", err)
 	}
-	// PREFLIGHT: async=true reason="full rebuild of observers, a low-cardinality table (~1k rows in prod): one INSERT…SELECT copy plus two index builds over ~1k rows, milliseconds at any deployment size; observations (1.9M+) is never scanned — only MAX(observer_idx) via idx_observations_observer_idx"
+	// PREFLIGHT: async=true reason="full rebuild of observers, a low-cardinality table (~1k rows in prod): one INSERT…SELECT copy plus two index builds over ~1k rows, milliseconds at any deployment size; observations (1.9M+) is never scanned — only MAX(observer_idx) via an index on observer_idx"
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE observers_new (`+strings.Join(defs, ", ")+`)`); err != nil {
 		return fmt.Errorf("create observers_new: %w", err)
 	}
@@ -570,7 +570,7 @@ func mentionsIdentifier(sqlText, name string) bool {
 // A legacy table could reuse the rowid of a deleted max row, re-linking that
 // row's orphaned observations to a brand-new observer; seeding past
 // MAX(observations.observer_idx) closes that for good. The MAX is an index
-// seek (idx_observations_observer_idx, ensured earlier in Apply).
+// seek (an index that starts with observer_idx, ensured earlier in Apply).
 func seedObserversSequence(ctx context.Context, tx sqlRunner) error {
 	// Not TableHasColumn: its Querier is not the Context surface of *sql.Conn.
 	var hasObsIdx int

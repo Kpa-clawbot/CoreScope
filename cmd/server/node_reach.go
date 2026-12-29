@@ -145,7 +145,7 @@ func (s *PacketStore) heardDirectly(node, observer string) bool {
 			continue
 		}
 		for _, o := range tx.Observations {
-			if strings.EqualFold(o.ObserverID, observer) && !o.isOwnTransmission() && len(parsePathJSON(o.PathJSON)) == 0 {
+			if strings.EqualFold(o.ObserverID, observer) && !o.isOwnTransmission() && pathLen(o.PathJSON) == 0 {
 				return true
 			}
 		}
@@ -864,6 +864,12 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 	if len(tokens) == 0 {
 		return nil, false, nil // defensive: an empty LIKE chain would render `AND ()` (SQL error)
 	}
+	// The packet store answers without SQL when it holds the whole window.
+	if s.store != nil {
+		if rows, truncated, ok := s.store.reachRows(tokens, sinceEpoch); ok {
+			return rows, truncated, nil
+		}
+	}
 	// Prefer the inverted hop index when the ingestor's backfill has covered
 	// this window: a token seek instead of a substring scan of every
 	// observation in the window (which, cold, outlives the HTTP WriteTimeout).
@@ -985,4 +991,80 @@ func (s *Server) scanReachRowsIndexed(ctx context.Context, tokens map[string]boo
 	        AND o.direction IS NOT 'tx'
 	      LIMIT ?`
 	return s.readReachRows(ctx, q, args)
+}
+
+// reachRows is scanReachRows answered from the packet store. ok is false
+// unless every observation since sinceEpoch is in memory (holdsAllObsSince).
+// An observation is seen here one poll later than in the database.
+func (s *PacketStore) reachRows(tokens map[string]bool, sinceEpoch int64) (rows []pathRow, truncated, ok bool) {
+	select {
+	case <-s.StartupLoadDone():
+	default:
+		return nil, false, false
+	}
+	since := time.Unix(sinceEpoch, 0).UTC()
+	before := since.Add(-time.Second).Format(time.RFC3339)
+
+	quoted := make([]string, 0, len(tokens))
+	for tok := range tokens {
+		quoted = append(quoted, `"`+strings.ToUpper(tok)+`"`)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.holdsAllObsSince(since) {
+		return nil, false, false
+	}
+	rows = make([]pathRow, 0, 2048)
+	for _, tx := range s.packets {
+		if tx.LatestSeen < before {
+			continue
+		}
+		routeType, payloadType := -1, 0
+		if tx.RouteType != nil {
+			routeType = *tx.RouteType
+		}
+		if tx.PayloadType != nil {
+			payloadType = *tx.PayloadType
+		}
+		for _, obs := range tx.Observations {
+			if obs.isOwnTransmission() || !containsAny(obs.PathJSON, quoted) {
+				continue
+			}
+			if at, ok := obs.ParsedTime(); !ok || at.Before(since) {
+				continue
+			}
+			path := parsePathTokens(obs.PathJSON)
+			if len(path) == 0 {
+				continue
+			}
+			if len(rows) == reachScanRowLimit {
+				return rows, true, true
+			}
+			row := pathRow{routeType: routeType, observerPK: strings.ToLower(obs.ObserverID), payloadType: payloadType, path: path}
+			if payloadType == PayloadADVERT { // the only type with from_pubkey
+				row.fromPubkey = strings.ToLower(advertPubkey(tx))
+			}
+			if obs.SNR != nil {
+				row.snr, row.snrValid = *obs.SNR, true
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows, false, true
+}
+
+// containsAny reports whether path_json holds one of the quoted upper-case hop
+// tokens. Hops are stored in upper case; a path that is not is compared as
+// SQLite's LIKE does.
+func containsAny(pathJSON string, quoted []string) bool {
+	for _, q := range quoted {
+		if strings.Contains(pathJSON, q) {
+			return true
+		}
+	}
+	if strings.ContainsAny(pathJSON, "abcdef") {
+		return containsAny(strings.ToUpper(pathJSON), quoted)
+	}
+	return false
 }

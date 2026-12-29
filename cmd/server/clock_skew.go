@@ -300,8 +300,9 @@ func collectSamples(store *PacketStore) []skewSample {
 		}
 
 		for _, obs := range tx.Observations {
-			obsTS := parseISO(obs.Timestamp)
-			if obsTS <= 0 {
+			t, ok := obs.ParsedTime()
+			obsTS := t.Unix()
+			if !ok || obsTS <= 0 {
 				continue
 			}
 			samples = append(samples, skewSample{

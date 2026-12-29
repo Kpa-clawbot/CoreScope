@@ -61,22 +61,16 @@ func (s *PacketStore) StartBridgeScoreRecomputer(interval time.Duration) func() 
 	done := make(chan struct{})
 	bridgeRecompStartedMu.Unlock()
 
+	gate := s.idleGate()
+	s.bridgeGate.Store(gate)
+
 	// Initial synchronous prewarm — see comment above.
 	recomputeBridgeScoresSafe(s)
 
 	var stopOnce sync.Once
 	go func() {
 		defer close(done)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				recomputeBridgeScoresSafe(s)
-			case <-stop:
-				return
-			}
-		}
+		gate.loop(interval, nil, stop, func() { recomputeBridgeScoresSafe(s) })
 	}()
 
 	return func() {
@@ -146,6 +140,7 @@ func (s *PacketStore) GetBridgeScore(pubkey string) float64 {
 	if pubkey == "" {
 		return 0
 	}
+	s.bridgeGate.Load().markRead()
 	snap := s.bridgeScoreMap.Load()
 	if snap == nil {
 		return 0
@@ -180,6 +175,7 @@ func (s *PacketStore) GetBridgeScore(pubkey string) float64 {
 // — callers MUST NOT mutate it (the snapshot is shared across all
 // concurrent readers).
 func (s *PacketStore) GetBridgeScoreMap() map[string]float64 {
+	s.bridgeGate.Load().markRead()
 	snap := s.bridgeScoreMap.Load()
 	if snap == nil {
 		return map[string]float64{}

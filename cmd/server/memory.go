@@ -43,11 +43,13 @@ import (
 // negative. It is a smell test, not a measurement. To size native usage,
 // measure RSS against a build with the store disabled, or profile.
 //
-// What is bounded is SQLite's page cache specifically: both DSNs pin
-// _cache_size=-2000, i.e. ~2 MiB per connection, so roughly 8 MiB across
-// SetMaxOpenConns(4) here and 2 MiB in the ingestor. That is a cap on the page
-// cache, not on everything SQLite allocates — statement and schema memory sit
-// outside it. See memlimit.go for why any of it matters to GOMEMLIMIT.
+// What is bounded is SQLite's page cache specifically: OpenDB pins
+// _cache_size=-16384, i.e. at most 16 MiB per connection, 64 MiB across
+// SetMaxOpenConns(4); the ingestor pins 32 MiB for its writer and 8 MiB for its
+// reader. That is a cap on the page cache, not on everything SQLite allocates —
+// statement and schema memory sit outside it, and VmRSS also counts the
+// database pages mapped by mmap_size (up to 64 MiB). See memlimit.go for why
+// any of it matters to GOMEMLIMIT.
 type MemorySnapshot struct {
 	ProcessRSSMB  float64 `json:"processRSSMB"`
 	GoHeapInuseMB float64 `json:"goHeapInuseMB"`
