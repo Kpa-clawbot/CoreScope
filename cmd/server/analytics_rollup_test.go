@@ -495,3 +495,126 @@ func TestRollupHopPrefixStaysInWindow(t *testing.T) {
 	r.PruneOlderThan(start)
 	check(TimeWindow{}, "aa")
 }
+
+// TestRollupChurnBoundsInternTables simulates long-running pubkey, observer,
+// and hop-prefix churn across rolling windows and verifies that PruneOlderThan
+// reclaims expired identifiers while preserving exact aggregates for surviving
+// buckets.
+func TestRollupChurnBoundsInternTables(t *testing.T) {
+	const (
+		totalDays      = 60
+		retentionDays  = 30
+		nodesPerDay    = 20 // 1,200 unique pubkeys/hops across 60 days
+		obsPerDay      = 4  // 240 unique observers across 60 days
+		baseEpochHours = 24 * totalDays
+	)
+	r := newAnalyticsRollup()
+	origin := time.Now().UTC().Truncate(time.Hour).Add(-time.Duration(baseEpochHours) * time.Hour)
+
+	mkKey := func(idx int) string {
+		return fmt.Sprintf("%04x%060x", idx+1, idx+1)
+	}
+	mkHop := func(idx int) string {
+		return fmt.Sprintf("%04X", idx+1)
+	}
+
+	txID := 0
+	for day := 0; day < totalDays; day++ {
+		dayNodes := make([]nodeInfo, nodesPerDay)
+		for i := 0; i < nodesPerDay; i++ {
+			id := day*nodesPerDay + i
+			dayNodes[i] = nodeInfo{PublicKey: mkKey(id), Name: fmt.Sprintf("Node-%d", id), Role: "repeater"}
+		}
+		pm := buildPrefixMap(dayNodes)
+		pm.trust = &PathTrustConfig{MinHashBytesForMapping: 2}
+
+		ts := origin.Add(time.Duration(day)*24*time.Hour + 30*time.Minute)
+		iso := ts.Format(time.RFC3339)
+		rt, pt := RouteFlood, PayloadADVERT
+
+		batch := make([]*StoreTx, 0, nodesPerDay)
+		for i := 0; i < nodesPerDay; i++ {
+			txID++
+			id := day*nodesPerDay + i
+			hop1 := mkHop(day*nodesPerDay + (i+1)%nodesPerDay)
+			hop2 := mkHop(day*nodesPerDay + (i+2)%nodesPerDay)
+			obsID := fmt.Sprintf("obs-%04d", day*obsPerDay+(i%obsPerDay))
+			pathJSON := fmt.Sprintf(`["%s","%s"]`, hop1, hop2)
+			raw := "1142" + hop1 + hop2 + "01020304"
+			dj := fmt.Sprintf(`{"pubKey":"%s","name":"Node-%d"}`, mkKey(id), id)
+			batch = append(batch, &StoreTx{
+				ID: txID, Hash: fmt.Sprintf("tx-%d", txID), RawHex: raw,
+				FirstSeen: iso, LatestSeen: iso, RouteType: &rt, PayloadType: &pt,
+				Direction: "rx", ObserverID: obsID, ObserverName: obsID,
+				PathJSON: pathJSON, DecodedJSON: dj,
+				Observations: []*StoreObs{{
+					ID: txID, TransmissionID: txID, ObserverID: obsID, ObserverName: obsID,
+					Direction: "rx", PathJSON: pathJSON, Timestamp: iso,
+				}},
+			})
+		}
+		r.foldBatch(batch, pm, false)
+
+		if day >= retentionDays {
+			cutoff := origin.Add(time.Duration(day-retentionDays+1) * 24 * time.Hour)
+			r.PruneOlderThan(cutoff)
+		}
+	}
+
+	// Only the last retentionDays buckets should remain, and intern tables
+	// should stay close to active counts (not 60 days' worth of churn).
+	if got := r.BucketCount(); got != retentionDays {
+		t.Fatalf("BucketCount = %d, want %d", got, retentionDays)
+	}
+	r.mu.RLock()
+	pkLen, obsLen, hopLen := len(r.pkStr), len(r.obsStr), len(r.hopStr)
+	r.mu.RUnlock()
+
+	maxExpectedPK := retentionDays*nodesPerDay + 256
+	maxExpectedObs := retentionDays*obsPerDay + 64
+	maxExpectedHop := retentionDays*nodesPerDay + 256
+	if pkLen > maxExpectedPK || obsLen > maxExpectedObs || hopLen > maxExpectedHop {
+		t.Fatalf("intern tables grew unbounded after churn: pk=%d (max %d) obs=%d (max %d) hop=%d (max %d)",
+			pkLen, maxExpectedPK, obsLen, maxExpectedObs, hopLen, maxExpectedHop)
+	}
+	t.Logf("after %d-day churn (%d total pubkeys, %d total obs): retained buckets=%d pk=%d obs=%d hop=%d",
+		totalDays, totalDays*nodesPerDay, totalDays*obsPerDay, r.BucketCount(), pkLen, obsLen, hopLen)
+
+	// Surviving newest day's data must still merge with exact keys, pairs, hops, and observers.
+	lastDay := totalDays - 1
+	lastNodeKey := mkKey(lastDay*nodesPerDay + 2)
+	lastHop := mkHop(lastDay*nodesPerDay + 2)
+	lastObs := fmt.Sprintf("obs-%04d", lastDay*obsPerDay)
+	// Node 2 is hop2 of i=0 (obs-0) and hop1 of i=1 (obs-1).
+
+	hopCounts := map[int]int{}
+	nodeCount := map[string]int{}
+	pairCount := map[string]int{}
+	longestHop := map[string]string{}
+	obsMap := map[string]string{}
+	perObs := map[string]map[string]*topoReachTally{}
+	r.mergeTopology(TimeWindow{}, hopCounts, nodeCount, pairCount, longestHop, obsMap, perObs)
+
+	if nodeCount[lastNodeKey] != 2 {
+		t.Errorf("surviving nodeCount[%s] = %d, want 2", lastNodeKey[:8], nodeCount[lastNodeKey])
+	}
+	if longestHop[lastNodeKey] != lastHop {
+		t.Errorf("surviving longestHop[%s] = %q, want %q", lastNodeKey[:8], longestHop[lastNodeKey], lastHop)
+	}
+	if obsMap[lastObs] != lastObs || perObs[lastObs][lastNodeKey] == nil {
+		t.Errorf("surviving observer reach missing for %s -> %s", lastObs, lastNodeKey[:8])
+	}
+	// Expired day 0 keys must be gone from merged results.
+	if nodeCount[mkKey(0)] != 0 {
+		t.Errorf("expired day-0 node still present in topology: %d", nodeCount[mkKey(0)])
+	}
+
+	// Pruning past all buckets resets every intern table to 0.
+	r.PruneOlderThan(origin.Add(time.Duration(totalDays+2) * 24 * time.Hour))
+	r.mu.RLock()
+	pkLen, obsLen, hopLen = len(r.pkStr), len(r.obsStr), len(r.hopStr)
+	r.mu.RUnlock()
+	if pkLen != 0 || obsLen != 0 || hopLen != 0 {
+		t.Errorf("expected empty intern tables after full prune, got pk=%d obs=%d hop=%d", pkLen, obsLen, hopLen)
+	}
+}

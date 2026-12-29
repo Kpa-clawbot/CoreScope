@@ -679,7 +679,189 @@ func (r *AnalyticsRollup) PruneOlderThan(cutoff time.Time) int {
 			r.foldedTxCount.Store(0)
 		}
 	}
+	if removed > 0 {
+		r.compactInternTablesLocked()
+	}
 	return removed
+}
+
+// compactInternTablesLocked reclaims interned pubkey, observer, and hop strings
+// that are no longer referenced by any surviving bucket. Caller holds r.mu.Lock.
+func (r *AnalyticsRollup) compactInternTablesLocked() {
+	if len(r.buckets) == 0 {
+		if len(r.pkStr) > 0 {
+			r.pkID = make(map[string]uint32)
+			r.pkStr = nil
+			r.pkName = nil
+		}
+		if len(r.obsStr) > 0 {
+			r.obsID = make(map[string]uint32)
+			r.obsStr = nil
+			r.obsName = nil
+		}
+		if len(r.hopStr) > 0 {
+			r.hopID = make(map[string]uint32)
+			r.hopStr = nil
+		}
+		return
+	}
+
+	pkUsed := make([]bool, len(r.pkStr))
+	obsUsed := make([]bool, len(r.obsStr))
+	hopUsed := make([]bool, len(r.hopStr))
+
+	for _, b := range r.buckets {
+		for pkIdx, tally := range b.topo.nodes {
+			pkUsed[pkIdx] = true
+			hopUsed[tally.hop] = true
+		}
+		for pairKey := range b.topo.pairCount {
+			pkUsed[uint32(pairKey>>32)] = true
+			pkUsed[uint32(pairKey)] = true
+		}
+		for rk := range b.topo.perObserverPK {
+			obsUsed[uint32(rk>>32)] = true
+			pkUsed[uint32(rk)] = true
+		}
+		for hopIdx := range b.hash.hops {
+			hopUsed[hopIdx] = true
+		}
+		for pkIdx := range b.hash.byNode {
+			pkUsed[pkIdx] = true
+		}
+	}
+
+	needCompact := func(used []bool) (live int, ok bool) {
+		for _, u := range used {
+			if u {
+				live++
+			}
+		}
+		dead := len(used) - live
+		return live, dead > 0 && (dead*4 >= len(used) || dead >= 256)
+	}
+
+	pkLive, compactPK := needCompact(pkUsed)
+	obsLive, compactObs := needCompact(obsUsed)
+	hopLive, compactHop := needCompact(hopUsed)
+	if !compactPK && !compactObs && !compactHop {
+		return
+	}
+
+	var pkRemap, obsRemap, hopRemap []uint32
+	if compactPK {
+		pkRemap = make([]uint32, len(r.pkStr))
+		newID := make(map[string]uint32, pkLive)
+		newStr := make([]string, 0, pkLive)
+		newName := make([]string, 0, pkLive)
+		for oldIdx, u := range pkUsed {
+			if !u {
+				continue
+			}
+			id := uint32(len(newStr))
+			pkRemap[oldIdx] = id
+			newID[r.pkStr[oldIdx]] = id
+			newStr = append(newStr, r.pkStr[oldIdx])
+			newName = append(newName, r.pkName[oldIdx])
+		}
+		r.pkID, r.pkStr, r.pkName = newID, newStr, newName
+	}
+	if compactObs {
+		obsRemap = make([]uint32, len(r.obsStr))
+		newID := make(map[string]uint32, obsLive)
+		newStr := make([]string, 0, obsLive)
+		newName := make([]string, 0, obsLive)
+		for oldIdx, u := range obsUsed {
+			if !u {
+				continue
+			}
+			id := uint32(len(newStr))
+			obsRemap[oldIdx] = id
+			newID[r.obsStr[oldIdx]] = id
+			newStr = append(newStr, r.obsStr[oldIdx])
+			newName = append(newName, r.obsName[oldIdx])
+		}
+		r.obsID, r.obsStr, r.obsName = newID, newStr, newName
+	}
+	if compactHop {
+		hopRemap = make([]uint32, len(r.hopStr))
+		newID := make(map[string]uint32, hopLive)
+		newStr := make([]string, 0, hopLive)
+		for oldIdx, u := range hopUsed {
+			if !u {
+				continue
+			}
+			id := uint32(len(newStr))
+			hopRemap[oldIdx] = id
+			newID[r.hopStr[oldIdx]] = id
+			newStr = append(newStr, r.hopStr[oldIdx])
+		}
+		r.hopID, r.hopStr = newID, newStr
+	}
+
+	mapPK := func(id uint32) uint32 {
+		if compactPK {
+			return pkRemap[id]
+		}
+		return id
+	}
+	mapObs := func(id uint32) uint32 {
+		if compactObs {
+			return obsRemap[id]
+		}
+		return id
+	}
+	mapHop := func(id uint32) uint32 {
+		if compactHop {
+			return hopRemap[id]
+		}
+		return id
+	}
+
+	for _, b := range r.buckets {
+		if compactPK || compactHop {
+			if len(b.topo.nodes) > 0 {
+				next := make(map[uint32]rollupTopoNode, len(b.topo.nodes))
+				for pkIdx, tally := range b.topo.nodes {
+					tally.hop = mapHop(tally.hop)
+					next[mapPK(pkIdx)] = tally
+				}
+				b.topo.nodes = next
+			}
+		}
+		if compactPK && len(b.topo.pairCount) > 0 {
+			next := make(map[uint64]uint32, len(b.topo.pairCount))
+			for pairKey, c := range b.topo.pairCount {
+				a := mapPK(uint32(pairKey >> 32))
+				p := mapPK(uint32(pairKey))
+				next[(uint64(a)<<32)|uint64(p)] = c
+			}
+			b.topo.pairCount = next
+		}
+		if (compactPK || compactObs) && len(b.topo.perObserverPK) > 0 {
+			next := make(map[uint64]compactReach, len(b.topo.perObserverPK))
+			for rk, reach := range b.topo.perObserverPK {
+				o := mapObs(uint32(rk >> 32))
+				p := mapPK(uint32(rk))
+				next[(uint64(o)<<32)|uint64(p)] = reach
+			}
+			b.topo.perObserverPK = next
+		}
+		if compactHop && len(b.hash.hops) > 0 {
+			next := make(map[uint32]uint32, len(b.hash.hops))
+			for hopIdx, c := range b.hash.hops {
+				next[mapHop(hopIdx)] = c
+			}
+			b.hash.hops = next
+		}
+		if compactPK && len(b.hash.byNode) > 0 {
+			next := make(map[uint32]compactHashNode, len(b.hash.byNode))
+			for pkIdx, hn := range b.hash.byNode {
+				next[mapPK(pkIdx)] = hn
+			}
+			b.hash.byNode = next
+		}
+	}
 }
 
 // mergeRF merges matching 10-minute RF buckets into r.
