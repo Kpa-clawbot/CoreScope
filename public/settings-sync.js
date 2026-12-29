@@ -714,8 +714,8 @@
     el.innerHTML =
       '<p class="account-msg" id="syncStatus" role="status" aria-live="polite"></p>' +
       '<div class="account-actions">' +
-      '<button type="button" id="syncNow" class="account-btn account-btn-secondary">Sync now</button>' +
-      '<button type="button" id="syncDelete" class="account-btn account-btn-secondary">Delete synced settings from my account</button>' +
+      '<button type="button" id="syncNow" class="account-btn account-btn-primary">Sync now</button>' +
+      '<button type="button" id="syncDelete" class="account-btn account-btn-danger">Delete synced settings from my account</button>' +
       '</div>' +
       '<p class="account-hint">Synced: your nodes, favorites, theme and customizer settings, saved packet filters, and the filter, sort and view choices of each page.</p>' +
       '<p class="account-hint">Not synced: channel keys and decrypted messages, the API key, panel and column sizes, collapsed panels and map positions.</p>' +

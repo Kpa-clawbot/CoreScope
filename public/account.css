@@ -43,11 +43,21 @@
   background: var(--input-bg); color: var(--text); font: inherit; box-sizing: border-box; }
 /* The global .btn-primary is white on --accent (2.75:1), so account forms use
    their own buttons: --text-on-accent on --accent-strong, as .tab-btn.active does. */
-.account-btn { align-self: flex-start; min-height: 48px; padding: 8px 20px; border-radius: 6px; font: inherit; cursor: pointer; touch-action: manipulation; }
+.account-btn { align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; padding: 8px 20px;
+  border-radius: 6px; font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); line-height: 1.2; white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+.account-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .account-btn-primary { background: var(--accent-strong); color: var(--text-on-accent); border: 1px solid var(--accent-strong); }
 .account-btn-primary:hover { background: var(--palette-blue-700); }
 .account-btn-secondary { background: var(--surface-1); color: var(--text); border: 1px solid var(--border); }
 .account-btn-secondary:hover { background: var(--row-hover); }
+/* Destructive actions: red outline, filled on hover. -solid is the last step
+   of an irreversible flow (Delete my account): white on red-700 (6.5:1). */
+.account-btn-danger { background: var(--surface-1); color: var(--status-red-text); border: 1px solid var(--status-red-text); }
+.account-btn-danger:hover:not(:disabled) { background: var(--palette-red-700); border-color: var(--palette-red-700); color: #fff; }
+.account-btn-danger-solid { background: var(--palette-red-700); color: #fff; border: 1px solid var(--palette-red-700); }
+.account-btn-danger-solid:hover:not(:disabled) { background: #991b1b; border-color: #991b1b; }
+/* Row actions in lists (Remove, Unclaim, Watch, a device's Log out). */
+.account-btn-sm { padding: 6px 14px; }
 .account-hint { font-size: var(--fs-sm); color: var(--text-muted); margin: 0; }
 .account-msg { margin: 0; min-height: 1.2em; font-size: var(--fs-sm); }
 .account-msg.ok { color: var(--status-green-text); }
@@ -101,6 +111,7 @@ a.account-btn { display: inline-flex; align-items: center; text-decoration: none
   .nav-account-menu a, .nav-account-menu button { min-height: 36px; padding: 4px 14px; }
   .account-field input { min-height: 36px; padding: 4px 10px; }
   .account-btn { min-height: 36px; padding: 4px 16px; }
+  .account-btn-sm { min-height: 30px; padding: 2px 12px; }
   .um-filters input, .um-filters select { min-height: 36px; padding: 3px 8px; }
   .um-actions button { min-height: 36px; padding: 2px 12px; }
 }
